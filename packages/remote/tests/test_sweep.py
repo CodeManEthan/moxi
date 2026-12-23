@@ -197,7 +197,7 @@ def test_a_dry_run_names_what_would_go_and_changes_nothing(tmp_path, capsys):
     assert sorted(would) == ["empty.moxi-sweep", "hand-old (made by hand)", "old"]
     assert "; first seen now, not recorded (dry run) unread;" in line
     assert snapshot(work) == before
-    assert not (work / "moxi-sweep.seen.new").exists()
+    assert not list(work.glob("moxi-sweep.seen.*new"))
 
 
 def test_a_run_dir_marked_by_hand_is_named_made_by_hand(tmp_path, capsys):
@@ -220,6 +220,25 @@ def test_a_machine_not_reached_is_its_line_and_the_sweep_fails(tmp_path, capsys)
     down, box = capsys.readouterr().out.splitlines()
     assert down.startswith("down: not swept: ") and "; fix: " in down
     assert box == f"box: nothing in {work}"
+
+
+def test_the_timed_sweep_records_each_machine_and_does_not_fail_for_one_unreached(
+        tmp_path, capsys):
+    work = tmp_path / "box-home" / "moxi-work"
+    write("machines", machine_table(tmp_path, "down", roles=["test"],
+                                    modes=["--fake-drop-call=1", "--fake-drop-call=2"])
+          + machine_table(tmp_path, "box", roles=["test"]))
+    write("remote", remote_table({"box": work, "down": work}))
+    found = sweep.timed(now=123.0)
+    assert found.at == 123.0 and found.problem is None
+    assert [(entry.name, entry.swept) for entry in found.machines] == [
+        ("down", False), ("box", True)]
+    assert found.machines[0].line.startswith("down: not swept:")
+    assert found.machines[1].line == (
+        f"box: nothing to sweep: {work} does not exist there")
+    assert sweep.read_timed() == found
+    assert capsys.readouterr().out.splitlines()[0].startswith("down: not swept:")
+    assert sweep.main([]) == 0
 
 
 def test_a_refused_work_dir_is_named_and_nothing_is_made(tmp_path, capsys):

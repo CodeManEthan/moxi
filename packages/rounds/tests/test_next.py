@@ -9,18 +9,32 @@ import os
 import shlex
 from pathlib import Path
 
+import design_kit
 import pytest
+from conftest import operator_words
 from moxi_dev.testing import time_settings
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
+from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
-                         next_step, opening, report_block, ruling, showing, steps,
-                         verdicts)
+from moxi_rounds import (answer_block, asking, closing, dropping, exists, freezing, heard,
+                         log, next_step, opening, pointers, report_block, ruling,
+                         showing, steps, verdicts)
+from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
 ASKED = "Do agent-read times follow the settings?"
 SAID = "Agent-read times follow the settings."
 PTR = "comms:1234567"
+#: An invented session moment, written in two parts so that no line spells a session's
+#: pointer whole.
+MOMENT = "0a1b2c3d@" + "2026-01-02T03:04Z"
+
+#: How a printed command offers `--said`: given beside a pointer that is not a comms
+#: message, and left out beside one.
+SAID_UNLESS = "[--said SAID unless PTR is comms:<digits>]"
 
 FLOWS = """\
     [flows.paper]
@@ -79,7 +93,7 @@ def question(id_, **more) -> str:
 
 def stage(id_, repo="proj-a") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', f'repo = "{repo}"',
-                      f'branch = "branch-{id_.lower()}"', "after = []", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       "  minutes = 40"])
 
@@ -95,7 +109,7 @@ _drafts = iter(range(1, 1000))
 def design(round_dir, *entries) -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -116,6 +130,7 @@ def report(round_dir, word="fold-first", *, version=1, pass_="full",
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', f'pass = "{pass_}"',
             'by = "critic"', f'model = "{model}"', f"design = {version}"]
+    keys += ['exists = "searched"'] if pass_ == "full" else []
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -152,7 +167,10 @@ def said(printed: list[str], label: str) -> list[str]:
 
 
 def do(capsys, command: str, **filled) -> str:
-    """Run a command as `next` printed it, each placeholder in `filled` put in."""
+    """Run a command as `next` printed it, each placeholder in `filled` put in, with
+    `--said SAID` where the pointer filled in is not a comms message."""
+    by_message = pointers.shape(filled.get("PTR")) == pointers.COMMS
+    command = command.replace(SAID_UNLESS, "" if by_message else "--said SAID")
     for word, value in filled.items():
         if " " in word:
             command = command.replace(word, shlex.quote(value))
@@ -223,6 +241,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.FULL_LINE}",
         "waits: nothing",
         "",
         f"round {ROUND}   flow full   stage B1   step commission",
@@ -230,14 +249,14 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         "waits: the design is not verified: it stands at none",
         f"  fix: moxi rounds next {ROUND}",
         f"waits: Q1 holds B1: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "",
         # The docket is ready too, and is the round's own: the operator may rule while
         # the design is verified.
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0],
        **{"<your report>": str(report(round_dir, "fold-first"))})
@@ -254,7 +273,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
 
     second = round_dir / "versions" / "design-v2.md"
     printed = lines(capsys)
-    assert printed[:7] == [
+    assert printed[:8] == [
         f"round {ROUND}   flow full   step verify-design   by checker, tier third",
         "pass:  re-check of v2: the design changed since v1, the last version a pass "
         "read",
@@ -263,6 +282,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.RECHECK_LINE}",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0], **{"<your report>": str(report(
         round_dir, "publishable", version=2, pass_="re-check"))})
@@ -272,10 +292,10 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
         "waits: nothing"]
     assert ASKED in do(capsys, said(printed, "export:")[0])
-    do(capsys, said(printed, "then:")[0], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "then:")[0], TEXT=SAID, SAID=SAID, PTR=MOMENT)
 
     printed = lines(capsys)
     assert printed[:3] == [f"round {ROUND}   flow full   stage B1   step commission",
@@ -302,10 +322,31 @@ def test_a_question_that_offers_options_is_answered_by_choosing_one(round_dir, c
     assert said(printed, "questions:") == ["Q1, Q2"]
     assert said(printed, "then:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
     do(capsys, said(printed, "then:")[0], K="a", PTR=PTR)
-    do(capsys, said(printed, "then:")[1], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "then:")[1], TEXT=SAID, SAID=SAID, PTR=MOMENT)
     assert at(round_dir) != ("docket", None, "ready")
+
+
+def test_a_printed_answer_records_from_a_comms_message_or_with_said_beside_a_moment(
+        round_dir, real_heard, capsys):
+    fold(round_dir, question("Q1"), question("Q2"))
+    verdict(round_dir, "publishable")
+    real_heard.answers[1234567] = operator_words(1234567, (SAID,), ASKED)
+
+    printed = said(lines(capsys), "then:")
+
+    assert printed == [
+        f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
+    do(capsys, printed[0], TEXT="Times follow the settings.", PTR=PTR)
+    do(capsys, printed[1], TEXT="Times follow the settings.", SAID=SAID, PTR=MOMENT)
+    ruled = {one.question: one for one in _folded(round_dir).rulings}
+    assert (ruled["Q1"].record, ruled["Q1"].said, ruled["Q1"].said_from) == (
+        PTR, f'Asked: "{ASKED}" Said: "{SAID}"', heard.MESSAGE)
+    assert (ruled["Q2"].record, ruled["Q2"].said, ruled["Q2"].said_from) == (
+        MOMENT, SAID, heard.TYPED)
+    assert real_heard.read == [1234567]
 
 
 def test_what_a_step_s_entry_says_to_read_is_printed(opened, capsys):
@@ -316,6 +357,17 @@ def test_what_a_step_s_entry_says_to_read_is_printed(opened, capsys):
     fold(round_dir)
     assert said(lines(capsys), "reads:") == [
         f"{round_dir / 'versions' / 'design-v1.md'}; the rulings"]
+
+
+def test_next_names_an_install_step_for_the_projects_director(opened):
+    opened(config='[projects.proj-a]\ndirector = "fleet-director"')
+    view = switch_state(install_switch(), switch_stage_finished("B1"))
+    groups = next_step._groups(switch_shown(view), {}, {}, own.load())
+    group = next(one for one in groups if one["step"] == "switch N1")
+
+    assert group["by"] == "fleet-director"
+    assert group["switch"]["how"] == "update this environment from /opt/app"
+    assert group["then"] == ["moxi rounds installed"]
 
 
 def test_after_two_verdicts_that_sent_the_design_back_no_pass_is_asked_for(
@@ -375,7 +427,7 @@ def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, cap
         f"{head} B2   step commission",
         f"then:  moxi rounds commission {ROUND} B2 --builder NAME",
         f"waits: Q1 holds B2: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR"]
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
 
 
 def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, capsys):
@@ -387,11 +439,11 @@ def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, cap
 
     assert said(printed, "fix:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
     shown = run(capsys, "show", ROUND).splitlines()
     assert said([line.strip() for line in shown], "fix:") == said(printed, "fix:")
     do(capsys, said(printed, "fix:")[0], K="a", PTR=PTR)
-    do(capsys, said(printed, "fix:")[1], TEXT=SAID, PTR=PTR)
+    do(capsys, said(printed, "fix:")[1], TEXT=SAID, SAID=SAID, PTR=MOMENT)
     assert said(lines(capsys), "waits:") in ([], ["nothing"])
     assert steps.held_by(_folded(round_dir), "B1") == ()
 
@@ -529,7 +581,8 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "claim": f"moxi rounds claim {ROUND} --step verify-design --role checker",
              "questions": [], "waits": [], "causes": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
-             "version": 2, "since": 1, "instead": [], "files": [first, second]},
+             "version": 2, "since": 1, "instead": [], "files": [first, second],
+             "brief": [exists.RECHECK_LINE]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
              "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],

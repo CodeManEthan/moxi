@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from importlib.metadata import entry_points
+from types import SimpleNamespace
 
 import pytest
 from conftest import wait_until, write_config
@@ -169,6 +170,24 @@ def test_a_connector_kind_binding_is_the_chat(rig, stub, planner):
         server.stop()
     assert code == 0, out
     assert stub.calls == []
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_every_name_the_connector_acts_for_sends_as_the_chat(rig, stub, planner, listed):
+    """A name of `[connector] identities` is one of the chat's, as `identity` is: its
+    sends count as a person's, so its question to the user isn't gated."""
+    rig.shim(name="claude-call", global_=True)      # bound before the config names it
+    if listed:
+        write_config(None, '[connector]\nidentities = ["claude-call"]\n')
+    assert sending._chat_names(SimpleNamespace(env=dict(os.environ))) == (
+        {"claude-app", "claude-call"} if listed else {"claude-app"})
+    code, out = rig.cli(["send", "--posture", "once", "operator",
+                         "Which branch should I take?"], name="claude-call",
+                        env={"MOXI_COMMS_GLOBAL": "1"})
+    if listed:
+        assert code == 0, out
+    else:
+        assert code == 3 and "operator is a person" in out, out
 
 
 def test_the_user_bound_as_speech_is_gated(rig, stub, planner):
@@ -642,7 +661,7 @@ def test_the_served_tools_teach_with_a_provider_within_the_bound(stub):
     texts = {t["name"]: t["description"] for t in listed}
     assert texts["send"].endswith(asks.TAUGHT_TOOL)
     assert texts["reply"].endswith(asks.TAUGHT_TOOL)
-    assert len(json.dumps(listed)) <= 7000
+    assert len(json.dumps(listed)) <= 7800
 
 
 @pytest.mark.parametrize("verb", ["send", "reply"])

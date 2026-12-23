@@ -6,6 +6,7 @@ does not print."""
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -259,3 +260,109 @@ def test_no_lane_line_in_use_names_a_key_the_record_now_keeps():
         for number, line in enumerate(inspect.getsource(module).splitlines(), 1):
             if "[lanes." in line:
                 assert "shared_lock" in line, f"{module.__name__}:{number}: {line}"
+
+
+def placed(places: str, *, more: str = "", lanes: tuple[str, ...] = ("far",)) -> str:
+    """The config of a project with `places` as its `check_places`, its own lines `more`
+    beside it, and a table for each of `lanes`."""
+    return (PROJECT + f"check_places = {places}\n" + more
+            + "".join(f"[projects.proj-a.lanes.{one}]\ntimeout_s = 5\n" for one in lanes))
+
+
+#: What a project checked by CI and one checked in the cloud set beside their check.
+BY_CI = ('land = "queue"\ncheck_by = "ci"\nci = { workflows = ["a.yml"], '
+         'build_workflows = ["b.yml"], '
+         'local = { command = "make local" }, remote = "origin", '
+         'ref = "ci/{branch}" }\n')
+BY_CLOUD = 'land = "queue"\ncheck_by = "cloud"\n'
+#: The same, its sessions started by rounds.
+STARTED = BY_CLOUD + 'cloud_check = { start = "the-task" }\n'
+
+
+def test_check_places_reads_in_its_order_and_is_none_when_unset(write_config):
+    write_config(placed('["far", "here", "near"]', lanes=("near", "far")))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "check_places") == ["far", "here", "near"]
+    assert settings.build_setting(read, "proj-b", "check_places") is None
+
+
+@pytest.mark.parametrize("places", ['["here"]', '["far"]', '["here", "far"]'])
+def test_a_list_of_this_machine_and_lanes_with_tables_is_accepted(places, machines_record):
+    assert settings.check_text(placed(places)) is None
+
+
+@pytest.mark.parametrize("places, problem, fix", [
+    ("[]", "is empty", "remove it"),
+    ('"here"', "is not a list", 'check_places = ["<lane>", "here"]'),
+    ("[1]", "is not a list", 'check_places = ["<lane>", "here"]'),
+    ('["here", " "]', "is not a list", 'check_places = ["<lane>", "here"]'),
+    ('["far", "here", "far"]', "names far twice", "name far once"),
+    ('["near", "here"]', 'names "near"', "[projects.proj-a.lanes.near]"),
+    ('["Far"]', 'names "Far"', "[projects.proj-a.lanes.Far]"),
+    ('["cloud", "here"]', 'names "cloud" in a project whose check_by is not "cloud"',
+     'take "cloud" out')])
+def test_a_list_that_names_no_place_to_run_is_refused(places, problem, fix):
+    error = refusal(placed(places))
+    assert error.key == "projects.proj-a.check_places"
+    assert problem in error.problem
+    assert fix in error.fix
+
+
+@pytest.mark.parametrize("more, by", [(BY_CI, "ci"), (STARTED, "cloud")])
+def test_a_list_without_the_place_check_by_names_is_refused(more, by):
+    error = refusal(placed('["far", "here"]', more=more))
+    assert error.key == "projects.proj-a.check_places"
+    assert f'check_by is "{by}"' in error.problem
+    assert 'check_by = "local"' in error.fix
+
+
+@pytest.mark.parametrize("places", [
+    ["cloud"], ["cloud", "far", "here"], ["here", "far", "cloud"]])
+def test_the_cloud_is_a_place_where_rounds_starts_its_sessions(
+        places, write_config, machines_record):
+    text = placed(json.dumps(places), more=STARTED)
+    assert settings.check_text(text) is None
+    write_config(text)
+    assert settings.build_setting(settings.load(), "proj-a", "check_places") == places
+
+
+@pytest.mark.parametrize("more", [
+    BY_CLOUD, BY_CLOUD + "cloud_check = { at_once = 3 }\n",
+    BY_CLOUD + 'cloud_check = { start = "" }\n'])
+def test_the_cloud_with_no_task_to_start_is_refused_by_both_keys(more):
+    error = refusal(placed('["cloud", "here"]', more=more))
+    assert error.key == "projects.proj-a.check_places"
+    assert "projects.proj-a.cloud_check.start" in error.problem
+    assert "cloud_check.start" in error.fix and "check_places" in error.fix
+
+
+def test_the_cloud_beside_a_check_by_ci_is_refused():
+    error = refusal(placed('["cloud", "here"]', more=BY_CI))
+    assert 'check_by is "ci"' in error.problem
+
+
+@pytest.mark.parametrize("name", ["here", "cloud", "Here"])
+def test_a_lane_with_a_places_own_name_is_refused_only_beside_the_list(
+        name, machines_record):
+    error = refusal(placed('["here"]', lanes=(name,)))
+    assert error.key == f"projects.proj-a.lanes.{name}"
+    assert "check_places" in error.fix
+    assert settings.check_text(
+        PROJECT + f"[projects.proj-a.lanes.{name}]\ntimeout_s = 5\n") is None
+
+
+def test_a_lanes_limits_are_read_and_default_to_none(write_config, machines_record):
+    text = placed('["far", "here"]') + 'packages_max = 3\nnot_packages = ["core", "ui"]\n'
+    assert settings.check_text(text) is None
+    write_config(text)
+    assert settings.project_lanes(settings.load(), "proj-a")["far"] == {
+        "timeout_s": 5, "packages_max": 3, "not_packages": ["core", "ui"]}
+
+
+@pytest.mark.parametrize("key, value", [
+    ("packages_max", "-1"), ("packages_max", "true"), ("packages_max", "1.5"),
+    ("not_packages", '"core"'), ("not_packages", "[1]"), ("not_packages", '[""]')])
+def test_a_lanes_limit_that_limits_nothing_is_refused(key, value):
+    error = refusal(PROJECT + f"[projects.proj-a.lanes.far]\n{key} = {value}\n")
+    assert error.key == f"projects.proj-a.lanes.far.{key}"
+    assert error.fix

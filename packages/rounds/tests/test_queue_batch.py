@@ -10,6 +10,7 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -49,7 +50,8 @@ class FakeCi:
     `landed_word`, when set, for the target's head as `main_of()` gives it, by run 202;
     `read_full`, the target's full run, reads `full_word` by run 303 where it is set and
     else the same, each commit it reads kept in `full_reads`), what a push says
-    (`refusal`, None for a push that goes), the local run's exit code (`local_code`, or
+    (`refusal` for every push, or `refuse_push(commit, ref)` for one; None for a push
+    that goes), the local run's exit code (`local_code`, or
     `local_codes` by commit), and a red run's failures (`failed`, or `failed_at` by
     commit), each commit they are read at kept in `failure_reads`. While `going`, when
     set, reads true, the run is unfinished as GitHub sees it: a rerun is refused
@@ -62,11 +64,18 @@ class FakeCi:
     the background (`start_check`, `start_local`) runs the same call in a
     `queue_ci.Background`, its place kept in the call's record as `place`: while
     `check_gate` is set to an event the run waits for it (at most `GATE_S`, and ends at
-    once when it is ended), else it has ended when the start returns. The bound each
+    once when it is ended), else it has ended when the start returns. A local check's
+    start (`start_local`) waits so for `local_gate` alone, as a run waiting for its place
+    or, with `local_begun`, as one whose command has begun (its tip kept in `begun`),
+    which, when ended, gives `local_stopped_code` as its exit; each tip it starts at is
+    kept in `local_starts`. A local run asked for in this thread while `local_gate` is
+    shut fails the test: a pass would wait for it. The bound each
     rerun, failure log and removal is given is kept in `bounds`, by its kind, and a
     failure log raises `queue_ci.RanOut` while `log_ran_out` is set."""
 
-    GATE_S = 30.0
+    #: Far over what a few passes take on a slow, full machine: a gate that runs out
+    #: ends its run as if it had been let go.
+    GATE_S = 180.0
 
     def __init__(self):
         self.word = ci.GREEN
@@ -75,6 +84,7 @@ class FakeCi:
         self.main_of = None
         self.words: dict[str, str] = {}
         self.refusal: str | None = None
+        self.refuse_push = None
         self.local_code = 0
         self.local_codes: dict[str, int] = {}
         self.local_refusal: str | None = None
@@ -107,6 +117,11 @@ class FakeCi:
         self.checks: list[dict] = []
         self.local_waits: list[float | None] = []
         self.check_gate = None
+        self.local_gate = None
+        self.local_begun = False
+        self.local_stopped_code = -15
+        self.begun: list[str] = []
+        self.local_starts: list[str] = []
         self.started: list[queue_ci.Background] = []
         self.bounds: list[tuple[str, float | None]] = []
         self.log_ran_out = False
@@ -128,6 +143,9 @@ class FakeCi:
         self.pushes.append((commit, ref))
         if self.refusal is not None:
             return queue_ci.Said(1, self.refusal)
+        refused = None if self.refuse_push is None else self.refuse_push(commit, ref)
+        if refused is not None:
+            return queue_ci.Said(1, refused)
         return queue_ci.Said(0, "")
 
     def remove(self, place, ref, *, timeout_s=None):
@@ -147,41 +165,59 @@ class FakeCi:
         return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
                                 str(place / "carry.log"), {"check_lock": 1})
 
-    def _background(self, place, argv, run):
-        gate = self.check_gate
-
+    def _background(self, place, argv, run, *, on_done=None, gate=None, stopped=None):
         def call(running):
             if gate is not None:
                 deadline = time.monotonic() + self.GATE_S
                 while not gate.wait(0.02) and time.monotonic() < deadline:
                     if running.stopped:
+                        if stopped is not None:
+                            return stopped()
                         raise queue_ci.Ended("the run was ended while it waited")
             return run()
 
-        started = queue_ci.Background(place, argv, call)
+        started = queue_ci.Background(place, argv, call, on_done=on_done)
         self.started.append(started)
         if gate is None:
             started.wait(self.GATE_S)
         return started
 
     def start_check(self, place, argv, values, *, timeout_s, memory_mib=None,
-                    workers=None, alone=False, wait_s=None):
+                    workers=None, alone=False, wait_s=None, command_env=None,
+                    on_done=None):
         record = len(self.checks)
         self.checks.append({})
-        started = self._background(place, argv, lambda: self.check(
-            place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
-            workers=workers, alone=alone, wait_s=wait_s, record=record))
+        started = self._background(
+            place, argv, lambda: self.check(
+                place, argv, values, timeout_s=timeout_s, memory_mib=memory_mib,
+                workers=workers, alone=alone, wait_s=wait_s, record=record),
+            on_done=on_done, gate=self.check_gate)
         self.checks[record].update({"argv": list(argv), "values": dict(values),
                                     "timeout_s": timeout_s, "memory_mib": memory_mib,
                                     "workers": workers, "alone": alone, "wait_s": wait_s,
-                                    "place": place})
+                                    "place": place, "command_env": command_env})
         return started
 
-    def start_local(self, place, values, *, wait_s=None):
-        return self._background(place, ("ci-local", values["tip"]),
-                                lambda: self.local(place, values, wait_s=wait_s))
+    def start_local(self, place, values, *, wait_s=None, command_env=None,
+                    on_done=None):
+        tip = values["tip"]
+        self.local_starts.append(tip)
+        stopped = None
+        if self.local_begun:
+            self.begun.append(tip)
+            code = self.local_stopped_code
+
+            def stopped():
+                return queue_ci.Local(("ci-local", tip), code, 0.1,
+                                      str(place / "local.log"), {"check_lock": 1})
+        return self._background(
+            place, ("ci-local", tip), lambda: self.local(place, values, wait_s=wait_s),
+            on_done=on_done, gate=self.local_gate, stopped=stopped)
 
     def local(self, place, values, *, wait_s=None):
+        if (self.local_gate is not None and not self.local_gate.is_set()
+                and threading.current_thread() is threading.main_thread()):
+            raise AssertionError("a lander pass waited for a local check")
         self.local_waits.append(wait_s)
         self.locals.append(values["tip"])
         self.local_values.append(dict(values))
@@ -350,16 +386,19 @@ def ready(repo, configure, capsys, tmp_path):
 @pytest.fixture
 def fake():
     """A `FakeCi`; afterwards every check it started in the background is let go and
-    waited for, and the lander forgets the carry's checks it holds and the tags it
-    knows."""
+    waited for, and the lander forgets the carry's and local checks it holds, the runs it
+    holds in the check line and the tags it knows."""
     made = FakeCi()
     yield made
-    if made.check_gate is not None:
-        made.check_gate.set()
+    for gate in (made.check_gate, made.local_gate):
+        if gate is not None:
+            gate.set()
     for started in made.started:
         started.wait(FakeCi.GATE_S)
     batching._CARRYING.clear()
     batching._KNOWN_TAGS.clear()
+    batching._LOCAL_CHECKS.clear()
+    batching._IN_LINE.clear()
 
 
 @pytest.fixture
@@ -650,19 +689,20 @@ def test_a_lander_killed_during_its_local_run_runs_it_before_landing(
         repo, ready, fake, lander_pass, tmp_path, configure):
     configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
     tip = ready().rev()
-    local = fake.local
+    start_local = fake.start_local
 
-    def killed(place, values):
+    def killed(place, values, **_more):
         raise Killed
 
-    fake.local = killed
+    fake.start_local = killed
     with pytest.raises(Killed):
         lander_pass()
-    fake.local = local
+    fake.start_local = start_local
     batch = queue().running()
     assert [one["kind"] for one in batch.runs] == [batching.PUSHED]
     lander_pass()
     assert fake.locals == [batch.candidate]
+    lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     ran = events(tmp_path, ROUND, checking.RAN)[-1]
     assert (ran["step"], ran["commit"], ran["candidate"]) == (ci.LOCAL, tip,
@@ -675,16 +715,19 @@ def test_a_stalled_local_check_keeps_the_batch_for_the_next_lander_pass(
     ready()
     fake.local_refusal = "the check line made no progress for 21600 s"
 
-    said = lander_pass()
+    said = lander_pass() + lander_pass()
 
     batch = queue().running()
     assert batch is not None
-    assert [one["kind"] for one in batch.runs] == [batching.PUSHED, batching.LOCAL_WAIT]
-    assert batch.runs[-1]["reason"] == fake.local_refusal
+    assert [one["kind"] for one in batch.runs] == [
+        batching.PUSHED, batching.LOCAL_STARTED, batching.LOCAL_WAIT, batching.LOCAL_STARTED,
+        batching.READ]
+    assert batch.runs[2]["reason"] == fake.local_refusal
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert any("trying again at the next pass" in line for line in said)
 
     fake.local_refusal = None
+    lander_pass()
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
@@ -943,6 +986,7 @@ def test_a_busy_lock_at_the_local_run_of_a_batch_with_no_target_waits_for_that_b
 
     lander_pass()
     assert fake.locals == [str(batch.candidate)]
+    lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert [one.get("state") for one in read_waits()] == ["waiting", "ready"]
 
@@ -1818,6 +1862,290 @@ def test_the_targets_green_rerun_retries_a_carried_cancelled_job(
     assert going is False and known is not None and known["event"] == queue_file.GREEN
 
 
+# -- a job that has not had its try ------------------------------------------------------
+
+def attempt(name: str, conclusion: str, at: int, run: str = "101") -> dict:
+    """One job's attempt as `latest_jobs` lists it, its id and start time both `at`;
+    still going while `conclusion` is empty."""
+    return {"run": run, "job": str(at), "name": name, "started_at": str(at),
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion}
+
+
+def untried_red(ready, fake, lander_pass, *, members: int = 2,
+                second: tuple[str, str] = ("success", "failure")) -> list[str]:
+    """`members` rounds in one batch whose first attempt has `linux` failed and `macos`
+    cancelled before it ran, its one rerun asked and read going, and its jobs then
+    ending as `second` says for `linux` and `macos`, read red (cancelled when neither
+    failed). The names; the next pass reads that red."""
+    names = ready_many(ready, members)
+    fake.word = ci.RED
+    fake.failed = [{"job": "macos", "test": "tests/test_a.py::test_one"}]
+    fake.jobs = [attempt("linux", "failure", 1), attempt("macos", "cancelled", 2)]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    assert fake.reruns == [(("101",), True)]
+    fake.word = ci.PENDING
+    fake.jobs = [attempt("linux", "", 3), attempt("macos", "", 4)]
+    lander_pass(1.0)
+    fake.word = ci.RED if "failure" in second else queue_ci.CANCELLED
+    fake.jobs = [attempt("linux", second[0], 3), attempt("macos", second[1], 4)]
+    return names
+
+
+def untried_reruns(batch_id: str) -> list[dict]:
+    return [one for one in queue().batch(batch_id).runs
+            if one.get("kind") == batching.RERUN and one.get("why") == batching.UNTRIED_WHY]
+
+
+def kinds_of(batch_id: str) -> list[str]:
+    return [one.get("kind") for one in queue().batch(batch_id).runs]
+
+
+def test_a_job_cancelled_before_its_try_is_rerun_alone_and_the_batch_lands(
+        repo, ready, fake, lander_pass):
+    names = untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    said = lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert batching.FAILURES not in kinds_of(batch.id)
+    assert (f"lander of proj-a: batch {batch.id}: rerunning job macos by job, 1 of 2: it "
+            "ended cancelled in its attempt before, so it has not had its try") in said
+    (record,) = untried_reruns(batch.id)
+    assert {key: record[key] for key in ("state", "runs", "run", "job", "name",
+                                          "started_at", "conclusion", "code")} == {
+        "state": "asked", "runs": ["101"], "run": "101", "job": "4", "name": "macos",
+        "started_at": "4", "conclusion": "failure", "code": 0}
+
+    # The host has taken the ask, but the job's new attempt does not show yet.
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert not queue().batch(batch.id).ended
+
+    fake.word = ci.GREEN
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "success", 5)]
+    lander_pass(4.0)
+    assert [queue().member(name, "B1").state for name in names] == [
+        queue_file.LANDED, queue_file.LANDED]
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert batching.FAILURES not in kinds_of(batch.id)
+    assert fake.reruns == [(("101",), True)] and fake.job_reruns == [("101", "4")]
+
+
+def test_red_again_after_the_untried_jobs_rerun_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    lander_pass(2.0)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "failure", 5)]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")] and fake.reruns == [(("101",), True)]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_cancelled_again_and_again_is_rerun_twice_then_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("success", "cancelled"))
+    batch = queue().running()
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 6)]
+    said = lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "6")]
+    assert any("rerunning job macos by job, 2 of 2" in line for line in said)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 8)]
+    lander_pass(4.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "6")]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_that_failed_twice_beside_one_cancelled_first_reruns_nothing_more(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("failure", "failure"))
+    batch = queue().running()
+    lander_pass(2.0)
+    assert fake.job_reruns == [] and fake.reruns == [(("101",), True)]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_job_that_failed_after_its_cancel_is_rerun_once_and_ends_failed_again(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass, second=("success", "failure"))
+    batch = queue().running()
+    lander_pass(2.0)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "cancelled", 5)]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "4")]
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_a_lander_restarted_after_the_ask_reads_it_and_asks_nothing_again(
+        repo, ready, fake, lander_pass):
+    names = untried_red(ready, fake, lander_pass)
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4")]
+
+    # A new lander, on the same queue log and the same CI host, before the ask shows.
+    again = FakeCi()
+    again.pushes, again.word, again.jobs = list(fake.pushes), fake.word, fake.jobs
+    for now in (3.0, 4.0):
+        batching.step("proj-a", candidate_ci=again, comms=None, say=lambda _line: None,
+                      clock=lambda now=now: now, lock_wait_s=0)
+    assert again.job_reruns == [] and again.reruns == []
+    assert not any(member.state == queue_file.LANDED
+                   for member in (queue().member(name, "B1") for name in names))
+
+    again.word = ci.GREEN
+    again.jobs = [attempt("linux", "success", 3), attempt("macos", "success", 5)]
+    batching.step("proj-a", candidate_ci=again, comms=None, say=lambda _line: None,
+                  clock=lambda: 5.0, lock_wait_s=0)
+    assert [queue().member(name, "B1").state for name in names] == [
+        queue_file.LANDED, queue_file.LANDED]
+    assert again.job_reruns == [] and fake.job_reruns == [("101", "4")]
+
+
+def test_an_untried_jobs_rerun_is_asked_after_the_cancel_and_never_cancelled(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.workflows = ({"path": "ci.yml", "id": 11, "reading": ci.RED,
+                       "jobs": [{"name": "linux", "reading": ci.GREEN},
+                                {"name": "macos", "reading": ci.RED}]},)
+    fake.word = ci.RED
+    fake.jobs = [attempt("linux", "failure", 1), attempt("macos", "cancelled", 2),
+                 attempt("docs", "success", 3)]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    assert fake.reruns == [(("101",), True)]
+
+    # Red again with a job that gates nothing still going: the lander cancels it first.
+    fake.going = lambda: True
+    fake.jobs = [attempt("linux", "success", 4), attempt("macos", "failure", 5),
+                 attempt("docs", "", 6)]
+    lander_pass(1.0)
+    assert fake.cancels == [("101",)] and fake.job_reruns == []
+    fake.jobs[2] = attempt("docs", "cancelled", 6)
+    lander_pass(2.0)
+    assert fake.job_reruns == []
+    assert [one["state"] for one in queue().events
+            if one.get("event") == queue_file.CANCEL] == ["asked", "done"]
+    lander_pass(3.0)
+    assert fake.job_reruns == [("101", "5")]
+    batch = queue().running()
+    assert batching.FAILURES not in kinds_of(batch.id)
+    done_at = next(at for at, one in enumerate(queue().events)
+                   if one.get("event") == queue_file.CANCEL and one.get("state") == "done")
+    asked_at = next(at for at, one in enumerate(queue().events)
+                    if one.get("why") == batching.UNTRIED_WHY)
+    assert done_at < asked_at
+
+    # The job's new attempt runs: the read waits on it, past the cancel's bound too.
+    fake.cancelled_runs.clear()
+    fake.jobs[1] = attempt("macos", "", 7)
+    fake.read = lambda _place, _commit: queue_ci.Read(
+        ci.PENDING, ("101",), fake.workflows, going=("101",), running=("101",),
+        waiting=("macos",))
+    for now in (4.0, 1.0 + queue_ci.PUSH_TIMEOUT_S, 2.0 + 2 * queue_ci.PUSH_TIMEOUT_S):
+        lander_pass(now)
+        assert fake.cancels == [("101",)]
+        assert "cancelling" not in [one for one in queue().batch(batch.id).runs
+                                    if one.get("kind") == batching.READ][-1]
+    del fake.read
+    fake.going = None
+    fake.word = ci.GREEN
+    fake.jobs[1] = attempt("macos", "success", 7)
+    lander_pass(3.0 + 2 * queue_ci.PUSH_TIMEOUT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert fake.cancels == [("101",)] and fake.job_reruns == [("101", "5")]
+
+
+def test_a_log_with_no_untried_rerun_takes_the_steps_it_took(
+        repo, ready, fake, lander_pass):
+    # The one rerun recorded no job list, as one recorded by an older lander may not.
+    names = ready_many(ready, 2)
+    fake.word = ci.RED
+    fake.failed = [{"job": "macos", "test": "tests/test_a.py::test_one"}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    batch = queue().running()
+    rerun = next(one for one in batch.runs if one.get("kind") == batching.RERUN)
+    assert rerun["before_jobs"] == []
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "failure", 4)]
+    lander_pass(batching.ABSENT_S)
+    assert fake.job_reruns == []
+    assert [one.get("why") for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.RERUN] == [batching.RED_WHY]
+    assert batching.FAILURES in kinds_of(batch.id)
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+    assert len(names) == 2
+
+
+def test_an_untried_rerun_record_leaves_the_older_readings_as_they_were():
+    # The record as the lander writes it, by its stored words, so the reading of a
+    # lander that has no name for it is held too.
+    built = {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "b-1", "n": 1,
+             "main": "m" * 40, "branch": "queue-b-1", "members": [],
+             "candidate": "c" * 40}
+    first = {"event": queue_file.RUN, "batch": "b-1", "kind": batching.RERUN,
+             "why": batching.RED_WHY, "runs": ["101"], "before_jobs": [], "at_s": 1.0,
+             "code": 0, "said": ""}
+    head_first = {"event": queue_file.RUN, "head": "h" * 40, "kind": batching.RERUN,
+                  "runs": ["303"], "at_s": 1.0, "code": 0, "said": "",
+                  "before_jobs": []}
+    untried = {"kind": "rerun", "why": "untried", "state": "asked",
+               "runs": ["101"], "run": "101", "job": "4", "name": "macos",
+               "started_at": "4", "conclusion": "failure", "at_s": 2.0, "code": 0,
+               "said": ""}
+    without = queue_file.fold("proj-a", [built, first, head_first])
+    found = queue_file.fold("proj-a", [
+        built, first, {"event": queue_file.RUN, "batch": "b-1", **untried},
+        head_first, {"event": queue_file.RUN, "head": "h" * 40,
+                     **{**untried, "runs": ["303"], "run": "303"}}])
+    runs = found.batch("b-1").runs
+    assert [one.get("why") for one in runs] == [batching.RED_WHY, "untried"]
+    assert batching._newest(runs, batching.RERUN, why=batching.RED_WHY) is runs[0]
+    assert batching._newest(found.head_runs, batching.RERUN, why=None) is \
+        found.head_runs[0]
+    assert found.candidate_runs == without.candidate_runs
+    assert found.mains == without.mains and found.paused == without.paused
+    assert queue_view.lines(found, lander_runs=True, now_s=3.0) == queue_view.lines(
+        without, lander_runs=True, now_s=3.0)
+
+
+def test_a_refused_untried_rerun_is_asked_again_once_then_takes_the_red_path(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    fake.job_rerun_refusal = "the host refused"
+    said = lander_pass(2.0)
+    assert (f"lander of proj-a: batch {batch.id}: rerun of untried job macos failed: "
+            "the host refused") in said
+    assert batching.FAILURES not in kinds_of(batch.id)
+    lander_pass(2.0)
+    assert fake.job_reruns == [("101", "4"), ("101", "4")]
+    assert [(one["state"], one["said"]) for one in untried_reruns(batch.id)] == [
+        ("refused", "the host refused"), ("refused", "the host refused")]
+    lander_pass(2.0)
+    assert len(fake.job_reruns) == 2
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
+def test_an_untried_rerun_that_never_shows_takes_the_red_path_after_absent_s(
+        repo, ready, fake, lander_pass):
+    untried_red(ready, fake, lander_pass)
+    batch = queue().running()
+    lander_pass(2.0)
+    lander_pass(1.0 + batching.ABSENT_S)
+    assert not queue().batch(batch.id).ended
+    said = lander_pass(2.0 + batching.ABSENT_S)
+    assert (f"lander of proj-a: batch {batch.id}: the rerun of untried job macos showed "
+            f"no new attempt in {int(batching.ABSENT_S)} s: the run is read red") in said
+    assert fake.job_reruns == [("101", "4")]
+    assert queue().batch(batch.id).why == batching.HALVED_WHY
+
+
 # -- moving a queued job ----------------------------------------------------------------
 
 def movable(run: str = "101", name: str = "mac tests", wait_s: float = 1260.0
@@ -2310,7 +2638,7 @@ def _gains_a_finding(tree, tmp_path):
         'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
         "[[finding]]", 'id = "L1"', 'severity = "minor"', 'state = "open"',
-        'text = "a name is unclear"']) + "\n```\n", encoding="utf-8")
+        'text = "a name is unclear"', 'goes = "fix"']) + "\n```\n", encoding="utf-8")
     verdicts.record(OTHER, report, by="critic")
 
 
@@ -2319,8 +2647,21 @@ def _gains_a_question(tree, tmp_path):
                  "--blocks", "B1", "--as", "planner"]) == 0
 
 
-@pytest.mark.parametrize("gain", [_gains_a_finding, _gains_a_question],
-                         ids=["finding", "question"])
+def _gains_a_rejected_decision(tree, tmp_path):
+    report = round_log_of(tmp_path, OTHER).parent / "second.md"
+    report.write_text("# second\n\n```toml rounds\n" + "\n".join([
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"',
+        'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"',
+        "[[decision]]", 'id = "M1"', 'weight = "major"', "forecloses = false",
+        'text = "the page is read again on each visit"']) + "\n```\n", encoding="utf-8")
+    verdicts.record(OTHER, report, by="critic")
+    assert main(["rule", OTHER, "B1.M1=reject", "--record", "comms:1234567", "--as",
+                 "planner"]) == 0
+
+
+@pytest.mark.parametrize("gain", [_gains_a_finding, _gains_a_question,
+                                  _gains_a_rejected_decision],
+                         ids=["finding", "question", "rejected-decision"])
 def test_a_member_that_gained_a_finding_or_a_question_is_dropped_at_the_landing(
         repo, ready, fake, lander_pass, tmp_path, gain):
     ready()
@@ -2330,6 +2671,9 @@ def test_a_member_that_gained_a_finding_or_a_question_is_dropped_at_the_landing(
     lander_pass()
     member = queue().member(OTHER, "B1")
     assert member.state == queue_file.LEFT and member.reason.startswith("gate ")
+    if gain is _gains_a_rejected_decision:
+        assert member.reason == ("gate 2: decision B1.M1 was rejected and its fix is "
+                                 "owed")
     assert queue().batches[-1].why == f"rebuilt without {OTHER} B1"
     lander_pass()
     lander_pass()
@@ -3105,11 +3449,12 @@ def test_a_failing_local_run_is_rerun_then_compared_with_local_at_m(
     fake.local_code, fake.local_codes[main_head] = 1, 0
     lander_pass()
     candidate = queue().running().candidate
-    lander_pass()
-    lander_pass()
+    for _ in range(4):
+        lander_pass()
     confirmation = queue().running()
     assert fake.locals == [candidate, candidate, main_head, confirmation.candidate]
-    lander_pass()
+    for _ in range(3):
+        lander_pass()
     lander_pass(batching.ABSENT_S)
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["failures"] == [LOCAL_FAILED]
 
@@ -3123,9 +3468,11 @@ def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
     lander_pass()
     batch = queue().running()
     lander_pass()
+    lander_pass()
 
     repo.commit("hand.txt", "a hand commit on main")
     fake.local_refusal = "check line stalled while waiting for its holder"
+    lander_pass()
     lander_pass()
 
     found = queue()
@@ -3133,8 +3480,10 @@ def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
     assert found.running().id == batch.id
     assert kept.why is None and len(found.batches) == 1
     assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
-    assert kept.runs[-1]["kind"] == batching.LOCAL_WAIT
-    assert kept.runs[-1]["commit"] == main_head
+    waits = [one for one in kept.runs if one["kind"] == batching.LOCAL_WAIT]
+    assert [one["commit"] for one in waits] == [main_head]
+    assert kept.runs[-1]["kind"] == batching.LOCAL_STARTED
+    assert kept.runs[-1]["head"] == main_head
 
 
 def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
@@ -3142,7 +3491,7 @@ def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
     configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
     ready()
     fake.local_code = 1
-    for _ in range(3):
+    for _ in range(5):
         lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert events(tmp_path, ROUND, ci.READ)[-1]["excused"] == [LOCAL_FAILED]

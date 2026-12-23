@@ -10,13 +10,17 @@ import _thread
 import hashlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from moxi import proc
+from moxi import modules, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking, frames, paths, sending, serving
@@ -377,11 +381,13 @@ def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane)
         def __init__(self):
             self.popen = Popen()
             self.input_shut = False
+            self.stderr_waits = []
 
         def close_stdin(self):
             self.input_shut = True
 
-        def stderr_words(self):
+        def stderr_words(self, wait_s=0.0):
+            self.stderr_waits.append(wait_s)
             return "no route to host"
 
     session = Session()
@@ -389,7 +395,77 @@ def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane)
     found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
 
     assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert session.stderr_waits == [sending._EXIT_WAIT_S]
     assert "ssh could not reach far-test" in found.reason
+
+
+#: The two places that tell how a session ended with ssh's own words.
+TELLERS = [
+    pytest.param(lambda session, lane: sending._unreachable(
+        session, "far", lane.table, "no answer", wait_s=0).reason, id="unreachable"),
+    pytest.param(lambda session, lane: sending._Exchange(
+        session, "far", lane.table, {}, None, print).ended_words(), id="ended")]
+
+
+@pytest.mark.parametrize("tell", TELLERS)
+def test_a_held_stderr_reader_is_waited_for(lane, monkeypatch, tell):
+    gate = threading.Event()
+    read_err = sending._Session._read_err
+
+    def read_once_let(session):
+        gate.wait()
+        read_err(session)
+
+    class Reader:
+        """The stderr thread, let to read only once something joins it."""
+
+        def __init__(self, thread):
+            self.thread = thread
+            self.asked = []
+
+        def join(self, timeout=None):
+            self.asked.append(timeout)
+            gate.set()
+            self.thread.join(PROC_WAIT_S)
+
+    monkeypatch.setattr(sending._Session, "_read_err", read_once_let)
+    session = sending._Session([PY, "-c", "import sys; "
+                                "sys.stderr.write('no route to host\\n'); sys.exit(255)"])
+    reader = session.threads[1] = Reader(session.threads[1])
+    try:
+        assert session.popen.wait(timeout=PROC_WAIT_S) == sending.SSH_FAILED
+        told = tell(session, lane)
+        asked = list(reader.asked)
+    finally:
+        gate.set()
+        session.end(PROC_WAIT_S)
+
+    assert "no route to host" in told
+    assert asked == [sending._EXIT_WAIT_S]
+
+
+@pytest.mark.parametrize("tell", TELLERS)
+def test_the_stderr_of_a_session_still_running_is_not_waited_for(lane, tell):
+    class Popen:
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("ssh", timeout)
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.stderr_waits = []
+
+        def close_stdin(self):
+            pass
+
+        def stderr_words(self, wait_s=0.0):
+            self.stderr_waits.append(wait_s)
+            return "still connecting"
+
+    session = Session()
+
+    assert "still connecting" in tell(session, lane)
+    assert session.stderr_waits == [0.0]
 
 
 @pytest.mark.parametrize("code, err, words", [
@@ -465,6 +541,120 @@ def test_a_session_that_ends_with_no_result_after_its_place_is_lost(lane, work, 
         run(lane, work, [PY, "-c", "pass"], tmp_path)
 
     assert "was lost mid-run" in caught.value.reason
+
+
+# -- how a session's ssh is stopped ------------------------------------------------------
+
+#: A stand-in for ssh that ends on SIGTERM, as ssh does, and not when its stdin closes.
+ENDS_ON_TERM = ("import sys, time; sys.stderr.write('ready\\n'); sys.stderr.flush(); "
+                "time.sleep(60)")
+#: A stand-in for ssh that ignores SIGTERM and its stdin's end.
+IGNORES_TERM = ("import signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "sys.stderr.write('ready\\n'); sys.stderr.flush(); time.sleep(60)")
+#: The grace the tests give ssh to end after SIGTERM, in seconds.
+TEST_GRACE_S = 0.5
+
+
+def stopping_session(monkeypatch, script: str):
+    """A session of `script` once it is ready, with the grace set to `TEST_GRACE_S`, and
+    the list its `terminate` and `kill` calls are noted in, each with its
+    `time.monotonic` time."""
+    monkeypatch.setattr(sending, "_end_grace_s", lambda: TEST_GRACE_S)
+    session = sending._Session([PY, "-c", script])
+    calls: list = []
+    for name in ("terminate", "kill"):
+        real = getattr(session.popen, name)
+
+        def noted(real=real, name=name):
+            calls.append((name, time.monotonic()))
+            real()
+
+        setattr(session.popen, name, noted)
+    wait_for(lambda: "ready" in session.err, timeout=PROC_WAIT_S, what="the child's start")
+    return session, calls
+
+
+def interrupt_in_the_wait(session) -> None:
+    """Interrupt the main thread once it waits for `session`'s ssh to end by itself."""
+    entered = threading.Event()
+    wait = session.popen.wait
+
+    def noted_wait(timeout=None):
+        if timeout is not None and timeout > TEST_GRACE_S:
+            entered.set()
+        return wait(timeout=timeout)
+
+    session.popen.wait = noted_wait
+
+    def interrupt() -> None:
+        if entered.wait(PROC_WAIT_S):
+            _thread.interrupt_main()
+
+    threading.Thread(target=interrupt, daemon=True).start()
+
+
+@pytest.mark.parametrize("interfaces, grace_s", [
+    (frozenset({1, 2}), 7.0), (frozenset({1}), sending.END_GRACE_S)])
+def test_the_grace_is_machines_own_where_its_interface_names_it(monkeypatch, interfaces,
+                                                                 grace_s):
+    found = SimpleNamespace(ok=True, interfaces=interfaces,
+                            api=SimpleNamespace(SSH_END_GRACE_S=7))
+    asked = []
+
+    def load(name, *, interface=None):
+        asked.append((name, interface))
+        return found
+
+    monkeypatch.setattr(modules, "load", load)
+
+    assert sending._end_grace_s() == grace_s
+    assert asked == [("machines", 1)]
+
+
+def test_an_ssh_that_ends_on_sigterm_is_never_killed(monkeypatch):
+    session, calls = stopping_session(monkeypatch, ENDS_ON_TERM)
+
+    code = session.end(0)
+
+    assert [name for name, _at in calls] == ["terminate"]
+    if sys.platform != "win32":
+        assert code == -signal.SIGTERM
+
+
+@POSIX
+def test_an_ssh_that_ignores_sigterm_is_killed_only_after_the_grace(monkeypatch):
+    session, calls = stopping_session(monkeypatch, IGNORES_TERM)
+
+    code = session.end(0)
+
+    assert [name for name, _at in calls] == ["terminate", "kill"]
+    assert calls[1][1] - calls[0][1] >= TEST_GRACE_S
+    assert code == -signal.SIGKILL
+
+
+def test_an_interrupt_in_the_wait_asks_ssh_to_end_and_raises(monkeypatch):
+    session, calls = stopping_session(monkeypatch, ENDS_ON_TERM)
+    interrupt_in_the_wait(session)
+
+    with pytest.raises(KeyboardInterrupt):
+        session.end(PROC_WAIT_S)
+
+    assert [name for name, _at in calls] == ["terminate"]
+    assert session.popen.poll() is not None
+
+
+@POSIX
+def test_an_interrupt_in_the_wait_kills_an_ssh_that_ignores_sigterm_after_the_grace(
+        monkeypatch):
+    session, calls = stopping_session(monkeypatch, IGNORES_TERM)
+    interrupt_in_the_wait(session)
+
+    with pytest.raises(KeyboardInterrupt):
+        session.end(PROC_WAIT_S)
+
+    assert [name for name, _at in calls] == ["terminate", "kill"]
+    assert calls[1][1] - calls[0][1] >= TEST_GRACE_S
+    assert session.popen.poll() == -signal.SIGKILL
 
 
 # -- an interrupt ------------------------------------------------------------------------

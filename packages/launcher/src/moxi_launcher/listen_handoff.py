@@ -1,5 +1,8 @@
-"""The handoff lines: at a seat's start, the handoff waiting for it, then the ones waiting
-for other seats in the same folder.
+"""Two listeners on a session's hand-off: the handoff lines at a seat's start, and the hold
+of a build job's run at its Stop until its hand-off file names a state.
+
+**The handoff lines** (`answer`): at a seat's start, the handoff waiting for it, then the
+ones waiting for other seats in the same folder.
 
 A `start` row that answers when a session starts, resumes or is cleared (source
 `startup`, `resume` or `clear`), not at a compaction. A launched session keeps its claim
@@ -27,6 +30,31 @@ newest first, at most `handoffs.OTHERS_SHOWN`, then how many more (`handoffs.oth
 mark nothing picked: each waits for its own seat. A session with no key gets no pointer and
 these lines for every waiting handoff in its folder. A session with no handoff folder (notes
 installed and no notes directory for it) gets nothing.
+
+**The hold** (`hold`): a `stop` row. turns asks it at each Stop of a session's main loop,
+and an answer holds that Stop once with the answer as the reason; turns ignores the
+answer on the Stop's second try, so a session never loops on it. It answers
+(`HOLD_TEXT`, naming the run's own hand-off file) only for the run of a build job
+(`round_step.is_build_job`) not added with `--keep-open`, when all of these hold, and
+None otherwise:
+
+- the session carries the launcher's stamp, the queue's way out and its hand-off file
+  (usage's `STOP_WAY_OUT_ENV` and `STOP_HANDOFF_ENV`), and that file is the run's own
+  (`tick.handoff_path`);
+- the run's entry in the job's runs, the one with the session's request id, has `marks`;
+- the run's hand-off file is missing, or its first line names no state, read by the
+  reader the queue settles a run with (`tick.handoff_result`);
+- this endpoint holds the launch (`listeners.claim`): a session started from inside the
+  run gets nothing;
+- the run has passed its stop mark: its notice or its queue stop fired for this session
+  since the launch (`tick.marks_fired`), else usage's `stop_state` over its record says
+  `past_mark`.
+
+The checks run in that order and stop at the first that fails: a session without the
+launcher's stamp loads nothing, and the launch log is closed before the record is read.
+usage without its stop's hand-in (interface 11) holds nothing. Nothing is recorded when a
+Stop is held. A later turn's Stop is a new Stop and is held again while the file still
+names no state.
 """
 
 from __future__ import annotations
@@ -37,6 +65,9 @@ from . import handoffs, listeners
 
 #: The start sources the lines are shown at.
 SOURCES = ("startup", "resume", "clear")
+#: What a held Stop says; `{path}` is the run's own hand-off file.
+HOLD_TEXT = ("Write your hand-off to {path} before you stop: its first line is "
+             "`state: left` (or `state: done`), then done, left and where.")
 
 
 def answer(event) -> str | None:
@@ -93,4 +124,80 @@ def _cwd(event, env) -> str:
     return getattr(event, "cwd", None) or env.get("PWD") or os.getcwd()
 
 
-__all__ = ["SOURCES", "answer"]
+def hold(event) -> str | None:
+    """`HOLD_TEXT` for a build job's marked run that stops past its stop mark with no
+    state in its hand-off file, else None."""
+    if event.event != "stop":
+        return None
+    env = listeners.event_env(event)
+    request_id = env.get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    from moxi import modules
+
+    from . import catalog
+
+    usage = modules.load("usage", interface=catalog.STOP_ROOT_USAGE_INTERFACE)
+    if not usage.ok or usage.api is None:
+        return None
+    path = env.get(usage.api.STOP_HANDOFF_ENV)
+    if not path or env.get(usage.api.STOP_WAY_OUT_ENV) != usage.api.QUEUE_STOP_WAY_OUT:
+        return None
+    held = _held_run(event, request_id, path)
+    if held is None or not _past_mark(usage.api, env, *held):
+        return None
+    return HOLD_TEXT.format(path=path)
+
+
+def _held_run(event, request_id: str, path: str):
+    """(launch row, session id, record path) of the build job's marked run this endpoint
+    holds, its hand-off file `path` naming no state; None otherwise. The launch log is
+    closed before this returns."""
+    from . import listen_ready, queue_store, round_step, tick
+
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        job = queue_store.of_request(conn, request_id)
+        if (job is None or job.settings.get("keep_open") is True
+                or not round_step.is_build_job(job)):
+            return None
+        run = next((one for one in job.runs if one.get("request_id") == request_id), None)
+        if run is None or not run.get("marks"):
+            return None
+        if not _same_file(path, tick.handoff_path(job, run)):
+            return None
+        if tick.handoff_result(job, run).state is not None:
+            return None
+        row = listeners.claim(event, conn)
+        if row is None:
+            return None
+        session_id = getattr(event, "session_id", None) or row.session_id
+        if not session_id:
+            return None
+        return row, session_id, listen_ready.recorded_path(conn, request_id, session_id)
+    finally:
+        conn.close()
+
+
+def _past_mark(usage_api, env, row, session_id: str, record_path: str | None) -> bool:
+    """Whether the run has passed its stop mark: its notice or queue stop fired since the
+    launch, else usage's reading of its record."""
+    from . import api, tick
+
+    if tick.marks_fired(row, {}):
+        return True
+    found = usage_api.stop_state(session_id, harness=row.harness, stamps=env,
+                                 record_path=record_path, env=env,
+                                 session_roots=api.session_roots(row))
+    return found.past_mark is True
+
+
+def _same_file(stamped: str, own) -> bool:
+    """Whether the stamped hand-off file is the run's own, compared as the system does."""
+    return (os.path.normcase(os.path.abspath(stamped))
+            == os.path.normcase(os.path.abspath(str(own))))
+
+
+__all__ = ["HOLD_TEXT", "SOURCES", "answer", "hold"]

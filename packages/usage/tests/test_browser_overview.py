@@ -23,6 +23,7 @@ from playwright.sync_api import expect
 from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
 press = _browser.press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
@@ -71,6 +72,11 @@ def overview(page):
     return panel
 
 
+def part_of(name: str) -> str:
+    """The selector of `PARTS` that marks the part `parts_in_order` calls `name`."""
+    return next(one for one in PARTS.split(", ") if one.endswith(f"={name}]"))
+
+
 def parts_in_order(panel) -> list[str]:
     return view_of(panel).evaluate(f"""el => [...el.querySelectorAll({json.dumps(PARTS)})]
         .map((node) => node.dataset.part || node.dataset.group)""")
@@ -92,10 +98,12 @@ def key_of(row: dict) -> str:
 def test_overview_runs_limits_warning_cost_looks_buys_then_history(page):
     panel = overview(page)
     view = view_of(panel)
-    expect(view.locator("[data-group=dearest]")).to_be_visible()
-    expect(view.locator("[data-group=calendar]")).to_be_visible()
-    assert parts_in_order(panel) == ["head", "cost-figure", "looks", "buys", "chart", "kinds",
-                                     "calendar", "dearest"]
+    order = ["head", "cost-figure", "looks", "buys", "chart", "kinds", "calendar", "dearest"]
+    # Most parts come from a read of their own, in no set order: the order is read once
+    # each is drawn.
+    for name in order:
+        expect(view.locator(part_of(name))).to_be_visible()
+    assert parts_in_order(panel) == order
     # The warning sits over the strip, on every tab; Overview does not draw it again
     # while the band holds it.
     band = panel.locator("[data-part=band]")
@@ -168,7 +176,7 @@ def test_each_other_windows_line_says_its_fill_time_exactly_when_its_row_has_one
 def test_with_no_fill_time_on_its_row_the_head_says_none(times_page, ui_times):
     page = times_page
     def without_fill(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         for row in body["rows"]:
             row["full_at"] = None
@@ -261,7 +269,7 @@ def test_a_long_token_kinds_line_keeps_its_count_at_the_lines_end(shell, ui_cont
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
 
     def long_figures(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         body["total"]["unknown_rows"] = 3
         for item in body["total"]["split"]:

@@ -11,7 +11,7 @@ More's words, a sentence for a key another page edits, a change that can hurt co
 gone back from; a value changed behind the page, and a change held while the shell sends the
 modules again; ui's Phone group on a gateway-mode shell, with its phones, Activity, a revoke,
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
-section left in the modules view; the small install; each width and theme, with no heading
+section on the Modules page; the small install; each width and theme, with no heading
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; a module's install choices, first in its pane, answered there (an
 answer that can hurt asked first, as Save asks), with the shell's line counting those left
@@ -392,8 +392,11 @@ def test_a_start_key_is_saved_with_its_mark(ui_shells, ui_contexts, ui_times, fi
     assert _file(shell)["workers"] == 3
 
 
-def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(ui_shells, ui_contexts, ui_times, fixture_site):
+def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(
+        ui_shells, ui_contexts, ui_times, fixture_site, monkeypatch):
     shell = ui_shells(site=[fixture_site])
+    # Turning a timer on needs a page signed in at the person's own terminal.
+    monkeypatch.setattr(shell, "ticket", lambda: fixture_kit.person_ticket(shell))
     view = _settings(ui_times.context(shell).pages[0])
     switch = view.locator("[role=switch][data-control='rows.backup']")
     entry = view.locator(".entry[data-entry='rows.backup']")
@@ -1029,9 +1032,9 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         assert status == 200 and state["installed"] and state["switch"] and state["on"], state
         assert state["exposure"] == "internet", state
         page = ui_times.context(shell).pages[0]
-        # The modules view holds no Gateway section: pairing is on Settings › ui.
-        page.goto("/m/ui/modules")
-        expect(page.locator("#moxi-panel moxi-ui-page .card[data-module=ui]")).to_be_visible()
+        # The Modules page holds no Gateway section: pairing is on Settings › ui.
+        page.goto("/m/ui/modules/ui")
+        expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui] [data-part=opened]")).to_be_visible()
         expect(page.locator("moxi-ui-gateway")).to_have_count(0)
         view = _settings(page, "settings/ui")
         pane = view.locator("[data-part=pane][data-module=ui]")

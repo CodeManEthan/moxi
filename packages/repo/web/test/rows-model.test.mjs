@@ -31,7 +31,7 @@ test("the fact: a need's short words, heavy; else the quiet ones", () => {
     [repo({ specs: [spec({ refused_since: T("18:45") })] }), "auto-commit refused", true],
     [repo({ specs: [spec({ error_since: T("18:45") })] }), "auto-commit failed", true],
     [repo({ specs: [spec({ index_stale: true })] }), "auto-commit held up", true],
-    [repo({ specs: [spec({ push_failed: [{ branch: "main", error: null, failed_at: null }] })] }), "can't push", true],
+    [repo({ specs: [spec({ push_failed: [{ branch: "main", error: null, failed_at: null, since: null }] })] }), "can't push", true],
     [repo({ records: [record({ piece: "a/b" })] }), "a piece broke", true],
     [repo({ problems: [problem({ code: "shim-missing" })] }), "hooks can't run", true],
     [repo({ problems: [problem({ code: "gone" })] }), "the folder is gone", false],
@@ -97,11 +97,30 @@ test("a spec's line: refused, failed, last commit, and pushed only with a remote
   assert.equal(specNews(spec({ remote: "origin" }), TODAY, UTC), "Auto-commit notes/snapshot: last commit 18:30, pushed");
   assert.equal(specNews(spec({ remote: "origin", unpushed: [{ branch: "main", ahead: 2 }] }), TODAY, UTC),
                "Auto-commit notes/snapshot: last commit 18:30");
-  assert.equal(specNews(spec({ remote: "origin", push_failed: [{ branch: "main", error: "x", failed_at: null }] }),
+  assert.equal(specNews(spec({ remote: "origin", push_failed: [{ branch: "main", error: "x", failed_at: null, since: null }] }),
                         TODAY, UTC), "Auto-commit notes/snapshot: last commit 18:30");
   assert.equal(specNews(spec({ last_commit_time: T("22:10", "2026-11-17") }), TODAY, UTC),
                "Auto-commit notes/snapshot: last commit yesterday 22:10");
   assert.equal(specNews(spec({ last_commit_time: null }), TODAY, UTC), null);
+});
+
+test("a spec's line says when the committer last pushed, unless everything is pushed", () => {
+  const pushed = [{ branch: "main", sha: "fedcba9", at: T("13:15") }, { branch: "b", sha: "1234567", at: T("09:00") }];
+  const failing = [{ branch: "main", error: "over quota", failed_at: T("18:00"), since: T("17:00") }];
+  assert.equal(specNews(spec({ refused_since: T("18:45"), remote: "origin", pushed, push_failed: failing }), TODAY, UTC),
+               "Auto-commit notes/snapshot: refused since 18:45 · last commit 18:30, last pushed 13:15");
+  assert.equal(specNews(spec({ error_since: T("18:45"), last_commit_time: null, remote: "origin", pushed }), TODAY, UTC),
+               "Auto-commit notes/snapshot: failed since 18:45 · last pushed 13:15");
+  assert.equal(specNews(spec({ remote: "origin", pushed, push_failed: failing }), TODAY, UTC),
+               "Auto-commit notes/snapshot: last commit 18:30, last pushed 13:15");
+  // Everything pushed reads `pushed`, the time left to the opened row.
+  assert.equal(specNews(spec({ remote: "origin", pushed }), TODAY, UTC), "Auto-commit notes/snapshot: last commit 18:30, pushed");
+  // The opened row joins them with a dot.
+  assert.equal(specNews(spec({ remote: "origin", pushed, push_failed: failing }), TODAY, UTC, { join: " · " }),
+               "Auto-commit notes/snapshot: last commit 18:30 · last pushed 13:15");
+  // A push time not known says nothing.
+  assert.equal(specNews(spec({ remote: "origin", pushed: [{ ...pushed[0], at: null }], push_failed: failing }), TODAY, UTC),
+               "Auto-commit notes/snapshot: last commit 18:30");
 });
 
 test("acts: Refresh where an item's fix is one, Add on no hooks and not in the list", () => {

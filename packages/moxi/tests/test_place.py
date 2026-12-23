@@ -7,6 +7,7 @@ real harness folder is ever read or written.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,7 @@ import moxi.paths
 from conftest import DIR_LINK, WINDOWS, is_link, link_dir, link_text
 from moxi import place
 from moxi.place import Item
-from moxi_dev.testing import PROC_WAIT_S, can_symlink, need_symlinks, timed_slack
+from moxi_dev.testing import PROC_WAIT_S, can_symlink, console_script, need_symlinks, timed_slack
 
 
 @pytest.fixture(autouse=True)
@@ -768,8 +770,7 @@ def _plan_while_git_hangs(tmp_path, monkeypatch, skill, how) -> float:
     `occupant` with its reason, and return how long `plan` took."""
     bin_dir = tmp_path / "slow-bin"
     bin_dir.mkdir()
-    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 40\n")
-    (bin_dir / "git").chmod(0o755)
+    console_script(bin_dir, "git", "import time\ntime.sleep(40)\n")
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     targets = []
     for name in ("one", "two"):
@@ -795,7 +796,6 @@ def _plan_while_git_hangs(tmp_path, monkeypatch, skill, how) -> float:
     return took
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
 @pytest.mark.parametrize("how", ["git_s", "each call"])
 def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
         tmp_path, monkeypatch, skill, how):
@@ -806,7 +806,6 @@ def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
 
 
 @pytest.mark.timed
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
 @pytest.mark.parametrize("how", ["git_s", "each call"])
 def test_an_occupant_stays_cause_occupant_when_git_does_not_answer_in_time(
         tmp_path, monkeypatch, skill, how, timed_reading):
@@ -1662,6 +1661,83 @@ def test_placed_targets_holds_every_owners_placements(home, skill):
     held = place.placed_targets()
     assert place.target_key(home / ".claude" / "skills" / "comms-send") in held
     assert len(held) == 2
+
+
+# -- a ledger read that meets a write -----------------------------------------------------
+
+def refuse_ledger_opens(monkeypatch, *, times: int | None = None) -> list[int]:
+    """Make opening the ledger raise `PermissionError`, the first `times` times or always,
+    as an open on Windows does while another process renames a new ledger into place;
+    gives the list that grows by one at each open."""
+    real = io.open
+    opens: list[int] = []
+
+    def refusing(file, *args, **kwargs):
+        if not isinstance(file, int) and Path(file).name == place.LEDGER:
+            opens.append(1)
+            if times is None or len(opens) <= times:
+                raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", refusing)
+    return opens
+
+
+def held_clock(monkeypatch) -> list[float]:
+    """The retry's clock, held by the test: each sleep moves it on by the time slept."""
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(moxi.files, "time",
+                        types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    return now
+
+
+@pytest.fixture
+def placed(skill):
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]), say=lambda line: None)
+
+
+def test_a_ledger_read_refused_once_on_windows_is_read_again(placed, monkeypatch):
+    monkeypatch.setattr(place, "_WINDOWS", True)
+    monkeypatch.setattr(moxi.files, "_WINDOWS", True)
+    held_clock(monkeypatch)
+    opens = refuse_ledger_opens(monkeypatch, times=1)
+    assert [x.name for x in place.status("comms")] == ["comms-send"]
+    assert len(opens) == 2
+    opens.clear()
+    assert len(place.targets()) == 1 and len(opens) == 2
+
+
+def test_a_ledger_read_refused_throughout_on_windows_raises_after_the_bound(placed,
+                                                                           monkeypatch):
+    monkeypatch.setattr(place, "_WINDOWS", True)
+    monkeypatch.setattr(moxi.files, "_WINDOWS", True)
+    now = held_clock(monkeypatch)
+    start = now[0]
+    opens = refuse_ledger_opens(monkeypatch)
+    with pytest.raises(PermissionError):
+        place.placed_targets()
+    assert now[0] - start >= moxi.files.REPLACE_RETRY
+    assert len(opens) >= 1 + int(moxi.files.REPLACE_RETRY / moxi.files.POLL)
+
+
+def test_a_ledger_read_refused_elsewhere_raises_at_the_first(placed, monkeypatch):
+    monkeypatch.setattr(place, "_WINDOWS", False)
+    monkeypatch.setattr(moxi.files, "_WINDOWS", False)
+    opens = refuse_ledger_opens(monkeypatch)
+    with pytest.raises(PermissionError):
+        place.status("comms")
+    assert opens == [1]
+
+
+def test_a_missing_ledger_is_still_empty_with_the_windows_retry(monkeypatch):
+    monkeypatch.setattr(place, "_WINDOWS", True)
+    monkeypatch.setattr(moxi.files, "_WINDOWS", True)
+    assert place.targets() == [] and place.status("comms") == []
 
 
 @pytest.mark.parametrize("cross", [False, True], ids=["rename", "copy"])

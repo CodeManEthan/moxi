@@ -301,7 +301,8 @@ def test_exports_names_each_row_and_its_last_push(tmp_path, monkeypatch):
     world(tmp_path)
     found = rows()["exports"]
     assert found.state == "ok" and "1 row: api to " in found.detail
-    assert found.detail.endswith("last pushed never")
+    assert found.detail.endswith("last pushed never, never landed")
+    configure(export__auto_land=False)
     export.run(export_row("api"))
     assert "last pushed never" not in rows()["exports"].detail
 
@@ -317,9 +318,10 @@ def test_exports_shows_the_last_push_in_the_setting(tmp_path, monkeypatch, clock
     no_projects(monkeypatch)
     time_settings("Asia/Kolkata", clock)
     _, _, clone = world(tmp_path)
+    configure(export__auto_land=False)
     export_state.update("api", made="2026-11-08T19:12:30Z")
     found = rows()["exports"]
-    assert found.state == "ok" and found.detail.endswith(f"last pushed {at}")
+    assert found.state == "ok" and found.detail.endswith(f"last pushed {at}, never landed")
     assert_no_raw_times(found.detail.replace(str(clone), ""), clock)
 
 
@@ -339,7 +341,7 @@ def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
 
 
 def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeypatch):
-    from moxi_notes import export
+    from moxi_notes import export, export_state
 
     from export_kit import origin_and_clone, set_row, world
     from export_kit import row as export_row
@@ -353,9 +355,17 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
     found = rows()["exports"]
     assert found.state == "warn"
     assert found.detail.startswith("api: 1 files taken out stay in ")
-    assert found.fix == doctor.HISTORY_FIX
+    assert found.fix == (f"{doctor.HISTORY_FIX}; "
+                         "moxi config set notes snapshot.timer true")
+    export_state.update("api", land={"at": "2026-12-06T10:00:00Z", "ok": False,
+                                     "line": "failed: origin can't be reached"})
+    found = rows()["exports"]
+    assert found.fix == (f"{doctor.HISTORY_FIX}; moxi notes export land api; "
+                         "moxi config set notes snapshot.timer true")
+    export_state.update("api", land=None)
     _, fresh = origin_and_clone(tmp_path, "fresh")
     set_row("api", folder="work/api", clone=str(fresh))
+    configure(export__auto_land=False)
     assert rows()["exports"].state == "ok"
 
 

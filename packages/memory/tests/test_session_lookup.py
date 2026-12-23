@@ -4,15 +4,12 @@ generation when memory next writes to it."""
 
 import json
 import sqlite3
-import sys
 import time
 
 import pytest
 
 from moxi_memory import index, references
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 LOOKUP_INDEXES = ("rows_by_session", "tails_by_session", "sources_by_session", "rows_by_agent")
 

@@ -41,7 +41,7 @@ test("an ordinary moment: Claude then Codex, each row in words, no warning", () 
     key: "claude/plan/300", harness: "claude", limit_id: "plan", minutes: 300, state: "fresh",
     label: "5-hour", used: "49% used",
     meter: { fill: 49, tick: 52, title: "49% used, 52% of the window gone" },
-    fills: null, resets: "resets 21:34", read: null, route: "limit/claude/plan/300" });
+    fills: null, resets: "resets 21:34", early: null, read: null, route: "limit/claude/plan/300" });
   assert.equal(found.groups[0].rows[1].resets, "resets Wed 23:58");
   assert.equal(found.groups[0].rows[2].route, "limit/claude/opus/10080");
   assert.equal(found.groups[1].rows[1].meter.title, "41% used, 57% of the window gone");
@@ -52,6 +52,27 @@ test("Grok's direct credit window is the third main limit", () => {
   assert.deepEqual(found.groups.map((group) => [group.name, labels(group)]),
                    [["Claude", ["Weekly"]], ["Codex", ["Weekly"]], ["Grok", ["Weekly"]]]);
   assert.equal(found.groups[2].rows[0].route, "limit/grok/credits/10080");
+});
+
+const museWeek = (extra = {}) => row({ harness: "muse", limit_id: "allowance", window_minutes: 10080,
+  label: "7d", used_percent: 58, source: "muse-usage", resets_at: "2026-11-11T19:10:00Z",
+  observed_at: "2026-11-08T18:58:00Z", opened: "2026-11-04T19:10:00Z", ...extra });
+const museWindow = (extra = {}) => museWeek({ window_minutes: null, label: "window", slot: "window",
+  used_percent: 8, resets_at: "2026-11-08T21:31:00Z", opened: null, ...extra });
+
+test("Muse's allowance is its main limit, after Codex, its shorter window labelled as answered", () => {
+  const found = model([grokWeek(), museWeek(), museWindow(), codexWeek(), claudeWeek()]);
+  assert.deepEqual(found.groups.map((group) => [group.name, labels(group)]),
+                   [["Claude", ["Weekly"]], ["Codex", ["Weekly"]], ["Muse", ["Weekly", "window"]],
+                    ["Grok", ["Weekly"]]]);
+  const [week, shorter] = found.groups[2].rows;
+  assert.equal(week.route, "limit/muse/allowance/10080");
+  assert.equal(shorter.route, null);
+  assert.equal(shorter.used, "8% used");
+  assert.equal(limitLabel(museWindow({ window_minutes: 180, label: "180m" })), "180m");
+  assert.equal(limitLabel(museWindow({ window_minutes: 300, label: "5h" })), "5-hour");
+  assert.equal(limitRoute("muse", "allowance", 180), "limit/muse/allowance/180");
+  assert.equal(harnessName("muse"), "Muse");
 });
 
 const agy = (extra = {}) => row({ harness: "antigravity", limit_id: "gemini", window_minutes: 10080,
@@ -158,8 +179,8 @@ test("a reading whose period has ended is one dim row: no percent, no line, noth
   assert.equal(found.warning, null);
   assert.deepEqual(found.groups[0].rows[0], {
     key: "claude/plan/300", harness: "claude", limit_id: "plan", minutes: 300, state: "reset",
-    label: "5-hour", used: null, meter: null, fills: null, resets: "reset 16:34", read: "read 15:02",
-    route: null });
+    label: "5-hour", used: null, meter: null, fills: null, resets: "reset 16:34", early: null,
+    read: "read 15:02", route: null });
   assert.equal(model([row({ state: "reset", resets_at: null })]).groups[0].rows[0].resets, "reset");
   assert.equal(model([row({ state: "reset", resets_at: "2026-11-07T21:34:00Z" })]).groups[0].rows[0].resets,
                "reset yesterday 21:34");
@@ -265,4 +286,14 @@ test("the parser keeps the answer's today and its rows' opened time", () => {
   assert.equal(parsed.rows[0].opened, "2026-11-08T16:34:00Z");
   assert.equal(parseLimits({ rows: [], pull: null, notes: [] }).today, null);
   assert.equal(limitsModel(parsed, NOW, UTC).groups[0].rows[0].resets, "resets 21:34");
+});
+
+test("a window whose period began with a reset ahead of schedule says when, from what and ahead of which reset", () => {
+  const early = { observed_at: "2026-11-08T18:01:00Z", used_percent: 0, before_observed_at: "2026-11-08T17:51:00Z",
+                  before_percent: 88, scheduled_reset_at: "2026-11-11T00:52:00Z" };
+  const found = model([codexWeek({ unscheduled_reset: early }), codex()]);
+  const week = found.groups[0].rows.find((item) => item.minutes === 10080);
+  assert.equal(week.early, "reset early 18:01 from 88% used, ahead of Wed 00:52");
+  assert.equal(found.groups[0].rows.find((item) => item.minutes === 300).early, null);
+  assert.equal(model([codexWeek({ unscheduled_reset: null })]).groups[0].rows[0].early, null);
 });

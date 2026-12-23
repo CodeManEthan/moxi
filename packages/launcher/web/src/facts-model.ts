@@ -26,7 +26,9 @@ import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
 import { runWords } from "./prompt-model.ts";
-import { clock, runsWhere } from "./running-model.ts";
+import { claimOf, clock, runsWhere } from "./running-model.ts";
+
+export { claimOf };
 import type { Running, RunningEntry, Where } from "./running-model.ts";
 
 /** The event a facts component dispatches, with its report as the `detail`. */
@@ -176,26 +178,18 @@ export function epochOf(iso: string | null): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-/**
- * The session a running launch names, as the contract spells a claim: `<harness>/<session
- * id>`, the harness as Moxi names it and the id the harness wrote. A launch whose session
- * id isn't known yet claims itself, `request/<request id>`, which matches no other
- * module's claim.
- */
-export function claimOf(entry: RunningEntry): string {
-  return entry.session_id !== null && entry.session_id !== "" && entry.harness !== ""
-    ? `${entry.harness}/${entry.session_id}` : `request/${entry.request_id}`;
-}
-
 /** A slot's number as a preset or a running launch spells it; null when it is none. */
 function slotNumber(text: string | null): number | null {
   return text !== null && /^\d+$/.test(text) ? Number(text) : null;
 }
 
-/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`;
- * null for a slot with no number or a target the launcher doesn't name. */
+/** Where a running launch runs, in `agents`: `in slot 4`, `in your terminal`, `headless`,
+ * `on the Sessions page`; null for a slot with no number or a target the launcher doesn't
+ * name. */
 export function runningWhere(where: Where): string | null {
-  if (where.target === "terminal" || where.target === "headless") return runWords({ target: where.target });
+  if (where.target === "terminal" || where.target === "headless" || where.target === "acp") {
+    return runWords({ target: where.target });
+  }
   if (where.target !== "slot") return null;
   const slot = slotNumber(where.slot);
   return slot === null ? null : runWords({ target: "slot", slot, named: true });

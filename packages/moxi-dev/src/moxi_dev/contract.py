@@ -131,6 +131,7 @@ CORE_MODULES = frozenset({
     "archives",
     "catalogue",
     "cli",
+    "code",
     "config",
     "doctor",
     "exit",
@@ -140,6 +141,7 @@ CORE_MODULES = frozenset({
     "ipc",
     "log",
     "memgate",
+    "mentions",
     "modules",
     "names",
     "owned",
@@ -165,8 +167,13 @@ CORE_ENV_READERS = frozenset({"moxi.paths", "moxi.config", "moxi.log", "moxi.pro
                               "moxi.units._fence"})
 #: The core's own plumbing variables, and the test kit's run name its agent test reads,
 #: which the core reads where check 5 applies.
-CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_REAL_PLACES", "MOXI_STARTED_BY",
-                               "MOXI_TEST_RUN_PID"})
+CORE_INTERNAL_ENV = frozenset({
+    "MOXI_CHECKOUT_STORE_UPGRADE",
+    "MOXI_CORE_LOCK_FD",
+    "MOXI_REAL_PLACES",
+    "MOXI_STARTED_BY",
+    "MOXI_TEST_RUN_PID",
+})
 #: Plumbing variables the contributor command reads. moxi-dev has no module
 #: announcement in which to declare `INTERNAL_ENV`.
 DEV_INTERNAL_ENV = frozenset({"MOXI_ROUNDS_PRECHECK_RUN"})

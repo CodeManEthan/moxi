@@ -358,6 +358,74 @@ def test_the_guard_covers_pi_write_and_edit():
     assert guard.calls["pi"] == ("write", "edit")
 
 
+def copilot(path, *, tool="Write", cwd=None, agent=None):
+    tool_input = ({"path": str(path), "file_text": "x"} if tool == "Write"
+                  else {"path": str(path), "old_str": "a", "new_str": "x"})
+    call = turns.ToolCall(harness="copilot", session_id="s", agent_id=agent, tool=tool,
+                          input=tool_input, cwd=None if cwd is None else str(cwd))
+    return watching.judge(call)
+
+
+def muse(path, *, tool="write_file", cwd=None, agent=None):
+    tool_input = ({"path": str(path), "content": "x"} if tool == "write_file"
+                  else {"path": str(path), "find": "a", "replace": "x"})
+    call = turns.ToolCall(harness="muse", session_id="s", agent_id=agent, tool=tool,
+                          input=tool_input, cwd=None if cwd is None else str(cwd))
+    return watching.judge(call)
+
+
+def test_copilot_and_muse_writes_get_the_line(root):
+    assert line_of(copilot(root / "packages" / "fresh" / "a.md")) == FRESH
+    assert copilot(root / "packages" / "fresh" / "b.md", tool="Edit") is None
+    assert line_of(muse(root / "packages" / "fresh" / "c.md", agent="muse")) == FRESH
+    assert muse(root / "packages" / "fresh" / "d.md", tool="edit_file", agent="muse") is None
+    said = line_of(copilot(Path("packages") / "core" / "pyproject.toml", tool="Edit",
+                           cwd=root))
+    assert said is not None and "packages/core/pyproject.toml" in said
+    # Claude Code's field names are not Copilot's, so the call names no file.
+    missed = turns.ToolCall(harness="copilot", session_id="s", agent_id=None, tool="Write",
+                            input={"file_path": str(root / "packages" / "fresh" / "e.md"),
+                                   "content": "x"}, cwd=str(root))
+    assert watching.judge(missed) is None
+
+
+def test_the_guard_covers_copilot_and_muse_writes():
+    from moxi_rounds import guards
+
+    (guard,) = guards.GUARDS
+    assert guard.calls["copilot"] == ("Edit", "Write")
+    assert guard.calls["muse"] == ("edit_file", "write_file")
+
+
+def antigravity(path, *, tool="write_file", cwd=None, agent=None):
+    """An Antigravity write as turns hands it to a guard: the agent's own fields, with the
+    `file_path` and `content` turns' profile adds."""
+    given = ({"Path": str(path), "Content": "x"} if tool == "write_file"
+             else {"Path": str(path), "Target": "a", "Replacement": "x"})
+    tool_input = {**given, "file_path": str(path), "content": "x"}
+    call = turns.ToolCall(harness="antigravity", session_id="s", agent_id=agent,
+                          tool=tool, input=tool_input,
+                          cwd=None if cwd is None else str(cwd))
+    return watching.judge(call)
+
+
+def test_antigravity_writes_get_the_line(root):
+    assert line_of(antigravity(root / "packages" / "fresh" / "a.md", agent="agy")) == FRESH
+    assert antigravity(root / "packages" / "fresh" / "b.md", tool="edit_file",
+                       agent="agy") is None
+    said = line_of(antigravity(Path("packages") / "core" / "pyproject.toml",
+                               tool="edit_file", cwd=root, agent="agy-2"))
+    assert said is not None and "packages/core/pyproject.toml" in said
+
+
+def test_the_guard_covers_antigravity_writes_and_no_grok_tool():
+    from moxi_rounds import guards
+
+    (guard,) = guards.GUARDS
+    assert guard.calls["antigravity"] == ("edit_file", "write_file")
+    assert "grok" not in guard.calls
+
+
 # -- the guard as turns loads it ---------------------------------------------------------
 
 def test_the_guard_value_and_its_switch(write_config):

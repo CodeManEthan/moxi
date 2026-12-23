@@ -25,11 +25,8 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
 `turns.codex.verify_options`. A key turns owns is refused before anything starts. These
-refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
-on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
-1, since that rests on a setting: the host then starts Codex with it off. Where Codex
-doesn't answer that it is off, the host says so in one line on stderr, with a window again
-once it has closed.
+refusals rest on the flags alone, so the host exits 2 for them. What the options set of
+Codex's own features, `features.unified_exec_tty` among them, goes through as given.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
@@ -39,7 +36,11 @@ is gone, and on SIGTERM, SIGINT or SIGHUP (CTRL_BREAK on Windows). Its environme
 passes through unchanged to the app-server, and so to the agent's shell.
 
 Exit status: 0 once the session has ended (the endpoint stopped), 1 when the launch
-failed or a setting refuses it (the reason on stderr), 2 for a bad flag. A stop that comes
+failed, a setting refuses it, or this system can't run the host (`codex_host_refusal`,
+asked once the flags are read and before any endpoint opens; the reason on stderr), or,
+on Windows, when a window is wanted and the host's standard input or output is not a
+console (`window_refusal`, asked right after, before the log is set up; the reason on
+stderr), 2 for a bad flag. A stop that comes
 once the first load is accepted ends the session with 0, even while the launch is still
 finishing; one before that point exits 1. With a window, the host's log goes to
 `codex-host.log` in turns' state folder, since the terminal belongs to the window; without
@@ -74,11 +75,36 @@ EXTRA_IMPORT = "websockets"
 log = logging.getLogger("moxi.turns.codex.host")
 
 
-def codex_host_available() -> bool:
-    """Whether the Codex host can start: the `codex` extra is installed. Looks for its
-    import without importing it. The entry `moxi-turns-codex-host` is installed either
-    way, so a launcher asks this, not the path, before it picks the host."""
+#: Why the host can't start on Windows, until it has been seen working there.
+WINDOWS_REFUSAL = "it doesn't run on Windows yet"
+
+
+def codex_extra_installed() -> bool:
+    """Whether the `codex` extra is installed. Looks for its import without importing
+    it."""
     return importlib.util.find_spec(EXTRA_IMPORT) is not None
+
+
+def codex_host_refusal(env=None) -> str | None:
+    """Why this system can't run the Codex host, or None when nothing about the system
+    stands in the way. `env` is the environment the host would start in (None: this
+    process's). Keyed on Windows itself, not on whether this Python has Unix sockets,
+    so a Python that gains them there lifts nothing. A missing extra is not this answer's
+    matter: installing it would not help where there is a reason (`codex_extra_installed`
+    says whether it is there). A launch that is about to start the host asks first, so the
+    refusal ends the launch before anything starts, with this sentence as its reason."""
+    del env  # the reason rests on the system alone here
+    if sys.platform == "win32":
+        return WINDOWS_REFUSAL
+    return None
+
+
+def codex_host_available() -> bool:
+    """Whether the Codex host can start: the `codex` extra is installed and this system
+    can run the host (`codex_host_refusal` gives no reason). Imports nothing. The entry
+    `moxi-turns-codex-host` is installed either way, so a launcher asks this, not the
+    path, before it picks the host."""
+    return codex_extra_installed() and codex_host_refusal() is None
 
 
 class UsageError(ValueError):
@@ -249,6 +275,8 @@ def _put(config: dict, key: list[str], value) -> None:
 def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return exc.strerror
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return "the request did not answer in time"
     return str(exc) or type(exc).__name__
 
 
@@ -285,6 +313,18 @@ def main(argv: list[str] | None = None) -> int:
     except UsageError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr, flush=True)
         return moxi_exit.USAGE
+    refusal = codex_host_refusal()
+    if refusal is not None:
+        print(f"{PROG}: turns' Codex host can't start here: {refusal}", file=sys.stderr,
+              flush=True)
+        return moxi_exit.ERROR
+    if kwargs["window"]:
+        from .codex_window import window_refusal
+
+        reason = window_refusal()
+        if reason is not None:
+            print(f"{PROG}: {reason}", file=sys.stderr, flush=True)
+            return moxi_exit.ERROR
 
     _log_to(window=kwargs["window"])
     life = _Life()
@@ -332,8 +372,17 @@ def main(argv: list[str] | None = None) -> int:
     return moxi_exit.OK
 
 
-__all__ = ["PROG", "SANDBOX_MODES", "UsageError", "codex_host_available", "launch_args",
-           "main"]
+__all__ = [
+    "PROG",
+    "SANDBOX_MODES",
+    "UsageError",
+    "WINDOWS_REFUSAL",
+    "codex_extra_installed",
+    "codex_host_available",
+    "codex_host_refusal",
+    "launch_args",
+    "main",
+]
 
 
 if __name__ == "__main__":

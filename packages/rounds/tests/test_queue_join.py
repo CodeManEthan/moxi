@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, finishing, joining, lander, log,
-                         next_step, opening, queue_file, queue_log, verdicts, write)
+from moxi_rounds import (checking, commissioning, dropping, finishing, joining, lander, log,
+                         marking, next_step, opening, queue_file, queue_log, verdicts,
+                         write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -281,6 +282,19 @@ def test_leave_accepts_a_held_member_and_next_names_both_exits(ready, round_log)
         queue_file.LEFT)
 
 
+def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
+        ready, round_log):
+    tree = ready()
+    hold_member(tree, round_log)
+    marking.set_hold(ROUND, "B1", held=True, record="comms:12", by="planner")
+
+    said = next_step.as_text(next_step.read(ROUND)).splitlines()
+
+    assert "on hold: stage's mark, record comms:12" in said
+    assert "held: not compared; other builds keep landing" in said
+    assert sum("on hold" in line for line in said) == 1
+
+
 def test_finish_leave_of_a_held_member_starts_the_lander(
         ready, round_log, monkeypatch, capsys):
     tree = ready()
@@ -384,6 +398,101 @@ def test_urgent_and_leave_are_refused_where_the_repo_lands_by_finish(ready, conf
     with pytest.raises(BadArgument):
         joining.refuse_flags(urgent=True, leave_=False,
                              repo=joining.queue_repo(ROUND, "B1"), name=ROUND, stage="B1")
+
+
+# -- a level on record ends an urgent mark ----------------------------------------------
+
+#: A level line as `log.append` takes it: the fields `build.level` requires.
+LEVEL_SET = {"stage": "B1", "level": "priority",
+             "as_set": {"runs": "batched", "lands_while_paused": False, "side": "before"},
+             "rank": 0, "by": "lead"}
+
+
+def read_state(path: Path) -> states.State:
+    return states.fold(log.read_round(path))
+
+
+def mark_urgent(path: Path, stage: str = "B1") -> None:
+    log.append(path, queue_log.URGENT, {"stage": stage, "by": "fixer"}, by="fixer")
+
+
+def set_level(path: Path, stage: str = "B1") -> None:
+    log.append(path, queue_log.LEVEL, {**LEVEL_SET, "stage": stage}, by="lead")
+
+
+def test_an_urgent_mark_names_who_made_it_until_a_level_is_set_after_it(ready, round_log):
+    ready()
+    mark_urgent(round_log)
+    assert queue_log.urgent_by(read_state(round_log), "B1") == "fixer"
+    set_level(round_log)
+    assert queue_log.urgent_by(read_state(round_log), "B1") is None
+
+
+def test_an_urgent_mark_written_after_a_level_counts_for_nothing(ready, round_log):
+    ready()
+    set_level(round_log)
+    mark_urgent(round_log)
+    assert queue_log.urgent_by(read_state(round_log), "B1") is None
+
+
+def test_a_level_of_another_stage_leaves_an_urgent_mark_as_it_is(ready, round_log):
+    ready()
+    mark_urgent(round_log)
+    set_level(round_log, "B2")
+    assert queue_log.urgent_by(read_state(round_log), "B1") == "fixer"
+
+
+def test_a_level_of_an_earlier_dropped_build_leaves_the_new_builds_mark_as_it_is(
+        ready, round_log):
+    ready()
+    set_level(round_log)
+    dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                        run_by="planner")
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner", existing=True)
+    mark_urgent(round_log)
+    assert queue_log.urgent_by(read_state(round_log), "B1") == "fixer"
+
+
+def test_a_build_that_joined_urgent_stands_urgent_until_a_level_is_set(ready, round_log):
+    tree = ready()
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    found = queue_log.standing(read_state(round_log), "B1")
+    assert found.urgent and found.line() == f"queued at {tree.rev()[:12]}, urgent"
+    set_level(round_log)
+    found = queue_log.standing(read_state(round_log), "B1")
+    assert found.queued and not found.urgent
+    assert found.line() == f"queued at {tree.rev()[:12]}"
+
+
+def test_an_ejected_build_stays_urgent_only_while_it_has_no_level(ready, round_log):
+    tree = ready()
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    log.append(round_log, queue_log.EJECTED,
+               {"stage": "B1", "tip": tree.rev(), "reason": "the scan refused"},
+               by="lander")
+    found = queue_log.standing(read_state(round_log), "B1")
+    assert found.urgent
+    assert found.line() == f"ejected: the scan refused; {queue_log.STAYS_URGENT}"
+    set_level(round_log)
+    found = queue_log.standing(read_state(round_log), "B1")
+    assert not found.urgent and found.line() == "ejected: the scan refused"
+
+
+@pytest.mark.parametrize("leveled", [False, True])
+def test_a_build_finished_urgent_and_given_a_level_joins_plain_again(
+        ready, round_log, capsys, leveled):
+    ready()
+    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    capsys.readouterr()
+    assert main(["show", ROUND]) == 0
+    assert "(marked urgent by " in capsys.readouterr().out
+    if leveled:
+        set_level(round_log)
+        assert main(["show", ROUND]) == 0
+        assert "marked urgent" not in capsys.readouterr().out
+    joining.leave(ROUND, "B1", by="lead")
+    assert main(["finish", ROUND, "B1"]) == 0
+    assert events(round_log, joining.JOINED)[-1]["urgent"] is not leveled
 
 
 # -- what the verbs say ------------------------------------------------------------------

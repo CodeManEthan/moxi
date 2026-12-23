@@ -28,7 +28,7 @@ import pytest
 from moxi_dev.testing import time_settings
 
 import moxi.times
-from moxi_services import acts, jobs, page, pagehandlers, store
+from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
 
@@ -111,12 +111,23 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
     assert out.ok, out
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def a_timer(name: str = "nightly", **extra) -> None:
-    out = acts.add_written(name, [PY], is_timer=True, every="1h", **extra)
+    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+                            **extra)
     assert out.ok, out
 
 
@@ -253,7 +264,8 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     out = acts.add_written("weekly", [PY], is_timer=True, at=["09:00"], days=["mon"])
     assert out.ok, out
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True).ok
+    assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True,
+                            caller=approvals.PAGE).ok
     rows_now = by_id()
     assert rows_now["services/hourly"]["timing"] == {"every": "1h", "at": None, "days": None}
     assert rows_now["services/weekly"]["timing"] == {"every": None, "at": ["09:00"],
@@ -496,6 +508,43 @@ def test_an_act_on_an_id_that_names_no_row_is_refused_before_any_job():
     assert "no service is named gone" in refused(post("/api/stop", {"id": "gone"},
                                                       key=KEY))
     assert pagehandlers.JOBS.get(KEY) is None
+
+
+def test_a_refused_migration_is_answered_with_its_own_words():
+    import moxi.store
+    from moxi_services.errors import UpgradeRefused
+
+    core = moxi.store.StoreUpgradeRefused(
+        "services.db", 3, 4, SimpleNamespace(kind="loose", root=None), None)
+    exc = UpgradeRefused(core)
+    answer = pagehandlers._answer(exc)
+    assert type(answer).__name__ == "Refused"
+    assert answer.text == exc.reason == str(core)
+    assert "Nothing was changed" in answer.text
+    assert pagehandlers.STORE_TOO_NEW not in answer.text
+    assert pagehandlers.STORE_UNREADABLE not in answer.text
+
+
+def test_an_act_the_core_refuses_ends_refused_with_its_words(store_path, monkeypatch):
+    a_daemon()
+    conn = sqlite3.connect(store_path)
+    conn.execute(f"PRAGMA user_version = {store.VERSION - 1}")
+    conn.commit()
+    conn.close()
+    _refuse_loose(monkeypatch)
+    found = ended(accepted(post("/api/enable", {"id": "web"}, key=KEY)))
+    assert (found["state"], found["code"]) == ("refused", 3)
+    said = [line for line in found["lines"] if "Nothing was changed" in line]
+    assert len(said) == 1 and "MOXI_CHECKOUT_STORE_UPGRADE=1" in said[0]
+    assert found["fix"] is None
+    joined = " ".join(found["lines"]) + (found["fix"] or "")
+    assert "moxi install services" not in joined
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION - 1
+    finally:
+        conn.close()
+    assert store.get("web").enabled is False
 
 
 def test_an_act_the_verb_refuses_ends_refused_with_its_reason_and_fix(fake):
@@ -923,7 +972,8 @@ def test_an_adopted_rows_unit_is_its_own(fake):
     from fake_units import Unit
 
     fake.foreign["backup.service"] = Unit("daemon", enabled=True, active=True)
-    assert acts.add_adopted("backup", "backup.service", enable=True).ok
+    assert acts.add_adopted("backup", "backup.service", enable=True,
+                            caller=approvals.PAGE).ok
     found = read("/api/row", "id=backup")
     assert (found["unit"], found["units"]) == ("backup.service", ["backup.service"])
 

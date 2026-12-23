@@ -10,9 +10,14 @@ import sys
 import pytest
 
 from moxi_services import store
-from moxi_services.errors import Busy, Refused, TooNew, Unreadable, Usage
+from moxi_services.errors import Busy, Refused, TooNew, Unreadable, UpgradeRefused, Usage
 
 from services_kit import add, adopted, written
+
+OWNER_TABLE = "_moxi_store_owner"
+#: The tables the approvals step adds (with the table SQLite keeps for AUTOINCREMENT).
+APPROVAL_TABLES = ("approvals", "declines", "holds", "marks", "messages", "notes",
+                   "requests", "ring", "sqlite_sequence", "taken", "told", "watch")
 
 
 def test_a_read_never_creates_the_store(store_path):
@@ -216,6 +221,33 @@ def test_of_project_matches_ignoring_case():
 
 # --- failures ---------------------------------------------------------------------------
 
+def _set_user_version(path, version: int) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _user_version(path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def test_a_store_too_new_is_refused_for_reads_and_writes(too_new):
     with pytest.raises(TooNew) as caught:
         store.read_rows()
@@ -307,6 +339,30 @@ def test_migrate_existing_sets_up_a_store_a_write_left_at_version_zero(store_pat
 def test_migrate_existing_refuses_a_store_too_new(too_new):
     with pytest.raises(TooNew):
         store.migrate_existing()
+
+
+def test_a_migration_the_core_refuses_keeps_its_words(store_path, monkeypatch):
+    import moxi.store
+
+    add(**written())
+    _set_user_version(store_path, store.VERSION - 1)
+    _refuse_loose(monkeypatch)
+    assert [row.name for row in store.read_rows()] == ["web"]
+    with pytest.raises(UpgradeRefused) as caught:
+        add(**written("other"))
+    exc = caught.value
+    assert exc.reason == exc.fix == str(exc)
+    assert exc.exit_code == 3
+    assert isinstance(exc, Unreadable)
+    assert isinstance(exc, moxi.store.StoreUpgradeRefused)
+    assert not isinstance(exc, TooNew)
+    assert "Nothing was changed" in str(exc)
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in str(exc)
+    assert "moxi install services" not in str(exc)
+    assert _user_version(store_path) == store.VERSION - 1
+    with pytest.raises(UpgradeRefused):
+        store.migrate_existing()
+    assert _user_version(store_path) == store.VERSION - 1
 
 
 def test_a_next_version_migrates_a_store_forward(monkeypatch):
@@ -419,9 +475,9 @@ def test_a_step_two_store_migrates_to_step_three_keeping_every_row(store_path):
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
-    assert [r[0] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")] == [
-        "module_stops", "services"]
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables - {OWNER_TABLE} == {"module_stops", "services", *APPROVAL_TABLES}
     conn.close()
     assert store.read_rows() == before
     # The new check: an adopted timer may hold a schedule, a written timer must, and a
@@ -455,7 +511,7 @@ def test_a_step_three_store_migrates_to_step_four_keeping_every_row(store_path):
     assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "web"]
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 4
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
     conn.close()
     assert store.read_rows() == before
     row = add(**adopted("note", kind="triggered", unit="x@failure.service", enabled=True))
@@ -473,6 +529,99 @@ def test_a_services_before_step_three_refuses_a_step_three_store(monkeypatch):
     monkeypatch.setattr(store, "STEPS", store.STEPS[:2])
     monkeypatch.setattr(store, "VERSION", 2)
     monkeypatch.setattr(store, "READS", frozenset({1, 2}))
+    with pytest.raises(TooNew):
+        store.read_rows()
+    with pytest.raises(TooNew):
+        store.write(lambda conn: None)
+
+
+# --- the approvals step -----------------------------------------------------------------
+
+def _store_at(store_path, version: int) -> None:
+    """A store made by this code's first `version` steps, holding the step-two rows (the
+    triggered one too, from version 4)."""
+    import moxi.store
+
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = moxi.store.connect(str(store_path))
+    moxi.store.migrate(conn, store.STEPS[:version])
+    if version >= 2:
+        for sql in _STEP_TWO_ROWS:
+            conn.execute(sql)
+    else:
+        conn.execute(_STEP_TWO_ROWS[0])
+    if version >= 4:
+        conn.execute(
+            "INSERT INTO services (name, form, kind, unit, enabled, platform, created,"
+            " changed, changed_by) VALUES ('note', 'adopted', 'triggered',"
+            " 'x@failure.service', 1, 'linux', 'c6', 'h6', 'x')")
+    conn.commit()
+    conn.close()
+
+
+def test_a_step_four_store_migrates_keeping_every_row(store_path):
+    _store_at(store_path, 4)
+    before = store.read_rows()
+    assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "note", "web"]
+    assert store.migrate_existing() is True
+    conn = sqlite3.connect(store_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 7
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    conn.close()
+    assert {"requests", "approvals", "declines"} <= tables
+    assert store.read_rows() == before
+    assert store.read_ledger() == store.Ledger()
+    # One waiting request a row, one standing approval a row.
+    request = store.Request("r1", "services/web", "d", "amber fox", "b", "claude", store.now())
+    store.write(lambda c: store.insert_request(c, request))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(lambda c: store.insert_request(c, store.Request(
+            "r2", "services/web", "d", "cobalt wren", "b", "claude", store.now())))
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(lambda c: store.insert_request(c, store.Request(
+            "r3", "services/api", "d", "amber fox", "b", "claude", store.now())))
+    store.write(lambda c: store.insert_approval(c, row="services/web", digest="d",
+                                                way="terminal", pointer=None, by="x"))
+    store.write(lambda c: store.insert_approval(c, row="services/web", digest="e",
+                                                way="comms", pointer="comms:1", by="x"))
+    found = store.read_ledger()
+    assert [a.digest for a in found.approvals] == ["d", "e"]
+    assert found.standing("services/web").digest == "e"
+    assert found.approvals[0].end_reason == "replaced by a new approval"
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
+def test_an_older_store_reads_as_no_approvals_and_changes_no_byte(store_path, version):
+    _store_at(store_path, version)
+    before = store_path.read_bytes()
+    assert store.read_ledger() == store.Ledger()
+    assert store.read_rows()
+    assert store_path.read_bytes() == before
+
+
+def test_declared_on_a_step_four_store_returns_its_rows(store_path):
+    from moxi_services import units
+
+    _store_at(store_path, 4)
+    conn = sqlite3.connect(store_path)
+    conn.execute("UPDATE services SET platform = ?, removing = 0", (sys.platform,))
+    conn.commit()
+    conn.close()
+    before = store_path.read_bytes()
+    found = units.declared()
+    assert sorted(found["daemons"]) == ["web"]
+    assert sorted(found["timers"]) == ["mail", "nightly"]
+    assert store_path.read_bytes() == before
+
+
+def test_a_services_before_step_five_refuses_a_step_five_store(monkeypatch):
+    add(**written())
+    store.write(lambda c: store.insert_approval(c, row="services/web", digest="d",
+                                                way="terminal", pointer=None, by="x"))
+    monkeypatch.setattr(store, "STEPS", store.STEPS[:4])
+    monkeypatch.setattr(store, "VERSION", 4)
+    monkeypatch.setattr(store, "READS", frozenset({1, 2, 3, 4}))
     with pytest.raises(TooNew):
         store.read_rows()
     with pytest.raises(TooNew):

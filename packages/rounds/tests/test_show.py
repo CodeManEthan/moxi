@@ -45,7 +45,7 @@ def rounds(tmp_path, add_project, capsys):
 NONE = "a finished stage: the plan holds none"
 OPENED_WAITS = ("step commission, ready", "step build, not-due", "step check, not-due",
                 "step render, not-due", "step verify-build, not-due",
-                "step finish, not-due", NONE)
+                "step fix, not-due", "step finish, not-due", NONE)
 
 
 def ask(target=A, text=SAID, *, at=T2, by="scout", origin="comms:11", **more):
@@ -116,24 +116,27 @@ history: 1 event
     assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
-                           "steps", "checklist", "step", "close", "skips",
-                           "stages", "step_workers", "step_claims", "versions",
+                           "steps", "checklist", "broken", "step", "close", "done_when",
+                           "skips",
+                           "stages", "on_hold", "step_workers", "step_claims",
+                           "versions",
                            "standing", "trace", "threads",
                            "register_unreadable", "builds", "waits", "switches",
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:25]} == {
+    assert {key: found[key] for key in list(found)[:28]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
         "parent": None,
         "inherits": [], "flow": "fix",
         "steps": steps, "checklist": None,
+        "broken": None,
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
-        "close": {"waits": [*OPENED_WAITS]},
-        "skips": [], "stages": [], "step_workers": [], "step_claims": [],
+        "close": {"waits": [*OPENED_WAITS]}, "done_when": None,
+        "skips": [], "stages": [], "on_hold": [], "step_workers": [], "step_claims": [],
         "versions": [],
         "standing": "none", "trace": None, "threads": [],
         "register_unreadable": None}
@@ -145,7 +148,7 @@ def test_the_step_the_round_is_at_is_shown_with_what_it_waits_for(rounds, capsys
     stage(rounds, "B1")
     ask(blocks="B1")
     held = {"reason": f"Q1 holds B1: {SAID}",
-            "fix": f"moxi rounds rule {A} Q1 --text TEXT --said SAID --record PTR"}
+            "fix": f"moxi rounds rule {A} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"}
     assert data(capsys)["step"] == {
         "step": "commission", "stage": "B1", "state": "waiting", "waits": [held],
         "questions": []}
@@ -306,21 +309,22 @@ rulings: 3
     record: comms:12   kind: substance   by: planner   at: {shown(T2)}   stages: all
     reason: it is only a display
   C2: {RULED} Again.
-    said: the operator's words
+    said (typed): the operator's words
     record: https://example.test/said   kind: substance   by: planner   at: {shown(T3)}   stages: all
   C3: {RULED} Thrice.
     said: the operator's words
     record: comms:12   kind: substance   by: planner   at: {shown(T5)}   stages: all
 """ in printed(capsys, A)
     found = data(capsys)["rulings"]
-    assert [(one["id"], one["record"]) for one in found] == [
-        ("C1", "comms:12"), ("C2", "https://example.test/said"),
-        ("C3", "comms:12")]
+    assert [(one["id"], one["record"], one["said_from"]) for one in found] == [
+        ("C1", "comms:12", "message"), ("C2", "https://example.test/said", "typed"),
+        ("C3", "comms:12", "message")]
     assert found[0] == {
         "id": "C1", "text": RULED, "record": "comms:12",
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2,
-        "said": "the operator's words", "answers": None, "supersedes": None,
+        "said": "the operator's words", "said_from": "message", "answers": None,
+        "supersedes": None,
         "revokes": None, "replaced_by": None, "revoked_by": None, "tags": []}
 
 

@@ -13,8 +13,9 @@ from moxi_services import alerts, awake, doctor, projects_link, state, store
 from moxi_services.errors import Busy
 
 from fake_units import Unit
-from services_kit import add, written
+from services_kit import add, adopted, written
 from test_alerts import BadConfig, FakeComms
+from test_approvals import a_daemon, a_timer, no_modules, run  # noqa: F401 - a fixture
 
 PY = sys.executable
 
@@ -25,13 +26,15 @@ def by_name(found):
 
 def test_no_store_is_ok_and_creates_nothing(fake, store_path):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "ok"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "ok"), ("alerts", "off"), ("schedule guard", "off")]
     assert not store_path.exists()
 
 
 def test_a_store_newer_than_the_code_fails(fake, too_new):
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "fail"), ("alerts", "off"), ("schedule guard", "off")]
     assert "newer than" in found[0].detail and "moxi install services" in found[0].fix
 
 
@@ -39,7 +42,8 @@ def test_an_unreadable_store_fails(fake, store_path):
     store_path.parent.mkdir(parents=True, exist_ok=True)
     store_path.write_bytes(b"this is no database, not even close" * 100)
     found = list(doctor.rows())
-    assert [(r.name, r.state) for r in found] == [("store", "fail"), ("alerts", "off")]
+    assert [(r.name, r.state) for r in found] == [
+        ("store", "fail"), ("alerts", "off"), ("schedule guard", "off")]
 
 
 def test_a_busy_store_warns(fake, monkeypatch):
@@ -47,8 +51,8 @@ def test_a_busy_store_warns(fake, monkeypatch):
         raise Busy()
 
     monkeypatch.setattr(store, "read_rows", busy)
-    assert [(r.name, r.state) for r in doctor.rows()] == [("store", "warn"),
-                                                          ("alerts", "off")]
+    assert [(r.name, r.state) for r in doctor.rows()] == [
+        ("store", "warn"), ("alerts", "off"), ("schedule guard", "off")]
 
 
 def test_each_user_row_is_its_verdict(fake):
@@ -83,6 +87,66 @@ def test_a_failing_health_check_fails_the_row(fake):
     fake.written["web"] = Unit("daemon", enabled=True, active=True)
     row = by_name(doctor.rows())["services/web"]
     assert (row.state, row.detail) == ("fail", "health check failed: 503")
+
+
+def test_each_armed_timer_no_row_holds_warns_with_its_register_line(fake):
+    add(**adopted("held", unit="held.timer", enabled=True))
+    add(**written("backup"))
+    fake.armed = ("backup.timer", "held.timer", "moxi-demo-own.timer",
+                  "Nightly Reports.timer")
+
+    found = by_name(doctor.rows())
+
+    assert "timer:held.timer" not in found and "timer:moxi-demo-own.timer" not in found
+    backup = found["timer:backup.timer"]
+    assert (backup.state, backup.detail, backup.fix) == (
+        "warn", "backup.timer is armed, but no services row holds it",
+        "moxi services add backup-2 --unit backup.timer --timer --enable")
+    nightly = found["timer:Nightly Reports.timer"]
+    unit = '"Nightly Reports.timer"' if sys.platform == "win32" else "'Nightly Reports.timer'"
+    assert nightly.fix == (
+        f"moxi services add nightly-reports --unit {unit} --timer --enable")
+
+
+def test_windows_matches_a_rows_task_ref_without_case(fake):
+    add(**adopted("held", unit="\\Jobs\\Nightly", enabled=True, platform="win32"))
+    fake.supervisor = "schtasks"
+    fake.armed = ("\\jobs\\nightly",)
+    assert "timer:\\jobs\\nightly" not in by_name(doctor.rows())
+
+
+def test_a_timer_inventory_that_does_not_answer_is_one_warning(fake, monkeypatch):
+    stuck = threading.Event()
+    monkeypatch.setattr(fake, "armed_timers", lambda: stuck.wait(30))
+    monkeypatch.setattr(doctor, "STATUS_SECONDS", 0.2)
+    began = time.monotonic()
+    found = list(doctor.rows())
+    took = time.monotonic() - began
+    stuck.set()
+    assert took < 2 and not [row for row in found if row.name.startswith("timer:")]
+    unread = by_name(found)["timer inventory"]
+    assert unread.state == "warn" and "timed out after 0.2 s" in unread.detail
+
+
+def test_a_timer_inventory_that_fails_is_one_warning_that_says_why(fake):
+    fake.armed_problem = "inventory denied"
+    found = list(doctor.rows())
+    assert [(row.name, row.state) for row in found] == [
+        ("store", "ok"), ("timer inventory", "warn"), ("alerts", "off"),
+        ("schedule guard", "off")]
+    assert "not all read" in found[1].detail and "inventory denied" in found[1].detail
+
+
+def test_a_timer_inventory_read_in_part_keeps_the_timers_it_found(fake):
+    fake.armed = ("backup.timer",)
+    fake.armed_problem = "broken.plist cannot be read"
+    found = by_name(doctor.rows())
+    assert found["timer:backup.timer"].state == "warn"
+    assert "broken.plist" in found["timer inventory"].detail
+
+
+def test_a_timer_inventory_read_in_full_with_nothing_to_tell_adds_no_row(fake):
+    assert [row.name for row in doctor.rows()] == ["store", "alerts", "schedule guard"]
 
 
 def test_the_limits_fit_inside_the_doctors():
@@ -265,3 +329,28 @@ def test_the_alerts_row_warns_on_a_record_that_does_not_read(fake):
     alerts.path().write_text("{not json", encoding="utf-8")
     row = doctor.alerts_row(comms=FakeComms())
     assert row.state == "warn" and "starts its counts again" in row.detail
+
+
+# --- approvals --------------------------------------------------------------------------
+
+def test_the_doctor_counts_rows_running_without_approval_and_names_the_first_few(
+        fake, no_modules):
+    for n in range(5):
+        a_daemon(fake, f"web{n}", on=True)
+    a_daemon(fake, "idle")
+    found = [r for r in doctor.rows() if r.name == doctor.APPROVALS_ROW]
+    assert len(found) == 1 and found[0].state == "warn"
+    assert found[0].detail == ("5 rows run without approval: services/web0, services/web1, "
+                               "services/web2, and 2 more")
+
+
+def test_the_doctor_warns_of_each_row_changed_since_approved(fake, no_modules, capsys):
+    a_timer(fake)
+    a_timer(fake, "hourly")
+    assert run(capsys, "enable", "nightly", "hourly")[0] == 0
+    store.write(lambda c: c.execute("UPDATE services SET every = '5m' WHERE name = 'nightly'"))
+    found = {r.name: r for r in doctor.rows()}
+    assert found["approval:services/nightly"].state == "warn"
+    assert "approval:services/hourly" not in found
+    assert doctor.APPROVALS_ROW not in found
+    assert all(r.state != "fail" for r in found.values() if "approval" in r.name)

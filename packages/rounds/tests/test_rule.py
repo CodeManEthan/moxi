@@ -38,11 +38,13 @@ def run(target, *argv, text=SAID, record="comms:12"):
 
 
 def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
-            question=None, chose=None, tags="none"):
+            question=None, chose=None, tags="none", typed=False):
     """What `rule` prints for one ruling: the sentence as recorded, the operator's
-     `words` kept with it (None for none), the question it answers with the option
-    `chose`, `(key, line)`, it chose, and its `tags` as printed (None for no line)."""
-    kept = "" if words is None else f"said: {words}\n"
+     `words` kept with it (None for none), marked when `typed` by whoever recorded it,
+    the question it answers with the option `chose`, `(key, line)`, it chose, and its
+    `tags` as printed (None for no line)."""
+    label = "said (typed)" if typed else "said"
+    kept = "" if words is None else f"{label}: {words}\n"
     answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
     if chose is not None:
         answers += f"chose {chose[0]}: {chose[1]}\n"
@@ -72,11 +74,25 @@ def test_a_plain_ruling_is_recorded_in_the_rounds_log(rounds, capsys):
     [event] = rulings(round_log(rounds))
     assert {key: event[key] for key in event if key not in ("v", "n", "at", "said")} == {
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": SAID,
-        "record": "comms:12", "kind": "substance", "stages": "all"}
+        "record": "comms:12", "kind": "substance", "stages": "all",
+        "said_from": "message"}
     assert event["said"] == "the operator's words"
     assert not log.exists(log.project_log(rounds))
     out, err = capsys.readouterr()
     assert out == printed("C1", SAID) and err == ""
+
+
+def test_recorded_as_marks_words_typed_by_the_recorder_and_not_a_messages(rounds,
+                                                                         capsys):
+    words = "Oui, « là » — d’accord"
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", words,
+                 "--record", "https://example.test/said"]) == 0
+    typed = capsys.readouterr().out
+    assert run("proj-a/a-round", text=SAID + " Again.") == 0
+    copied = capsys.readouterr().out
+
+    assert typed == printed("C1", SAID, words=words, typed=True)
+    assert copied == printed("C2", SAID + " Again.")
 
 
 def test_a_readback_item_is_no_longer_a_ruling_form(rounds, capsys):
@@ -112,7 +128,7 @@ def test_a_rounds_state_holds_its_rulings(rounds):
     assert state.fold(log.read(round_log(rounds))).rulings == [state.Ruling(
         id="C1", text=SAID, record="comms:12", reason="it is not ours to work out",
         kind=ruling.SUBSTANCE, rules=None, stages=("B2", "B3"), scope=(),
-        actor="planner", at=AT, said="the operator's words")]
+        actor="planner", at=AT, said="the operator's words", said_from="message")]
 
 
 def test_the_real_command_records_a_ruling(rounds, capsys):
@@ -180,7 +196,7 @@ def test_a_standing_ruling_from_a_round_goes_in_the_projects_register(rounds, ca
     [event] = rulings(log.project_log(rounds))
     assert {key: event[key] for key in event if key not in ("v", "n", "at", "said")} == {
         "actor": "planner", "type": "ruling.recorded", "id": "S1", "text": SAID,
-        "record": "comms:12", "kind": "substance"}
+        "record": "comms:12", "kind": "substance", "said_from": "message"}
     assert event["said"] == "the operator's words"
     assert round_log(rounds).read_bytes() == before
     assert capsys.readouterr().out == printed("S1", SAID, "proj-a")
@@ -206,7 +222,7 @@ def test_a_projects_state_holds_the_register(rounds):
         id="S1", text=SAID, record="https://example.com/pages/7", reason=None,
         kind=ruling.SUBSTANCE, rules=None, stages=None,
         scope=({"repo": "proj-a", "path": "packages/ui/**"}, {"repo": "proj-b"}),
-        actor="planner", at=AT, said="the operator's words")]
+        actor="planner", at=AT, said="the operator's words", said_from="typed")]
 
 
 def test_a_project_with_no_rounds_dir_yet_gets_its_register(
@@ -300,7 +316,7 @@ def test_a_pointer_of_no_known_shape_is_refused_and_the_logs_are_untouched(
     assert out == "" and "refused, with nothing written" in err
     assert repr(pointer) in err and "comms:<digits>" in err
     standing = " --standing" if "--standing" in target else ""
-    assert f"run: moxi rounds rule {target[0]} --text TEXT --said SAID --record PTR{standing}" in err
+    assert f"run: moxi rounds rule {target[0]} --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR{standing}" in err
     assert logs(rounds) == before
 
 
@@ -352,7 +368,7 @@ def test_a_stage_the_round_does_not_have_is_refused(rounds, capsys):
 
     err = capsys.readouterr().err
     assert "B9 is not a stage of proj-a/a-round: its stages are B1, B2, B3" in err
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --said SAID --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR "
             "[--stages LIST]") in err
     assert logs(rounds) == before
 
@@ -407,7 +423,7 @@ def test_an_answer_is_a_ruling_of_substance_on_the_stages_the_question_held_up(
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": ANSWER,
         "question": "Q1", "state": "ruled", "stages": stages, "record": "comms:12",
         "kind": "substance", "rules": "Q1",
-        "said": "the operator's words"}
+        "said": "the operator's words", "said_from": "message"}
     found = question(round_log(staged))
     assert (found.state, found.ruling) == ("ruled", "C1")
     assert found.blocks == ("all" if blocks is None else questions.parse_blocks(blocks))
@@ -421,9 +437,26 @@ def test_an_answer_needs_its_sentence_and_the_operators_pointer(staged, capsys):
     assert run("proj-a/a-round", "Q1", text=None) == 2
     assert "an answer needs its sentence" in capsys.readouterr().err
     assert run("proj-a/a-round", "Q1", text=ANSWER, record=None) == 3
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR"
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"
             in capsys.readouterr().err)
     assert run("proj-a/a-round", "Q1", text=ANSWER, record="the operator said so") == 3
+    assert logs(staged) == before
+
+
+@pytest.mark.parametrize("item, fix", [
+    (None, "say what was ruled with --text TEXT [--said SAID unless PTR is comms:<digits>], "
+           "where PTR is the pointer given to --record"),
+    ("Q1", "say what the operator answered with --text TEXT [--said SAID unless PTR is "
+           "comms:<digits>], where PTR is the pointer given to --record, or name the "
+           "option the operator chose with --chose K")])
+def test_a_ruling_with_no_sentence_says_what_ptr_is_in_its_fix(staged, item, fix):
+    ask()
+    before = logs(staged)
+
+    with pytest.raises(BadArgument) as raised:
+        ruling.rule("proj-a/a-round", item=item, record="comms:12", by="planner")
+
+    assert raised.value.fix == fix
     assert logs(staged) == before
 
 
@@ -448,7 +481,7 @@ def test_a_second_answer_is_refused_and_names_the_first(staged, capsys):
 
     out, err = capsys.readouterr()
     assert out == "" and "Q1 is already ruled, by C1" in err
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR "
             "--supersedes C1") in err
     assert logs(staged) == before
 
@@ -706,7 +739,7 @@ def test_an_answer_to_a_projects_question_goes_in_the_projects_log(staged, capsy
         "actor": "planner", "type": "ruling.recorded", "id": "S1", "text": ANSWER,
         "question": "P1", "state": "ruled", "record": "comms:12", "kind": "substance",
         "rules": "P1",
-        "said": "the operator's words"}
+        "said": "the operator's words", "said_from": "message"}
     assert round_log(staged).read_bytes() == before
     assert question(log.project_log(staged), "P1").state == "ruled"
     assert capsys.readouterr().out == printed("S1", ANSWER, "proj-a",
@@ -919,7 +952,8 @@ def test_an_answer_names_the_key_the_operator_chose(staged, capsys):
     assert run("proj-a/a-round", "Q1", "--chose", "b", "--as", "planner",
                text=ANSWER) == 0
 
-    assert last(round_log(staged)) == {"said": "the operator's words"} | {
+    assert last(round_log(staged)) == {"said": "the operator's words",
+                                       "said_from": "message"} | {
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": ANSWER,
         "chose": "b", "question": "Q1", "state": "ruled", "stages": "all",
         "record": "comms:12", "kind": "substance", "rules": "Q1"}
@@ -992,7 +1026,7 @@ def test_a_key_chosen_of_a_question_with_no_options_is_refused(staged, capsys):
 
     err = capsys.readouterr().err
     assert "Q1 has no options, so there is no 'a' to choose" in err
-    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR" in err
+    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR" in err
     assert logs(staged) == before
 
 
@@ -1087,7 +1121,8 @@ def test_a_ruling_given_with_a_sentence_and_none_of_the_operators_words_is_refus
 
     err = capsys.readouterr().err
     assert "a ruling given with --text is worded by whoever records it" in err
-    assert "add --said SAID" in err
+    assert "comms message 12 carries none that count" in err
+    assert "send the operator's words again in its message tool's words field" in err
     assert logs(staged) == before
 
 
@@ -1098,7 +1133,9 @@ def test_a_correction_given_with_a_sentence_needs_the_operators_words_too(rounds
     assert main(["rule", "proj-a/a-round", "--text", "Said better.", "--supersedes", "C1",
                  "--record", "comms:13"]) == 2
 
-    assert "add --said SAID" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "comms message 13 carries none that count" in err
+    assert "send the operator's words again in its message tool's words field" in err
     assert logs(rounds) == before
 
 
@@ -1150,4 +1187,8 @@ def test_words_that_say_nothing_are_refused(rounds, capsys):
 def test_the_help_gives_the_limit_the_code_holds(capsys):
     assert main(["rule", "--help"]) == 0
 
-    assert f"{ruling.SAID_MAX_CHARS:,} characters" in " ".join(capsys.readouterr().out.split())
+    shown = " ".join(capsys.readouterr().out.split())
+    assert f"{ruling.SAID_MAX_CHARS:,} characters" in shown
+    assert "--said SAID for a --record that is not a comms message" in shown
+    assert ("A comms pointer's words come from the message, copied by rounds, and --said "
+            "beside one is refused") in shown

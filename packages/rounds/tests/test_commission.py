@@ -8,18 +8,21 @@ import json
 import os
 from pathlib import Path
 
+import design_kit
 import pytest
+from moxi import files
 from moxi_dev.testing import toml_string
 from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
-from moxi_rounds import (by_branch, commissioning, freezing, log, opening, places, steps,
-                         write)
+from moxi_rounds import (by_branch, commissioning, freezing, log, marking, on_hold,
+                         opening, places, steps, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
+PTR = "comms:1234567"
 
 
 @pytest.fixture
@@ -101,6 +104,77 @@ def test_a_commission_cuts_the_branch_from_the_target_and_records_the_build(
     said = capsys.readouterr().out
     assert f"round {ROUND}   stage B1   flow fix\n" in said
     assert f"commissioned for coder   build {event['build']}" in said
+
+
+@pytest.mark.parametrize("whose", [on_hold.STAGE, on_hold.PROJECT])
+def test_a_self_start_commission_refuses_a_held_stage_without_writing(
+        repo, opened, whose):
+    path = opened()
+    target, stage = ((ROUND, "B1") if whose == on_hold.STAGE
+                     else ("proj-a", None))
+    marking.set_hold(target, stage, held=True, record=PTR, by="planner")
+    before = path.read_bytes()
+
+    with pytest.raises(commissioning.SelfStartHeld) as caught:
+        commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                                 self_start=True)
+
+    assert caught.value.hold.whose == whose
+    assert path.read_bytes() == before
+    assert not events(path, "build.commissioned")
+    assert repo.git("branch", "--list", "work") == ""
+
+
+@pytest.mark.parametrize("whose", [on_hold.STAGE, on_hold.PROJECT])
+def test_a_hand_commission_releases_a_held_stage(repo, opened, tmp_path, whose):
+    path = opened()
+    target, stage = ((ROUND, "B1") if whose == on_hold.STAGE
+                     else ("proj-a", None))
+    marking.set_hold(target, stage, held=True, record=PTR, by="planner")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    state = states.fold(log.read(path))
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    register = (states.fold(log.read(project_log)) if project_log.exists()
+                else states.State())
+    assert made.event["stage"] == "B1"
+    assert on_hold.of(state, register, "B1") is None
+
+
+@pytest.mark.parametrize("self_start", [True, False])
+def test_only_a_self_start_commission_holds_the_projects_lock_as_it_writes(
+        repo, opened, monkeypatch, self_start):
+    opened()
+    real = commissioning._add_worktree
+    held = []
+
+    def seen(*args, **kwargs):
+        held.append(files.lock_held(write.project_lock("proj-a")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commissioning, "_add_worktree", seen)
+
+    commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                             self_start=self_start)
+
+    assert held == [self_start]
+
+
+def test_a_self_start_commission_refuses_an_unreadable_project_log(
+        repo, opened, tmp_path):
+    path = opened()
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    project_log.write_text("not an event\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(commissioning.SelfStartProjectUnreadable):
+        commissioning.commission(ROUND, "B1", builder="coder", by="timer",
+                                 self_start=True)
+
+    assert path.read_bytes() == before
+    assert not events(path, "build.commissioned")
+    assert repo.git("branch", "--list", "work") == ""
 
 
 def test_a_commission_records_the_shipped_render_settings_with_no_command(repo, opened):
@@ -742,9 +816,10 @@ def folded_with(tmp_path, *size):
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="small")
     block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
-                       "after = []", *size])
+                       'done_when = "tests"', "after = []", *size])
     (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
-        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+        design_kit.with_rows(f"# A design\n\n```toml rounds\n{block}\n```\n"),
+        encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
 
@@ -846,7 +921,7 @@ def test_a_question_on_every_stage_holds_the_stage_declaring_would_make(repo, op
 
     assert unmet.reason == ("Q1 holds every stage, so it holds B1 the moment commission "
                             "declares it: Which name?")
-    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
+    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR",
                 "withdraw:Q1", "park:Q1 --until WHAT", "narrow:Q1=LIST|none"):
         assert way in unmet.fix
     assert path.read_bytes() == before

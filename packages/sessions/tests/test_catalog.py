@@ -16,7 +16,7 @@ from moxi_sessions import find
 from moxi_sessions.catalog import (ACTIVITY_BYTES, Catalog, Details, Said, Unread,
                                    by_program, cut, reset, shared)
 from moxi_sessions.errors import Unreadable
-from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, UNKNOWN
+from moxi_sessions.shape import ANTIGRAVITY, CLAUDE, CODEX, OPENCODE, UNKNOWN
 from moxi_sessions.source import HEAD_LINES
 from moxi_sessions.view import TEXT_MAX
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -26,6 +26,7 @@ from moxi_sessions.testing.codex import spawn_meta
 from conftest import write_config
 from test_cut_read import AT, own_roots
 from test_cut_read import cut as cut_at
+from test_find import conversation
 
 
 def sid(n: int) -> str:
@@ -130,6 +131,22 @@ def test_opencode_lists_sessions_with_no_parent_and_counts_their_children(roots)
     assert entries[parent.id].path == str(roots[OPENCODE])
     assert entries[parent.id].size is None
     assert entries[alone.id].changed == START + 60
+
+
+def test_antigravity_counts_the_children_its_tracking_files_name(tmp_path):
+    root = tmp_path / "antigravity"
+    parent = conversation(root, "parent", "child-a", "child-b", "ghost")
+    conversation(root, "child-a", "grandchild")
+    for name in ("child-b", "grandchild"):
+        conversation(root, name)
+    conversation(root, "orphan")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+    entries = {e.session: e for e in gathered.entries if e.harness == ANTIGRAVITY}
+
+    assert {name: e.subagents for name, e in entries.items()} == {"parent": 2, "orphan": 0}
+    assert entries["parent"].path == str(parent)
+    assert [r for r in gathered.roots if r.harness == ANTIGRAVITY] == []
 
 
 def test_codex_leaves_spawned_threads_out_and_keeps_a_fork(roots):
@@ -359,6 +376,20 @@ def test_a_session_whose_subagents_dir_cannot_be_listed_has_no_count(roots, lock
     assert entries[sid(1)].subagents is None and entries[sid(2)].subagents == 0
     # A subagents folder holds no main session, so nothing is lost.
     assert gathered.roots == (Unread(CLAUDE, str(roots[CLAUDE]), None, 1),)
+
+
+@not_root
+def test_an_antigravity_tracking_dir_that_cannot_be_listed_gives_no_count(tmp_path,
+                                                                         locked):
+    root = tmp_path / "antigravity"
+    locked(conversation(root, "parent", "child").parents[1] / "subagents")
+    conversation(root, "alone")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+
+    assert {e.session: e.subagents for e in gathered.entries} == {"parent": None, "alone": 0}
+    # A tracking folder holds no main session, so nothing is lost.
+    assert gathered.roots == (Unread(ANTIGRAVITY, str(root), None, 1),)
 
 
 @not_root
@@ -1223,3 +1254,203 @@ def test_with_a_cut_list_an_entry_that_no_longer_checks_out_is_not_read_and_is_n
     assert unread.parts == 1
     assert [why for _, why in unread.lost] == [
         "changed since the snapshot: the file's bytes before its cut differ"]
+
+
+# --- a subagent's end as a hook reads it ------------------------------------------------------
+
+AGENT = "a0190b00000000a1"
+#: A notice whole, as Claude Code 2.1.355 gives it to the prompt hook (its path shortened).
+WHOLE_NOTICE = """<task-notification>
+<task-id>adbc1ec71ee095a40</task-id>
+<tool-use-id>toolu_17979379099946061230</tool-use-id>
+<output-file>/tmp/session/tasks/adbc1ec71ee095a40.output</output-file>
+<status>completed</status>
+<summary>Agent "sub A" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>A done</result>
+<usage><subagent_tokens>15</subagent_tokens><tool_uses>1</tool_uses><duration_ms>3431</duration_ms></usage>
+</task-notification>"""
+INTERIM = ("This agent stopped with background work of its own still running; the result "
+           "below may be interim.")
+
+
+def told(task: str | None = AGENT, status: str | None = "completed", *,
+         note: str = "A task-notification fires each time this agent stops.",
+         call: str | None = "toolu_other", result: str = "done") -> str:
+    """A task notice; a None `task`, `status` or `call` leaves its tag out."""
+    parts = ["<task-notification>"]
+    if task is not None:
+        parts.append(f"<task-id>{task}</task-id>")
+    if call is not None:
+        parts.append(f"<tool-use-id>{call}</tool-use-id>")
+    if status is not None:
+        parts.append(f"<status>{status}</status>")
+    parts += [f"<note>{note}</note>", f"<result>{result}</result>", "</task-notification>"]
+    return "\n".join(parts)
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "killed", "vanished"])
+def test_ended_tasks_takes_any_status_but_running_as_an_end(status):
+    assert catalog_module.ended_tasks(told(status=status)) == (AGENT,)
+
+
+_NO_END = {
+    "an interim note": told(note=INTERIM),
+    "the status running": told(status="running"),
+    "no status": told(status=None),
+    "an empty status": told(status=""),
+    "a blank status": told(status="  "),
+    "no task id": told(task=None),
+    "an empty task id": told(task=""),
+}
+
+
+@pytest.mark.parametrize("text", list(_NO_END.values()), ids=list(_NO_END))
+def test_ended_tasks_takes_no_end_from_a_notice_that_tells_none(text):
+    assert catalog_module.ended_tasks(text) == ()
+
+
+def test_ended_tasks_reads_each_notice_that_follows_with_only_white_space_between():
+    two = told("a1") + "\n\n" + told("a2", "failed")
+    assert catalog_module.ended_tasks(two) == ("a1", "a2")
+    assert catalog_module.ended_tasks(told("a1", note=INTERIM) + "\n" + told("a2")) == ("a2",)
+    assert catalog_module.ended_tasks(told("a1") + "\n" + told("a2", "running")) == ("a1",)
+    assert catalog_module.ended_tasks(told("a1") + "\nthen\n" + told("a2")) == ("a1",)
+
+
+def test_ended_tasks_does_not_read_a_notice_quoted_in_anothers_result():
+    quoted = told("a1", result="it said:\n" + told("a2") + "\nand stopped")
+    assert catalog_module.ended_tasks(quoted) == ("a1",)
+    assert catalog_module.ended_tasks(told("a1", note=INTERIM, result=told("a2"))) == ()
+
+
+@pytest.mark.parametrize("before", ["Look at this:\n", "Background tasks finished.\n\n",
+                                    "x"])
+def test_ended_tasks_reads_no_notice_after_other_text(before):
+    assert catalog_module.ended_tasks(before + told()) == ()
+
+
+def test_ended_tasks_skips_the_opening_characters_and_white_space_before_the_first():
+    assert catalog_module.ended_tasks("\ufeff\u200b \n\t" + told()) == (AGENT,)
+
+
+def test_ended_tasks_takes_the_later_of_two_notices_about_one_id():
+    ended, interim = told("a1"), told("a1", note=INTERIM)
+    assert catalog_module.ended_tasks(ended + "\n" + interim) == ()
+    assert catalog_module.ended_tasks(interim + "\n" + ended) == ("a1",)
+    assert catalog_module.ended_tasks(ended + "\n" + told("a1", "failed")) == ("a1",)
+    # Each id once, at the place of the notice that decides it.
+    assert catalog_module.ended_tasks(
+        "\n".join((told("a1"), told("a2"), told("a1", "killed")))) == ("a2", "a1")
+
+
+@pytest.mark.parametrize("text", [
+    "<task-notification>\n<task-id>a1</task-id>\n<status>completed",
+    "<task-notification>", "", "   ", None, 5, 1.5, b"<task-notification>",
+    ["<task-notification>"], {"text": told()}, "\ud800" + told()])
+def test_ended_tasks_raises_nothing_on_any_input(text):
+    assert isinstance(catalog_module.ended_tasks(text), tuple)
+
+
+def test_ended_tasks_reads_an_unclosed_notice_to_the_texts_end():
+    assert catalog_module.ended_tasks(
+        "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>") == ("a1",)
+    assert catalog_module.ended_tasks(None) == () and catalog_module.ended_tasks("") == ()
+    assert catalog_module.ended_tasks(5) == ()
+
+
+def test_ended_tasks_gives_the_task_id_of_a_whole_notice_never_its_tool_use_id():
+    assert catalog_module.ended_tasks(WHOLE_NOTICE) == ("adbc1ec71ee095a40",)
+    assert catalog_module.ended_tasks(WHOLE_NOTICE + "\n" + WHOLE_NOTICE) == (
+        "adbc1ec71ee095a40",)
+
+
+#: A finished foreground `Agent` call's result and a background start's, with the keys
+#: Claude Code 2.1.355 gives them (values shortened).
+FINISHED = {"status": "completed", "prompt": "look", "agentId": AGENT,
+            "agentType": "general-purpose", "toolsUsed": [], "harnessNoteCount": 0,
+            "harnessTailCount": 0, "adviceNotes": [], "harnessSectionHash": "h",
+            "content": [{"type": "text", "text": "found it"}], "resolvedModel": "m",
+            "totalDurationMs": 3431, "totalTokens": 15, "totalToolUseCount": 1,
+            "usage": {}, "toolStats": {}, "canContinueAgent": True}
+STARTED = {"isAsync": True, "status": "async_launched", "agentId": AGENT,
+           "description": "look", "resolvedModel": "m", "prompt": "look",
+           "outputFile": "/tmp/session/tasks/x.output", "canReadOutputFile": True,
+           "canContinueAgent": True}
+
+
+def test_ended_subagent_gives_the_agent_id_of_a_finished_call():
+    assert catalog_module.ended_subagent(FINISHED) == AGENT
+    assert catalog_module.ended_subagent({"agentId": AGENT, "status": "failed"}) == AGENT
+    assert catalog_module.ended_subagent({"agentId": AGENT}) == AGENT
+
+
+@pytest.mark.parametrize("response", [
+    STARTED, {**STARTED, "builtInFork": True}, {"status": "completed"},
+    {"agentId": "", "status": "completed"}, {"agentId": 5, "status": "completed"},
+    {"agentId": None}, [FINISHED], "agentId: " + AGENT, None, 5, {}],
+    ids=["a background start", "a forks start", "no agentId", "an empty agentId",
+         "a number", "a null", "a list", "text", "None", "a number for the result",
+         "an empty result"])
+def test_ended_subagent_gives_none_for_a_start_or_another_shape(response):
+    assert catalog_module.ended_subagent(response) is None
+
+
+# What each read says of one subagent, and the transcript holding the same line: a notice
+# a task notification carries, a result the `Agent` call's tool result holds. The two
+# agree but for a notice with no status, which the transcript reads as an end with none.
+_SAME = {
+    "a completed notice": ("notice", told(), True),
+    "a failed notice": ("notice", told(status="failed"), True),
+    "a killed notice": ("notice", told(status="killed"), True),
+    "an unknown status": ("notice", told(status="vanished"), True),
+    "an interim notice": ("notice", told(note=INTERIM), False),
+    "a running notice": ("notice", told(status="running"), False),
+    "a notice with no task id": ("notice", told(task=None), False),
+    "a notice about another task": ("notice", told("a0190b00000000ff"), False),
+    "a finished call": ("result", FINISHED, True),
+    "a call with no status": ("result", {"agentId": AGENT}, True),
+    "a background start": ("result", STARTED, False),
+    "a call with no agentId": ("result", {"status": "completed"}, False),
+    "a call with an empty agentId": ("result", {"agentId": "", "status": "completed"},
+                                     False),
+    "a call with a number for agentId": ("result", {"agentId": 5}, False),
+}
+_APART = {
+    "a notice with no status": told(status=None),
+    "a notice with an empty status": told(status=""),
+}
+
+
+def _transcript_end(roots, kind: str, told_of: object):
+    t = transcript(roots)
+    t.user("go", origin="human")
+    call = t.request().tool_use("Agent", {"prompt": "look", "description": "look"})
+    sub = t.subagent(AGENT, tool_use_id=call)
+    sub.user("look")
+    sub.assistant("found it")
+    if kind == "notice":
+        t.tool_result(call, "Async agent launched successfully.", toolUseResult=STARTED)
+        t.user(told_of, origin="task-notification")
+    else:
+        t.tool_result(call, [{"type": "text", "text": "found it"}], toolUseResult=told_of)
+    t.write()
+    listing = find.subagents(find.Source(CLAUDE, str(t.path), t.session_id))
+    return Catalog(roots).subagent_times(listing)[AGENT]["ended"]
+
+
+@pytest.mark.parametrize("kind,told_of,ends", list(_SAME.values()), ids=list(_SAME))
+def test_the_hooks_reads_and_the_transcripts_say_the_same_end(kind, told_of, ends, roots,
+                                                              own_config):
+    said = (AGENT in catalog_module.ended_tasks(told_of) if kind == "notice"
+            else catalog_module.ended_subagent(told_of) == AGENT)
+    assert said is ends
+    assert (_transcript_end(roots, kind, told_of) is not None) is ends
+
+
+@pytest.mark.parametrize("text", list(_APART.values()), ids=list(_APART))
+def test_a_notice_with_no_status_ends_a_subagent_in_the_transcript_alone(text, roots,
+                                                                        own_config):
+    assert catalog_module.ended_tasks(text) == ()
+    ended = _transcript_end(roots, "notice", text)
+    assert ended is not None and ended["status"] is None and ended["at"] is not None

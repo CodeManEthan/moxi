@@ -2,6 +2,132 @@
 
 ## Unreleased
 
+- `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
+  answer `unknown` for a minute. It is no sign of an update until this process loads a
+  file of it. A launcher relaunch on an install without comms, projects or notes went
+  back to its wait each minute because of it, and never restarted the session.
+- `moxi config set`, `unset` and `answer` now refuse to turn a timer on from any run that
+  fails the person test (`moxi.terminal.person()`): an agent session, a run with no
+  terminal, or a window Moxi started. The same holds for a daemon's switch (its `switch`
+  and its login switch) and for the switch of a foreign timer a module wrapped. Turning
+  off, and every other change, is never refused. The refusal names `moxi services enable
+  MODULE/NAME`, which asks the operator's approval, when services is installed and can
+  turn the unit on; else, as for a daemon's login switch, it says the turn-on is the
+  operator's, at their own terminal. The Settings page's own
+  write passes for a page signed in at the person's terminal: its child carries
+  `MOXI_UI_PERSON=1`, which counts only when no agent is above it and ui's shell is the
+  first Moxi program or unit the process walk meets. `moxi.units.timer_turned_on`,
+  which served the old refusal, is gone.
+- `moxi install`'s "Turn it on?" for a new timer, its install questions whose key is a
+  timer switch, and the `--units-only` hold now ask only a run that passes the person
+  test. A held timer's line names the way to it: with services installed, `moxi install
+  MODULE`, which writes it off, then `moxi services enable MODULE/NAME`; for a timer with
+  no switch, or without services, the operator running the units-only write at their own
+  terminal. An install with no terminal behaves as before: a new timer is written off with
+  the line that turns it on, and `--units-only` holds a timer that would run (exit 3).
+- New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
+  Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
+  `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
+  session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
+  compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
+- A module can keep a change of its settings for the person at the keyboard: its
+  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
+  lists it as `config_fence`) is given the settings as they stand and as the change would
+  leave them, and returns what only the person may do, or None. `moxi config set`,
+  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
+  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
+  asks it. A module with no `CONFIG_FENCE` changes nothing.
+- New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
+  it raises `PermissionError`, for as long as `replace` does, so a read of a file another
+  process replaces waits out the replace there. Elsewhere it calls `step` once.
+- New public module `moxi.mentions`: the names in a text that Claude Code or Grok would
+  attach because an `@` comes before them, and the text written so that the harness
+  reads them as plain text. `attached(text, harness, lookup)` gives where each such name
+  is; `plain(text, harness, lookup)` gives the text with each made plain (inside
+  backticks, or quotes where it is already in code, or without its `@`);
+  `on_disk(cwd, home=None, second=None)` gives the lookup of what a harness started in
+  `cwd` finds on disk, with an optional second lookup for paths the disk doesn't hold
+  yet. `FINDERS` holds one reader per harness; a harness not listed keeps its text
+  unchanged. The launcher's first-turn preparation uses it.
+- On Windows, a read of the placer's ledger that meets another process renaming a new
+  ledger into place is tried again for as long as `moxi.files.replace` tries, so `plan`,
+  `status`, `targets`, `placed_targets` and the doctor no longer fail on it, nor show
+  a false "cannot be read" row. Elsewhere a read error is raised at once, as before.
+- `python -m moxi.source write` takes `--run ID`, and `moxi.source.build` a `run`
+  keyword: the id of the run that writes, kept in the record as `run`. An updating
+  record keeps `since` only from one updating by the same run, so an update started
+  after one that was killed starts its own clock, and the doctor no longer calls it
+  stalled at once. Without `--run` the record is as before.
+- `moxi.harnesses.SigninStatus` gains `who`, the field of a sign-in answer that names the
+  signed-in account (Claude's `email`), None for a row whose answer names nobody.
+- New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
+  with supervisor refs, and a problem when the inventory cannot be read in full (one
+  LaunchAgents plist that can't be parsed, for example). It covers user
+  and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
+  Task Scheduler tasks outside the Microsoft folder.
+- `moxi.owned` gains `tree_problem`, which names the first thing that makes a folder's tree
+  unsafe to remove (a nested mount, an entry on another device, a junction or an entry that
+  can't be read), and `mount_points`, the mounts inside a folder. `TrashLog.retry` now also
+  deletes again an entry whose delete left parts behind. On Windows `delete` clears the
+  read-only attribute that stopped a removal and tries once more.
+- The core now records the exact text, declaration digest, resolved program and time of
+  every module daemon and timer write in `unit-writes.json`; uninstall removes that
+  module's rows. A yes to one of install's four timer questions is marked only when the
+  terminal person test holds and only for the declaration the question showed.
+- New `moxi.units.written(module, name)`, `program(ref)` and
+  `put_back(module, name, keep=...)` expose the write record, read the effective program
+  past Moxi's unchanged run gate, and copy every affected file before restoring the
+  recorded program. Systemd keeps non-program drop-in lines and leaves system drop-ins
+  alone; launchd and Task Scheduler restore the whole plist or task.
+- A systemd socket daemon's record holds its socket files too, and `put_back` restores
+  them. `put_back` always returns a `PutBack`: a failed copy, restore or read is its
+  `problem`, and it is `ok` only when nothing it left (a system drop-in, one it can't
+  read) may still set the program. `unit-writes.json` carries a schema version; one that
+  can't be read or a newer Moxi wrote raises `moxi.units.WriteRecordError` from
+  `written` and is never written over by install, uninstall or the record.
+- The catalogue lists browsers, the module for the browser profiles your agents may
+  use. The module is marked `unreleased`, and the catalogue's version is 14.
+- `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
+  `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
+  sockets included.
+- New `moxi.units.hold(ref)` and `release(ref)` keep a foreign daemon's changed
+  definition from its next start without stopping its current process. systemd uses a
+  marked failing condition; launchd and Task Scheduler use disabled overrides.
+  `status(ref).held` reports only a hold Moxi placed, and `release` leaves a daemon that
+  was disabled before its hold disabled. `hold` refuses a timer. The hold leaves
+  `definition(ref).digest` unchanged. launchd may restart the old loaded definition until
+  the next login; the other two keep the daemon off after its current process exits.
+- `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
+  gives it and the rest of its group up to that long to end by themselves before it signals
+  the group (Linux and macOS; on Windows it changes nothing). It is refused with
+  `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
+- A checkout no longer upgrades an installed Moxi's SQLite store without an explicit
+  one-command answer. Stores carry an owner claim outside their numbered schema;
+  installed Moxi claims stores it opens for writing, and a checkout claims stores it
+  creates. A copy without its `.git` makes new stores but owns none, so each later
+  upgrade is refused. A refused upgrade changes nothing and can be allowed for one command with
+  `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
+  setup child of that same `moxi install` command.
+- `moxi doctor` shows a store upgrade refused to a checkout or other loose code as a
+  failed row of the module that asked, with the refused command and
+  `MOXI_CHECKOUT_STORE_UPGRADE=1` as its fix, so a timer's or a service's refusal is
+  seen. Each refusal leaves a note in the core's state that never delays it; the doctor
+  removes a note once the store is gone, has the version wanted or is claimed by that
+  checkout, the refused code's folder is gone, or seven days pass without a refusal.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
+- On Linux, `moxi.code.Held` reads its process's start from `/proc` (start ticks against
+  `/proc/uptime`), floored so it is never later than the true start, instead of psutil's,
+  which can be up to a second early. A process started within about a second after an
+  install no longer reads `old` for that install and restarts once without need. Other
+  systems, and Linux when `/proc` can't be read, keep psutil's start.
+- An IPC client's send no longer gives up its write-lock wait a few milliseconds before
+  its deadline on Windows under Python 3.13 and later.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with

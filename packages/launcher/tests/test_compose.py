@@ -15,6 +15,7 @@ from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
 from moxi_launcher import first as first_mod
+from moxi_launcher import presets
 from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
@@ -395,6 +396,8 @@ CODEX_ROWS = {
           'sandbox_workspace_write.writable_roots=["/a", "/b"]']),
         ({"config": ["x.y=1"]},
          ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option", "x.y=1"]),
+        ({"search": True},
+         ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option", 'web_search="live"']),
         ({"trust_cwd": True},
          ["--sandbox", "workspace-write", *UPDATE_OPTION, "--option",
           'projects."/work".trust_level="trusted"']),
@@ -422,7 +425,7 @@ def test_each_codex_row_in_each_mode(mode, values, flags):
 
 @pytest.mark.parametrize("row, value, mode", [
     ("approval", "never", "exec"), ("approval", "never", "host"),
-    ("search", True, "exec"), ("search", True, "host"), ("profile", "fast", "host")])
+    ("search", True, "exec"), ("profile", "fast", "host")])
 def test_a_codex_row_its_mode_lacks_is_left_out_as_a_default_and_refused_when_chosen(
         row, value, mode):
     links = frozenset({"turns"}) if mode == "host" else frozenset()
@@ -440,7 +443,8 @@ def test_the_shipped_approval_default_never_reaches_exec_or_the_host():
     for target, links in (("headless", frozenset()), ("terminal", frozenset({"turns"}))):
         got = codex.compose(codex_values(target=target),
                             ctx(session_id=None, modules=links, host=HOST, brief="b"))
-        assert "-a" not in got.argv and got.not_applied == ("approval",)
+        assert "-a" not in got.argv
+        assert got.not_applied == ("approval", "access_mode")
 
 
 def test_the_codex_orders_cover_every_row():
@@ -555,6 +559,161 @@ def test_a_codex_launch_under_the_host_passes_extra_flags_unchanged():
                         ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
     assert list(got.argv) == [HOST, *HOST_HEAD, "--sandbox", "workspace-write",
                               *UPDATE_OPTION, "--option", "y=2", "--option", "x=1"]
+
+
+# -- live web search --------------------------------------------------------------------------
+
+LIVE = 'web_search="live"'
+
+
+def _searched(mode, *, brief="b", **values):
+    links, host, more = CODEX_MODES[mode]
+    return codex.compose(codex_values(**more, **values),
+                         ctx(session_id=None, modules=links, host=host, brief=brief))
+
+
+def _lines(got):
+    return got.warnings.count(codex.LIVE_SEARCH)
+
+
+def _option_pairs(argv):
+    return [i for i, word in enumerate(argv) if word == LIVE and argv[i - 1] == "--option"]
+
+
+@pytest.mark.parametrize("launch", ["window", "headless", "comms"])
+def test_the_search_row_under_the_host_is_one_option_and_one_line(launch):
+    values = codex_values(search=True)
+    fields = {"session_id": None, "modules": frozenset({"turns"}), "host": HOST,
+              "brief": "b"}
+    if launch == "headless":
+        values["target"] = "headless"
+        fields["mode"] = "host"
+    elif launch == "comms":
+        values["identity"] = "coder"
+        fields.update(modules=frozenset({"turns", "comms"}), comms_codex=True)
+    got = codex.compose(values, ctx(**fields))
+    assert got.mode == "host"
+    assert len(_option_pairs(got.argv)) == 1 and list(got.argv).count(LIVE) == 1
+    assert _lines(got) == 1
+    assert "--search" not in got.argv
+
+
+def test_the_search_row_in_the_window_is_its_flag_and_one_line():
+    got = _searched("interactive", search=True)
+    assert list(got.argv).count("--search") == 1 and _lines(got) == 1
+    with pytest.raises(catalog.NotTaken, match="search is not taken by"):
+        codex.compose(codex_values(target="headless", search=True),
+                      ctx(session_id=None, brief="b", chosen=frozenset({"search"})))
+
+
+def test_under_the_host_the_search_row_reads_back_as_live_search(tmp_path):
+    found = modules.load("turns", interface=compose.TURNS_INTERFACE)
+    if not found.ok:
+        pytest.skip("needs a turns that offers the interface the launcher calls")
+    got = codex.compose(codex_values(cwd=str(tmp_path), search=True,
+                                     config=['web_search="disabled"']),
+                        ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
+    read = found.api.codex.launch_args(list(got.argv[1:]))
+    assert read["options"]["config"]["web_search"] == "live"
+
+
+#: Each way an override can ask for live search, as its item.
+LIVE_ITEMS = ["web_search=live", 'web_search="live"', "web_search='live'",
+              'web_search = "live"', "web_search = 'live'", 'web_search="live" # x',
+              'web_search="live', "web_search=indexed", " web_search =indexed"]
+#: Each override item that asks for no live search.
+NO_LIVE_ITEMS = ["web_search=disabled", 'web_search="cached"', 'web_search="LIVE"',
+                 'web_search_x="live"', 'profiles.p.web_search="live"',
+                 "features.web_search_request=true", "tools.web_search=true"]
+#: How each mode's started program takes an override item, passed on.
+PASSED_FORMS = {
+    "interactive": [lambda item: ["-c", item], lambda item: [f"-c{item}"],
+                    lambda item: [f"-c={item}"], lambda item: ["--config", item],
+                    lambda item: [f"--config={item}"]],
+    "host": [lambda item: ["--option", item], lambda item: [f"--option={item}"]],
+}
+PASSED_FORMS["exec"] = PASSED_FORMS["interactive"]
+FORMS = [(mode, form) for mode, forms in PASSED_FORMS.items()
+         for form in range(len(forms))]
+
+
+@pytest.mark.parametrize("item", LIVE_ITEMS)
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_a_config_item_asking_for_live_search_gives_the_line_once(mode, item):
+    assert _lines(_searched(mode, config=[item])) == 1
+
+
+@pytest.mark.parametrize("item", LIVE_ITEMS)
+@pytest.mark.parametrize(("mode", "form"), FORMS)
+def test_an_override_passed_on_asking_for_live_search_gives_the_line_once(mode, form,
+                                                                          item):
+    words = PASSED_FORMS[mode][form](item)
+    assert _lines(_searched(mode, extra_flags=words)) == 1
+
+
+@pytest.mark.parametrize("item", NO_LIVE_ITEMS)
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_an_override_asking_for_no_live_search_gives_no_line(mode, item):
+    assert _lines(_searched(mode, config=[item])) == 0
+    words = PASSED_FORMS[mode][0](item)
+    assert _lines(_searched(mode, extra_flags=words)) == 0
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_a_quoted_key_is_web_search_only_under_the_hosts_option(mode):
+    # Plain -c keeps the quotes as part of the key; the host reads a TOML dotted key.
+    got = _searched(mode, config=['"web_search"="live"'])
+    assert _lines(got) == (1 if mode == "host" else 0)
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_no_line_for_a_launch_that_asks_for_no_live_search(mode):
+    assert _lines(_searched(mode)) == 0
+    assert _lines(_searched(mode, sandbox="danger-full-access")) == 0
+    brief = "run --search, or -c web_search=live, or --option web_search=\"live\""
+    assert _lines(_searched(mode, brief=brief)) == 0
+
+
+@pytest.mark.parametrize("mode", list(CODEX_MODES))
+def test_the_last_web_search_override_counts(mode):
+    assert _lines(_searched(mode, config=[LIVE, 'web_search="disabled"'])) == 0
+    assert _lines(_searched(mode, config=['web_search="disabled"', LIVE])) == 1
+    flag = PASSED_FORMS[mode][0]
+    assert _lines(_searched(mode, config=[LIVE],
+                            extra_flags=flag('web_search="cached"'))) == 0
+    assert _lines(_searched(mode, config=['web_search="cached"'],
+                            extra_flags=flag(LIVE))) == 1
+
+
+@pytest.mark.parametrize("words", [["--search", "-c", 'web_search="disabled"'],
+                                   ["-c", 'web_search="disabled"', "--search"]])
+def test_the_windows_search_beside_a_disabled_override_gives_the_line(words):
+    assert _lines(_searched("interactive", extra_flags=words)) == 1
+
+
+@pytest.mark.parametrize("mode", ["interactive", "host"])
+def test_the_search_row_beside_a_disabled_config_item_gives_the_line(mode):
+    assert _lines(_searched(mode, search=True, config=['web_search="disabled"'])) == 1
+
+
+def test_an_option_passed_on_after_the_search_row_wins_under_the_host():
+    got = _searched("host", search=True,
+                    extra_flags=["--option", 'web_search="disabled"'])
+    assert _option_pairs(got.argv) and _lines(got) == 0
+
+
+@pytest.mark.parametrize(("mode", "words"), [
+    ("host", ["--search"]), ("host", ["-c", LIVE]), ("host", ["--config", LIVE]),
+    ("exec", ["--search"])])
+def test_a_flag_the_started_program_does_not_take_gives_no_line(mode, words):
+    got = _searched(mode, extra_flags=words)
+    assert got.argv[-len(words):] == tuple(words) and _lines(got) == 0
+
+
+def test_a_word_after_a_double_dash_is_not_read_for_live_search():
+    # The launcher refuses a second `--`; the reader stops at one all the same.
+    assert not codex.live_search(["--", "--search"], "interactive")
+    assert not codex.live_search(["--", "-c", LIVE], "exec")
 
 
 @pytest.mark.parametrize("tail", [["--resume", "thread-1"], ["--no-window"],
@@ -745,6 +904,95 @@ def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkey
     assert got.warnings == (codex.HOST_MISSING,)
 
 
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    """turns says its Codex host can't start here, with the codex extra installed or not;
+    the host then counts as absent, as turns' `codex_host_available` answers."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    return {**HEADLESS_CODEX, "host": None}
+
+
+def test_a_refused_host_refuses_a_named_codex_launch_with_turns_reason(monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot", "headless"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(identity="coder", target=target),
+                          ctx(**fields, brief="b"))
+        assert caught.value.problem == (
+            "a Codex launch with an identity runs under turns' Codex host, which can't "
+            "start here: it doesn't run on Windows yet")
+        assert caught.value.hint == codex.REFUSED_HINT
+        assert "headless without an identity, which runs codex exec" in caught.value.hint
+
+
+def test_a_refused_host_refuses_an_unnamed_window_while_the_extra_is_installed(
+        monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(target=target), ctx(**fields))
+        assert caught.value.problem == (
+            "a Codex launch in a window runs under turns' Codex host, which can't start "
+            "here: it doesn't run on Windows yet")
+        assert caught.value.hint == (
+            "run codex yourself in that folder (codex resume for an earlier session), or "
+            "launch headless, which runs codex exec")
+
+
+def test_an_unnamed_window_without_the_extra_still_opens_plain_codex(monkeypatch):
+    fields = refusing(monkeypatch, extra=False)
+    got = codex.compose(codex_values(target="terminal"), ctx(**fields))
+    assert got.mode == "interactive" and got.argv[0] == "codex"
+    assert any("codex extra" in w for w in got.warnings)
+
+
+def test_a_refused_host_leaves_an_unnamed_headless_launch_codex_exec_with_the_reason(
+        monkeypatch):
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**refusing(monkeypatch), brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (
+        "turns' Codex host can't start here: it doesn't run on Windows yet. Launching "
+        "codex exec without turns, so no steer reaches its turn",)
+
+
+@pytest.mark.parametrize("rows", [{}, {"keep_warm": "on"}, {"recycle_on_expiry": "clear"}])
+def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch, rows):
+    """A cache row typed beside it doesn't come first: leaving the row out wouldn't help."""
+    fields = refusing(monkeypatch)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless", **rows),
+                      ctx(**{**fields, "session_id": THREAD}, resume=True, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host resumes a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex resume")
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless", **rows),
+                      ctx(**fields, fork_of=THREAD, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host forks a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex fork")
+
+
+def test_without_a_reason_every_codex_branch_is_as_before(monkeypatch):
+    """No reason, as from a turns older than the call: the host where it is, today's
+    words where it isn't. The host's headless branch needs Unix sockets, which Windows
+    lacks, so they are pinned here as other host tests pin them."""
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+    assert codex.compose(codex_values(target="headless"),
+                         ctx(**HEADLESS_CODEX, brief="b")).mode == "host"
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
+    assert got.warnings == (codex.HOST_MISSING,)
+    assert codex.compose(codex_values(target="terminal"),
+                         ctx(**{**HEADLESS_CODEX, "host": None})).mode == "interactive"
+
+
 def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():
     with pytest.raises(common.NoBrief):
         codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX))
@@ -755,6 +1003,107 @@ def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():
     with pytest.raises(store.TooLarge, match="argv_json"):
         codex.compose(codex_values(identity="coder", target="headless", handoff="/h.md"),
                       ctx(**HEADLESS_CODEX, handoff_text="x" * store.CAP))
+
+
+# -- Codex: keep-warm and recycle on expiry ---------------------------------------------------
+
+CACHE_ROWS = [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+              ("recycle_on_expiry", "compact")]
+
+
+@pytest.fixture
+def sockets(monkeypatch):
+    """Unix sockets for turns' Codex host on every system, Windows included."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_headless_codex_launch_under_the_host_takes_the_cache_rows(sockets, row, value):
+    got = codex.compose(codex_values(target="headless", **{row: value}),
+                        ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "host" and got.argv[-1] == "--no-window"
+    assert got.values[row] == value
+    named = codex.compose(codex_values(identity="coder", target="headless", **{row: value}),
+                          ctx(**HEADLESS_CODEX, brief="b"))
+    assert named.mode == "host" and named.argv[:3] == ("moxi", "comms", "codex")
+
+
+@pytest.mark.parametrize("expiry, want", [("clear", ("exit", "clear")),
+                                          ("compact", ("exit", "compact"))])
+def test_a_headless_codex_host_launch_grants_what_recycle_on_expiry_names(
+        sockets, monkeypatch, expiry, want):
+    real, seen = common.stamps, []
+
+    def stamps(*args, **kwargs):
+        seen.append(kwargs.get("granted"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(common, "stamps", stamps)
+    codex.compose(codex_values(target="headless", recycle_on_expiry=expiry),
+                  ctx(**HEADLESS_CODEX, brief="b"))
+    assert seen == [want]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_codex_launch_with_a_window_refuses_the_cache_rows_naming_why(
+        sockets, target, row, value):
+    for values in (codex_values(target=target, **{row: value}),
+                   codex_values(identity="coder", target=target, **{row: value})):
+        with pytest.raises(codex.NotCarried) as caught:
+            codex.compose(values, ctx(**HEADLESS_CODEX, brief="b"))
+        assert caught.value.code == "not-carried" and caught.value.row == row
+        assert caught.value.problem == (
+            f"a Codex launch with a window can't take {row}: Codex's window doesn't show "
+            "Moxi a half-typed prompt, so Moxi starts no nudge, clear or compact there")
+        assert caught.value.hint == f"launch it headless, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, links, host", [
+    ("terminal", frozenset(), None), ("headless", frozenset(), None),
+    ("terminal", frozenset({"turns"}), None), ("headless", frozenset({"turns"}), None)])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_outside_the_codex_host_the_cache_rows_are_refused_naming_it(
+        sockets, target, links, host, row, value):
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, **{row: value}),
+                      ctx(session_id=None, modules=links, host=host, brief="b"))
+    assert caught.value.row == row
+    assert "turns' Codex host" in caught.value.problem
+    assert caught.value.hint == f"install moxi-turns with its codex extra, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, identity", [("headless", ""), ("headless", "coder"),
+                                              ("terminal", "")])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_where_python_has_no_unix_sockets_the_cache_rows_are_refused(
+        monkeypatch, target, identity, row, value):
+    """Windows: turns' Codex host reaches its session over Unix sockets, so no Codex
+    launch there can take either row, whatever its mode or target."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, identity=identity, **{row: value}),
+                      ctx(**HEADLESS_CODEX, brief="b"))
+    assert caught.value.row == row
+    assert caught.value.problem == (
+        f"a Codex launch can't take {row} on this system: turns' Codex host reaches its "
+        "session over Unix sockets, which Python has none of here")
+    assert caught.value.hint == f"leave {row} out"
+
+
+@pytest.mark.parametrize("have_sockets", [True, False])
+def test_the_cache_rows_off_are_taken_by_every_codex_launch(monkeypatch, have_sockets):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: have_sockets)
+    off = {"keep_warm": "off", "recycle_on_expiry": "off"}
+    for target in ("terminal", "slot", "headless"):
+        codex.compose(codex_values(target=target, **off), ctx(**HEADLESS_CODEX, brief="b"))
+        codex.compose(codex_values(target=target, **off), ctx(session_id=None, brief="b"))
 
 
 THREAD = "7c6d5e4f-3a2b-4c1d-9e8f-0a1b2c3d4e5f"
@@ -847,6 +1196,23 @@ def test_the_first_turn_text_is_the_first_turns_own_with_the_posture_second():
         assert common.first_turn("ann", **kwargs) == first.text(by="ann", **kwargs)
     assert common.first_turn("ann", brief="go", posture="operator") == (
         "Brief from launcher, launched by ann\nstart posture: operator\n\ngo")
+
+
+def test_a_direct_first_turn_is_prepared_and_a_delivered_one_is_not(tmp_path):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    values = claude_values(cwd=str(tmp_path), target="headless")
+    direct = claude.compose(values, ctx(brief=f"read @{named}"))
+    assert direct.brief == f"read @{named}"
+    assert direct.prompt.endswith(f"read `@{named}`")
+
+    values = claude_values(cwd=str(tmp_path), target="slot")
+    delivered = claude.compose(
+        values,
+        ctx(brief=f"read @{named}", modules=frozenset({"turns"})),
+    )
+    assert delivered.prompt is None
+    assert delivered.first.endswith(f"read @{named}")
 
 
 def test_a_handoff_alone_owes_a_first_turn():
@@ -1083,7 +1449,8 @@ def test_write_prompt_is_private(tmp_path):
 def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     got = codex.compose(codex_values(target="headless", off_posture=True),
                         ctx(session_id=None, brief="b"))
-    assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
+    assert got.values["mode"] == "exec"
+    assert got.values["not_applied"] == ["approval", "access_mode"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
     assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",

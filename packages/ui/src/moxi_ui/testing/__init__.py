@@ -19,10 +19,13 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `conftest.py` to give `site` (directories put on the shell's `PYTHONPATH`, holding
     distributions a test installs), `child_args` (for every page server the shell starts,
     such as `["--idle-s", "0.5"]`), `leave_out` (installed modules the shell's snapshot
-    leaves out, such as `["cache"]`), `failed_for` (the seconds a page server's failed
+    leaves out, such as `["cache"]`, and as `<module>[<extra>]` extras that read not
+    installed, such as `"ui[gateway]"`), `failed_for` (the seconds a page server's failed
     start answers with its failure, 10 unless given, for a test that waits out several),
     `checks` (True lets the shell run the doctor for its kept run, which a test shell
-    otherwise never starts), `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
+    otherwise never starts), `kept` (a doctor run written to the shell's `checks.json`
+    before it starts, `{"rows": [...], "at": ..., "error": ...}`, `at` now unless given),
+    `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
     the shell's environment, which its page servers inherit, such as
     `{"GIT_CONFIG_NOSYSTEM": "1"}`; not one that keeps the shell under its home). No
     setting or variable reaches these.
@@ -45,10 +48,9 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     first page on the shell's document at `LANDING_PATH` (`/m/ui/blank`). That page places
     no module's component, so no module's page server starts until a test opens something
     of that module; a test that reads Home opens `/m/ui/` itself. A shell is signed in
-    once, through its sign-in page, with every request for another module's `/m/<module>/`
-    refused, so the sign-in starts no page server either; each context after that starts
-    from the cookie and key that sign-in stored, and a fresh sign-in replaces them once the
-    shell refuses them. A trace is kept
+    once without opening a page, so the sign-in starts no page server; each context after
+    that starts from the cookie and key that sign-in stored, and a fresh sign-in replaces
+    them once the shell refuses them. A trace is kept
     for a failed test, in `--ui-traces` (`<pytest's temp root>/ui-traces` by default). A
     relative `--ui-traces` is taken from the directory pytest started in, and the plugin
     makes that directory when the run starts, before any test is fenced in, so it may lie
@@ -778,7 +780,7 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     def open_context(shell: Any = None, *, sign_in: bool = True, **context_args: Any) -> Any:
         shell = shell if shell is not None else request.getfixturevalue("ui_shell")
         if sign_in:
-            context_args.setdefault("storage_state", _stored_sign_in(ui_browser, shell, driver))
+            context_args.setdefault("storage_state", _stored_sign_in(shell))
         context = driver.call("opening a context", ui_browser.new_context, base_url=shell.url,
                               **context_args)
         context.set_default_timeout(WAIT_MS)
@@ -918,14 +920,12 @@ def _open_settled(page: Any, path: str) -> None:
     _first_load(page, opening, opening)
 
 
-def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
-    """The browser state `shell`'s one sign-in stored: signed in through the sign-in page
-    the first time, and again whenever the shell no longer takes the stored cookie and
-    key (a test signed out, or the session expired).
+def _stored_sign_in(shell: Any) -> dict[str, Any]:
+    """The browser state `shell`'s one sign-in stored: signed in without a page the first
+    time, and again whenever the shell no longer takes the stored cookie and key (a test
+    signed out, or the session expired)."""
+    from moxi_ui.session import MAX_AGE
 
-    The sign-in page goes on to Home, so it signs in from a context of its own, with
-    service workers blocked and every request for another module's `/m/<module>/`
-    aborted: Home's rows can't reach the shell, and the sign-in starts no page server."""
     from .shell import Session
 
     state = _SIGNED_IN.get(shell)
@@ -936,16 +936,27 @@ def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]
         status, _ = Session(shell.port, cookie, key).get("/m/ui/api/modules")
         if status == 200:
             return state
-    context = driver.call("opening a context", browser.new_context, base_url=shell.url,
-                          service_workers="block")
-    try:
-        context.set_default_timeout(WAIT_MS)
-        driver.call("routing the sign-in's requests", context.route, _another_modules,
-                    lambda route: route.abort())
-        shell.sign_in(driver.call("opening a page", context.new_page))
-        state = driver.call("reading the signed-in state", context.storage_state)
-    finally:
-        driver.call("closing a context", context.close)
+    session = Session.sign_in(shell.port, shell.ticket())
+    name, _, value = session.cookie.partition("=")
+    host = urlsplit(shell.url).hostname
+    if host is None:
+        raise ValueError(f"the test shell has no host: {shell.url}")
+    state = {
+        "cookies": [{
+            "name": name,
+            "value": value,
+            "domain": host,
+            "path": "/",
+            "expires": time.time() + MAX_AGE,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Strict",
+        }],
+        "origins": [{
+            "origin": shell.url,
+            "localStorage": [{"name": KEY_ITEM, "value": session.key}],
+        }],
+    }
     _SIGNED_IN[shell] = state
     return state
 

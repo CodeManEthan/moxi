@@ -1,5 +1,9 @@
 """The launcher's page server: the routes it answers, declared as data.
 
+    GET  /api/accounts  each listed account (configured or implicit) by id, harness,
+                        name, default and configured flags, with its stored sign-in
+                        state from usage when usage offers interface 15 and a read is
+                        stored (null otherwise)
     GET  /api/agent-names
                         each project preset's comms name sequence in order through one
                         past the next, and each seat preset's held state, from one comms
@@ -13,11 +17,21 @@
                         one top-level user child definition written
     POST /api/child-preset-remove
                         one top-level user child definition removed
+    GET  /api/cloud-notes
+                        the notes a cloud start at a project or a folder may pick, as
+                        cloud's `notes_choices` gives them; not the gateway's
+    POST /api/cloud-start
+                        a cloud session started through cloud's start API, for a link
+                        the user opens on claude.ai, with the notes picked: cloud's
+                        lines, then the link or cloud's refusal; nothing goes in the
+                        launch log
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
-                        launch form shows when a preset is chosen; and the command a
-                        launch of that harness composes in each place it may run
+                        launch form shows when a preset is chosen; the command a
+                        launch of that harness composes in each place it may run; and,
+                        for a harness with several listed accounts, each by name with
+                        the one the launch gets unless another is picked
     GET  /api/last      what the newest launch of a seat, a project or a folder was
                         asked for beyond its preset and the defaults: the values a
                         new launch there starts filled with
@@ -39,7 +53,9 @@
     POST /api/preview   what a launch would start, its refusals, and a ticket to launch it
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
                         order, last ended), from `queue list`'s data, with each job's
-                        terminal and hold notices' owner, copies and resolution state
+                        terminal and hold notices' owner, copies and resolution state,
+                        each running job's place in the command count, and the count's
+                        numbers
     POST /api/queue-hold
                         hold a waiting or continuing queued job by hand
     GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
@@ -143,6 +159,19 @@ STANDING = {"state": _text(), "detail": _text(nullable=True)}
 #: wrong and what to do instead.
 REFUSAL = _table(code=_text(), row=_text(nullable=True), problem=_text(), hint=_text())
 
+#: One listed account, as Home's launch box reads it: its stable id, harness, display
+#: name, whether it is the harness's default and configured (false for an implicit
+#: single-account harness), and its stored sign-in state from usage (`signed-in`,
+#: `signed-out`, `unknown`, or null when usage is absent or no read is stored), with
+#: the stored reason when known.
+ACCOUNT = _table(
+    id=_text(), harness=_text(), name=_text(),
+    default=Out("bool"), configured=Out("bool"),
+    signin_state=_text(nullable=True),
+    signin_reason=_text(nullable=True),
+)
+ACCOUNTS = {**STANDING, "accounts": Out("list", items=ACCOUNT)}
+
 #: One catalog row as the UI shell's form reads it. `default` and `value_items` are the
 #: shipped default spelled as the command line spells it; `flag` is the launcher's option.
 #: A row this install doesn't offer is `needs_absent`, with `note` saying why.
@@ -152,6 +181,8 @@ REFUSAL = _table(code=_text(), row=_text(nullable=True), problem=_text(), hint=_
 #: launcher row. `shown` is false for a row to leave undrawn here: one this install
 #: doesn't offer, or one drawn only with a module that is absent. `typed` is false for a
 #: row that takes only its listed values here, the module its typed values need absent.
+#: `needs_absent`, `shown` and `note` answer for a launch on a target no mode names its own
+#: `links` for; `targets` holds, by launch target, each target's answer that differs.
 FIELD = _table(
     name=_text(), type=_text(), doc=_text(),
     default=_text(nullable=True),
@@ -168,6 +199,8 @@ FIELD = _table(
     group=_text(nullable=True), sub=_text(nullable=True), label=_text(),
     danger=_texts(), carry=Out("bool"), modes=_texts(),
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
+    targets=Out("table", items=_table(needs_absent=Out("bool"), shown=Out("bool"),
+                                      note=_text(nullable=True))),
 )
 
 #: A harness's generated child form; null for a harness that runs no children.
@@ -248,6 +281,13 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 FORM_ROW = _table(name=_text(), value=_text(nullable=True),
                   items=Out("list", items=Out("string"), nullable=True),
                   source=_text(), withheld=Out("bool"))
+#: One account the launch form offers for its harness: its id, the name a person knows it
+#: by, the marks beside it (`default`, `from preset`, `from [defaults]`, `unlisted, from
+#: preset`), and whether the launch gets it unless another is picked (`chosen`). An unlisted
+#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an
+#: id a preset pins that the list doesn't hold is offered as itself, marked `not listed`.
+FORM_ACCOUNT = _table(id=_text(), name=_text(), marks=_texts(),
+                      chosen=Out("bool"), folder=_text(nullable=True, mark="path"))
 #: The command a launch of the form's harness composes when it runs in `target`, one of
 #: the names a catalog row's `modes` holds (null where such a launch is refused), and the
 #: row values that mode fixes for `target`, spelled as a preset's values are.
@@ -298,9 +338,11 @@ RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
 #: The launch form for one harness: the harness drawn, the value of each row offered for
 #: it, or, when the preset can't be laid for that harness, no rows and the refusal.
 #: `modes` has one entry per value of the `target` row, in the row's order, for a launch
-#: under the comms name the query's `identity` gives.
+#: under the comms name the query's `identity` gives. `accounts` holds the harness's listed
+#: accounts when it has more than one, else none: a launch then has no account to pick.
 FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
+        "accounts": Out("list", items=FORM_ACCOUNT),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: One launch log row, cut to what the page shows: none of its argv, environment or brief,
@@ -450,7 +492,10 @@ QUEUE_ENTRY = _table(
 #: harness has. `summary` is a command job's first three argv words, quoted for this
 #: system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
 #: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
-#: copies and resolution state.
+#: copies and resolution state. `count` is what `queue list` prints of a running job's
+#: place in the command count (`counting.words`), null for an agent job, a job not running
+#: and a job plainly in the count (`counting.IN_COUNT`); `watcher` is true for a job added
+#: with `--watcher`.
 QUEUE_JOB = _table(
     seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
     reason=_text(nullable=True), work=_text(), harness=_text(), harness_name=_text(),
@@ -469,10 +514,20 @@ QUEUE_JOB = _table(
                                                   state=_text(nullable=True)),
                                      copies=Out("list", items=_table(name=_text(),
                                                                      state=_text())))),
+    count=_text(nullable=True, mark="redact"), watcher=Out("bool"),
+)
+#: The command count read from the queue's running command jobs
+#: (`counting.Counts.as_json()`): the jobs in it of `commands_max`, those of them waiting,
+#: the runs waiting outside it (`out`) of `run_waits_max`, those of them waiting to
+#: rejoin, and the watchers counted apart of `watchers_max`. Null when the read failed.
+QUEUE_COUNTS = _table(
+    nullable=True, in_count=Out("int"), commands_max=Out("int"),
+    counted_waiting=Out("int"), out=Out("int"), run_waits_max=Out("int"),
+    wanting_in=Out("int"), watchers=Out("int"), watchers_max=Out("int"),
 )
 QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
          "presets_error": _text(nullable=True), "walked": Out("int"),
-         "jobs": Out("list", items=QUEUE_JOB)}
+         "jobs": Out("list", items=QUEUE_JOB), "counts": QUEUE_COUNTS}
 
 #: One setting of an opened queued job.
 QUEUE_SETTING = _table(name=_text(), value=_text(mark="redact"))
@@ -552,10 +607,13 @@ SLOT = _table(number=Out("int"), state=_text(), launchable=Out("bool"),
 #: used or read; `unread` is true only where slots is installed and can run and its
 #: slots could not be read. `default` is the choice a launch starts with: `target` is
 #: `slot` or `terminal`, and `slot` the one a launch naming none takes now, or null to
-#: take a new one.
+#: take a new one. `cloud_offered` is true where cloud is installed and loads, so a
+#: session may be started in the cloud; `cloud_notes_offered` where it loads at the
+#: interface that lets a start pick its notes.
 TARGETS = {**STANDING, "slots": Out("list", items=SLOT), "new_slot": Out("bool"),
            "unread": Out("bool"),
-           "default": _table(target=_text(), slot=Out("int", nullable=True))}
+           "default": _table(target=_text(), slot=Out("int", nullable=True)),
+           "cloud_offered": Out("bool"), "cloud_notes_offered": Out("bool")}
 
 
 #: The name a launch would take. `name` is the template rendered now, null while
@@ -724,6 +782,48 @@ CHILD_ATTACHMENT_SAVE = {
     "detach": Field("bool", required=False),
 }
 
+#: The most notes names a cloud start takes.
+NOTES_MAX = 64
+#: The place a cloud start or its notes read names: a project's key or a folder (`scratch`
+#: is refused, as is two places or none).
+CLOUD_PLACE = {
+    "project": Field("string", required=False, max=QUERY_MAX),
+    "cwd": Field("string", required=False, max=PATH_MAX),
+    "scratch": Field("bool", required=False),
+}
+#: A cloud start as the page asks for it: one place, the text in the box as the task, the
+#: other projects' notes picked, in order, and `own_notes` false to leave the project's own
+#: notes out.
+CLOUD_START = {
+    **CLOUD_PLACE,
+    "task": Field("string", required=False),
+    "notes": Field("list", required=False, max=NOTES_MAX,
+                   items=Field("string", max=QUERY_MAX)),
+    "own_notes": Field("bool", required=False),
+}
+#: One notes choice, as cloud gives it: its name and label, whether it is the place's own
+#: project's, whether it may be picked, and why not when it may not.
+NOTES_CHOICE = _table(name=_text(), label=_text(), own=Out("bool"), pickable=Out("bool"),
+                      reason=_text())
+#: The notes a cloud start may pick. `offered` is false, with no choices, where cloud does
+#: not load at the interface that takes a pick. `available`, `reason`, `place_refused` and
+#: `choices` are cloud's, in its order. `refused` is the launcher's refusal of the place,
+#: or of a read that failed (`state` `failed`).
+CLOUD_NOTES = {**STANDING, "offered": Out("bool"), "available": Out("bool"),
+               "reason": _text(), "place_refused": _text(nullable=True),
+               "choices": Out("list", items=NOTES_CHOICE),
+               "refused": Out("table", items=REFUSAL.items, nullable=True)}
+#: One line of a cloud start, as cloud gives it: the piece it is about, its state (`done`,
+#: `skipped`, `not-checked` or `warning`) and its text.
+CLOUD_LINE = _table(piece=_text(), state=_text(), text=_text(mark="redact"))
+#: What a cloud start answers. `lines` are cloud's, in its order, on every answer, a
+#: refused one included; `link` is the session's link to open, set only when it started;
+#: `project` is the project cloud started it for. `refused` is the launcher's refusal
+#: before cloud was asked, or cloud's own as `cloud-refused`, its line the problem.
+CLOUD_STARTED = {**ACTED, "lines": Out("list", items=CLOUD_LINE),
+                 "link": _text(nullable=True, mark="redact"),
+                 "project": _text(nullable=True)}
+
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
 _WHOSE = {"seat": Field("string", required=False, max=QUERY_MAX),
@@ -741,6 +841,10 @@ def _target(name: str) -> str:
 PAGE = lb.Page(
     routes=(
         # keep-sorted start
+        lb.Route("/api/accounts", "read", _target("read_accounts"),
+                 query={"harness": Field("enum", required=False,
+                                         values=catalog.HARNESSES)},
+                 returns=ACCOUNTS),
         lb.Route("/api/agent-names", "read", _target("read_agent_names"),
                  query={"project": Field("string", required=False, max=QUERY_MAX),
                         "name": Field("string", required=False, max=QUERY_MAX)},
@@ -752,6 +856,10 @@ PAGE = lb.Page(
                  body=CHILD_PRESET_SAVE, returns=CHILD_PRESET_SAVED),
         lb.Route("/api/child-preset-remove", "act", _target("remove_child_preset"),
                  body=CHILD_PRESET_REMOVE, returns=CHILD_PRESET_REMOVED),
+        lb.Route("/api/cloud-notes", "read", _target("read_cloud_notes"), query=CLOUD_PLACE,
+                 returns=CLOUD_NOTES),
+        lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
+                 returns=CLOUD_STARTED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),
@@ -842,14 +950,22 @@ PAGE = lb.Page(
 
 __all__ = [
     # keep-sorted start
+    "ACCOUNT",
+    "ACCOUNTS",
     "ACTED",
     "ACTIVITY",
     "AGENT_NAME",
     "AGENT_NAMES",
     "CACHE",
     "CATALOG",
+    "CLOUD_LINE",
+    "CLOUD_NOTES",
+    "CLOUD_PLACE",
+    "CLOUD_START",
+    "CLOUD_STARTED",
     "FIELD",
     "FORM",
+    "FORM_ACCOUNT",
     "FORM_MODE",
     "FORM_ROW",
     "HANDED",
@@ -862,6 +978,8 @@ __all__ = [
     "LIMIT_MAX",
     "LISTED",
     "NAME",
+    "NOTES_CHOICE",
+    "NOTES_MAX",
     "PAGE",
     "PAST",
     "PATH_MAX",

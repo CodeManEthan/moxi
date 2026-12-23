@@ -8,7 +8,9 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    (`not-reading`) or has stopped (`stopped`), worded as `moxi cache doctor` words its
    watcher line; the not-reading fix names the unit's log and, for a system where Claude
    Code isn't used, how to stop the watcher or turn it off and that either one also stops
-   keep-warm and recycle on expiry for OpenCode launches;
+   keep-warm and recycle on expiry for OpenCode and Codex launches. A watcher that writes
+   a live record of a hosted OpenCode or Codex session reads, so the row passes with no
+   Claude Code while one runs;
 2. `warn` when there is no reading and no record (`no-reading`) and the unit has been
    active for more than `FIRST_READING_S`; a watcher that just started has written none
    yet, and one whose start time can't be read is not judged;
@@ -18,22 +20,32 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    has a clock when it holds a `last_request` and a `ttl`, the timer's own test; without
    one the timer starts no ask about that session. A record whose verdict is the model's
    or the host's, not the watcher's, takes no part (`judged`): a `no-cache` one (a model
-   with no lifetime, or a free one) and an OpenCode one that reads `unknown` (its host
-   reported no database or model, or the database couldn't be read). `moxi cache read`
-   still shows each one's code;
-4. `ok` otherwise, with the count of live records and of clocks.
+   with no lifetime, or a free one), an OpenCode one that reads `unknown` (its host
+   reported no database or model, or the database couldn't be read) and a Codex one that
+   reads `unknown` (its host reported no sessions folder, or its rollout couldn't be read
+   as a clock). `moxi cache read`
+   still shows each one's code. Nor does a session the reading names as uncovered, so it
+   can neither make this case nor hide one. The text ends with what the fourth case says;
+4. `warn` when the reading names accounts whose live list could not be read (`unread`),
+   each with why, or live Claude sessions with no clock that no watched account covers
+   (`uncovered`), each with its folder, `NAMED_MAX` of them at most and how many more;
+   with both, the one row says both and gives both fixes;
+5. `ok` otherwise, with the count of live records and of clocks.
 
 `watcher_line` is the words of the first case and of `moxi cache doctor`'s watcher line,
-so the two never differ.
+so the two never differ. It ends with the accounts the fourth case names unless the
+watcher has stopped, and with the uncovered sessions only while the watcher reads, since
+an older answer may name sessions that have ended.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from moxi import times
+from moxi import paths, times
 from moxi.doctor import Row
 
 from . import records
@@ -54,7 +66,17 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
 NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
                   "with moxi services stop cache/watch until the next login, or turn it "
                   "off for good with moxi uninstall cache; either one also stops "
-                  "keep-warm and recycle on expiry for OpenCode launches")
+                  "keep-warm and recycle on expiry for OpenCode and Codex launches")
+#: The fix when an account's live list can't be read.
+UNREAD_FIX = ("check the account's home in the core's accounts list (moxi config moxi) "
+              "and that claude agents --json runs with its CLAUDE_CONFIG_DIR")
+#: The fix for an uncovered session whose folder is known.
+UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
+#: The harnesses whose `unknown` record is the host's or the rollout's verdict, not the
+#: watcher's (`judged`).
+_HOST_VERDICTS = ("codex", "opencode")
+#: At most this many uncovered sessions are named.
+NAMED_MAX = 5
 
 
 def load_records(records_dir: Path | None = None) -> list[dict]:
@@ -82,6 +104,80 @@ def watcher_line(found: Sequence[dict], reading: Mapping | None, now: float,
     """How the watcher stands and how its records stand. Each record is judged stale by
     its own `stale_after`, as the segment judges it. With the watcher's reading the line
     leads with `records.watching`'s outcome; without one it judges by the records alone."""
+    said = [_watcher_words(found, reading, now, records_dir)]
+    outcome = records.watching(reading, found, now).outcome
+    if outcome != records.STOPPED:
+        said.append(unread_words(reading))
+    if outcome == records.FRESH:
+        said.append(uncovered_words(reading))
+    return _joined(said)
+
+
+def unread_words(reading: Mapping | None) -> str | None:
+    """The accounts the reading names as unread, each with why; None when it names none."""
+    unread = (reading or {}).get(records.UNREAD) or ()
+    if not unread:
+        return None
+    named = "; ".join(f"account {entry['account']} ({entry['name']}): {entry['reason']}"
+                      for entry in unread)
+    return f"cannot list the live sessions of {named}"
+
+
+def uncovered_words(reading: Mapping | None) -> str | None:
+    """The sessions the reading names as uncovered, `NAMED_MAX` at most, each with its
+    folder, and what they go without; None when it names none."""
+    uncovered = (reading or {}).get(records.UNCOVERED) or ()
+    if not uncovered:
+        return None
+    named = [f"{entry['session']} ({claude_dir_words(entry['folder'])})"
+             for entry in uncovered[:NAMED_MAX]]
+    if len(uncovered) > NAMED_MAX:
+        named.append(f"and {len(uncovered) - NAMED_MAX} more")
+    return (f"{len(uncovered)} live Claude session(s) are in no watched account and have no "
+            "clock, so no keep-warm and no clear or compact at expiry: " + ", ".join(named))
+
+
+def uncovered_fix(reading: Mapping | None) -> str | None:
+    """The fix for the sessions the reading names as uncovered, for one with a folder,
+    one without, or both; None when it names none."""
+    return entries_fix((reading or {}).get(records.UNCOVERED) or ())
+
+
+def entries_fix(uncovered: Sequence[Mapping]) -> str | None:
+    """The fix for the uncovered entries `uncovered` (`{"session", "pid", "folder"}`
+    each), for one with a folder, one without, or both; None for none."""
+    fixes = []
+    if any(entry["folder"] is not None for entry in uncovered):
+        fixes.append(UNLISTED_FIX)
+    unplaced = [entry["session"] for entry in uncovered if entry["folder"] is None]
+    if unplaced:
+        fixes.append("for a session whose folder can't be read, restart it with turns' "
+                     f"doctor clean, or read its record: moxi cache read {unplaced[0]}")
+    return "; ".join(fixes) or None
+
+
+def claude_dir_words(claude_dir: str | None) -> str:
+    """An uncovered session's Claude folder as the rows name it: `folder ~/...` with the
+    home written `~`, or that it can't be read for None."""
+    if claude_dir is None:
+        return "its folder can't be read"
+    return f"folder {_from_home(claude_dir)}"
+
+
+def _from_home(claude_dir: str) -> str:
+    """`claude_dir` with the home it is under written `~`."""
+    try:
+        home = str(paths.home())
+    except LookupError:
+        return claude_dir
+    key, home_key = os.path.normcase(claude_dir), os.path.normcase(home)
+    if key == home_key or key.startswith(home_key.rstrip("/\\") + os.sep):
+        return "~" + claude_dir[len(home):]
+    return claude_dir
+
+
+def _watcher_words(found: Sequence[dict], reading: Mapping | None, now: float,
+                   records_dir: Path | None) -> str:
     records_dir = records.record_dir() if records_dir is None else records_dir
     if reading is None:
         if not found:
@@ -140,9 +236,9 @@ def has_clock(record: Mapping) -> bool:
 
 def judged(record: Mapping) -> bool:
     """Whether a record's lack of a clock would be the watcher's fault: not for a
-    `no-cache` record, nor an OpenCode record that reads `unknown`."""
+    `no-cache` record, nor an OpenCode or Codex record that reads `unknown`."""
     kind = record.get("kind")
-    return kind != "no-cache" and not (record.get("harness") == "opencode"
+    return kind != "no-cache" and not (record.get("harness") in _HOST_VERDICTS
                                        and kind == "unknown")
 
 
@@ -212,30 +308,50 @@ def check(now: float | None = None) -> Row:
                    "reading yet")
     live = [r for r in found if _live(r, now)]
     clocks = sum(1 for r in live if has_clock(r))
-    old = [r for r in live if _old(r, now) and judged(r)]
+    named = {entry["session"] for entry in (reading or {}).get(records.UNCOVERED) or ()}
+    old = [r for r in live if _old(r, now) and judged(r) and r["session"] not in named]
+    unread, uncovered = unread_words(reading), uncovered_words(reading)
+    fixes = [UNREAD_FIX if unread is not None else None, uncovered_fix(reading)]
+    if unread is not None:
+        unread += "; their records stand still while the other accounts' are written"
     if old and not any(has_clock(r) for r in old):
         codes = sorted({r["code"] or r["kind"] for r in old})
         sessions = ", ".join(sorted(r["session"] for r in old))
         detail = (f"{len(old)} live session(s) started {OLD_S // 60} minutes ago or more "
                   f"and none has a clock ({', '.join(codes)}), so the timer asks nothing "
                   f"about them: {sessions}")
-        return Row(MODULE, ROW_NAME, "fail" if len(old) >= 2 else "warn", detail,
-                   f"moxi cache read {min(r['session'] for r in old)}")
+        return Row(MODULE, ROW_NAME, "fail" if len(old) >= 2 else "warn",
+                   _joined([detail, unread, uncovered]),
+                   _joined([f"moxi cache read {min(r['session'] for r in old)}", *fixes]))
+    if unread is not None or uncovered is not None:
+        return Row(MODULE, ROW_NAME, "warn", _joined([unread, uncovered]), _joined(fixes))
     return Row(MODULE, ROW_NAME, "ok",
                f"{len(live)} live clock record(s), {clocks} with a clock")
+
+
+def _joined(parts: Sequence[str | None]) -> str:
+    return "; ".join(part for part in parts if part is not None)
 
 
 __all__ = [
     "FIRST_READING_S",
     "MODULE",
+    "NAMED_MAX",
     "NO_CLAUDE_CODE",
     "OLD_S",
     "RESTART",
     "ROW_NAME",
+    "UNLISTED_FIX",
+    "UNREAD_FIX",
     "WATCHER",
     "check",
     "has_clock",
     "judged",
     "load_records",
+    "entries_fix",
+    "claude_dir_words",
+    "uncovered_fix",
+    "uncovered_words",
+    "unread_words",
     "watcher_line",
 ]

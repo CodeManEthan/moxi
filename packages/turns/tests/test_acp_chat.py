@@ -54,7 +54,8 @@ def until(check, timeout=LIVE_S):
 
 
 def logged(log: Path) -> list[dict]:
-    return [json.loads(line) for line in log.read_text().splitlines()]
+    # Only a line break ends a frame: text may hold other characters `splitlines` breaks at.
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
 
 
 def latest(feed: dict) -> dict[str, dict]:
@@ -485,20 +486,46 @@ def test_the_reader_keeps_interactions_and_an_open_chat_over_its_watch(
         assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
         until(lambda: not page_reader.interactions())
 
-        def answered():
-            [chat] = page_reader.chats()
-            return any(str(item.get("text") or "").startswith("interaction:")
-                       for item in chat["items"])
-
-        until(answered)
-        [chat] = page_reader.chats()
+        chat = until(lambda: answered(page_reader, host, delivery.id, row["interaction"]))
         assert chat["session"] == host.session_id
-        assert chat["cursor"] == host.chat()["cursor"]
-        ids = {item["id"] for item in chat["items"]}
-        assert f"delivery:{delivery.id}" in ids and f"interaction:{row['interaction']}" in ids
         later = page_reader.open_chat(host.session_id, chat["cursor"])
         assert later == {"session": host.session_id, "items": [], "cursor": chat["cursor"],
                          "turn_self_started": False}
+
+
+def test_an_open_chat_keeps_what_changed_before_the_readers_watch_began(
+        turns_env, tmp_path, page_reader, monkeypatch):
+    asked = threading.Event()
+    watching = pagereader._Held._watching  # noqa: SLF001
+
+    def late(held):
+        asked.wait(LIVE_S)
+        watching(held)
+
+    monkeypatch.setattr(pagereader._Held, "_watching", late)  # noqa: SLF001
+    with hosted(tmp_path) as (host, endpoint):
+        until(lambda: page_reader.value()["sessions"])
+        page_reader.open_chat(host.session_id)
+        delivery = endpoint.deliver("ask-permission", by="page")
+        until(lambda: any(item["kind"] == "interaction" for item in host.chat()["items"]))
+        asked.set()
+        [row] = until(page_reader.interactions)
+        assert endpoint.answer_interaction(row["interaction"], {"option": "once"})
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        until(lambda: answered(page_reader, host, delivery.id, row["interaction"]))
+
+
+def answered(reader, host, delivery_id, interaction):
+    """The reader's one open chat, once it holds the delivery, the interaction and the
+    agent's answer to it, at the host's cursor; else None."""
+    [chat] = reader.chats()
+    ids = {item["id"] for item in chat["items"]}
+    texts = [str(item.get("text") or "") for item in chat["items"]]
+    if (f"delivery:{delivery_id}" in ids and f"interaction:{interaction}" in ids
+            and any(text.startswith("interaction:") for text in texts)
+            and chat["cursor"] == host.chat()["cursor"]):
+        return chat
+    return None
 
 
 # -- the page handlers ---------------------------------------------------------------------

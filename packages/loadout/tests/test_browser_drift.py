@@ -110,7 +110,8 @@ def test_the_drift_block_keeps_the_contract(loadout_dir, ui_page, ui_component_c
 
 def test_the_page_keeps_the_contract_and_draws_no_heading_of_its_own(loadout_dir, ui_page,
                                                                          ui_component_check):
-    check = ui_component_check(ui_page, "loadout", "page", keep=True)
+    # With usage installed the page reads usage's count of skill loads.
+    check = ui_component_check(ui_page, "loadout", "page", allow=("usage",), keep=True)
     assert check.element == "moxi-loadout-page"
     expect(check.locator.locator('[data-group="placed"] [data-line="verdict"]')).to_be_visible()
     expect(check.locator.locator("h1")).to_have_count(0)
@@ -132,8 +133,8 @@ def test_the_count_is_the_items_not_ok_and_goes_once_the_user_installs(loadout_d
     # Three skills, each missing for every harness: the block counts each item once.
     items = {(row["scope"], row["kind"], row["name"]) for row in rows}
     assert len(items) == 3 and len(rows) > len(items), rows
-    ui_page.goto("/m/ui/modules")
-    block = ui_page.locator("#moxi-panel > moxi-ui-page #home moxi-loadout-drift")
+    ui_page.goto("/m/ui/modules/loadout/components")
+    block = ui_page.locator("#moxi-panel moxi-ui-modules .blocks moxi-loadout-drift")
     drift = block.locator(".drift")
     expect(drift).to_have_attribute("data-count", "3")
     expect(block.locator('[data-line="count"]')).to_have_text(count_line(3))
@@ -173,10 +174,10 @@ def test_a_manifest_that_cant_be_read_shows_its_line_and_no_count(loadout_dir, u
         manifest.write_text(kept, encoding="utf-8")
 
 
-def test_the_blocks_link_on_the_modules_view_opens_the_page(loadout_dir, ui_page):
-    ui_page.goto("/m/ui/modules")
-    home = ui_page.locator("#moxi-panel > moxi-ui-page #home")
-    link = home.locator("moxi-loadout-drift h2 a")
+def test_the_blocks_link_on_the_modules_page_opens_the_page(loadout_dir, ui_page):
+    ui_page.goto("/m/ui/modules/loadout/components")
+    blocks = ui_page.locator("#moxi-panel moxi-ui-modules .blocks")
+    link = blocks.locator("moxi-loadout-drift h2 a")
     expect(link).to_have_text("Loadout")
     expect(link).not_to_have_attribute("aria-current", "page")
     link.click()

@@ -22,28 +22,52 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_12():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+def test_the_announcement_offers_interfaces_2_to_19():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
     assert module.SETUP == "moxi_sessions.setup:setup"
     target, _, name = module.SETUP.partition(":")
     assert callable(getattr(importlib.import_module(target), name))
-    assert set(module.OPTIONAL) == {"ui", "secrets", "turns", "projects", "connector"}
+    assert set(module.OPTIONAL) == {"ui", "secrets", "turns", "projects", "connector",
+                                    "comms"}
+    assert module.RESERVED_NAMES == ["sessions"]
     assert module.GATED == {} and module.INTERNAL_ENV == {}
 
 
-def test_the_announcement_declares_its_doctor_and_kept_tail_store():
+def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.ANNOUNCES == 1
     assert module.STORES == {
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
-                        "lazy": True}}
+                        "lazy": True},
+        "uploads": {"root": "data", "path": "uploads", "kind": "dir", "private": True,
+                    "retention": "keep", "rebuildable": False, "lazy": True},
+        "uploads-record": {"root": "state", "path": "uploads.json", "kind": "file",
+                           "private": True, "retention": "keep", "rebuildable": False,
+                           "lazy": True},
+        "cloud": {"root": "data", "path": "cloud", "kind": "dir", "private": True,
+                  "retention": "keep", "rebuildable": False, "lazy": True},
+        "cloud-list": {"root": "state", "path": "cloud.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True},
+        "cloud-stop": {"root": "state", "path": "cloud-stop.json", "kind": "file",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True}}
+    assert module.TIMERS == {"cloud": {
+        "command": "moxi-sessions-cloud", "args": ["--due"], "every": "5m",
+        "switch": "cloud.enabled",
+        "doc": "pull the transcripts of the due cloud Claude Code sessions into the store"}}
+    assert metadata.entry_points(group="console_scripts", name="moxi-sessions-cloud")
+    assert module.CONFIG_CHECK == "moxi_sessions.settings:check_text"
+    assert set(module.QUESTIONS) == {"guard.transcript_read", "cowork.enabled",
+                                     "cloud.enabled"}
+    for spec in (module.DOCTOR, module.CONFIG_CHECK):
+        target, _, name = spec.partition(":")
+        assert callable(getattr(importlib.import_module(target), name))
     assert module.DOCTOR == "moxi_sessions.doctor:rows"
-    target, _, name = module.DOCTOR.partition(":")
-    assert callable(getattr(importlib.import_module(target), name))
-    for name in ("DAEMONS", "TIMERS", "HEALTH", "BUDGETS"):
+    for name in ("DAEMONS", "HEALTH", "BUDGETS"):
         assert not hasattr(module, name)
 
 
@@ -67,7 +91,29 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=11).ok
     assert modules.load("sessions", interface=12).ok
     assert modules.load("sessions", interface=13).ok
-    assert not modules.load("sessions", interface=14).ok
+    assert modules.load("sessions", interface=14).ok
+    assert modules.load("sessions", interface=15).ok
+    assert modules.load("sessions", interface=16).ok
+    assert modules.load("sessions", interface=17).ok
+    assert modules.load("sessions", interface=18).ok
+    assert modules.load("sessions", interface=19).ok
+    assert modules.load("sessions", interface=20).ok
+    assert not modules.load("sessions", interface=21).ok
+
+
+def test_interface_16_adds_uploads():
+    from moxi_sessions import formats, uploads
+
+    assert api.upload_files is uploads.upload_files
+    assert api.uploads is uploads.uploads
+    assert api.remove_upload is uploads.remove_upload
+    assert api.formats is formats.formats
+    assert (api.FORMATS_GROUP, api.STORED_GROUP) == ("moxi.sessions.formats",
+                                                    "moxi.sessions.stored")
+    for name in ("Member", "Pick", "FileSession", "OpenCodeSession", "MemberSession",
+                 "UploadResult", "StoredSession"):
+        assert getattr(api, name) is not None
+    assert [f.name for f in api.formats()][:3] == ["claude-code", "codex", "opencode-export"]
 
 
 def test_interface_3_adds_retention():
@@ -111,11 +157,72 @@ def test_interface_12_adds_the_cut_list():
         "at", "markers", "harnesses"]
 
 
+def test_interface_17_adds_the_cut_lists_check():
+    from moxi_sessions import cutlist
+
+    assert {"check_cut_list", "CutListCheck"} <= set(api.__all__)
+    assert api.check_cut_list is cutlist.check_cut_list
+    assert api.CutListCheck is cutlist.CutListCheck
+    assert list(inspect.signature(api.check_cut_list).parameters) == ["path"]
+
+
+def test_interface_19_adds_the_reads_of_a_subagents_end_and_its_plugin_mark():
+    from moxi_sessions import catalog, find
+
+    assert {"ended_tasks", "ended_subagent"} <= set(api.__all__)
+    assert api.ended_tasks is catalog.ended_tasks
+    assert api.ended_subagent is catalog.ended_subagent
+    assert list(inspect.signature(api.ended_tasks).parameters) == ["text"]
+    assert list(inspect.signature(api.ended_subagent).parameters) == ["tool_response"]
+    assert api.Subagent is find.Subagent
+    assert find.Subagent.__dataclass_fields__["plugin_steered"].default is None
+
+
+def test_interface_14_adds_the_strict_reading_to_interface_12s_named_under():
+    from moxi_sessions import pathcut, readguard, strictread
+
+    assert {"named_under", "changed_env", "find_loopback"} <= set(api.__all__)
+    assert api.named_under is readguard.named_under
+    assert api.changed_env is strictread.changed_env
+    assert api.find_loopback is pathcut.find_loopback
+    parameters = inspect.signature(api.named_under).parameters
+    assert list(parameters) == ["call", "roots", "reach", "escapes",
+                                "exceptions", "strict"]
+    # Left out, the two it adds keep the call a caller of interface 12 makes.
+    assert parameters["exceptions"].default is None and parameters["strict"].default is False
+    assert list(inspect.signature(api.changed_env).parameters) == ["call", "names"]
+    assert list(inspect.signature(api.find_loopback).parameters) == ["text"]
+
+
+def test_interface_18_adds_the_cloud_sessions_list():
+    from moxi_sessions import cloud, cloudpull
+    assert {"cloud_add", "cloud_sessions", "cloud_pull", "CloudRefused"} <= set(api.__all__)
+    assert api.cloud_add is cloud.cloud_add
+    assert api.cloud_sessions is cloud.cloud_sessions
+    assert api.cloud_pull is cloudpull.cloud_pull
+    assert api.CloudRefused is cloud.Refused
+    assert list(inspect.signature(api.cloud_add).parameters)[:2] == ["session", "source"]
+    assert (inspect.signature(api.cloud_add).parameters["source"].kind
+            is inspect.Parameter.KEYWORD_ONLY)
+    assert list(inspect.signature(api.cloud_pull).parameters)[:1] == ["session"]
+
+
 def test_interface_8_holds_pis_session_file_reader():
     import moxi_sessions.pi
 
     assert "pi" in api.__all__
     assert api.pi is moxi_sessions.pi
+def test_interface_9_adds_the_cloud_sessions_list():
+    from moxi_sessions import cloud, cloudpull
+    assert {"cloud_add", "cloud_sessions", "cloud_pull", "CloudRefused"} <= set(api.__all__)
+    assert api.cloud_add is cloud.cloud_add
+    assert api.cloud_sessions is cloud.cloud_sessions
+    assert api.cloud_pull is cloudpull.cloud_pull
+    assert api.CloudRefused is cloud.Refused
+    assert list(inspect.signature(api.cloud_add).parameters)[:2] == ["session", "source"]
+    assert (inspect.signature(api.cloud_add).parameters["source"].kind
+            is inspect.Parameter.KEYWORD_ONLY)
+    assert list(inspect.signature(api.cloud_pull).parameters)[:1] == ["session"]
 
 
 LIST_READS = ("sessions_list", "sessions_more", "sessions_newest", "session_dirs",
@@ -191,7 +298,18 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "antigravity.sessions", "pi.root",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
-                                 "cowork.enabled", "cowork.desktop_dirs", "cut_list"]
+                                 "cowork.enabled", "cowork.desktop_dirs",
+                                 "cloud.enabled", "cloud.settle_days", "cloud.pull_wait_s",
+                                 "cloud.keep_days",
+                                 "uploads.max_file_mib", "uploads.max_read_mib",
+                                 "cut_list"]
+    assert {name: (schema.keys[name].type, schema.keys[name].default)
+            for name in schema.keys if name.startswith("cloud.")} == {
+        "cloud.enabled": ("bool", False), "cloud.settle_days": ("int", 7),
+        "cloud.pull_wait_s": ("int", 120), "cloud.keep_days": ("int", 0)}
+    account_dirs = schema.keys["claude.account_dirs"]
+    assert account_dirs.retired == "move these folders to the core accounts list"
+    assert account_dirs.left_out is True
     key = schema.keys["cut_list"]
     assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     for name in ("claude.archives", "codex.archives"):

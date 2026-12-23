@@ -20,6 +20,11 @@ call whose environment holds the queue-job stamp; it runs where a session's envi
 holds that stamp and the launcher's setting `foreground_guard.enabled` isn't false
 (`queue_foreground.on_for`). A break lets the call run.
 
+`SETTING_KEYS` names, by guard, the launcher's setting that can move its verdict: its
+switch, or the one its `sessions` function reads. That function reads it without the
+launcher's check of the relaunch environment (`settings.unchecked`), so a wrong relaunch
+key doesn't move it. No judge reads a setting.
+
 turns is reached through `moxi.modules.load`, since the launcher installs it only as an
 extra; turns' loader is the only importer of this module, so turns is there when it runs.
 """
@@ -64,4 +69,20 @@ GUARDS = (
             "which would die when the session's turn ends."),
 )
 
-__all__ = ["GUARDS"]
+#: Each guard's settings of the launcher that can move its verdict, by its name: what
+#: turns' `setting_keys` carries to a cloud session's setup.
+SETTING_KEYS = {
+    # keep-sorted start
+    "declare": ("declare_guard.enabled",),
+    "queue-foreground": ("foreground_guard.enabled",),
+    "scope-leave": ("scope_guard.enabled",),
+    "wake": ("wake_guard.enabled",),
+    # keep-sorted end
+}
+
+__all__ = [
+    # keep-sorted start
+    "GUARDS",
+    "SETTING_KEYS",
+    # keep-sorted end
+]

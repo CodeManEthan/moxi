@@ -2,7 +2,7 @@
 its own main session with the turns it copied from its parent left out, the search and
 its harness filter, config `harnesses` leaving Pi out, and the search tool's schema."""
 
-import sys
+from pathlib import Path
 
 import pytest
 from moxi_sessions import api
@@ -10,8 +10,6 @@ from moxi_sessions import api
 from moxi_memory import api as memory_api
 from moxi_memory import connector, index, ingest, links, state, table
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 PARENT = "0190d000-0000-7000-8000-00000000a001"
@@ -53,7 +51,9 @@ def texts():
 
 
 def test_a_walk_indexes_a_pi_session_under_pi_with_its_cwd(tmp_path):
-    project = tmp_path / "proj"
+    # Pi names a session's folder after its cwd: one under the test's temp folder would
+    # double the folder's path, past Windows' 260 characters.
+    project = Path(tmp_path.anchor) / "pi-proj"
     s = pi(cwd=str(project))
     s.user("how do the pi widgets render")
     s.assistant("", tool_calls=[{"id": "call-1", "name": "read",

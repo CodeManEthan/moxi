@@ -10,6 +10,9 @@ Kind K's file is `backup-<K>.json`, one JSON object:
   run started, the root and the command it ran (the argv as set, before `{root}` and
   `{name}` are replaced), and the marker the root held (see `MARKER`), or None.
 - `failed`: the last failed attempt, `{"at", "reason"}`, until a run works.
+- `seen`: locations that held entries, a mapping of the location's text to true. A location
+  is recorded when an archive test saw that archive holding entries, a live look found an
+  item there, or a root walk measured files. Nothing in an archive is written.
 
 A file that is missing or can't be read reads as `{}`: nothing measured or taken.
 `backup-<K>.log` beside it holds the last run's output.
@@ -99,6 +102,40 @@ def over_cap(cap_mib: int, size_bytes: int | None) -> bool:
     return cap_mib > 0 and size_bytes is not None and size_bytes > cap_mib * MIB
 
 
+def _location(location: os.PathLike | str) -> str:
+    return os.path.normpath(os.fspath(location))
+
+
+def note_seen(name: str, location: os.PathLike | str,
+              env: Mapping[str, str] | None = None) -> None:
+    """Record that `location` held entries for kind `name`.
+
+    The record is this module's state file. Nothing is written in `location`, so an
+    archive stays untouched."""
+    text = _location(location)
+
+    def put(held: dict) -> dict:
+        seen = held.get("seen")
+        if not isinstance(seen, dict):
+            seen = {}
+        else:
+            seen = dict(seen)
+        seen[text] = True
+        held["seen"] = seen
+        return held
+
+    change(name, put, env)
+
+
+def was_seen(name: str, location: os.PathLike | str,
+             env: Mapping[str, str] | None = None) -> bool:
+    """Whether state recorded `location` holding entries for kind `name`."""
+    seen = read(name, env).get("seen")
+    if not isinstance(seen, dict):
+        return False
+    return bool(seen.get(_location(location)))
+
+
 def read_marker(root: os.PathLike | str) -> str | None:
     """The id in `root`'s marker file, or None when it has none."""
     try:
@@ -121,4 +158,5 @@ def write_marker(root: os.PathLike | str) -> str:
 
 
 __all__ = ["MODULE", "MIB", "MARKER", "state_dir", "state_file", "log_file", "read",
-           "change", "measured_bytes", "over_cap", "read_marker", "write_marker"]
+           "change", "measured_bytes", "over_cap", "note_seen", "was_seen", "read_marker",
+           "write_marker"]

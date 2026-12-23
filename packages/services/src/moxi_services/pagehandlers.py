@@ -53,7 +53,9 @@ status route gives its state, lines and fix.
   the reason and the fix, and a store locked past the wait (exit 75) is a 409, try again.
 - A store that can't be read, or that a newer services wrote, is a 422 with a fixed
   sentence that names no file: the gateway passes a refusal's text to the phone as it
-  is, and the store's reason carries its full path. The full text is logged once.
+  is, and the store's reason carries its full path. The full text is logged once. A
+  migration the core refuses is given with that refusal's own words: a 422 when the
+  handler answers it, and the job's line and fix when the act meets it.
 
 **The status route** reads the job's record; for a job this server holds no record of
 (after a restart, or one never sent) it answers `unknown`, "no record of this act; the
@@ -101,9 +103,9 @@ from typing import Any
 import moxi.paths
 from moxi import modules, times
 
-from . import acts, jobs, rows, state, store, verdict
+from . import acts, approvals, jobs, rows, state, store, verdict
 from .cli import split_command
-from .errors import Busy, ServicesError, TooNew, Unreadable
+from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -141,7 +143,7 @@ STATUS_SECONDS = 10.0
 #: Seconds a gather, or one row's read, waits for the core lock while an act holds it.
 ROWS_WAIT_S = 5.0
 #: Who a change from the page is recorded as made by.
-BY = "services page"
+BY = approvals.BY_PAGE
 #: What a status read says of a job this server holds no record of.
 UNKNOWN = "no record of this act; the row's state shows the outcome"
 #: What a key used for another act or row is told, as loopback says it.
@@ -194,13 +196,18 @@ def _log_once(err: BaseException, what: str) -> None:
 
 
 def _text(exc: ServicesError) -> str:
-    return f"{exc.reason}; fix: {exc.fix}" if exc.fix else exc.reason
+    if not exc.fix or exc.fix == exc.reason:
+        return exc.reason
+    return f"{exc.reason}; fix: {exc.fix}"
 
 
 def _answer(exc: ServicesError) -> Exception:
     """The page's answer to a refusal: 409 for a lock or store busy past the wait (exit
     75), else 422, with the reason and the fix. A store that can't be read or is too new
-    gets a fixed sentence naming no file, its full text logged once."""
+    gets a fixed sentence naming no file, its full text logged once. A migration the
+    core refuses is answered with that refusal's own words."""
+    if isinstance(exc, UpgradeRefused):
+        return lb.Refused(exc.reason)
     if isinstance(exc, Busy):
         return lb.Conflict(_text(exc))
     if isinstance(exc, Unreadable):
@@ -657,13 +664,18 @@ def projects(call: Any) -> dict[str, Any]:
 
 
 def status(call: Any) -> dict[str, Any]:
-    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none."""
+    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none. A
+    fix that repeats one of the record's lines is left out, since the page prints the
+    fix after the lines and would show that paragraph twice."""
     job = call.query["job"]
     found = JOBS.get(job)
     if found is None:
         return {"job": job, "act": None, "id": None, "state": "unknown", "code": None,
                 "lines": [UNKNOWN], "fix": None}
-    return found.as_dict()
+    record = found.as_dict()
+    if record["fix"] is not None and record["fix"] in record["lines"]:
+        record["fix"] = None
+    return record
 
 
 # -- the acts --------------------------------------------------------------------------
@@ -744,13 +756,14 @@ def run(call: Any) -> Any:
 def enable(call: Any) -> Any:
     """`POST /api/enable`, confirmed: `moxi services enable ID`; a Moxi row's is
     refused, its on and off being in Settings."""
-    return _confirmed(call, "enable", lambda i: acts.enable(i, by=BY))
+    return _confirmed(call, "enable", lambda i: acts.enable(i, by=BY, caller=approvals.PAGE))
 
 
 def disable(call: Any) -> Any:
     """`POST /api/disable`, confirmed: `moxi services disable ID`; a Moxi row's is
     refused, as enable's."""
-    return _confirmed(call, "disable", lambda i: acts.disable(i, by=BY))
+    return _confirmed(call, "disable",
+                      lambda i: acts.disable(i, by=BY, caller=approvals.PAGE))
 
 
 def _run_act(i: str, *, restart: bool) -> acts.Outcome:
@@ -764,8 +777,8 @@ _ACTS: dict[str, tuple[Callable[[str, Mapping[str, Any]], acts.Outcome], bool | 
     "stop": (lambda i, body: acts.stop(i, by=BY), None),
     "restart": (lambda i, body: acts.restart(i, by=BY), False),
     "run": (lambda i, body: _run_act(i, restart=bool(body.get("restart"))), True),
-    "enable": (lambda i, body: acts.enable(i, by=BY), None),
-    "disable": (lambda i, body: acts.disable(i, by=BY), None),
+    "enable": (lambda i, body: acts.enable(i, by=BY, caller=approvals.PAGE), None),
+    "disable": (lambda i, body: acts.disable(i, by=BY, caller=approvals.PAGE), None),
     "remove": (lambda i, body: acts.remove(i, by=BY), None),
 }
 
@@ -854,17 +867,19 @@ def add(call: Any) -> Any:
             return acts.add_written(name, argv, is_timer=timer, every=fields["every"],
                                     at=fields["at"], days=fields["days"],
                                     cwd=fields["cwd"], enable=bool(body.get("enable")),
-                                    resolve_argv=False, by=BY, **common)
+                                    resolve_argv=False, by=BY, caller=approvals.PAGE,
+                                    **common)
     else:
         fields.update(form="adopted", unit=unit)
 
         def work() -> acts.Outcome:
             if triggered:
                 return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
-                                        **common)
+                                        caller=approvals.PAGE, **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
                                     every=fields["every"], at=fields["at"],
-                                    days=fields["days"], by=BY, **common)
+                                    days=fields["days"], by=BY, caller=approvals.PAGE,
+                                    **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:

@@ -13,6 +13,22 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
+`asking.<harness>`, for Claude Code, Codex, Grok, Muse and OpenCode, reads the harness's
+saved asking settings (`SAVED`), in the folders this process's environment gives them,
+and says whether an effective saved value lets calls run that the harness would
+otherwise ask about:
+
+* `warn`: the key holds a value that was tried and let such a call run. The row names the
+  file, the key and the value, says when your launch defaults (`[defaults]`) do the same,
+  and how to put it back. A file that can't be read is a `warn` too.
+* `off`: the key holds a value nobody has tried, or the file wasn't looked at, since where
+  the harness keeps it on this system isn't confirmed (Muse on macOS).
+* `ok`: the file or the key isn't there, so the harness keeps its own default, or the
+  value was tried and let no such call run.
+
+It writes nothing, and reads no project's settings, no list of single calls you allowed
+and no sign-in file. Copilot has no row: its saved settings aren't read.
+
 `queue` says whether the run queue is on and whether anyone is told when it stops: `off`
 with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
 nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
@@ -26,6 +42,20 @@ file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_
 `usage.store` compares usage's canonical state directory with the one the queue last
 observed. It is `off` without usage or before the first queue tick, `warn` when they
 differ, and `ok` when they agree.
+
+`scratch` inspects the launcher's owned scratch root: `warn` when any removable folder
+has waited more than a day, when any `owner gone` folder or unfinished trash entry is
+present, or when folders cannot be checked because the store is unreadable; `off` when
+`scratch.enabled` is off with nothing waiting, owner gone or unfinished; and `ok` otherwise.
+
+`scratch.codex-policy` is there only while the user's Codex `config.toml` sets an
+include-only `shell_environment_policy` (a non-empty `include_only`, or an include in
+`filters`), which keeps `MOXI_LAUNCHER_SCRATCH` out of every Codex tool shell (`warn`). A
+file that is missing or doesn't parse gives no row.
+
+`muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
+person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
+don't get it).
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
@@ -43,23 +73,64 @@ holds:
   installed cache. The fix is the restart.
 * `warn`: a launched session's fresh record has `asks` without the subscription, which a
   watcher started now would ask. The fix is the restart.
-* `ok`: none of these.
+* `ok`: none of these. When a launched session it times is Codex's, the row adds
+  `CODEX_SUBAGENT_LIMIT`: on `gpt-5.6-sol` and `gpt-5.6-terra`, once such a session has
+  started a subagent, keep-warm stops nudging it for that subagent and recycle on expiry
+  stops acting on it.
 
 A record is fresh when its `seen_at` is no older than its own `stale_after`.
+
+With cache installed it also adds `session.clock`, after `keep-warm.timer`: whether a live
+launch has a setting that acts only through cache's clock while cache's watcher doesn't
+cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`) and
+`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), each only where its row is
+offered for the launch's harness here. It reads cache's interface 2 (`uncovered` and
+`clock_records`) and the launch log, starts nothing and writes nothing. An uncovered entry
+is a launch's when its session id is one the launch holds (`store.session_ids`), or its
+process is the launch's own by pid and start time (`store.is_launch_parent`); two live
+launches holding one id are both named. The first of these that holds:
+
+* `warn`: the launch log can't be read.
+* no row: no live launch has either setting, and cache doesn't say what it covers.
+* `ok`: no live launch has either setting.
+* `warn`: the installed cache has no `uncovered` (it offers no interface 2), so whether
+  its watcher covers these launches isn't known. cache is upgraded first.
+* `warn`: `uncovered` answers None, since the watcher isn't reading; cache's own row says
+  why.
+* `fail`: a live launch with either setting has an uncovered session: each launch by name
+  or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
+* `ok`: none of these.
+
+`old-code.<session id>` (`old_code_rows`), a `warn`, names a live session the launcher
+started that runs Moxi code older than the installed copy and isn't asked to restart only
+because its launch doesn't relaunch itself: turns' `session` answer says `code` `old`
+with `asks` false, the launch's `recycle_at_limit` isn't `relaunch`, and the launcher's
+own test (`selfrecycle.missing`) finds nothing else missing as if it were. It names the
+setting, says a fresh launch takes it, and gives the way to restart this one by hand:
+exit it, then `moxi launcher resume SESSION_ID`, which keeps the conversation. It reads
+turns' live sessions and the launch log, takes no turn and writes nothing. Without turns,
+or with a launch log or an endpoint that can't be read, there is no row.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
+import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+import tomllib
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, units
+from moxi import harnesses as harness_table, modules, paths, proc, units
+from moxi import times
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -69,10 +140,14 @@ from . import cachetimers
 from . import catalog
 from . import firing
 from . import joiner
+from . import keepwarm
 from . import live
 from . import notices
+from . import own_key
 from . import presets
+from . import recycle
 from . import rotation
+from . import scratch
 from . import settings
 from . import store
 from . import usage_client
@@ -83,13 +158,311 @@ MODULE = "launcher"
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
+#: What the keep-warm row adds while it times a launched Codex session.
+CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a session has "
+                        "started a subagent, keep-warm no longer nudges it for its own "
+                        "subagent and recycle on expiry no longer clears or compacts it, "
+                        "because turns can't list that subagent; open holds and directed "
+                        "agents still keep it warm")
+#: The clock row's name.
+SESSION_CLOCK = "session.clock"
+#: How many launches the clock row names before it says how many more.
+NAMED_MAX = 5
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
+SCRATCH = "scratch"
+SCRATCH_CODEX_POLICY = "scratch.codex-policy"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
+
+
+def _in_own_dir(harness: str, name: str) -> Callable[[Mapping[str, str]], Path]:
+    def place(env: Mapping[str, str]) -> Path:
+        own_dir = harness_table.own_dir(harness, env)
+        assert own_dir is not None  # the core ships a folder for each harness named here
+        return own_dir / name
+    return place
+
+
+def _muse_settings(env: Mapping[str, str]) -> Path:
+    """Muse's settings file on Linux and Windows: in `muse` under `XDG_CONFIG_HOME`, else
+    under `.config` in the account home, else (Windows) in `USERPROFILE`."""
+    base = env.get("XDG_CONFIG_HOME")
+    home = paths.home(env)
+    return (Path(base) if base else Path(home) / ".config") / "muse" / "settings.json"
+
+
+def _opencode_dirs(env: Mapping[str, str]) -> dict[str, Path | None]:
+    """The folders OpenCode merges settings files from, whatever project it runs in, each
+    beside the others: `opencode` under `XDG_CONFIG_HOME` or `~/.config`, `~/.opencode`,
+    `OPENCODE_CONFIG_DIR` where it is set, and the administrator's folder."""
+    base, home = env.get("XDG_CONFIG_HOME"), Path(paths.home(env))
+    managed = {"win32": Path(env.get("ProgramData") or "C:\\ProgramData") / "opencode",
+               "darwin": Path("/Library/Application Support/opencode")}
+    return {"xdg": (Path(base) if base else home / ".config") / "opencode",
+            "home": home / ".opencode",
+            "variable": harness_table.own_dir("opencode", env),
+            "managed": managed.get(sys.platform, Path("/etc/opencode"))}
+
+
+def _in_opencode_dir(which: str, name: str) -> Callable[[Mapping[str, str]], Path | None]:
+    """OpenCode's file `name` in the folder `which` of `_opencode_dirs`."""
+    def place(env: Mapping[str, str]) -> Path | None:
+        found = _opencode_dirs(env)[which]
+        return None if found is None else found / name
+    return place
+
+
+def _opencode_config(env: Mapping[str, str]) -> Path | None:
+    """The one settings file `OPENCODE_CONFIG` names, which OpenCode merges too."""
+    named = env.get("OPENCODE_CONFIG")
+    return Path(named) if named else None
+
+
+#: In JSON with comments: a string, kept; a comment, or a comma that only comments and
+#: blanks part from the closing bracket, taken out.
+_JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/'
+                    r'|,(?=(?:\s|//[^\n]*|/\*.*?\*/)*[}\]])', re.DOTALL)
+
+
+def _jsonc_loads(text: str) -> object:
+    """`text` read as JSON with comments and trailing commas, as OpenCode writes its
+    settings; raises `ValueError` as `json.loads` does."""
+    return json.loads(_JSONC.sub(lambda found: found.group(1) or "", text))
+
+
+@dataclass(frozen=True)
+class SavedSetting:
+    """One saved setting. Settings in the same `group` are fallbacks in their listed
+    order; a setting in another group has an independent effect on asking. A value in
+    `reads_on` leaves its group open, so the next fallback is read beside it: whether
+    that value wins over the fallback isn't confirmed."""
+
+    key: tuple[str, ...]
+    unasked: tuple[object, ...]
+    asks: tuple[object, ...]
+    put_back: object | None
+    group: str = "mode"
+    place: Callable[[Mapping[str, str]], Path] | None = None
+    load: Callable[[str], object] | None = None
+    still_asks: Mapping[str, tuple[object, ...]] | None = None
+    effects: Mapping[object, str] | None = None
+    reads_on: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class SavedAsking:
+    """What a harness's saved asking settings were seen to do. `unasked` values let a
+    shell command or file write run with no request; `asks` values let none. Settings in
+    `before` take precedence over the primary `key`; settings in `after` are fallbacks in
+    that key's group or independent groups. `still_asks` are `unasked` primary values
+    that let none run on a system (`sys.platform`). `unconfirmed` are systems where the
+    primary file's place isn't known."""
+
+    harness: str
+    key: tuple[str, ...]
+    place: Callable[[Mapping[str, str]], Path]
+    load: Callable[[str], object]
+    unasked: tuple[str, ...]
+    asks: tuple[str, ...]
+    #: The value that has the harness ask again, or None where taking the key out does.
+    put_back: str | None
+    #: The `[defaults]` rows that do the same to a launch, each with its values.
+    launch_rows: Mapping[str, tuple[object, ...]]
+    still_asks: Mapping[str, tuple[str, ...]]
+    unconfirmed: tuple[str, ...] = ()
+    effects: Mapping[object, str] | None = None
+    before: tuple[SavedSetting, ...] = ()
+    after: tuple[SavedSetting, ...] = ()
+    #: More files of the harness's own read as the primary one is, each with the primary
+    #: key in a group of its own, so a value that warns in any of them is said. A place
+    #: that gives None (its variable isn't set) is passed over.
+    also_in: tuple[Callable[[Mapping[str, str]], Path | None], ...] = ()
+
+
+#: The harnesses whose saved setting the doctor reads, in the order of their rows.
+SAVED = (
+    SavedAsking("claude", ("permissions", "defaultMode"),
+                _in_own_dir("claude", "settings.json"), json.loads,
+                unasked=("acceptEdits", "auto", "bypassPermissions"),
+                asks=("default", "dontAsk", "manual", "plan"), put_back="default",
+                launch_rows={"permission_mode": ("acceptEdits", "auto",
+                                                 "bypassPermissions")},
+                still_asks={}),
+    SavedAsking("codex", ("sandbox_mode",), _in_own_dir("codex", "config.toml"),
+                tomllib.loads,
+                unasked=("danger-full-access", "workspace-write"), asks=("read-only",),
+                put_back=None,
+                launch_rows={"sandbox": ("danger-full-access", "workspace-write")},
+                still_asks={"win32": ("workspace-write",)},
+                before=(SavedSetting(("default_permissions",),
+                                     (":danger-full-access", ":workspace"),
+                                     (":read-only",), None),),
+                after=(SavedSetting(("approvals_reviewer",), ("auto_review",), ("user",),
+                                    None, group="reviewer"),)),
+    SavedAsking("grok", ("ui", "permission_mode"), _in_own_dir("grok", "config.toml"),
+                tomllib.loads,
+                unasked=("always-approve", "auto", "bypassPermissions"),
+                asks=("ask", "default"), put_back="ask",
+                launch_rows={"permission_mode": ("auto", "bypassPermissions")},
+                still_asks={},
+                effects={"auto": "which lets calls run unasked in grok -p and grok "
+                                  "agent; auto is already Grok Build's default in a "
+                                  "terminal window"},
+                after=(SavedSetting(("ui", "yolo"), (True,), (False,), put_back=False,
+                                    reads_on=(False,)),
+                       SavedSetting(("ui", "approval_mode"), ("always-approve",),
+                                    ("ask",), "ask"),
+                       SavedSetting(("permissions", "defaultMode"),
+                                    ("bypassPermissions",),
+                                    (), "default",
+                                    group="claude", place=_in_own_dir("claude", "settings.json"),
+                                    load=json.loads,
+                                    effects={"bypassPermissions":
+                                             "which Grok also reads from Claude Code and "
+                                             "which lets a file write run without asking"}))),
+    SavedAsking("muse", ("permissions", "default_profile"), _muse_settings, json.loads,
+                unasked=(":unrestricted",), asks=(":ask-me", ":auto-review", ":read-only"),
+                put_back=":ask-me",
+                launch_rows={"disable_approval": (True,),
+                             "permission_profile": (":unrestricted",),
+                             "session_mode": ("allow-all",)},
+                still_asks={}, unconfirmed=("darwin",)),
+    # OpenCode 1.19.5 reads the word "ask" as the table {"*": "ask"}: every tool asks.
+    SavedAsking("opencode", ("permission",), _in_opencode_dir("xdg", "opencode.json"),
+                _jsonc_loads,
+                unasked=("allow", {"*": "allow"}, {"external_directory": "allow"}),
+                asks=("ask",), put_back="ask", launch_rows={}, still_asks={},
+                also_in=(_in_opencode_dir("xdg", "opencode.jsonc"),
+                         _in_opencode_dir("xdg", "config.json"), _opencode_config,
+                         *(_in_opencode_dir(which, name)
+                           for which in ("home", "variable", "managed")
+                           for name in ("opencode.json", "opencode.jsonc")))),
+)
+
+
+def _saved_settings(saved: SavedAsking) -> tuple[SavedSetting, ...]:
+    primary = SavedSetting(saved.key, saved.unasked, saved.asks, saved.put_back,
+                           still_asks=saved.still_asks, effects=saved.effects)
+    also = tuple(replace(primary, group=f"{primary.group}.{index}", place=place)
+                 for index, place in enumerate(saved.also_in, 1))
+    return (*saved.before, primary, *also, *saved.after)
+
+
+def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
+               system: str = sys.platform) -> Row:
+    """Whether a harness's own saved settings let calls run that it would ask about."""
+    effective_env = os.environ if env is None else env
+    row, name = f"asking.{saved.harness}", harness_table.display_name(saved.harness, env)
+    if system in saved.unconfirmed:
+        return Row(MODULE, row, "off", f"{name}'s saved settings were not looked at: where "
+                                       "it keeps them on this system is not confirmed")
+    settings = _saved_settings(saved)
+    claimed: set[str] = set()
+    outcomes: list[tuple[str, str, str]] = []
+    placed = [place(effective_env) for place in (saved.place, *saved.also_in)]
+    own_files = list(dict.fromkeys(file for file in placed if file is not None))
+    found_files: list[Path] = []
+    missing = object()
+    parsed: dict[tuple[Path, object], object] = {}
+    for setting in settings:
+        if setting.group in claimed:
+            continue
+        place = saved.place if setting.place is None else setting.place
+        load = saved.load if setting.load is None else setting.load
+        file = place(effective_env)
+        if file is None:
+            continue
+        cache_key = (file, load)
+        if cache_key not in parsed:
+            try:
+                text = file.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                parsed[cache_key] = missing
+            except (LookupError, OSError, UnicodeDecodeError) as exc:
+                return _unread(row, name, f"in {file} could not be read ({exc})")
+            else:
+                try:
+                    parsed[cache_key] = load(text)
+                except (ValueError, RecursionError) as exc:
+                    return _unread(row, name, f"in {file} do not parse ({exc})")
+        value = parsed[cache_key]
+        if file in own_files and value is not missing and file not in found_files:
+            found_files.append(file)
+        if value is missing:
+            continue
+        for part in setting.key:
+            if not isinstance(value, Mapping):
+                return _unread(row, name, f"in {file} hold something else where the table with "
+                                          f"{part} belongs")
+            if part not in value:
+                break
+            value = value[part]
+        else:
+            if value not in setting.reads_on:
+                claimed.add(setting.group)
+            key = ".".join(setting.key)
+            holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
+            still_asks = () if setting.still_asks is None else setting.still_asks.get(system, ())
+            if value in setting.asks or value in still_asks:
+                outcomes.append(("ok", holds, key))
+            elif value in setting.unasked:
+                effect = f"which lets calls run that {name} would otherwise ask about"
+                if isinstance(value, Hashable):    # a table is matched whole, never a key
+                    effect = (setting.effects or {}).get(value, effect)
+                put_back = setting.put_back
+                # In a table only the rules that allow are named, so the others stay.
+                rules = (", ".join(f"{key}.{rule}" for rule in value)
+                         if isinstance(value, Mapping) else key)
+                fix = (f"take {key} out of {file}" if put_back is None
+                       else f"set {rules} to {json.dumps(put_back)} in {file}")
+                outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
+            else:
+                outcomes.append(("off", holds, key))
+
+    for state in ("warn", "off", "ok"):
+        for outcome, detail, last in outcomes:
+            if outcome != state:
+                continue
+            if state == "warn":
+                return Row(MODULE, row, state, detail, last)
+            if state == "off":
+                return Row(MODULE, row, state, f"{detail}, a value Moxi has not tried, so "
+                                               f"whether {name} still asks is not known")
+            return Row(MODULE, row, state,
+                       f"{detail}, which lets no call run that {name} would otherwise ask about")
+    if not found_files:
+        nor = "".join(f", nor {file}" for file in own_files[1:])
+        return Row(MODULE, row, "ok",
+                   f"{own_files[0]} is not there{nor}, so {name} keeps its own default")
+    own_places = (None, *saved.also_in)
+    keys = ", ".join(dict.fromkeys(".".join(setting.key) for setting in settings
+                                   if setting.place in own_places))
+    nor = "".join(f", nor does {file}" for file in found_files[1:])
+    return Row(MODULE, row, "ok",
+               f"{found_files[0]} sets none of {keys}{nor}, so {name} keeps its own default")
+
+
+def _unread(row: str, name: str, problem: str) -> Row:
+    return Row(MODULE, row, "warn", f"{name}'s saved settings {problem}, so whether it "
+                                    "still asks is not known")
+
+
+def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
+    """What a warning adds when your launch defaults let calls run unasked too."""
+    from moxi.config import ConfigError
+
+    try:
+        defaults = presets.read(env=env).defaults
+    except (ConfigError, LookupError, OSError):
+        return "; your launch defaults could not be read"
+    same = [f"{name} = {json.dumps(defaults[name])}"
+            for name, values in saved.launch_rows.items()
+            if name in defaults and defaults[name] in values]
+    return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
 
 
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
@@ -97,19 +470,156 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     harness in tests."""
     for harness in catalog.HARNESSES:
         yield from catalog_rows(catalog.diff(harness, read=read))
+    for saved in SAVED:
+        yield asking_row(saved)
     yield queue_row()
     yield queue_path_row()
     yield relaunch_fallback_row()
+    yield scratch_row()
+    if (policy_row := scratch_policy_row()) is not None:
+        yield policy_row
     yield usage_store_row()
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
         yield service_row
     if (pass_env_row := account_pass_env_row()) is not None:
         yield pass_env_row
+    if (key_row := own_key_row()) is not None:
+        yield key_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
+        if (clock_row := session_clock_row(cache_api_2())) is not None:
+            yield clock_row
     yield from child_rows()
+    yield from old_code_rows()
+
+
+def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
+    """A `warn` row for each live session the launcher started that runs old Moxi code and
+    isn't asked to restart only because its launch doesn't relaunch itself. `turns` stands
+    in for turns' API (`first.turns_api`); nothing without it, and nothing when turns or
+    the launch log can't be read."""
+    from . import first
+
+    api = turns if turns is not None else first.turns_api(quiet=True)
+    if api is None:
+        return
+    try:
+        found = api.sessions()
+    except Exception:  # noqa: BLE001  (endpoints that can't be read: no row)
+        return
+    named: list[Row] = []
+    try:
+        with store.reading() as conn:
+            if conn is not None:
+                for session in found:
+                    if (row := _old_code_row(conn, session)) is not None:
+                        named.append(row)
+    except (StoreError, sqlite3.Error, OSError):
+        return
+    finally:
+        for session in found:
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001  (a session that won't close is left)
+                pass
+    yield from named
+
+
+def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
+    """The `old-code` row of one live turns session, or None."""
+    from . import selfrecycle
+
+    try:
+        info = session.info
+    except Exception:  # noqa: BLE001  (an endpoint that can't be read: no row)
+        return None
+    code = info.get("code") if isinstance(info, Mapping) else None
+    sid = info.get("session_id") if isinstance(info, Mapping) else None
+    if (not isinstance(code, Mapping) or code.get("state") != "old"
+            or code.get("asks") is True or not isinstance(sid, str) or not sid):
+        return None
+    row = store.resolve(conn, sid)
+    if row is None or row.values.get(selfrecycle.RECYCLE_AT_LIMIT) == selfrecycle.RELAUNCH:
+        return None
+    values = {**row.values, selfrecycle.RECYCLE_AT_LIMIT: selfrecycle.RELAUNCH}
+    if selfrecycle.missing(harness=row.harness, target=row.target,
+                           in_slot=row.target == "slot" and bool(row.slot), cwd=row.cwd,
+                           values=values, source=None) is not None:
+        return None
+    since = code.get("since")
+    when = (times.moment(since) if isinstance(since, (int, float))
+            and not isinstance(since, bool) else "an unknown time")
+    packages = code.get("packages")
+    names = [name for name in packages if isinstance(name, str)] \
+        if isinstance(packages, list) else []
+    changed = f" ({' and '.join(names)} changed)" if names else ""
+    who = f"{row.identity} (session {sid})" if row.identity else f"session {sid}"
+    return Row(MODULE, f"old-code.{sid}", "warn",
+               f"{who} runs Moxi from before the update at {when}{changed}, and isn't "
+               "asked to restart because its launch doesn't relaunch itself: set "
+               'recycle_at_limit = "relaunch" in its preset or in [defaults], which a '
+               "fresh launch takes",
+               f"exit the session, then moxi launcher resume {sid}, which keeps the "
+               "conversation")
+
+
+def scratch_row(*, env: Mapping[str, str] | None = None,
+                now: float | None = None) -> Row:
+    """Whether any removable scratch folder has waited over a day or any owner-gone
+    folder sits under the scratch root."""
+    from moxi.config import ConfigError
+
+    try:
+        found = scratch.inspect(env=env, now=now)
+    except ConfigError as exc:
+        return Row(MODULE, SCRATCH, "warn",
+                   f"the launcher's config can't be read, so the scratch sweep can't "
+                   f"read its settings: {exc}")
+    except scratch.ScratchError as exc:
+        return Row(MODULE, SCRATCH, "warn", exc.problem, exc.hint)
+    if found.store_error:
+        if found.entries:
+            count = len(found.entries)
+            word = "folder" if count == 1 else "folders"
+            detail = f"{count} scratch {word} could not be checked: {found.store_error}"
+        else:
+            detail = f"scratch folders could not be checked: {found.store_error}"
+        return Row(MODULE, SCRATCH, "warn", detail)
+    overdue = found.overdue
+    gone = found.owner_gone_entries
+    unfinished = found.unfinished_trash
+    if overdue or gone or unfinished:
+        parts = []
+        if overdue:
+            names = ", ".join(e.name for e in overdue[:SHOWN])
+            more = len(overdue) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(overdue) == 1 else "folders"
+            parts.append(f"{len(overdue)} removable scratch {word} waiting over a day: "
+                         f"{names}")
+        if gone:
+            names = ", ".join(e.name for e in gone)
+            word = "folder" if len(gone) == 1 else "folders"
+            parts.append(f"{len(gone)} owner gone scratch {word}: {names}")
+        if unfinished:
+            names = ", ".join(e.name for e in unfinished[:SHOWN])
+            more = len(unfinished) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(unfinished) == 1 else "folders"
+            parts.append(f"{len(unfinished)} unfinished trash {word}: {names}")
+        if not found.enabled:
+            parts.append("scratch.enabled is off")
+        fix = ("moxi launcher scratch remove --owner-gone" if gone
+               else "moxi launcher scratch remove")
+        return Row(MODULE, SCRATCH, "warn", "; ".join(parts), fix)
+    if not found.enabled:
+        return Row(MODULE, SCRATCH, "off",
+                   "the scratch sweep timer is off (scratch.enabled); no folders waiting")
+    return Row(MODULE, SCRATCH, "ok", "no scratch folder waiting over a day or owner gone")
 
 
 def usage_store_row() -> Row:
@@ -247,8 +757,6 @@ def _systemd_profile_dirs() -> list[tuple[str, str]]:
 def _launchd_profile_dirs() -> list[tuple[str, str]]:
     # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
     # label `moxi.units` gives in `units.ids`.
-    from pathlib import Path
-
     agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
     found: list[tuple[str, str]] = []
     for label in units.ids(MODULE, "queue", "timer"):
@@ -297,6 +805,70 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def scratch_policy_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Warn while Codex's settings set an include-only shell environment policy, which
+    drops `MOXI_LAUNCHER_SCRATCH` from every Codex tool shell: the user's `config.toml`,
+    and each profile in the Codex home layered on it as `--profile` does; or while one of
+    those files can't be read, so it can't be told. None when none sets one. A project's
+    own `.codex/config.toml` is read per launch, and its launch warns of it."""
+    from .compose import codex as codex_compose
+
+    env = os.environ if env is None else env
+    found: list[str] = []
+    problems: dict[str, None] = {}
+    base_from: tuple[str, ...] = ()
+    for profile in (None, *codex_compose.profiles(env)):
+        read = codex_compose.user_config(env, profile=profile)
+        problems.update(dict.fromkeys((read.problem or "").split("; ")))
+        if read.include_only is None or (profile is not None
+                                         and read.include_from == base_from):
+            continue
+        where = ", ".join(read.include_from) or read.path
+        if profile is None:
+            base_from = read.include_from
+            found.append(f"{where} sets {read.include_only}")
+        else:
+            found.append(f"profile {profile} ({where}) sets {read.include_only}")
+    problems.pop("", None)
+    if not found and not problems:
+        return None
+    said = [f"{'; '.join(found)} in Codex's {codex_compose.SHELL_POLICY}, so a Codex "
+            f"session's tool shells don't get {scratch.SCRATCH_ENV}, its scratch folder; "
+            "the launcher leaves the policy as it is"] if found else []
+    if problems:
+        said.append(f"whether Codex's {codex_compose.SHELL_POLICY} lets "
+                    f"{scratch.SCRATCH_ENV} into its tool shells can't be told: "
+                    f"{'; '.join(problems)}")
+    return Row(MODULE, SCRATCH_CODEX_POLICY, "warn", "; ".join(said),
+               f"to let them have it, include {scratch.SCRATCH_ENV} in that policy, "
+               "and fix a file that can't be read")
+
+
+def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Who pays for Muse runs, while `muse.use_api_key` is on or a Meta API key is set
+    here; None with neither. It never shows the key."""
+    from moxi.config import ConfigError
+
+    try:
+        is_on = bool(settings.current()[own_key.SETTING])
+    except (ConfigError, OSError):
+        return None
+    is_set = own_key.has_key(os.environ if env is None else env)
+    if is_on:
+        where = "is set here" if is_set else "is not set here"
+        return Row(MODULE, "muse.api-key", "ok",
+                   f"{own_key.SETTING} is on: a Muse run bills your Meta API key when "
+                   f"{own_key.KEY_NAME} is set where it is launched, even with Muse signed "
+                   f"in to an account, and the account otherwise; {own_key.KEY_NAME} {where}")
+    if is_set:
+        return Row(MODULE, "muse.api-key", "warn",
+                   f"{own_key.KEY_NAME} is set, but the launcher takes it out of every Muse "
+                   "launch, so Muse must be signed in to an account",
+                   f"to have Muse runs bill the key: moxi config set launcher "
+                   f"{own_key.SETTING} true")
+    return None
 
 
 def child_rows() -> Iterator[Row]:
@@ -551,10 +1123,135 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
                    "a watcher started now would ask about, so none of them is kept warm "
                    "if it was launched with keep-warm; restart the watcher", RESTART)
     if launched:
-        return Row(MODULE, KEEP_WARM, "ok",
-                   "cache's timer asks about every launched session it times")
+        detail = "cache's timer asks about every launched session it times"
+        if any(record.get("harness") == "codex" for record in launched):
+            detail += f"; {CODEX_SUBAGENT_LIMIT}"
+        return Row(MODULE, KEEP_WARM, "ok", detail)
     return Row(MODULE, KEEP_WARM, "ok",
                "cache takes the keep-warm subscription; no launched session is being timed")
+
+
+def cache_api_2() -> Any | None:
+    """cache's interface 2, or None when the installed cache doesn't offer it."""
+    found = modules.load("cache", interface=2)
+    return found.api if found.ok else None
+
+
+def session_clock_row(cache: Any | None) -> Row | None:
+    """The `session.clock` row, from cache's interface 2 `cache` (None when the installed
+    cache doesn't offer it) and the launch log; None where it adds no row."""
+    try:
+        waiting = _waiting()
+    except (StoreError, sqlite3.Error, OSError) as exc:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"the launch log could not be read ({exc}), so whether a live launch's "
+                   "keep-warm or clear or compact at expiry waits on a session cache's "
+                   "watcher doesn't cover is not known")
+    uncovered = getattr(cache, "uncovered", None)
+    entries = uncovered() if uncovered is not None else None
+    if not waiting:
+        if entries is None:
+            return None
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "no live launch has keep-warm on or a clear or compact at expiry set")
+    count = len(waiting)
+    launches = "launch has" if count == 1 else "launches have"
+    if uncovered is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and the installed moxi-cache is too old to say which sessions its "
+                   "watcher doesn't cover, so whether these act is not known; upgrade "
+                   "moxi-cache")
+    if entries is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and cache's watcher isn't reading, so whether it covers their "
+                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+    named = [(launch, own) for launch in waiting
+             if (own := _own_entries(launch, entries, cache))]
+    if not named:
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "cache's watcher covers the session of every live launch with keep-warm "
+                   "on or a clear or compact at expiry set")
+    return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
+               cache.uncovered_fix([entry for _, own in named for entry in own]))
+
+
+def _waiting() -> list[tuple[store.LaunchRow, list[str], set[str]]]:
+    """Each live launch with a setting that acts only through cache's clock, newest
+    first: its row, the settings, and every session id it holds; `[]` with no launch log.
+    Raises what reading the launch log raises."""
+    found = []
+    with store.reading() as conn:
+        if conn is None:
+            return []
+        for row in live.live(conn):
+            settings = _clock_settings(row)
+            if settings:
+                ids = {sid for sid, _ in store.session_ids(conn, row.request_id)}
+                ids.update(sid for sid in (row.session_id, row.newest_session_id) if sid)
+                found.append((row, settings, ids))
+    return found
+
+
+def _clock_settings(row: store.LaunchRow) -> list[str]:
+    """The settings of the launch `row` that act only through cache's clock, as words."""
+    settings = []
+    if keepwarm.launch_on(row) and keepwarm.can_act(row):
+        settings.append("keep-warm")
+    expiry = row.values.get("recycle_on_expiry")
+    if (expiry in recycle.EXPIRY
+            and catalog.launcher()["recycle_on_expiry"].offered(harness=row.harness)):
+        settings.append(f"{expiry} at expiry")
+    return settings
+
+
+def _own_entries(launch: tuple[store.LaunchRow, list[str], set[str]],
+                 entries: Sequence[Mapping[str, Any]], cache: Any) -> list[Mapping[str, Any]]:
+    """The entries of cache's `uncovered` that are the launch's: by a session id it holds,
+    or by its own process, the pid and start time it recorded."""
+    row, _, ids = launch
+    own = []
+    for entry in entries:
+        if entry["session"] in ids:
+            own.append(entry)
+        elif row.pid is not None and entry["pid"] == row.pid:
+            started = _process_started(cache, entry)
+            if store.is_launch_parent(row, started):
+                own.append(entry)
+    return own
+
+
+def _process_started(cache: Any, entry: Mapping[str, Any]) -> proc.ProcId | None:
+    """The process an uncovered entry names: its pid with the start time its clock record
+    keeps, or the start time of the process with that pid now when no record keeps one."""
+    for record in cache.clock_records():
+        started = record.get("process_started")
+        if (record.get("session") == entry["session"] and record.get("pid") == entry["pid"]
+                and isinstance(started, (int, float)) and not isinstance(started, bool)):
+            return proc.ProcId(entry["pid"], float(started))
+    return proc.identity(entry["pid"])
+
+
+def _uncovered_words(named, cache: Any) -> str:
+    count = len(named)
+    launches = "launch has" if count == 1 else "launches have"
+    shown = [f"{_launch_name(row, own)} ({' and '.join(settings)}; "
+             + cache.claude_dir_words(own[0]["folder"]) + ")"
+             for (row, settings, _), own in named[:NAMED_MAX]]
+    if count > NAMED_MAX:
+        shown.append(f"and {count - NAMED_MAX} more")
+    return (f"{count} live {launches} a setting that acts only on a session with a clock, "
+            "and cache's watcher doesn't cover the session: " + ", ".join(shown)
+            + "; until the watcher covers the folder no keep-warm nudge is sent and no "
+            "clear or compact happens by itself at expiry (a hand-run moxi launcher "
+            "clear-expired still works)")
+
+
+def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:
+    if row.identity:
+        return f"{row.identity}@{row.scope}" if row.scope else row.identity
+    return str(own[0]["session"])
 
 
 def _fresh(record: Mapping[str, Any], now: float) -> bool:

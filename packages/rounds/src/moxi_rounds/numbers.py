@@ -87,14 +87,15 @@ def _key(step: steps.Step) -> str:
 
 
 #: The kinds of event that name a commit of a build, and the field that names it.
-_NAMES_A_COMMIT = {"check.ran": "commit", "ci.read": "commit", "verdict.recorded": "head",
+_NAMES_A_COMMIT = {"check.ran": "commit", "check.unfinished": "commit",
+                   "ci.read": "commit", "verdict.recorded": "head",
                    "finish.action": "tip", "finish.done": "tip", "render.ran": "tip"}
 
 
 def _named(state: states.State, build: builds.Build) -> list[tuple[int, str]]:
     """Each commit the log names for `build` after its commission, with the line that
-    names it, oldest first: the commit of a check run or a read of CI, the head a
-    report read, the tip of a finish record, and each commit of a lead's mark."""
+    names it, oldest first: the commit of a check run, of one in the cloud
+    that didn't finish or of a read of CI, the head a report read, the tip of a finish record, and each commit of a lead's mark."""
     prefix = f"{build.stage}."
     found = []
     for event in state.history:
@@ -127,8 +128,9 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
     """What the log alone holds of each open build of the round, by stage, as the step
     function reads it (`steps.Seen`), for counting time with no read of git. The
     build's tip is the commit the newest record of it names; it has work once a record
-    names one; its check is the newest run's command, so the check is done when that
-    run passed at the tip, and a command step of the user's own is done when its newest
+    names one; its check is the command of the run that decides at the tip
+    (`checking.deciding`), else the newest run's, so the check is done when that run
+    passed at the tip, and a command step of the user's own is done when its newest
     run passed at the tip, the run's own argv standing for the filled one (`commands`);
     the commits since a verdict are the ones the log names after
     it, so a lead's mark of them, or a later publishable report, settles the
@@ -141,7 +143,8 @@ def logged(state: states.State) -> dict[str, steps.Seen]:
             continue
         named = _named(state, build)
         tip = named[-1][1] if named else None
-        run = checking.newest(state, build.stage, checking.CHECK)
+        run = (checking.deciding(state, build.stage, tip=tip)
+               or checking.newest(state, build.stage, checking.CHECK))
         found[build.stage] = steps.Seen(
             state=builds.BUILDING if tip else builds.EMPTY, tip=tip, clean=True,
             check=None if run is None else tuple(run.get("argv") or ()), head=tip,

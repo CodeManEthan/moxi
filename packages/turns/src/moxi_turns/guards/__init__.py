@@ -7,7 +7,9 @@ optional in-process pre-filter on the tool's input (`match`), and either a `judg
 code that decides, or a `deny` text that refuses every covered, matched call with no code.
 The judge is `fn(call: ToolCall) -> None | Allow | Deny`: None or `Allow()` lets the call
 run, `Allow(line)` lets it run and adds one line to what the model reads after the tool,
-and `Deny(reason)` refuses it with `reason`.
+and `Deny(reason)` refuses it with `reason`. A judge that can't check a call raises: None
+means it looked and lets the call run, and in a Claude Code cloud session that can be the
+only yes a call needs.
 
 A guard runs at one of two steps (`step`). The call step, the default, is before a tool
 call runs. The ask step is the moment the harness puts a call to the person for approval
@@ -32,6 +34,14 @@ Guards come from two places:
   `judge` may name a function of the same file as `":fn"`. Its id is
   `file:<stem>.<name>`.
 
+Beside its `GUARDS` a module's file may hold `SETTING_KEYS`, a dict from a guard's name to
+the dotted names of the module's settings that can move its verdict. The loader never
+reads it; `setting_keys` does, for the cloud setup script and its seal. It may also hold
+`LOG_ONLY_BREAKS`, a tuple of its guards' names: a failed check of a guard named there
+goes to the log and the doctor alone, and no agent reads a line about it. `is_log_only`
+reads it. Both are names of their own and no field of `Guard`, since a loader refuses a
+guard that sets a field it doesn't know, and ignores a name.
+
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
 core's switch check and reads true, or its `sessions` function says yes for the session.
 A switch is a setting of the offering module: a bool read at use, with no `env` and
@@ -42,6 +52,13 @@ session's start and keeps the answer for the session's life. One that does not i
 raises or answers something other than a bool reads off and is a problem, listed or not.
 A custom file has no module and is on the list already, so a `switch` or `sessions` there
 is refused.
+
+A harness may give one tool another name in another version. `TOOL_NAMES` holds, per
+harness, each tool's names, a pair going in only once a run or the harness's own source
+showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, its tool that starts
+a subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard's
+pattern that matches any name of such a tool covers the tool under all its names
+(`tool_names`); the call keeps the name the harness gave it.
 
 Codex's hook matcher also selects by alias (`Agent` for `spawn_agent`, `Write` and `Edit`
 for `apply_patch`), but turns matches the canonical tool name the hook input carries, so a
@@ -70,9 +87,10 @@ runs.
 a judge that asks where a call writes need not parse a Codex patch itself.
 `moxi_turns.guards.shell` reads a shell call's command text the same way for every
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
-command runs need not split shell text itself.
+command runs need not split shell text itself. `moxi_turns.guards.paths` reads the paths
+that text names (`shell_paths`, `glob_links`), for a judge that guards a folder.
 
-It also holds turns' own `GUARDS`, the five it ships (removal, no-nested-agents and
+It also holds turns' own `GUARDS`, the six it ships (removal, kill, no-nested-agents and
 question mode, each off by default, and the tool-list and run-limit guards, each on only
 in a session whose launch stamped it), and `LISTENERS`, question mode's prompt reminder
 and the session id start line (`moxi_turns.startline`).
@@ -91,7 +109,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 log = logging.getLogger("moxi.turns.guards")
@@ -129,10 +147,45 @@ MAX_WAIT_MS = 3000
 CODEX_ALIASES = {"Agent": "spawn_agent", "Write": "apply_patch", "Edit": "apply_patch"}
 #: The Codex version `CODEX_ALIASES` was read from.
 CODEX_ALIASES_VERSION = "0.153.0"
+#: Per harness, the names one tool has had across the harness's versions, each tuple one
+#: tool's, its oldest name first. A pair goes in only once a run or the harness's own source
+#: showed it.
+TOOL_NAMES = {"opencode": (("bash", "shell"), ("task", "subagent"),
+                           ("apply_patch", "patch"))}
 #: The custom file forms.
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
 SOURCES = ("module", "toml", "py")
+#: Command names the kill classifier can turn into an action. The kill guard's
+#: pre-filter builds its command-word expression from this same list.
+KILL_COMMAND_WORDS = (
+    "find",
+    "fuser",
+    "halt",
+    "invoke-cimmethod",
+    "kill",
+    "killall",
+    "launchctl",
+    "loginctl",
+    "logoff",
+    "osascript",
+    "pkill",
+    "poweroff",
+    "reboot",
+    "remove-ciminstance",
+    "restart-computer",
+    "screen",
+    "shutdown",
+    "spps",
+    "ssh",
+    "stop-computer",
+    "stop-process",
+    "systemctl",
+    "taskkill",
+    "tmux",
+    "wmic",
+    "xargs",
+)
 
 _NAME = re.compile(r"[a-z0-9-]+")
 _TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
@@ -267,6 +320,24 @@ class Guard:
         return max(1, min(int(self.deadline_ms), int(max_wait_ms)))
 
 
+def tool_names(harness: str, tool: str) -> tuple[str, ...]:
+    """Every name `harness` has given the tool `tool` names, oldest first; `(tool,)` for a
+    tool with one name."""
+    for names in TOOL_NAMES.get(harness, ()):
+        if tool in names:
+            return names
+    return (tool,)
+
+
+def opencode_input(tool: str, given: Mapping) -> Mapping:
+    """An OpenCode call's input as guards read it: an `edit`'s and a `write`'s path, which
+    OpenCode 2 names `path`, under OpenCode 1's `filePath` too."""
+    if tool in ("edit", "write") and "filePath" not in given \
+            and isinstance(given.get("path"), str):
+        return {**given, "filePath": given["path"]}
+    return given
+
+
 # -- the files a call touches ------------------------------------------------------------
 
 #: The kinds of `TouchedFile`: a whole write by a write tool, and each section kind of a
@@ -274,12 +345,20 @@ class Guard:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
+#: per harness. Antigravity's are the names its ACP profile adds. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
 #: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
-#: `_pi_edit_text` and `_multi_edit_text`.
-_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+#: `_pi_edit_text` and `_multi_edit_text`. Copilot names the path `path` and the new text
+#: `file_text` or `new_str`. Muse's `write_file` and `edit_file` name the path `path` and
+#: the new text `content` or `replace`.
+_WRITE_FIELDS = {("antigravity", "edit_file"): (("file_path",), "content"),
+                 ("antigravity", "write_file"): (("file_path",), "content"),
+                 ("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
+                 ("copilot", "Edit"): (("path",), "new_str"),
+                 ("copilot", "Write"): (("path",), "file_text"),
+                 ("muse", "edit_file"): (("path",), "replace"),
+                 ("muse", "write_file"): (("path",), "content"),
                  ("opencode", "write"): (("filePath", "path"), "content"),
                  ("opencode", "edit"): (("filePath", "path"), "newString"),
                  ("pi", "write"): (("path",), "content")}
@@ -307,7 +386,9 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
     OpenCode 1's `filePath` or OpenCode 2's `path`. Claude Code's `MultiEdit` gives one
     from `file_path` and its edits' `new_string`, each on its own line. Pi's `write`
     gives one `write` entry from `path` and `content`, and Pi's `edit` one from `path`
-    and its edits' `newText`, each edit's on its own line in the call's order. A Codex
+    and its edits' `newText`, each edit's on its own line in the call's order. Copilot's
+    `Write` and `Edit` give one from `path` and `file_text` or `new_str`, and Muse's
+    `write_file` and `edit_file` one from `path` and `content` or `replace`. A Codex
     `apply_patch` gives one entry per section of its `command`: `add`,
     `update` or `delete`, and an update with `*** Move to:` gives `moved-from` for its old
     path and `moved-to` for the target, each with the section's added lines. A line of a
@@ -579,8 +660,12 @@ class Found:
     module: str | None = None
     #: The custom file, as the list names it; None for a module's guard.
     path: str | None = None
-    #: A custom `.py` file's own namespace, where `":fn"` judges resolve.
+    #: What its `GUARDS` was read from: the offering module's object, or a custom `.py`
+    #: file's own namespace, where `":fn"` judges resolve. None for a `.toml` file.
     space: object = field(default=None, repr=False, compare=False)
+    #: The bytes of the custom file it was made from, when `load` read `from_source`;
+    #: else None.
+    raw: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -653,14 +738,17 @@ def is_file_entry(entry: str) -> bool:
 
 def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
          switches: SwitchReader | None = None, sessions: SessionsReader | None = None,
-         env: Mapping[str, str] | None = None) -> Loaded:
+         env: Mapping[str, str] | None = None, from_source: bool = False) -> Loaded:
     """Read every module's guards and the custom files on the list, and say which run.
 
     `on` is `guards.run`, read from turns' config when None. `entries`, each with `.name`
     and `.load()`, stand in for the group (tests); `switches` reads a module's switch
     (`read_switch` by default, in `env`); `sessions` answers a guard's `sessions`
     function (`read_sessions` by default, with `env`, else this process's environment).
-    Never raises."""
+    With `from_source` a custom file is read once and run from those bytes, which each of
+    its guards keeps (`Found.raw`), and Python's bytecode cache is neither read nor
+    written for it; a module's guards, and what a file imports, come through Python's own
+    import either way. Never raises."""
     if on is None:
         on = _list_setting(env)
     listed = list(dict.fromkeys(e for e in on if isinstance(e, str)))
@@ -707,12 +795,12 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
             continue
         loaded_modules.add(module)
         found.extend(_named(rows, module, problems, source="module",
-                            prefix=f"{module}.", path=None, space=None))
+                            prefix=f"{module}.", path=None, space=target))
     known = {f.id for f, _ in found}
     for entry in listed:
         module = entry.partition(".")[0]
         if is_file_entry(entry):
-            found.extend(_file_guards(entry, problems))
+            found.extend(_file_guards(entry, problems, from_source=from_source))
         elif module not in loaded_modules:
             problems.append(Problem(entry, "missing", f"guards.run names {entry}, but "
                                     f"module {module} offers no guards: it is not "
@@ -766,7 +854,8 @@ def _named(rows: list[object], owner: str, problems: list[Problem], *, source: s
     return out
 
 
-def _file_guards(entry: str, problems: list[Problem]) -> list[tuple[Found, list[str]]]:
+def _file_guards(entry: str, problems: list[Problem], *,
+                 from_source: bool) -> list[tuple[Found, list[str]]]:
     path = Path(entry).expanduser()
     if not path.is_absolute():
         problems.append(Problem(entry, "load", "not an absolute path; write it from / or ~",
@@ -778,26 +867,57 @@ def _file_guards(entry: str, problems: list[Problem]) -> list[tuple[Found, list[
         return []
     prefix = f"file:{path.stem}."
     try:
+        raw = path.read_bytes() if from_source else None
         if path.suffix == ".toml":
-            with open(path, "rb") as fh:
-                data = tomllib.load(fh)
+            if raw is None:
+                with open(path, "rb") as fh:
+                    data = tomllib.load(fh)
+            else:
+                data = tomllib.loads(raw.decode("utf-8"))
             rows = _toml_guards(data)
             space = None
         else:
-            space = _exec_file(path)
+            space = _exec_file(path, raw)
             rows = _guards_of(space)
     except Exception as exc:  # noqa: BLE001 - a broken file costs its own guards
         problems.append(Problem(entry, "load", f"the file does not load: "
                                 f"{type(exc).__name__}: {exc}", on=True))
         return []
     source = "toml" if path.suffix == ".toml" else "py"
-    return _named(rows, entry, problems, source=source, prefix=prefix, path=entry,
-                  space=space)
+    return [(replace(found, raw=raw), wrong) for found, wrong in _named(
+        rows, entry, problems, source=source, prefix=prefix, path=entry, space=space)]
 
 
 #: The fields a `.toml` guard may set: every field but `judge`, which is refused with a
 #: word on why.
 _TOML_FIELDS = frozenset(f for f in Guard.__dataclass_fields__) - {"judge"}
+
+
+def setting_keys(found: Found) -> tuple[str, ...] | None:
+    """The settings module guard `found` says it depends on (its file's `SETTING_KEYS`),
+    or None when the file doesn't say, or says it in another form."""
+    names = getattr(found.space, "SETTING_KEYS", None) if found.source == "module" else None
+    keys = names.get(found.guard.name) if isinstance(names, Mapping) else None
+    if not isinstance(keys, (tuple, list)) or not all(isinstance(k, str) and k for k in keys):
+        return None
+    return tuple(dict.fromkeys(keys))
+
+
+def is_log_only(found: Found) -> bool:
+    """Whether module guard `found` is named in its file's `LOG_ONLY_BREAKS`: a failed
+    check of it gives no line an agent reads, only the log and the doctor's record. A
+    custom file isn't read for the name. A value that isn't a tuple or list of the
+    file's own guard names (a bare string among them) names none: the line then stays,
+    which tells too much rather than too little."""
+    if found.source != "module":
+        return False
+    names = getattr(found.space, "LOG_ONLY_BREAKS", None)
+    if not isinstance(names, (tuple, list)):
+        return False
+    own = {getattr(g, "name", None) for g in getattr(found.space, "GUARDS", None) or ()}
+    if not all(isinstance(n, str) and n in own for n in names):
+        return False
+    return found.guard.name in names
 
 
 def _toml_guards(data: Mapping) -> list[Guard]:
@@ -826,7 +946,9 @@ def _toml_guards(data: Mapping) -> list[Guard]:
     return out
 
 
-def _exec_file(path: Path) -> object:
+def _exec_file(path: Path, raw: bytes | None = None) -> object:
+    """The `.py` file at `path` as a module, run from `raw` when given, else as Python
+    imports a file, its bytecode cache included."""
     stem = re.sub(r"\W", "_", path.stem)
     name = f"moxi_turns_guard_file_{stem}_{abs(hash(str(path))):x}"
     spec = importlib.util.spec_from_file_location(name, path)
@@ -835,7 +957,10 @@ def _exec_file(path: Path) -> object:
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        if raw is None:
+            spec.loader.exec_module(module)
+        else:
+            exec(compile(raw, str(path), "exec", dont_inherit=True), module.__dict__)
     except BaseException:
         sys.modules.pop(name, None)
         raise
@@ -976,6 +1101,24 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
 #: run of `\`, `'` and `"` between its letters, since the judge also reads the command with
 #: those deleted. It passes every command the judge could refuse.
 REMOVAL_MATCH = r"""\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])"""
+#: What the shell readers take out of a word before the judge names its command: quotes,
+#: the escapes of sh (a backslash), PowerShell (a backtick) and cmd (`^`), the `$` of `$'...'`
+#: and `$"..."`, and the newline a line continuation joins.
+_WORD_DROPS = r"""[\\'"`^$\r\n]*"""
+
+
+def _kill_match(words: Iterable[str]) -> str:
+    """The kill pre-filter for these command words: each word as the judge reads it, so
+    any run of what the readers take out of a word may stand between its letters."""
+    choices = "|".join(_WORD_DROPS.join(re.escape(c) for c in word) for word in words)
+    return (rf"(?:^|[^A-Za-z0-9_-])(?:{choices})(?:[.]exe)?"
+            rf"(?=$|[^A-Za-z0-9_-])")
+
+
+#: The kill guard's pre-filter: a classifier command word, read as the judge reads it,
+#: whatever quotes or escapes split it. It ignores shell shape: the judge parses the call
+#: and decides whether a matched word is a command.
+KILL_MATCH = _kill_match(KILL_COMMAND_WORDS)
 #: The no-nested-agents guard's refusal.
 NO_NESTED_AGENTS_DENY = (
     "Subagents may not start subagents. Finish what you can, then end your turn with a "
@@ -992,15 +1135,20 @@ NO_NESTED_AGENTS_DENY = (
 #: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
 #: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
-#: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
-#: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
-#: command by `bash` or `powershell` and `monitor`, and types into a live shell by
-#: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
-#: starts subagents by `workflow`.
+#: `subagent`; each guard names both, though one name would cover the other
+#: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own
+#: `SHELL_TOOLS`; Pi has no subagent and no question tool, so no-nested-agents and
+#: question mode name nothing there. Antigravity's subagent call never asks, so
+#: no-nested-agents names no Antigravity call; its question name is the one its ACP call
+#: carries. Muse runs a command by `bash` or `powershell` and `monitor`, and types into a
+#: live shell by `bash_input` or `powershell_input`, whose text its profile gives as
+#: `command`. Muse starts subagents by `workflow`. Copilot's hooks give Claude Code's tool
+#: names.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",),
+          calls={"antigravity": ("run_command",),
+                 "claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+                 "grok": ("run_terminal_command", "monitor"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
@@ -1009,31 +1157,56 @@ GUARDS = (
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
               "for the user's approval even in bypass mode, and which with nobody watching "
               "can delete files in a folder nobody checked."),
+    Guard(name="kill",
+          calls={"claude": ("Bash", "Monitor", "PowerShell"), "codex": ("Bash",),
+                 "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
+          match={"command": KILL_MATCH}, match_flags="i",
+          judge="moxi_turns.guards.kill:judge", on_error="deny", deadline_ms=2000,
+          switch="kill_guard.enabled",
+          doc="Refuse a shell command that would end the session manager, the login, "
+              "another session, or a process this session did not start."),
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "copilot": ("Agent",),
+                 "grok": ("spawn_subagent",),
                  "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
-    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
+    Guard(name="question-mode",
+          calls={"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
+                 "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
               "about a question."),
     # Claude Code and Pi: a Codex tool list is refused at launch until its column is live,
     # and a Codex pattern here would put every Codex call through the user-level hook.
-    Guard(name="tool-list", calls={"claude": ("*",), "pi": ("*",)},
+    Guard(name="tool-list", calls={"claude": ("*",), "grok": ("*",), "pi": ("*",)},
           judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.tool_list:stamped",
           doc="Refuse calls a launch reserves for its children, then every call its tool "
               "list does not admit, in a session whose launch stamped either list."),
-    Guard(name="run-limit", calls={"claude": ("*",), "pi": ("*",)},
+    Guard(name="run-limit", calls={"claude": ("*",), "grok": ("*",), "pi": ("*",)},
           judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.run_limit:stamped",
           doc="Refuse further calls after a stamped turn reaches its seconds or tool-call "
               "limit."),
 )
+
+#: The settings of turns that can move each guard's verdict, through its switch, its
+#: `sessions` function or its judge, by the guard's name; `()` where there is none. A
+#: module's file of `GUARDS` holds this name beside them: a guard it doesn't name hasn't
+#: said what it reads. Launch stamps and places on this machine are not settings here.
+SETTING_KEYS = {
+    "kill": ("kill_guard.enabled",),
+    "no-nested-agents": ("guards.no_nested_agents",),
+    "question-mode": ("guards.question_mode", "prompt.own_origins"),
+    "removal": ("guards.removal",),
+    "run-limit": ("run_limit.warn_percent", "run_limit.warning_text"),
+    "tool-list": (),
+}
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
 #: each prompt, and the session's own id at each start, which speaks only while `turns` is
@@ -1046,8 +1219,10 @@ LISTENERS = (
 
 __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_ERROR",
            "MATCH_FLAGS", "DEADLINE_MS", "MAX_WAIT_MS", "CODEX_ALIASES",
-           "CODEX_ALIASES_VERSION", "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
+           "CODEX_ALIASES_VERSION", "TOOL_NAMES", "tool_names", "opencode_input",
+           "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "REMOVAL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS", "LISTENERS"]
+           "judge_of", "setting_keys", "is_log_only", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "LISTENERS", "SETTING_KEYS"]

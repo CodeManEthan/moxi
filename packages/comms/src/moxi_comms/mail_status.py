@@ -13,10 +13,6 @@ session: the adapter's two lines when its socket doesn't answer, the queue when 
 isn't running. Only an adapter that has no `mail` method reads as older than this comms;
 one whose `mail` answer fails says so. In `--json`, `mail_known` says whether `owed` and
 `last_refusal` came from the adapter, and `adapter_note` why not when they didn't.
-
-After the session, or the refusal, comes a line for each identity the connector has bound
-for a chat app, with how much mail waits unread for it, as the daemon's `agents` read says;
-`--json` has them in `app_identities`. There is none while the daemon doesn't answer.
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ import time
 
 from moxi import exit as moxi_exit
 
-from . import claimfile, claimhold, kinds
+from . import claimfile, claimhold
 from .client import DaemonError, DaemonOffline, VersionMismatch
 from .paths import OutsideRuntime
 from .roster_view import waited
@@ -45,7 +41,16 @@ NO_MAIL_OP = ("unknown: this session's adapter is older than this comms; relaunc
 MAIL_FAILED = "unknown: the adapter could not read its mail ({})"
 
 #: Each adapter kind's harness name in the core harness table.
-HARNESSES = {"claude-shim": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi"}
+HARNESSES = {
+    "antigravity": "antigravity",
+    "claude-shim": "claude",
+    "codex": "codex",
+    "copilot": "copilot",
+    "grok": "grok",
+    "muse": "muse",
+    "opencode": "opencode",
+    "pi": "pi",
+}
 
 #: Why a debt owes, by the branch it owes through (`owed.owing_branch`).
 WHY_WORDS = {"operator": "the operator's message", "director": "a director's ask",
@@ -60,21 +65,21 @@ def run(ctx, *, session: str | None = None, as_json: bool = False) -> int:
     except OutsideRuntime as exc:
         ctx.say(f"{exc} Nothing was asked.")
         return moxi_exit.REFUSED
-    report = None if found is None else _read(ctx, *found)
+    if found is None:
+        ctx.say(NO_ADAPTER)
+        return moxi_exit.REFUSED
+    path, record = found
+    report = _read(ctx, path, record)
     if report is None:
         ctx.say(NO_ADAPTER)
-        if not as_json:
-            for line in app_lines(_app_identities(ctx)):
-                ctx.say(line)
         return moxi_exit.REFUSED
     if as_json:
         ctx.say(json.dumps({key: report[key] for key in
                             ("name", "state", "kind", "queued", "owed", "last_refusal",
                              "mail_known", "adapter_note", "adapter_gone",
-                             "daemon_running", "app_identities")}))
+                             "daemon_running")}))
     else:
-        for line in (*render(report, now=ctx.clock()),
-                     *app_lines(report["app_identities"])):
+        for line in render(report, now=ctx.clock()):
             ctx.say(line)
     return moxi_exit.OK
 
@@ -107,8 +112,7 @@ def _read(ctx, path, record) -> dict | None:
     says what the session holds."""
     report = {"name": None, "state": None, "kind": None, "queued": None, "owed": None,
               "last_refusal": None, "mail_known": False, "adapter_gone": False,
-              "daemon_running": False, "adapter_note": None, "queued_note": None,
-              "app_identities": []}
+              "daemon_running": False, "adapter_note": None, "queued_note": None}
     try:
         state = claimhold.call(path, "state", timeout=_timeout(ctx))
     except claimhold.AdapterMismatch as exc:
@@ -167,37 +171,9 @@ def _read_queue(ctx, report) -> None:
     finally:
         client.close()
     report["daemon_running"] = True
-    report["app_identities"] = app_identities(info)
     row = (info.get("waiting") or {}).get(report["name"]) if report["name"] else None
     report["queued"] = ({"count": int(row.get("count") or 0), "oldest": row.get("oldest")}
                         if row else {"count": 0, "oldest": None})
-
-
-def _app_identities(ctx) -> list[dict]:
-    """`app_identities` of the daemon's `agents` read; empty while it doesn't answer."""
-    report: dict = {"name": None, "app_identities": []}
-    _read_queue(ctx, report)
-    return report["app_identities"]
-
-
-def app_identities(info) -> list[dict]:
-    """Each identity the connector has bound for a chat app, by name, with its `unread`
-    mail: the rows queued for the name or handed to its binding and not yet read."""
-    waiting = info.get("waiting") or {}
-    rows = []
-    for b in info.get("bindings") or ():
-        if b.get("adapter") != kinds.CONNECTOR_KIND:
-            continue
-        name = b["qualified"]
-        queued = int((waiting.get(name) or {}).get("count") or 0)
-        rows.append({"name": name, "unread": max(queued, int(b.get("handed") or 0))})
-    return sorted(rows, key=lambda row: row["name"])
-
-
-def app_lines(rows: list[dict]) -> list[str]:
-    """A line for each row of `app_identities`."""
-    return [f"app identity {row['name']}: bound through the connector, {row['unread']} "
-            "unread" for row in rows]
 
 
 def _timeout(ctx) -> float:

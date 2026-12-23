@@ -82,6 +82,17 @@ lane is not a live agent binding. The credential chain reads that token from the
 environment first, then the user's keychain, then the token store. A token copied off the machine is still a
 credential for this same-user trust boundary, not a new identity system.
 
+A message on the operator's lane may carry the person mark: the terminal's `moxi comms
+send` and `moxi comms reply` set it when Moxi's person test holds in that terminal, and
+the comms page sets it when its request carries the mark of a page opened by the person.
+The daemon keeps it beside the operator's credential, on that lane alone, and refuses it
+beside any other name. A caller of comms' API sets none. The mark is asserted by whoever
+posts on the lane, so it is as strong as the operator's credential and no stronger: any
+program of your user that reads the credential, one an agent starts included, can post
+as the operator and set the mark. `moxi comms send` refuses the lane inside a session,
+and a page signed in without the mark posts with none, so setting it takes a program
+written for it.
+
 The keychain step runs only from the account's default comms home. Any other home,
 including a test or probe home, uses the chain's other steps. The state directory is
 moved by `MOXI_COMMS_HOME`, `MOXI_COMMS_STATE_HOME`, `MOXI_HOME` or `XDG_STATE_HOME`,
@@ -202,9 +213,8 @@ With the `connector` extra installed and the connector (the public MCP host) swi
 comms' four tools (`agents`, `send`, `check_messages`, `send_and_wait`) are reachable
 from the internet through the connector, behind its sign-in.
 
-- They send as the identity of the sign-in or key that calls, `[connector] identity`
-  (`claude-app` by default) for one that names none, never as you. What follows holds for
-  each identity. Agents see that name's mail as information, not your directives, unless a launch
+- They send as their own name, `[connector] identity` (`claude-app` by default), never as
+  you. Agents see that name's mail as information, not your directives, unless a launch
   makes it a director, or `[policy] directors` names it: the connector provisions its
   name as a standing identity when it starts, so as a policy director its mail is a
   directive in every agent that didn't opt out. As a recipient it can't be directed: it
@@ -219,22 +229,41 @@ from the internet through the connector, behind its sign-in.
   last written answer. The clear excludes urgent mail and replies to that name's asks,
   marks the selected rows read only after its answer is written, and removes no record.
   Cleared message bodies remain in the comms database and in `moxi comms history`.
-- Each identity reads only its own mail. Two sign-ins of one identity read the same
-  mailbox.
-- Message bodies, and the names you send to, cross the servers of the app's vendor
-  (Anthropic's for Claude) and the tunnel provider's.
+- Message bodies, and the names you send to, cross Anthropic's servers and the tunnel
+  provider's.
 - comms' mint gate decides who can mint a sign-in code. It refuses every process the
   session walk places inside a live comms session, and a process it can't place. An
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector is down, any process of your user can bind an identity's name, as with any
-  name; the connector's status names whoever holds it.
-- The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: that name, how many messages wait for it, how old the oldest is and who sent
-  them. It holds no message text and no id, marks nothing read, and passes through
+- While the connector module is installed, only the connector binds its names: a session
+  that asks for one is refused, and mail for it waits in comms until the connector binds
+  it. The connector's status still names whoever holds a name.
+- With the launcher installed, a seat preset's name is bound by the session the launcher
+  started under that name. A session it started as another name, or with no comms name,
+  is refused. A session started outside the launcher binds the name while no session
+  holds it, and so does one whose wrapper sent no launch, or whose launch the launch log
+  doesn't have or can't read. `moxi comms agents` and `moxi doctor comms` mark such a
+  binding. The mark changes neither the tier nor the attribution of its messages. A bind
+  of kind `connector` and an auto-named one aren't asked about.
+- With `[connector] identities` listing names, the tools act for several names, and a
+  call picks one by its Moxi identifier. A call reads only the mail of the name its
+  identifier picks, and sends only as that name. The identifier is a selector, not a
+  lock: the connector can't tell one signed-in chat from another, so any chat signed in
+  to it can pass any listed name's identifier and read and send as that name. A chat
+  that passes no identifier, or one that names no listed name, acts for
+  `[connector] identity`. `startup` with an identifier that names no listed name records
+  the chat's session as `identity`'s chat address; with none it is refused and records
+  nothing. Nothing new is reachable from outside: each listed name is reached through
+  the same connector and its sign-in, and every listed name's mail is open to every
+  signed-in chat.
+- The connector's `startup` tool, which a new chat calls first, carries up to two lines
+  from comms: the name the chat's identifier picks, how many of its unread messages wait,
+  how old the oldest is and who sent them, and, while late replies or urgent mail wait
+  for it, how many of each. They hold no message text and no id, mark nothing read and
+  release nothing held back, and each passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
-  redaction can't run, comms gives no line.
+  redaction can't run, comms gives no line and doesn't ask its daemon.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
   chat's address, and rings it: on a verified agent's mail it runs the machine's
   `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
@@ -242,9 +271,6 @@ from the internet through the connector, behind its sign-in.
   ring_chat` turns it off and `ring_text` keeps agents' text out of rings. The README's
   "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
   what a steered chat can do with the address and what a ring's text can reach.
-- An app that isn't Claude can pass `startup` a session id too. It becomes the address of
-  that app's identity alone, so the app can steer mail sent to its identity into one of
-  your Claude sessions through a ring. It can't move another identity's mail or address.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 

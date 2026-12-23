@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   CLOSE_EVENT, EDGE_SLACK_PX, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_OBSERVED_ATTRIBUTES,
   TAB_TEXT_ATTRIBUTES,
-  afterClose, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, stopIndex,
+  afterClose, closeName, fadedEdges, gapBefore, isCloseKey, isSelectKey, moveTo, pressHeld, scrollToShow, stopIndex,
 } from "../src/tabs-model.ts";
 
 const key = (name, extra = {}) => ({ key: name, ...extra });
@@ -125,4 +125,18 @@ test("an edge fades only with more than its slack of tabs out of sight past it",
   // Content that fits: neither edge.
   assert.deepEqual(fadedEdges(0, 230, 230), { before: false, after: false });
   assert.equal(EDGE_SLACK_PX, 2);
+});
+
+test("a press a tab moved away from counts only where the pointer stayed inside its old box", () => {
+  const down = { left: 164, top: 197, right: 251, bottom: 237 };
+  // Came up where it went down, the tab 44 px lower by then: it counts.
+  assert.equal(pressHeld(down, 207, 217), true);
+  // On the old box's edges: it counts.
+  assert.equal(pressHeld(down, 164, 197), true);
+  assert.equal(pressHeld(down, 251, 237), true);
+  // Dragged off the old box on any side first: it doesn't.
+  assert.equal(pressHeld(down, 163, 217), false);
+  assert.equal(pressHeld(down, 252, 217), false);
+  assert.equal(pressHeld(down, 207, 196), false);
+  assert.equal(pressHeld(down, 207, 238), false);
 });

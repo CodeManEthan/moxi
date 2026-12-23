@@ -200,6 +200,7 @@ class Access(AccessToken):
     label: str | None = None
     identity: str | None = None
     kind: str = grants.SIGN_IN
+    app: str | None = None
 
 
 class Refresh(RefreshToken):
@@ -694,7 +695,8 @@ class Provider:
         await self.oauth.on_used(gid, grant)
         return Access(token="", client_id=grant["client"], scopes=[SCOPE],
                       resource=grant["resource"], grant_id=gid, label=grant.get("label"),
-                      identity=grants.identity_of(grant), kind=kind)
+                      identity=grants.identity_of(grant), kind=kind,
+                      app=grant.get("app") if isinstance(grant.get("app"), str) else None)
 
     async def verify_token(self, token: str) -> Access | None:
         return await self.load_access_token(token)
@@ -834,7 +836,7 @@ def _with_grant(app: ASGIApp) -> ASGIApp:
         if isinstance(user, AuthenticatedUser) and isinstance(user.access_token, Access):
             token = user.access_token
             scope[GRANT] = Grant(token.grant_id, token.label, token.client_id,
-                                 identity=token.identity, kind=token.kind)
+                                 identity=token.identity, kind=token.kind, app=token.app)
         await app(scope, receive, send)
 
     return inner

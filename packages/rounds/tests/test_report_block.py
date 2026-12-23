@@ -28,6 +28,11 @@ text = "a comment names a file that moved"
 
 BUILD_FINDINGS = FINDINGS.replace('state = "open"', 'state = "no-action"')
 
+OPEN = 'state = "open"\ngoes = "fix"'
+"""An open finding of a build or a step report, sent to a fixer."""
+
+STEP_FINDINGS = FINDINGS.replace('state = "open"', OPEN)
+
 BUILD = f"""
 kind = "build"
 switches = "none"
@@ -55,7 +60,7 @@ forecloses = false
 text = "the index file has another name"
 """
 
-OPEN_BUILD = BUILD.replace('state = "no-action"', 'state = "open"')
+OPEN_BUILD = BUILD.replace('state = "no-action"', OPEN)
 
 DESIGN = f"""
 kind = "design"
@@ -75,7 +80,7 @@ by = "reviewer"
 model = "a-model"
 stage = "B2"
 head = "{HEAD}"
-{FINDINGS}"""
+{STEP_FINDINGS}"""
 
 MAJORS = """
 kind = "majors"
@@ -118,6 +123,7 @@ head = "{HEAD}"
 id = "L1"
 severity = "major"
 state = "open"
+goes = "fix"
 text = "the run button is cut at 390 px"
 page = "rounds:board"
 
@@ -453,8 +459,8 @@ def test_a_publishable_verdict_with_an_open_blocker_or_major_contradicts_itself(
 
 @pytest.mark.parametrize("body", [
     changed(OPEN_BUILD, 'severity = "note"', 'severity = "minor"'),
-    changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
-            'state = "open"', 'state = "no-action"'),
+    changed(changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
+                    'state = "open"', 'state = "no-action"'), 'goes = "fix"', ""),
     changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
             'verdict = "publishable"', 'verdict = "fold-first"'),
 ])
@@ -552,12 +558,12 @@ def test_a_report_of_another_step_lists_no_waiting_item(block):
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ('state = "open"', 'state = "fixed"'),
+    (OPEN, 'state = "fixed"'),
     ('severity = "major"', 'severity = "minor"'),
 ])
 def test_a_render_report_sent_back_with_no_blocker_or_major_open_is_refused(
         block, old, new):
-    path = block(changed(RENDER, old, new))
+    path = block(RENDER.replace(old, new))
     [problem] = problems(path)
     assert problem.what == ("the render report is fold-first and leaves no blocker or "
                             "major open: a render report sent back owes its re-check "
@@ -574,10 +580,14 @@ FILL = {
     ("", "verdict"): '"fold-first"', ("", "pass"): '"full"', ("", "by"): '"critic"',
     ("", "model"): '"a-model"', ("", "design"): "2", ("", "stage"): '"B1"',
     ("", "head"): f'"{HEAD}"', ("", "step"): '"render"', ("", "stages"): '["B1"]',
-    ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"blocker"',
+    ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"major"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
+    ("[[finding]]", "goes"): '"fix"', ("", "exists"): '"searched"',
+    ("[[finding]]", "missed"): '"src/queue.py:12"',
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
+    ("[done_when]", "answer"): '"wait"', ("[done_when]", "ran"): '"the page, opened"',
+    ("[done_when]", "saw"): '"it loads"', ("[done_when]", "until"): '"a phone is at hand"',
     ("[[decision]]", "id"): '"M1"', ("[[decision]]", "stage"): '"B1"',
     ("[[decision]]", "weight"): '"major"', ("[[decision]]", "forecloses"): "true",
     ("[[decision]]", "text"): '"it searches twice"', ("", "switches"): '"listed"',
@@ -612,9 +622,11 @@ def test_the_empty_block_of_each_kind_has_one_comment_for_every_key(kind):
     top = [row.split(" = ")[0] for row in rows[:len(schema.keys)]]
     assert top == [key.name for key in schema.keys]
     headers = [row.split("#")[0].strip() for row in rows if row.startswith("[")]
-    assert headers == [f"[[{table.name}]]" for table in schema.tables]
-    for table in schema.tables:
-        at = rows.index(next(row for row in rows if row.startswith(f"[[{table.name}]]")))
+    named = [f"[[{table.name}]]" if table.many else f"[{table.name}]"
+             for table in schema.tables]
+    assert headers == named
+    for table, header in zip(schema.tables, named, strict=True):
+        at = rows.index(next(row for row in rows if row.startswith(header)))
         under = [row.split(" = ")[0] for row in rows[at + 1:at + 1 + len(table.keys)]]
         assert under == [key.name for key in table.keys]
 
@@ -631,12 +643,21 @@ def test_the_empty_block_of_each_kind_is_read_once_filled(tmp_path, kind):
     assert len(read.waits) == (1 if kind in ("build", "step") else 0)
     assert len(read.decisions) == (1 if kind in ("build", "majors") else 0)
     assert len(read.switch_rows) == (1 if kind == "build" else 0)
+    answered = read.done_when and (read.done_when.answer, read.done_when.until)
+    assert answered == (("wait", "a phone is at hand") if kind in ("build", "retro")
+                        else None)
+    assert (read.exists, [one.missed for one in read.findings]) == (
+        ("searched", ["src/queue.py:12"]) if kind == "design"
+        else (None, [None] * len(read.findings)))
 
 
-def test_the_empty_block_of_a_retro_report_needs_only_who_wrote_it(tmp_path):
+def test_the_empty_block_of_a_retro_report_needs_who_wrote_it_and_its_answer(tmp_path):
     path = tmp_path / "report.md"
     path.write_text(report_block.empty("retro"), encoding="utf-8")
-    assert [one.what for one in problems(path)] == ["`by` says nothing", "`model` says nothing"]
+    assert [one.what for one in problems(path)] == [
+        "`by` says nothing", "`model` says nothing",
+        '`answer` is "", which is none of yes | no | wait', "`ran` says nothing",
+        "`saw` says nothing"]
 
 
 @pytest.mark.parametrize("kind", ["answer", "audit", ""])

@@ -23,10 +23,11 @@ reads it again before the exit.
 
 **The launch check.** The arm, the call and a repair check that the relaunch's own launch,
 on its pin, would be accepted now (`job.launch_check`: the launch's live checks, its
-composition, and its harness found on the child's `PATH`), and refuse `launch-check`
-with its words when it would not, the session untouched. The session's own comms name
-and slot are not counted against it. A dry run runs the check too and prints the model
-and the verdict. The job checks again before the exit, and a repair before its launch.
+composition, no credential over its settings' `apiKeyHelper`, and its harness found on
+the child's `PATH`), and refuse `launch-check` with its words when it would not, the
+session untouched. The session's own comms name and slot are not counted against it. A
+dry run runs the check too and prints the model and the verdict. The job checks again
+before the exit, and a repair before its launch.
 
 Each verb refuses (exit 3) with nothing written until its last step, which writes the run
 (`runs`, one open run per launch, so a second arm or call loses at insert, naming the
@@ -47,7 +48,9 @@ and the agent ends its turn, making no further tool call; the job waits for the 
 to be quiet. The run records the turn the agent asked in and whether a delivery opened it
 (the event `ASKED_IN`), since the job may start after that turn has ended: where none did,
 or turns can't say yet, the person has `relaunch.person_s` from its end. Any later turn calls the run off, and the
-agent brings its handoff up to date and arms again. The armed text names the model the session comes back on.
+agent brings its handoff up to date and arms again. The armed text names the model the session comes back on,
+and the person window: for a session whose turns answer reads its code `old`
+(`oldcode.session_code`), an old session's (`oldcode.person_s`), the job's own.
 
 **A director's call** needs comms: the caller's identity, proven by its session's claim
 (never a variable it sets); the target by session id (anything shaped like a UUID, found
@@ -129,6 +132,7 @@ from moxi.paths import Layout
 
 from . import (catalog, first, handoffs, job, notices, parent_refuse, pin, quiet, recycle,
                selfrecycle, slots, store, target)
+from . import oldcode
 from .compose import common
 
 #: The job script every relaunch run runs as.
@@ -201,6 +205,7 @@ def arm_self(handoff: str, *, dry_run: bool = False,
             path = check_handoff(handoff, c, row, sid, sessions=sessions, env=env)
             facts = _no_live_agents(found.session)
             number = getattr(facts, "turn_number", None)
+            old = oldcode.is_old(oldcode.session_code(found.session))
             chosen = _pin(row, sid, sessions, env)
             data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
                     "handoff": str(path), "turn_number": number,
@@ -228,7 +233,8 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                 return failed
             model, how = model_words(chosen.model, chosen.how, whose="your")
             text = ARMED.format(run=run.run_id, slot=row.slot,
-                                person=_span(float(current["relaunch.person_s"])),
+                                person=_span(oldcode.person_s(
+                                    float(current["relaunch.person_s"]), old=old)),
                                 model=model, how=how)
             return Result(exits.OK, tuple(text.splitlines()), run,
                           {**data, "run_id": run.run_id, "outcome": "armed"})

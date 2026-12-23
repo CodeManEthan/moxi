@@ -249,7 +249,7 @@ class DaemonClient:
     def bind(self, *, name=None, scope=None, global_=False, project=None,
              adapter="claude-shim", session_id=None, projects_root=None,
              turned=None, report=None, endpoint=None, claim=None,
-             work_dir=None) -> dict:
+             work_dir=None, launch=None, asks: bool = False) -> dict:
         """`bind`: the result's `identity`, `token` and `high`.
 
         `session_id`, `projects_root` and `turned` are the claude-shim's: which live
@@ -260,7 +260,13 @@ class DaemonClient:
         say. `endpoint` is a Claude adapter's word on whether its session has a turns
         endpoint yet; None sends nothing. `claim` is the adapter's claim key, which the
         session's tool token maps to (`mcp_token`); None sends nothing. `work_dir` is
-        the session's working folder at launch, sent as `folder`; None sends nothing."""
+        the session's working folder at launch, sent as `folder`; None sends nothing.
+        `launch` is the launcher's request id stamped in the adapter's environment
+        (`LauncherRequest`): "" says there is none, and None sends nothing, for an adapter
+        that can't read the launcher's stamp.
+        `asks` True is the bind of a session that asks the daemon before each text it
+        puts into its terminal (`hand_next`, `hand_report`); it goes only when True, so
+        every other bind is the same frame it always was."""
         params = {key: value for key, value in dict(report or {}).items()
                   if key in REPORT_FIELDS}
         if session_id:
@@ -275,6 +281,10 @@ class DaemonClient:
             params["claim"] = claim
         if work_dir:
             params["folder"] = str(work_dir)
+        if launch is not None:
+            params["launch"] = str(launch)
+        if asks:
+            params["asks"] = True
         params.update(name=name, scope=scope, project=project, adapter=adapter)
         params["global"] = global_
         return self.call("bind", params)
@@ -286,13 +296,17 @@ class DaemonClient:
         return self.call("mcp_token", {"hash": token_hash})
 
     def send(self, as_: str, token: str | None, content: str, *, user=None,
-             report: str | None = None, report_kind: str | None = None) -> dict:
+             report: str | None = None, report_kind: str | None = None,
+             person: bool | None = None, replies_until: float | None = None) -> dict:
         """`send` as `as_` with its `token`: the result's `message_id`. A request that
         left this process and got no answer raises `DaemonNoAnswer`, since the message
         may have been sent. `user` is the operator's user id, for `as_` "operator".
         `report` is the invocation id of a send under a granted sender; the daemon
         keeps it with the message and hands it to the recipient. `report_kind` marks it
-        as a final report or a streamed finding."""
+        as a final report or a streamed finding. `person` True is the person mark, for
+        the operator's lane alone; it goes only when True, so a daemon from before the
+        mark sees the send it always saw. `replies_until`, a Unix time, marks a send
+        under a send-only name as taking replies until then; it goes only when set."""
         params = {"as": as_, "token": token, "content": content}
         if user is not None:
             params["user"] = user
@@ -300,7 +314,18 @@ class DaemonClient:
             params["report"] = report
         if report_kind is not None:
             params["report_kind"] = report_kind
+        if person is True:
+            params["person"] = True
+        if replies_until is not None:
+            params["replies_until"] = replies_until
         return self._call("send", params, no_answer=DaemonNoAnswer)
+
+    def end_replies(self, as_: str, token: str, message_id) -> bool:
+        """`end_replies` as the send-only name `as_` with its `token`: take the mark off
+        `message_id`. True when it was on and is now off."""
+        got = self._call("end_replies", {"as": as_, "token": token,
+                                         "message_id": str(message_id)})
+        return got.get("ended") is True
 
     def delete(self, as_: str, token: str | None, message_id, *, user=None) -> dict:
         """`remove` as `as_` with its `token`: the result's `message_id`, `withdrawn`
@@ -316,7 +341,8 @@ class DaemonClient:
         """One message with its author as the daemon attributes it, or None when the
         record holds no such id. The daemon's `attributed_message` read:
         `message_id`, `room`, `author` (`name`, `tier`, `attribution`), `recipients`,
-        `resolved`, `text`, `timestamp`. A read; it changes nothing. Raises
+        `resolved`, `text`, `timestamp`, and `person`, the person mark (None from a
+        daemon that keeps no mark). A read; it changes nothing. Raises
         `DaemonOffline`, `DaemonTimeout`, or `DaemonError` for a refusal (an id that is
         not a message id)."""
         try:
@@ -330,7 +356,7 @@ class DaemonClient:
 
 #: The fields `attributed_message` hands back for a message the record holds.
 ATTRIBUTED_FIELDS = ("message_id", "room", "author", "recipients", "resolved", "text",
-                     "timestamp")
+                     "timestamp", "person")
 
 
 def attributed_message(message_id, *, socket_path=None, timeout: float = 10.0) -> dict | None:
@@ -374,3 +400,36 @@ def own_work_dir() -> str | None:
         return os.path.abspath(os.getcwd())
     except OSError:
         return None
+
+
+def launcher_request(env=None) -> str | None:
+    """The launcher's request id in `env` (this process's environment when None), as a
+    bind sends it: "" when the launcher's variable isn't set, and None when the
+    launcher's API can't be loaded, since then the variable's name isn't known."""
+    from moxi import modules
+
+    found = modules.load("launcher", interface=10)
+    if found.state != modules.PRESENT or found.api is None:
+        return None
+    variable = getattr(found.api, "REQUEST_ENV", None)
+    if not isinstance(variable, str) or not variable:
+        return None
+    return ((os.environ if env is None else env).get(variable) or "").strip()
+
+
+class LauncherRequest:
+    """An adapter's `launcher_request`, read at its first bind and kept: each reconnect
+    builds a new `DaemonClient`, and none of them loads the launcher again."""
+
+    def __init__(self, env=None):
+        self._env = env
+        self._lock = threading.Lock()
+        self._read = False
+        self._value: str | None = None
+
+    def value(self) -> str | None:
+        with self._lock:
+            if not self._read:
+                self._value = launcher_request(self._env)
+                self._read = True
+            return self._value

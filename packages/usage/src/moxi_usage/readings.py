@@ -7,22 +7,28 @@ listener's write never waits on a pass.
 
 A reading is one window of one harness's report, one row:
 
-* `harness`: `claude`, `codex`, `grok` or `antigravity`.
+* `harness`: `claude`, `codex`, `muse`, `grok` or `antigravity`.
 * `limit_id`: Codex's limit id (`codex` when the reading names none); for Claude `plan`,
-  or the scope of a per-model weekly cap; for Antigravity `gemini` or `3p`.
-* `window_minutes`: the window's duration. NULL only for a Claude limit of a kind whose
-  duration is not known; a Codex window with no duration is not stored.
+  or the scope of a per-model weekly cap; for Muse `allowance`; for Grok `credits`; for
+  Antigravity `gemini` or `3p`.
+* `window_minutes`: the window's duration. NULL for a Claude limit of a kind whose
+  duration is not known, or a Muse shorter window whose length Muse did not give; a Codex
+  window with no duration is not stored.
 * `slot`: the harness's own name for the slot (`primary`, `five_hour`, ...), kept for
   display only.
 * `used_percent` (0-100), `resets_at` and `observed_at` (epoch seconds, when the figures
   were first read).
 * `seen_at` (epoch seconds): when those figures were last reported. NULL means the same
   as `observed_at`.
-* `source`: `rollout`, `app-server`, `session-usage`, `grok-log` or `agy-usage`.
+* `source`: `rollout`, `app-server`, `session-usage`, `muse-usage`, `grok-log` or
+  `agy-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 * `source_root` and `usage_account_id`: the normalized root actually read and the exact
-  configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`
-  identifies the effective account plan at that observation.
+  configured-root match, or NULL for legacy or unresolved evidence, and for a reading
+  observed inside one of its account's sign-in spans (`signin_spans`: while the
+  account's folder was signed in to another account, as `signin` keeps them). Such a
+  reading keeps its root and belongs to no account. `plan_epoch_id` identifies the
+  effective account plan at that observation.
 
 The rule: an attributed window is
 `(usage_account_id, harness, limit_id, window_minutes)`, whatever slot the harness put
@@ -44,6 +50,23 @@ The write path:
 A reading older than the history cap is never stored, and a reading stored once is never
 stored again: each write returns the number of new rows. A Claude result that repeats
 its session's previous figures still returns 0, and moves `seen_at` forward.
+
+Every write takes the account off each reading whose own `observed_at` is inside a
+sign-in span of it (`without_span_accounts`), in its transaction and before anything
+there uses the account, so such a reading stamps no plan epoch, and a Claude result is
+compared with the session's previous one without an account. When a sign-in read opens
+a span, `unattribute_span` takes the account off the readings already stored inside it.
+
+Unscheduled resets. The insert both writes share checks each new attributed reading
+against the newest earlier reading of its account window, in the same transaction. When
+the earlier one is at `RESET_FROM_PERCENT` used or more, the new one at `RESET_TO_PERCENT`
+or less, and the new one was observed before the earlier one's reset time, the window was
+reset ahead of schedule, and a row goes into `unscheduled_resets`: the account window,
+both readings' times and percents, and the reset time passed over. A reading with no
+percent, or an earlier one with no reset time, decides nothing, and so does an
+unattributed reading. Readings already stored are never checked again. The rows are
+pruned with the readings, and `unattribute_span` removes those observed inside the span
+it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them.
 """
 
 from __future__ import annotations
@@ -233,13 +256,101 @@ STEPS: Sequence[str] = (
       version_ok INTEGER,
       PRIMARY KEY (usage_account_id, harness));
     """,
+    """
+    CREATE TABLE signin_reads (
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      state TEXT NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      PRIMARY KEY (usage_account_id, harness, observed_at));
+    CREATE TABLE account_signins (
+      usage_account_id TEXT PRIMARY KEY,
+      harness TEXT NOT NULL,
+      state TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      confirmed_tier TEXT,
+      confirmed_provider_plan_id TEXT,
+      pending_tier TEXT,
+      pending_provider_plan_id TEXT,
+      pending_at REAL,
+      last_tier_change REAL);
+    """,
+    # who an account's folder is signed in to, kept as a digest, and the spans in which
+    # it was signed in to another account
+    """
+    ALTER TABLE account_signins ADD COLUMN who_digest TEXT;
+    ALTER TABLE account_signins ADD COLUMN matched_at REAL;
+    CREATE TABLE signin_spans (
+      id INTEGER PRIMARY KEY,
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      started_at REAL NOT NULL,
+      ended_at REAL);
+    CREATE INDEX signin_spans_account ON signin_spans(usage_account_id, started_at);
+    CREATE UNIQUE INDEX signin_spans_open
+      ON signin_spans(usage_account_id) WHERE ended_at IS NULL;
+    """,
+    # the unscheduled resets: an account window's share that fell to near zero before
+    # its scheduled reset
+    """
+    CREATE TABLE unscheduled_resets (
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      limit_id TEXT NOT NULL,
+      window_minutes INTEGER,
+      before_observed_at REAL NOT NULL,
+      before_percent REAL NOT NULL,
+      observed_at REAL NOT NULL,
+      used_percent REAL NOT NULL,
+      scheduled_reset_at REAL NOT NULL);
+    CREATE UNIQUE INDEX unscheduled_resets_once
+      ON unscheduled_resets(usage_account_id, harness, limit_id,
+                            coalesce(window_minutes, -1), observed_at);
+    CREATE INDEX unscheduled_resets_time ON unscheduled_resets(observed_at);
+    """,
 )
+
+#: The step that added the sign-in spans: a store at it or later has `signin_spans`.
+SPANS_STEP = 8
+#: An unscheduled reset's earlier reading is at this percent used or more ...
+RESET_FROM_PERCENT = 5.0
+#: ... and its later reading at this percent or less.
+RESET_TO_PERCENT = 1.0
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
             "observed_at", "source", "session_id", "plan_type", "extra", "seen_at",
             "source_root", "usage_account_id", "plan_epoch_id")
 _INSERT = (f"INSERT OR IGNORE INTO readings ({', '.join(_COLUMNS)}) "
            f"VALUES ({', '.join('?' * len(_COLUMNS))})")
+
+
+class UnscheduledReset(NamedTuple):
+    """One recorded unscheduled reset of an account window (the module doc gives the
+    rule): the earlier reading's time and percent, the later reading's, and the reset
+    time the earlier reading named, which the later one came before."""
+
+    usage_account_id: str
+    harness: str
+    limit_id: str
+    window_minutes: int | None
+    before_observed_at: float
+    before_percent: float
+    observed_at: float
+    used_percent: float
+    scheduled_reset_at: float
+
+    @property
+    def account_window(self) -> tuple[str, str, str, int | None]:
+        """The account window that reset."""
+        return (self.usage_account_id, self.harness, self.limit_id, self.window_minutes)
 
 
 class Reading(NamedTuple):
@@ -360,6 +471,7 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     conn = open_store(env)
     try:
         with transaction(conn):
+            found = without_span_accounts(conn, found)
             if _same_as_before(conn, found, session_id):
                 _note_seen(conn, session_id, observed_at, found[0].usage_account_id)
                 return 0
@@ -380,6 +492,47 @@ def prune(*, now: float, env: Mapping[str, str] | None = None) -> int:
         conn.close()
 
 
+def unscheduled_resets(conn: sqlite3.Connection, *, since: float,
+                       usage_account_ids: Iterable[str] | None = None,
+                       ) -> list[UnscheduledReset]:
+    """The unscheduled resets in ``conn`` observed at ``since`` or later, of the named
+    accounts (every account for None), the oldest first."""
+    query = (f"SELECT {', '.join(UnscheduledReset._fields)} FROM unscheduled_resets "
+             "WHERE observed_at >= ?")
+    args: list[Any] = [since]
+    if usage_account_ids is not None:
+        ids = sorted(set(usage_account_ids))
+        if not ids:
+            return []
+        query += f" AND usage_account_id IN ({', '.join('?' * len(ids))})"
+        args += ids
+    return [UnscheduledReset(*row) for row in conn.execute(
+        query + " ORDER BY observed_at, usage_account_id, harness, limit_id", args)]
+
+
+def stored_unscheduled_resets(*, since: float, env: Mapping[str, str] | None = None,
+                              ) -> list[UnscheduledReset]:
+    """`unscheduled_resets` of every account in the store as it is, without creating or
+    migrating it: nothing for no store or one from before the table. Raises
+    `moxi.store.StoreTooNew` for a store a newer usage wrote, and `moxi.store.StoreError`
+    or `sqlite3.Error` for one that can't be read."""
+    from moxi.store import StoreTooNew, connect
+
+    target = path(env)
+    if not target.exists():
+        return []
+    conn = connect(target, create=False)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(STEPS):
+            raise StoreTooNew(target, version, len(STEPS))
+        if version < len(STEPS):
+            return []
+        return unscheduled_resets(conn, since=since)
+    finally:
+        conn.close()
+
+
 def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
           days: float, env: Mapping[str, str] | None = None) -> int:
     """Store `found` through an open store, in one transaction, under the history cap.
@@ -391,9 +544,94 @@ def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
     if not kept:
         return 0
     with transaction(conn):
+        kept = without_span_accounts(conn, kept)
         kept = _stamp_plan_epochs(conn, kept, env=env)
         kept = [_fill_reset(conn, reading) for reading in kept]
         return _insert(conn, kept)
+
+
+def spans_of(conn: sqlite3.Connection, usage_account_ids: Iterable[str],
+             ) -> dict[str, list[tuple[float, float | None]]]:
+    """Each named account's sign-in spans in ``conn``, as ``(started_at, ended_at)``
+    pairs in start order; an open span ends in None. An account with none is left out."""
+    out: dict[str, list[tuple[float, float | None]]] = {}
+    for account_id in sorted(set(usage_account_ids)):
+        found = conn.execute(
+            "SELECT started_at, ended_at FROM signin_spans WHERE usage_account_id = ? "
+            "ORDER BY started_at", (account_id,)).fetchall()
+        if found:
+            out[account_id] = [(float(start), None if end is None else float(end))
+                               for start, end in found]
+    return out
+
+
+def inside_span(spans: Iterable[tuple[float, float | None]], at: float) -> bool:
+    """Whether ``at`` is inside one of ``spans``: after its start and before its end,
+    both left out; an open span has no end."""
+    return any(start < at and (end is None or at < end) for start, end in spans)
+
+
+def stored_spans(env: Mapping[str, str] | None = None,
+                 ) -> dict[str, list[tuple[float, float | None]]]:
+    """Every account's sign-in spans in the store as it is, without creating or migrating
+    it: nothing for no store or one from before the spans. Raises
+    `moxi.store.StoreTooNew` for a store a newer usage wrote, and `moxi.store.StoreError`
+    or `sqlite3.Error` for one that can't be read."""
+    from moxi.store import StoreTooNew, connect
+
+    target = path(env)
+    if not target.exists():
+        return {}
+    conn = connect(target, create=False)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(STEPS):
+            raise StoreTooNew(target, version, len(STEPS))
+        if version < SPANS_STEP:
+            return {}
+        ids = [row[0] for row in conn.execute(
+            "SELECT DISTINCT usage_account_id FROM signin_spans")]
+        return spans_of(conn, ids)
+    finally:
+        conn.close()
+
+
+def without_span_accounts(conn: sqlite3.Connection, found: Iterable[Reading],
+                          ) -> list[Reading]:
+    """``found``, each reading whose own ``observed_at`` is inside a sign-in span of its
+    account taken off that account (and its plan epoch): it belongs to no account.
+    Writes nothing."""
+    found = list(found)
+    spans = spans_of(conn, {reading.usage_account_id for reading in found
+                            if reading.usage_account_id is not None})
+    if not spans:
+        return found
+    return [reading._replace(usage_account_id=None, plan_epoch_id=None)
+            if inside_span(spans.get(reading.usage_account_id, ()), reading.observed_at)
+            else reading for reading in found]
+
+
+def unattribute_span(conn: sqlite3.Connection, usage_account_id: str, *,
+                     started_at: float) -> None:
+    """Take ``usage_account_id`` off the stored readings inside the span that opens at
+    ``started_at``, inside the caller's transaction.
+
+    Each such reading loses its account and its plan epoch and keeps its root. Where the
+    same reading is stored without an account already, one row stays. A reading from
+    before the span whose ``seen_at`` was moved into it keeps its account, and its
+    ``seen_at`` goes back to NULL (its ``observed_at``). The account's unscheduled resets
+    observed inside the span are removed.
+    """
+    conn.execute(
+        "DELETE FROM unscheduled_resets WHERE usage_account_id = ? AND observed_at > ?",
+        (usage_account_id, started_at))
+    conn.execute(
+        "UPDATE OR REPLACE readings SET usage_account_id = NULL, plan_epoch_id = NULL "
+        "WHERE usage_account_id = ? AND observed_at > ?", (usage_account_id, started_at))
+    conn.execute(
+        "UPDATE readings SET seen_at = NULL WHERE usage_account_id = ? "
+        "AND observed_at <= ? AND seen_at > ?",
+        (usage_account_id, started_at, started_at))
 
 
 def _stamp_plan_epochs(conn: sqlite3.Connection, found: list[Reading], *,
@@ -425,6 +663,8 @@ def prune_store(conn: sqlite3.Connection, *, now: float, days: float) -> int:
     with transaction(conn):
         deleted = conn.execute("DELETE FROM readings WHERE observed_at < ?",
                                (cutoff(now, days),)).rowcount
+        conn.execute("DELETE FROM unscheduled_resets WHERE observed_at < ?",
+                     (cutoff(now, days),))
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                      (LAST_PRUNE, now))
     return deleted
@@ -513,34 +753,100 @@ def last_prune(conn: sqlite3.Connection) -> float | None:
     return None if row is None else row[0]
 
 
+def _window_keys(windows: Iterable[Any]) -> frozenset[tuple[Any, ...]]:
+    return frozenset((window.id, window.name, window.minutes, window.allowance, window.unit)
+                     for window in windows)
+
+
+def _decode_windows(raw: str | None) -> tuple[Any, ...]:
+    from .accounts import PlanWindow
+
+    if not raw:
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(items, list):
+        return ()
+    return tuple(
+        PlanWindow(str(item["id"]), str(item["name"]), int(item["minutes"]),
+                   item.get("allowance"), item.get("unit"))
+        for item in items if isinstance(item, dict))
+
+
+def _decode_plan(raw: str | None) -> Any:
+    from .accounts import Plan, PlanWindow
+
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    windows = tuple(
+        PlanWindow(str(item["id"]), str(item["name"]), int(item["minutes"]),
+                   item.get("allowance"), item.get("unit"))
+        for item in data.get("windows") or () if isinstance(item, dict))
+    return Plan(
+        tier=data.get("tier"),
+        windows=windows,
+        provider_plan_id=data.get("provider_plan_id"),
+        source=str(data.get("source") or "detected"),
+        observed_at=data.get("observed_at"),
+    )
+
+
 def sync_plan_epoch(conn: sqlite3.Connection, account: Any, detected: Any = None, *,
                     observed_at: float) -> tuple[int | None, bool]:
     """Record ``account``'s effective plan and return its epoch id and mismatch state.
 
-    Re-observing the same effective facts updates evidence on the open epoch. A changed
-    fingerprint closes it and starts another. An incomplete account with no detected
-    plan has no epoch.
+    Re-observing the same effective facts updates evidence on the open epoch. A sign-in
+    read changes only tier and keeps the open epoch's windows; a changed provider plan
+    id with the same tier updates the open epoch in place. When an epoch opened from a
+    sign-in has no windows yet, the first reading's windows fill it in without closing
+    it. A changed tier or changed non-empty windows closes the open epoch and starts
+    another. An incomplete account with no detected plan has no epoch.
     """
+    from . import signin
     from .accounts import effective_plan
 
-    effective, mismatch = effective_plan(getattr(account, "plan", None), detected)
+    active = conn.execute(
+        "SELECT id, fingerprint, tier, provider_plan_id, windows, source, detected "
+        "FROM account_plan_epochs "
+        "WHERE usage_account_id = ? AND ended_at IS NULL", (account.id,)).fetchone()
+    active_windows = _decode_windows(active[4]) if active is not None else ()
+    stored_detected = _decode_plan(active[6]) if active is not None else None
+    effective_detected = detected if detected is not None else stored_detected
+    effective, mismatch = effective_plan(
+        getattr(account, "plan", None), effective_detected,
+        signin.confirmed_plan(conn, account.id),
+        open_windows=active_windows)
     if effective is None:
         return None, mismatch
-    active = conn.execute(
-        "SELECT id, fingerprint FROM account_plan_epochs "
-        "WHERE usage_account_id = ? AND ended_at IS NULL", (account.id,)).fetchone()
     configured = getattr(account, "plan", None)
     configured_json = None if configured is None else json.dumps(configured.as_dict(),
                                                                   sort_keys=True)
-    detected_json = None if detected is None else json.dumps(detected.as_dict(),
-                                                              sort_keys=True)
+    detected_json = (None if effective_detected is None
+                     else json.dumps(effective_detected.as_dict(), sort_keys=True))
     windows = json.dumps([window.effective() for window in effective.windows],
                          sort_keys=True, separators=(",", ":"))
-    if active is not None and active[1] == effective.fingerprint:
+    same_epoch = False
+    if active is not None:
+        if active[1] == effective.fingerprint:
+            same_epoch = True
+        elif effective.source == "signin" and active[2] == effective.tier:
+            same_epoch = (not active_windows
+                          or _window_keys(active_windows) == _window_keys(effective.windows))
+    if same_epoch:
         conn.execute(
-            "UPDATE account_plan_epochs SET observed_at = ?, source = ?, configured = ?, "
+            "UPDATE account_plan_epochs SET fingerprint = ?, provider_plan_id = ?, "
+            "windows = ?, observed_at = ?, source = ?, configured = ?, "
             "detected = ?, mismatch = ? WHERE id = ?",
-            (observed_at, effective.source, configured_json, detected_json,
+            (effective.fingerprint, effective.provider_plan_id, windows,
+             observed_at, effective.source, configured_json, detected_json,
              int(mismatch), active[0]))
         return int(active[0]), mismatch
     if active is not None:
@@ -559,10 +865,42 @@ def sync_plan_epoch(conn: sqlite3.Connection, account: Any, detected: Any = None
 
 
 def _insert(conn: sqlite3.Connection, found: Iterable[Reading]) -> int:
+    """Insert ``found``, the oldest first, and record the unscheduled reset each new
+    reading shows; return how many are new."""
     added = 0
-    for reading in found:
-        added += conn.execute(_INSERT, tuple(reading)).rowcount
+    for reading in sorted(found, key=lambda item: item.observed_at):
+        new = conn.execute(_INSERT, tuple(reading)).rowcount
+        if new:
+            _note_unscheduled_reset(conn, reading)
+        added += new
     return added
+
+
+def _note_unscheduled_reset(conn: sqlite3.Connection, reading: Reading) -> None:
+    """Record ``reading`` as the later reading of an unscheduled reset when the newest
+    earlier reading of its account window says so (the module doc gives the rule)."""
+    if (reading.usage_account_id is None or _finite(reading.used_percent) is None
+            or reading.used_percent > RESET_TO_PERCENT):
+        return
+    row = conn.execute(
+        "SELECT used_percent, resets_at, observed_at FROM readings "
+        "WHERE usage_account_id = ? AND harness = ? AND limit_id = ? "
+        "AND window_minutes IS ? AND observed_at < ? "
+        "ORDER BY observed_at DESC, id DESC LIMIT 1",
+        (reading.usage_account_id, reading.harness, reading.limit_id,
+         reading.window_minutes, reading.observed_at)).fetchone()
+    if row is None:
+        return
+    before_percent, scheduled, before_at = row
+    if (_finite(before_percent) is None or before_percent < RESET_FROM_PERCENT
+            or _finite(scheduled) is None or reading.observed_at >= scheduled):
+        return
+    conn.execute(
+        f"INSERT OR IGNORE INTO unscheduled_resets ({', '.join(UnscheduledReset._fields)}) "
+        f"VALUES ({', '.join('?' * len(UnscheduledReset._fields))})",
+        (reading.usage_account_id, reading.harness, reading.limit_id,
+         reading.window_minutes, before_at, before_percent, reading.observed_at,
+         reading.used_percent, scheduled))
 
 
 def _fill_reset(conn: sqlite3.Connection, reading: Reading) -> Reading:

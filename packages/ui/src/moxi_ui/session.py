@@ -114,6 +114,9 @@ connection: contextvars.ContextVar[tuple[Any, Any] | None] = contextvars.Context
 #: callable inside `check`, so the router can end a long-lived request with its session.
 admitted: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "moxi_ui_admitted", default=None)
+#: Whether the browser or phone session admitted for this request carries the person mark.
+person_mark: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "moxi_ui_person_mark", default=False)
 
 
 # --- the request's headers ------------------------------------------------------------
@@ -302,27 +305,34 @@ class Tickets:
     def _path(self, ticket: str) -> Path:
         return self.tickets_dir / _hash(ticket)[:32]
 
-    def mint(self) -> str:
+    def mint(self, *, person: bool = False) -> str:
         """A new ticket, written (0600) in a directory only this user can enter."""
         files.private_dir(self.tickets_dir)
         ticket = secrets.token_urlsafe(32)
-        data = json.dumps({"expires": self.clock() + self.ttl}).encode("ascii")
+        data = json.dumps({"expires": self.clock() + self.ttl,
+                           "person": person}).encode("ascii")
         files.atomic_write(self._path(ticket), data, mode=0o600)
         return ticket
 
     def redeem(self, ticket: object) -> bool:
         """Spend `ticket`. True only for a ticket minted here, not expired, not spent."""
+        return self.redeem_with_person(ticket) is not None
+
+    def redeem_with_person(self, ticket: object) -> bool | None:
+        """Spend `ticket` and return its person mark; None when it is not valid."""
         try:
             if not isinstance(ticket, str) or not _TOKEN_SHAPE.match(ticket):
-                return False
+                return None
             path = self._path(ticket)
             with _SPENDING:
-                expires = _expiry(path)
+                record = _ticket_record(path)
                 try:
                     os.unlink(path)
                 except OSError:
-                    return False
-            return expires is not None and self.clock() < expires
+                    return None
+            if record is None or self.clock() >= record[0]:
+                return None
+            return record[1]
         finally:
             self.sweep()
 
@@ -337,15 +347,15 @@ class Tickets:
             if name.startswith("."):
                 continue
             path = self.tickets_dir / name
-            expires = _expiry(path)
-            if expires is None or now >= expires:
+            record = _ticket_record(path)
+            if record is None or now >= record[0]:
                 try:
                     os.unlink(path)
                 except OSError:
                     pass
 
 
-def _expiry(path: Path) -> float | None:
+def _ticket_record(path: Path) -> tuple[float, bool] | None:
     try:
         data = json.loads(path.read_bytes())
     except (OSError, ValueError):
@@ -353,7 +363,10 @@ def _expiry(path: Path) -> float | None:
     expires = data.get("expires") if isinstance(data, dict) else None
     if isinstance(expires, bool) or not isinstance(expires, (int, float)):
         return None
-    return float(expires)
+    person = data.get("person", False)
+    if not isinstance(person, bool):
+        return None
+    return float(expires), person
 
 
 # --- the session store ----------------------------------------------------------------
@@ -366,6 +379,7 @@ class _Record:
     used: float
     saved_used: float
     owner: str | None = None
+    person: bool = False
 
 
 class SessionStore:
@@ -423,7 +437,8 @@ class SessionStore:
         if self.path is None:
             return
         data = {"format": _STORE_FORMAT, "epoch": self.epoch, "sessions": {
-            id_hash: {"key": r.key, "created": r.created, "used": r.used}
+            id_hash: {"key": r.key, "created": r.created, "used": r.used,
+                      "person": r.person}
             for id_hash, r in self._sessions.items()}}
         text = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("ascii") + b"\n"
         files.update(self.path, lambda _old: text, mode=0o600)
@@ -482,7 +497,7 @@ class SessionStore:
         on_end()
         return lambda: None
 
-    def mint(self, owner: str | None = None) -> tuple[str, str]:
+    def mint(self, owner: str | None = None, *, person: bool = False) -> tuple[str, str]:
         """A new session: `(session id, key)`, of `owner` when given. Past the limit the
         least recently used session that holds no open request is evicted, and past
         `per_owner` the owner's; with none to evict, the store goes over."""
@@ -503,7 +518,8 @@ class SessionStore:
                 evict_unheld([h for h, r in self._sessions.items() if r.owner == owner],
                              self.per_owner)
             evict_unheld(list(self._sessions), self.limit)
-            self._sessions[_hash(session_id)] = _Record(_hash(key), now, now, now, owner)
+            self._sessions[_hash(session_id)] = _Record(
+                _hash(key), now, now, now, owner, person)
             self._save()
         self._on_ended()
         return session_id, key
@@ -513,6 +529,12 @@ class SessionStore:
         with self._lock:
             record = self._sessions.get(id_hash)
             return record.owner if record is not None else None
+
+    def person_of(self, id_hash: str) -> bool:
+        """Whether the live session `id_hash` carries the person mark."""
+        with self._lock:
+            record = self._sessions.get(id_hash)
+            return record.person if record is not None else False
 
     def end_owners(self, which: Callable[[str | None], bool]) -> int:
         """End every session whose owner `which` picks; returns how many there were."""
@@ -601,11 +623,14 @@ def _record(item: object) -> _Record | None:
     if not isinstance(item, dict):
         return None
     key, created, used = item.get("key"), item.get("created"), item.get("used")
+    person = item.get("person", False)
     if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
         return None
     if any(isinstance(t, bool) or not isinstance(t, (int, float)) for t in (created, used)):
         return None
-    return _Record(key, float(created), float(used), float(used))
+    if not isinstance(person, bool):
+        return None
+    return _Record(key, float(created), float(used), float(used), person=person)
 
 
 def store_path(state_dir: str | os.PathLike) -> Path:
@@ -665,6 +690,7 @@ class Sessions:
         """Gate 4 of `check`: True to admit, by the class of the one entry `check` found.
         A request a session admits has that session's id hash in `admitted`."""
         admitted.set(None)
+        person_mark.set(False)
         headers = view.headers
         if entry is not None and entry.raw_path == WORKER_PATH:
             return entry.method == "GET" and is_worker_request(headers)
@@ -685,6 +711,7 @@ class Sessions:
         if id_hash is None:
             return False
         admitted.set(id_hash)
+        person_mark.set(self.store.person_of(id_hash))
         return True
 
     def _token_class(self, view: RequestView) -> bool:
@@ -717,9 +744,10 @@ class Sessions:
         """
         if not self.owner.allows_current():
             return None
-        if not self.tickets.redeem(ticket):
+        person = self.tickets.redeem_with_person(ticket)
+        if person is None:
             return None
-        return self.store.mint()
+        return self.store.mint(person=person)
 
 
 def _is_module_door(path: str) -> bool:

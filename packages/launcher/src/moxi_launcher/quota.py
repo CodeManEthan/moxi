@@ -6,19 +6,28 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from . import queue_store, store
 
 EVENT = "quota-card"
 CLEARED_EVENT = "quota-card-cleared"
+#: The event written before a run's one read of usage for its card.
+USAGE_ASKED_EVENT = "quota-usage-asked"
 REASON = "quota-card"
 FALLBACK_HOURS = 24
+#: How far a spent window's reset may lie from a card's own and still be the card's.
+AGREE_S = 300.0
+#: What a quota-card event's `reset_from` says its `room_at` came from.
+FROM_USAGE = "agy-usage"
+FROM_CARD = "card"
+FROM_FALLBACK = "fallback"
 
 _RESET_ROW = re.compile(r"\bResets in\s+((?:\d+[dhms])+)\b")
 _CLOCK_ROW = re.compile(r"\bResets\s+(.+)\.\s*$")
 _CLOCK_12 = re.compile(r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])")
 _CLOCK_24 = re.compile(r"(\d{1,2}):(\d{2})")
+_DAY_WORD = re.compile(r"(today|tomorrow)\s+at\s+", re.IGNORECASE)
 _DURATION = re.compile(r"(\d+)([dhms])")
 _SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
@@ -30,6 +39,15 @@ class Card:
     text: str
     room_at: float
     parsed: bool
+
+
+@dataclass(frozen=True)
+class UsageReset:
+    """The reset of one spent window in usage's reading, and which window it is."""
+
+    room_at: float
+    limit_id: str
+    window_minutes: int
 
 
 @dataclass(frozen=True)
@@ -87,13 +105,28 @@ def _clock_time(text: str) -> tuple[int, int] | None:
     return hour, minute
 
 
+def _clock_reset(text: str) -> tuple[int, int, bool] | None:
+    """A clock reset's hour and minute, and whether `tomorrow at` came before the time.
+    `today at` reads as no day word."""
+    words = text.strip()
+    day = _DAY_WORD.match(words)
+    if day is not None:
+        words = words[day.end():]
+    clock = _clock_time(words)
+    if clock is None:
+        return None
+    return clock[0], clock[1], day is not None and day.group(1).lower() == "tomorrow"
+
+
 def _next_clock(moment: datetime, hour: int, minute: int,
-                zone: tzinfo | None) -> datetime:
+                zone: tzinfo | None, *, tomorrow: bool = False) -> datetime:
+    """`hour`:`minute` in the local zone (or `zone`) at its next occurrence after
+    `moment`, or with `tomorrow` on the calendar day after `moment`'s, in UTC."""
     if zone is None:
         local = datetime.fromtimestamp(moment.timestamp()).astimezone()  # noqa: MX7 -- agy prints the machine's local time, not Moxi's shown zone
     else:
         local = moment.astimezone(zone)  # noqa: MX7 -- agy prints the machine's local time, not Moxi's shown zone
-    for offset in (0, 1):
+    for offset in (1,) if tomorrow else (0, 1):
         date = local.date() + timedelta(days=offset)
         if zone is None:
             naive = datetime(date.year, date.month, date.day, hour, minute)
@@ -112,8 +145,10 @@ def card(rows: Sequence[str], *, seen_at: datetime | None = None,
     """The quota card in pane `rows`; an unread reset holds for 24 hours.
 
     A duration (`Resets in <D>`) holds from the read for that long. A clock
-    time (`Resets <T>`) holds to its next occurrence in the machine's local
-    zone (or `zone`), stored in UTC. Any other reset holds for 24 hours."""
+    time (`Resets <T>`, or `Resets today at <T>`) holds to its next occurrence in
+    the machine's local zone (or `zone`), stored in UTC; `Resets tomorrow at <T>`
+    holds to that time on the next calendar day there, even when it is still to come
+    today. `<T>` is a 12-hour or a 24-hour time. Any other reset holds for 24 hours."""
     moment = seen_at or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
@@ -135,12 +170,53 @@ def card(rows: Sequence[str], *, seen_at: datetime | None = None,
             found = _CLOCK_ROW.search(row.strip())
             if found is not None and not found.group(1).strip().lower().startswith("in "):
                 candidate = found.group(1)
-        clock = _clock_time(candidate) if candidate is not None else None
+        clock = _clock_reset(candidate) if candidate is not None else None
         if clock is not None:
-            return Card(text, _next_clock(moment, clock[0], clock[1], zone).timestamp(),
-                        parsed=True)
+            hour, minute, tomorrow = clock
+            return Card(text, _next_clock(moment, hour, minute, zone,
+                                          tomorrow=tomorrow).timestamp(), parsed=True)
     fallback = moment + timedelta(hours=FALLBACK_HOURS)
     return Card(text, fallback.timestamp(), parsed=False)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def usage_reset(rows: Iterable[Any], read: Card, *,
+                seen_at: datetime) -> UsageReset | None:
+    """The reset usage's limit `rows` give for the card `read` at `seen_at`, or None.
+
+    A row is spent when it is `fresh`, at or over 100 percent, and resets after
+    `seen_at`. A card whose reset parsed takes the spent row nearest to it, within
+    `AGREE_S`: a row further off is another window's, even at the same time of day.
+    A card whose reset did not parse takes the earliest spent row."""
+    spent = [UsageReset(float(row.resets_at), str(row.limit_id), int(row.window_minutes))
+             for row in rows
+             if row.state == "fresh" and _is_number(row.used_percent)
+             and row.used_percent >= 100 and _is_number(row.resets_at)
+             and row.resets_at > seen_at.timestamp() and _is_number(row.window_minutes)]
+    if not read.parsed:
+        return min(spent, key=lambda found: found.room_at, default=None)
+    near = min(spent, key=lambda found: abs(found.room_at - read.room_at), default=None)
+    if near is None or abs(near.room_at - read.room_at) > AGREE_S:
+        return None
+    return near
+
+
+def _window_words(minutes: int) -> str:
+    for unit_minutes, unit in ((1440, "day"), (60, "hour")):
+        if minutes % unit_minutes == 0:
+            return f"{minutes // unit_minutes}-{unit}"
+    return f"{minutes}-minute"
+
+
+def reset_words(read: Card, found: UsageReset | None) -> str:
+    """Where the hold's reset came from, as a notice says it."""
+    if found is not None:
+        return (f"agy usage's reset for its {_window_words(found.window_minutes)} "
+                f"{found.limit_id} window")
+    return "the card's reset" if read.parsed else "the 24 h fallback"
 
 
 def _same(event: queue_store.QueueEvent, harness: str,
@@ -179,21 +255,38 @@ def for_request(conn: sqlite3.Connection, request_id: str) \
     return None
 
 
+def usage_asked(conn: sqlite3.Connection, request_id: str) \
+        -> queue_store.QueueEvent | None:
+    """The event written before one run's read of usage, or None."""
+    for event in queue_store.events_log(conn, kinds=(USAGE_ASKED_EVENT,)):
+        if event.detail.get("request_id") == request_id:
+            return event
+    return None
+
+
 def detail(*, harness: str, usage_account: str | None, entry: str, room_at: float,
-           seen_at: str, slot: str | int, request_id: str,
-           card_text: str) -> dict[str, Any]:
-    """The stored detail of one quota-card event."""
+           seen_at: str, slot: str | int, request_id: str, card_text: str,
+           reset_from: str = FROM_CARD,
+           window: UsageReset | None = None) -> dict[str, Any]:
+    """The stored detail of one quota-card event. `reset_from` says what `room_at` came
+    from, and `window` is usage's spent window when it came from there."""
+    named = ({} if window is None else
+             {"limit_id": window.limit_id, "window_minutes": window.window_minutes})
     return {
         "card": card_text,
         "entry": entry,
         "harness": harness,
         "request_id": request_id,
+        "reset_from": reset_from,
         "room_at": room_at,
         "seen_at": seen_at,
         "slot": slot,
         "usage_account": usage_account,
+        **named,
     }
 
 
-__all__ = ["CLEARED_EVENT", "EVENT", "FALLBACK_HOURS", "REASON", "Card", "Hold",
-           "card", "detail", "for_request", "hold"]
+__all__ = ["AGREE_S", "CLEARED_EVENT", "EVENT", "FALLBACK_HOURS", "FROM_CARD",
+           "FROM_FALLBACK", "FROM_USAGE", "REASON", "USAGE_ASKED_EVENT", "Card", "Hold",
+           "UsageReset", "card", "detail", "for_request", "hold", "reset_words",
+           "usage_asked", "usage_reset"]

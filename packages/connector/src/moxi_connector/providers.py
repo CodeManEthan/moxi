@@ -26,10 +26,10 @@ provider's tools still serve. The `startup` row says which kinds are served, or 
 tool isn't. The same holds for interface 3's two fields and interface 6's one: a note out
 of bounds (`moxi_connector.provider.note_problem`), an `on_chat_session` that can't be
 called and an `on_identified_session` that can't be called are each refused with a `warn`
-row, and the rest of the provider serves. A provider that declares
-`on_identified_session` is handed the session id through it alone: its
-`on_chat_session` is never called, and when its `on_identified_session` is refused it is
-handed no session id.
+row, and the rest of the provider serves. Where the hand-off selects
+`on_identified_session`, the provider is handed the session id through it alone: its
+`on_chat_session` is not called. When that function can't be called, and the provider
+has no callable `on_chat_session_as`, it is handed no session id.
 
 The connector's second tool of its own, `facilitate` (`moxi_connector.facilitate`), the
 switch of facilitate mode, follows `startup` in the table, with `connector` as its
@@ -51,11 +51,22 @@ providers that declare `identity` (`moxi_connector.provider.declares_identity`):
 tables `tools`, `sections` and `takers` take `bound=True` and leave the others out, and a
 `warn` row names each started provider whose declaration is refused, and, while a live
 grant is bound (the last set pushed names an identity), each that declares nothing.
-A provider that declares `identity` and `on_chat_session_as` is handed the session id
-through it alone, with the grant's identity.
 `push_identities(ids)` hands the identity of every live grant to each started
 "caller" provider's `on_identities`, each in a thread of its own; one that raises is
 logged and counted on its `identities` row.
+
+**Session hand-off by grant (interface 11).** A provider that declares `identity` is
+handed a chat's session id by the calling grant. A grant that names an identity goes to
+`on_chat_session_as(session, identity)` when the provider declares one that can be
+called, and otherwise to `on_identified_session` or else `on_chat_session`. A grant that
+names none goes to `on_identified_session(identifier, session)` when the provider
+declares one, and otherwise to `on_chat_session_as(session, None)` when it declares
+that, or else to `on_chat_session`. A provider that does not declare `identity` is
+handed the id as before: `on_identified_session`, or else `on_chat_session`. A provider
+that declares `identity` but not `on_chat_session_as` is handed the id that same way for
+every grant. The hand-off does not fail for want of the missing function.
+`on_chat_session_as` may answer False, as `on_identified_session` may: the call counts
+that as not taken, not as failed, and logs nothing.
 """
 
 from __future__ import annotations
@@ -119,16 +130,23 @@ class _ReplyRun:
 def _taker(provider: Provider, identity: str | None = None
            ) -> Callable[[str, str], bool | str | None] | None:
     """`provider`'s session taker as a function of the identifier and the session id, or
-    None when it takes none: its `on_chat_session_as` given the session id and
-    `identity` when it declares `identity` and one, else its `on_identified_session`
-    when declared, else its `on_chat_session`. Each may answer a word about the id; only
-    `on_identified_session` can say False, any other answer of the two is dropped."""
+    None when it takes none.
+
+    A provider that declares `identity` and a callable `on_chat_session_as` is handed the
+    id by the grant: `on_chat_session_as(session, identity)` when the grant names an
+    identity, and, when it names none, `on_identified_session` when that is declared,
+    else `on_chat_session_as(session, None)`. Every other provider goes to
+    `on_identified_session` when declared, else `on_chat_session`.
+    `on_chat_session_as` and `on_identified_session` may answer False, which means not
+    taken. A word is text. Any other answer of `on_chat_session` is dropped."""
     take_as = getattr(provider, "on_chat_session_as", None)
-    if callable(take_as) and declares_identity(provider):
-        return _taking_as(take_as, identity)
     identified = getattr(provider, "on_identified_session", None)
+    if declares_identity(provider) and callable(take_as) and identity is not None:
+        return _taking_as(take_as, identity)
     if identified is not None:
         return identified if callable(identified) else None
+    if declares_identity(provider) and callable(take_as):
+        return _taking_as(take_as, None)
     take = getattr(provider, "on_chat_session", None)
     if not callable(take):
         return None
@@ -284,12 +302,13 @@ class Registry:
     def takers(self, *, bound: bool = False, identity: str | None = None
                ) -> list[tuple[str, Callable[[str, str], bool | str | None]]]:
         """Each started provider's session taker, with its module, in module-name order:
-        a function of the call's identifier and the chat's session id. It calls the
-        provider's `on_chat_session_as(session, identity)` when it declares `identity`
-        and one; else it is the provider's `on_identified_session` when it declares one
-        that can be called, or its `on_chat_session` given the session id alone when it
-        declares no `on_identified_session`. With `bound`, only providers that declare
-        `identity`."""
+        a function of the call's identifier and the chat's session id. A provider that
+        declares `identity` and `on_chat_session_as` is handed the id by the grant:
+        `on_chat_session_as(session, identity)` when `identity` is not None, and, when it
+        is None, `on_identified_session` when declared, else
+        `on_chat_session_as(session, None)`. Any other provider is its
+        `on_identified_session` when that can be called, or its `on_chat_session` given
+        the session id alone. With `bound`, only providers that declare `identity`."""
         out = []
         for entry in self._started(bound=bound):
             take = _taker(entry.provider, identity)
@@ -306,6 +325,14 @@ class Registry:
     def serves_facilitate(self) -> bool:
         """Whether the door serves `facilitate`: unless it is withheld."""
         return facilitate_mod.TOOL_NAME not in self.withheld
+
+    def label_refusal(self, records: Mapping[str, Mapping], *, label: str | None,
+                      kind: str, now: float, days: int) -> str | None:
+        """Why a mint of `kind` with `label` would lose what a label holds, or None: the
+        labels whose facilitate switch is on, and the live sign-ins on by id alone
+        (`facilitate.label_refusal`). `records` is every grant the grants file keeps."""
+        return facilitate_mod.label_refusal(self.facilitate.switches.view(), records,
+                                            label=label, kind=kind, now=now, days=days)
 
     def reply_keys(self) -> tuple[str, ...]:
         """The fixed keys of valid declarations on started providers."""
@@ -532,14 +559,24 @@ class Registry:
                                       f"its note isn't shown: {problem}"))
             identified = getattr(entry.provider, "on_identified_session", None)
             take = getattr(entry.provider, "on_chat_session", None)
+            take_as = getattr(entry.provider, "on_chat_session_as", None)
+            still = declares_identity(entry.provider) and callable(take_as)
             if identified is not None and not callable(identified):
-                rows.append(StatusRow(f"{entry.module} session", "warn",
-                                      "its on_identified_session can't be called, so it "
-                                      "is handed no session id"))
+                if still:
+                    text = ("its on_identified_session can't be called, so a grant that "
+                            "names no identity is handed no session id")
+                else:
+                    text = ("its on_identified_session can't be called, so it "
+                            "is handed no session id")
+                rows.append(StatusRow(f"{entry.module} session", "warn", text))
             elif identified is None and take is not None and not callable(take):
-                rows.append(StatusRow(f"{entry.module} session", "warn",
-                                      "its on_chat_session can't be called, so it is "
-                                      "handed no session id"))
+                if still:
+                    text = ("its on_chat_session can't be called, so the id is handed "
+                            "through on_chat_session_as")
+                else:
+                    text = ("its on_chat_session can't be called, so it is "
+                            "handed no session id")
+                rows.append(StatusRow(f"{entry.module} session", "warn", text))
             if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):
                 rows.append(StatusRow(f"{entry.module} tool {startup_mod.TOOL_NAME}", "warn",
                                       "left out: the connector serves its own startup"))
@@ -581,10 +618,17 @@ def _said(answer: object) -> str | None:
     return answer if isinstance(answer, str) else None
 
 
-def _taking_as(take_as: Callable[[str, str | None], str | None], identity: str | None
-               ) -> Callable[[str, str], str | None]:
-    def take(_identifier: str, session: str) -> str | None:
-        return _said(take_as(session, identity))
+def _taking_as(take_as: Callable[[str, str | None], bool | str | None],
+               identity: str | None) -> Callable[[str, str], bool | str | None]:
+    """Call `take_as` with the session id and `identity`. False means not taken. A word
+    is text. Any other answer is dropped."""
+
+    def take(_identifier: str, session: str) -> bool | str | None:
+        answer = take_as(session, identity)
+        if answer is False:
+            return False
+        return _said(answer)
+
     return take
 
 

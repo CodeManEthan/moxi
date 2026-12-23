@@ -25,17 +25,19 @@ COMPONENTS = {
   name sorts first).
 - `home_as: "facts"` draws nothing. It reports facts about things another module's row
   draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
-- Without `home_as`, a block with `home: True` is shown on the modules view, as before.
+- Without `home_as`, a block with `home: True` is shown on the Modules page, under its
+  module's Components, at `/m/ui/modules/<module>/components`.
 
 `home_as` needs `home: True` and `place: "block"`. With anything else, or with another
-word, the component is refused and the modules view says why. `order` is a whole number
+word, the component is refused and the Modules page says why. `order` is a whole number
 from 0 to 999; a missing or wrong one reads as 500.
 
-`about` says what kind of key facts are joined by: `session` (a launch id) or `harness`
-(a harness's name). A `facts` component must carry one, to say what its facts are about.
-A `row` component may, to say it draws things of that kind and takes facts about them.
+`about` says what kind of key facts are joined by: `session` (a session's claim,
+`<harness>/<session id>`) or `harness` (a harness's name). A `facts` component must
+carry one, to say what its facts are about. A `row` component may, to say it draws
+things of that kind and takes facts about them.
 Another word, an `about` on any other component, or a `facts` component without one is
-refused, and the modules view says why.
+refused, and the Modules page says why.
 
 The `order` scale for a main piece: under 100 for a piece that is the reason most people
 open Moxi. A row's `order` is only its place among the rows; the shell's own Health row is
@@ -140,8 +142,8 @@ What Home does with it:
   a `null` report still takes it away. `bare` without `open` is read as absent.
 - **Late reports.** Home listens for as long as it is open and has no cut-off, so a row
   shows from its first report however late that comes.
-- **A script that does not load** shows nothing on Home. The modules view still lists the
-  component.
+- **A script that does not load** shows nothing on Home. The Modules page still lists the
+  component under its module's Components.
 
 Declare `open` among the component's `attributes` (`{"open": {"type": "bool"}}`) when it
 opens.
@@ -251,13 +253,13 @@ itself whenever they change:
 ```js
 this.dispatchEvent(new CustomEvent("moxi-home-facts", {
   bubbles: true, composed: true,
-  detail: { facts: [{ key: "20261201-1614-planner", mark: "working", words: "in a turn" }] },
+  detail: { facts: [{ key: "claude/0190b000-0000-7000-8000-000000000001", mark: "working", words: "working" }] },
 }));
 ```
 
 | field | what it means |
 |---|---|
-| `key` | What the fact is about: a launch id for `about: "session"`, a harness's name for `about: "harness"`. |
+| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. |
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |
@@ -290,7 +292,7 @@ topic `ui.checks`) and says `All checks pass`, how many checks warn, or how many
 failing check gives it `needs: 30`. Once a run that worked is read, its report carries two
 count figures, `failing` and `warnings`. It sends no items: while a check fails, its line
 is what needs the user, and opening it is how to act on it. Opened, it lists only the checks that fail or warn,
-each with its fix to copy, the way to the full list on the modules view, and `Check
+each with its fix to copy, the way to the full list on the Modules page, and `Check
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with
 `/` or `~` is cut to its last folder name; a path in another form is sent as it is.

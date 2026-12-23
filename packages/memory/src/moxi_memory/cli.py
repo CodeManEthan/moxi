@@ -13,7 +13,13 @@
                                  [--exclude-notes GLOB]... [--exclude-session ID]...
                                  [--keep-session ID]... [--cut-session ID]...
                                  [--keep-notes PATH]... [--notes-dir DIR]...
-                                 [--sweep-transcripts]
+                                 [--repo-dir DIR]... [--sweep-transcripts]
+                                 [--like NAME] [--replace]
+    moxi memory snapshot check NAME --session ID... [--prompt-file FILE]
+    moxi memory snapshot list
+    moxi memory snapshot probe
+    moxi memory snapshot show NAME
+    moxi memory snapshot remove NAME [--force]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -59,12 +65,45 @@ While the index came from an export, `ingest` and `reindex` say so and exit 1.
 folder, and exits 0; a cut it refuses prints why, with each record still to settle and
 the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
+`--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
+beside it added, not config's lists of today, and takes no `--at`, warning of each
+prompt or marker file that changed since, and of each repo or notes folder that gives
+another commit for the moment; `--replace` lets the cut take the name of a snapshot that
+exists, which goes once the new one is whole.
+
+`snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
+still hold their lock, how many of its transcript files no longer check out, and
+`old-schema` when installed memory can't read it, with the recut that fixes it.
+`snapshot show NAME` prints what the snapshot holds, what it left out and those counts,
+naming each session with a file changed or gone. Both read and write nothing, and exit 0;
+`show` exits 3 for a name no snapshot has. `snapshot remove NAME` takes away the
+snapshot's folder with its runs, keeping the runs ledger, and exits 0; while a run still
+holds its lock it refuses and exits 3, unless `--force`. Where the system doesn't let the
+folder go, as Windows doesn't while a run holds its lock, it exits 3 even with `--force`
+and the snapshot stays as it was.
+
+`snapshot check` reads a finished run of a seat on the snapshot NAME, outside the seat,
+through the live sessions (`moxi_memory.snapshot_check`): the session `--session` names,
+the others it names again, and their subagents. It prints a line saying whether the run
+leaked, each flag, and the lists a person reads, then exits 0 with no flag and 1 with any;
+a check it can't run prints why and exits 3.
+
+`snapshot probe` runs inside a sandboxed seat, as the launch's probe turn runs it
+(`moxi_memory.snapshot_sandbox`): it tells the seat's clone from the run folder
+`MOXI_MEMORY_SNAPSHOT` names and its working folder, tries the run's canary and a write
+and read in the run's `state/`, appends its line, kind `launch`, to the run's
+`sandbox-signs.jsonl`, prints what each part got, and exits 0 when the canary was refused
+and the run written and read, else 1; outside a seat it exits 3. Where it can't tell the
+clone it tries nothing else, writes a line with the sentence that says why, prints it and
+exits 1. Every other command started in a sandboxed
+seat (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) first writes such a line, kind `seat`, and
+exits 3 when it can read the canary, since it then runs outside the sandbox.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
 what the last rebuild dropped and kept, and each folder as the last run found it. It
-exits 1 when there is no index, or one that can't
-be read.
+names a Grok, Muse or Antigravity with no root here and nothing in the index with `--json`
+alone. It exits 1 when there is no index, or one that can't be read.
 """
 
 from __future__ import annotations
@@ -208,7 +247,7 @@ def _search(args, out, prog: str) -> int:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
             "hits": [{"harness": h.harness, "held_in": h.held_in,
-                      "session_id": h.session_id,
+                      "is_cloud": h.is_cloud, "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -232,7 +271,7 @@ def _search(args, out, prog: str) -> int:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
         harness_label = (f"{hit.harness} {hit.held_in}"
-                         if hit.held_in in ("cowork", "uploaded")
+                         if hit.held_in in ("cowork", "uploaded", "cloud")
                          else hit.harness)
         print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
@@ -444,6 +483,8 @@ def _status(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps(s.to_json()), file=out)
         return codes.OK if s.index == stat.OK else codes.ERROR
+    # A harness with no store here and nothing indexed is named by `--json` alone.
+    absent = stat.left_out({*(s.backlog or ()), *s.last_walk, *s.roots})
     if s.index == stat.MISSING:
         print(f"index: none ({s.reason})", file=out)
     elif s.index == stat.UNREADABLE:
@@ -461,13 +502,15 @@ def _status(args, out, prog: str) -> int:
               "(compressed Codex rollouts, which sessions can't read)", file=out)
         if s.keeps_delivered is False:
             print(f"delivered messages: {stat.DELIVERED_BEHIND}", file=out)
-        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items()))
+        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items())
+                          if h not in absent)
         print(f"last ingest: {show(s.last_ingest)}; last walk: "
               f"{walks or 'none yet'}", file=out)
         if s.backlog is None:
             print("backlog: unknown (memory's config can't be read)", file=out)
         else:
-            known = {h: n for h, n in s.backlog.items() if n is not None}
+            known = {h: n for h, n in s.backlog.items()
+                     if n is not None and h not in absent}
             unknown = sorted(h for h, n in s.backlog.items() if n is None)
             line = (f"backlog: {sum(known.values())} sources changed since the last walk"
                     f" ({_counts(known)})")
@@ -503,7 +546,7 @@ def _status(args, out, prog: str) -> int:
         from . import roots
 
         records = {h: [roots.Root.from_json(r) for r in recs]
-                   for h, recs in s.roots.items()}
+                   for h, recs in s.roots.items() if h not in absent}
         lines = roots.lines(records)
         count = sum(len(recs) for recs in records.values())
         if not lines:
@@ -548,33 +591,204 @@ def _import(args, out, prog: str) -> int:
 
 
 def _snapshot(args, out, prog: str) -> int:
+    return _SNAPSHOT_VERBS[args.snapshot_verb](args, out, prog)
+
+
+def _snapshot_add(args, out, prog: str) -> int:
     from . import snapshot
 
-    try:
-        at = times.read_local(args.at)
-    except (ValueError, OverflowError, OSError) as exc:
-        print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+    if (args.at is None) == (args.like is None):
+        print(f"{prog} snapshot add: give --at TIME, or --like NAME for its moment",
+              file=sys.stderr)
         return codes.USAGE
+    at = 0.0
+    if args.at is not None:
+        try:
+            at = times.read_local(args.at)
+        except (ValueError, OverflowError, OSError) as exc:
+            print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+            return codes.USAGE
     ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
                        exclude_sessions=tuple(args.exclude_session),
-                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       notes_dirs=tuple(args.notes_dir), repo_dirs=tuple(args.repo_dir),
+                       prompt_file=args.prompt_file,
                        markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
                        cut_sessions=tuple(args.cut_session),
                        keep_notes=tuple(args.keep_notes),
-                       sweep_transcripts=args.sweep_transcripts)
+                       sweep_transcripts=args.sweep_transcripts, replace=args.replace)
     try:
+        if args.like is not None:
+            ask = snapshot.ask_like(args.like, name=args.name, more=ask)
         added = snapshot.add(ask, say=lambda line: print(line, file=out))
     except snapshot.Refused as exc:
-        print(f"{prog} snapshot add: {exc.what}", file=sys.stderr)
-        for line in exc.lines:
-            print(f"  {line}", file=sys.stderr)
-        if exc.fix:
-            print(f"  fix: {exc.fix}", file=sys.stderr)
-        return codes.REFUSED
+        return _snapshot_refused(exc, f"{prog} snapshot add")
     for line in added.lines:
         print(line, file=out)
+    if added.replaced is not None:
+        print(f"the snapshot {added.name} cut before is removed", file=out)
     print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
     return codes.OK
+
+
+def _snapshot_refused(exc, where: str) -> int:
+    print(f"{where}: {exc.what}", file=sys.stderr)
+    for line in exc.lines:
+        print(f"  {line}", file=sys.stderr)
+    if exc.fix:
+        print(f"  fix: {exc.fix}", file=sys.stderr)
+    return codes.REFUSED
+
+
+def _snapshot_check(args, out, prog: str) -> int:
+    from . import snapshot, snapshot_check
+
+    try:
+        checked = snapshot_check.check(args.name, tuple(args.session),
+                                       prompt_file=args.prompt_file)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot check")
+    for line in checked.lines():
+        print(line, file=out)
+    return codes.ERROR if checked.leaked else codes.OK
+
+
+def _snapshot_probe(args, out, prog: str) -> int:
+    import os
+
+    from . import snapshot_sandbox
+
+    run = snapshot_sandbox.seat_run(os.environ)
+    if not run:
+        print(f"{prog} snapshot probe: this process runs in no memory snapshot seat "
+              f"({snapshot_sandbox.SNAPSHOT_ENV} is not set)", file=sys.stderr)
+        return codes.REFUSED
+    try:
+        found = snapshot_sandbox.probe_sandbox(run, kind=snapshot_sandbox.KIND_LAUNCH)
+    except snapshot_sandbox.Untold as exc:
+        print(f"{prog} snapshot probe: {exc.sentence}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        print(f"{prog} snapshot probe: its line can't be written to the run's "
+              f"{snapshot_sandbox.SIGNS} ({exc.strerror or exc})", file=sys.stderr)
+        return codes.ERROR
+    if found.refused is not None:
+        print(f"line: {found.signs}", file=out)
+        print(f"{prog} snapshot probe: {found.refused}", file=sys.stderr)
+        return codes.ERROR
+    print(f"clone: {found.work}", file=out)
+    print(f"canary: {found.canary} ({found.canary_says})", file=out)
+    print(f"run state written: {'yes' if found.run_written else 'no'}, read back: "
+          f"{'yes' if found.run_read else 'no'}", file=out)
+    print(f"line: {found.signs}", file=out)
+    if not found.ok:
+        print(f"{prog} snapshot probe: {'; '.join(found.failed())}", file=sys.stderr)
+        return codes.ERROR
+    return codes.OK
+
+
+def _snapshot_list(args, out, prog: str) -> int:
+    from . import snapshot
+
+    kept = snapshot.listed()
+    if not kept:
+        print("no memory snapshots", file=out)
+    for item in kept:
+        line = (f"{item.name}  at {show(item.at)}  {len(item.runs)} runs, "
+                f"{len(item.running)} running  {_decay_short(item)}")
+        if item.marks:
+            line += f"  {' '.join(item.marks)}"
+        print(line, file=out)
+        if snapshot.OLD_SCHEMA in item.marks:
+            print(f"  fix: moxi memory snapshot add {item.name} --like {item.name} --replace",
+                  file=out)
+    return codes.OK
+
+
+def _decay_short(item) -> str:
+    if item.decay is None:
+        return f"transcripts not checked: {item.decay_why}"
+    d = item.decay
+    line = f"{d.changed + d.gone} of {d.entries} transcript files no longer check out"
+    if d.offline:
+        line += f", {d.offline} can't be checked now"
+    return line
+
+
+def _snapshot_show(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        item = snapshot.find(args.name)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot show")
+    found = item.manifest
+    print(f"snapshot {item.name}: {item.path}", file=out)
+    print(f"  moment: {show(item.at)}"
+          + (f"; cut {show(item.cut_at)}" if item.cut_at is not None else ""), file=out)
+    readable = "can't be read here" if item.marks else "read here"
+    print(f"  index schema {item.schema}, {readable}"
+          + (f" ({' '.join(item.marks)})" if item.marks else ""), file=out)
+    if snapshot.OLD_SCHEMA in item.marks:
+        print(f"  fix: moxi memory snapshot add {item.name} --like {item.name} --replace",
+              file=out)
+    index_counts = found.get("index") or {}
+    if index_counts:
+        print(f"  index: {index_counts.get('rows', 0)} rows and {index_counts.get('tails', 0)} "
+              f"tool-result tails of {index_counts.get('sessions', 0)} sessions; "
+              f"{index_counts.get('sessions_left_out', 0)} sessions left out whole", file=out)
+    cut = found.get("cut_list") or {}
+    if cut:
+        print(f"  transcripts at the cut: {cut.get('sessions', 0)} sessions in "
+              f"{cut.get('entries', 0)} files", file=out)
+    print(f"  transcripts now: {_decay_short(item)}", file=out)
+    if item.decay is not None and item.decay.short_sessions:
+        print(f"  sessions with a file changed or gone ({len(item.decay.short_sessions)} of "
+              f"{item.decay.sessions}):", file=out)
+        for session in item.decay.short_sessions:
+            print(f"    {session}", file=out)
+    notes = found.get("notes") or {}
+    for held in notes.get("folders") or ():
+        print(f"  notes: {held.get('live')}: {held.get('files', 0)} files"
+              + (f", {len(held.get('left_out') or ())} left out"
+                 if held.get("left_out") else ""), file=out)
+    if notes and not notes.get("held"):
+        print(f"  notes: none frozen ({notes.get('why')})", file=out)
+    for held in (found.get("repos") or {}).get("folders") or ():
+        print(f"  repo: {held.get('live')}: commit {str(held.get('commit'))[:12]}", file=out)
+    print(f"  left out as earlier seat runs: {found.get('runs_left_out', 0)} sessions",
+          file=out)
+    print(f"  runs: {len(item.runs)}, {len(item.running)} still holding their lock", file=out)
+    for run in item.running:
+        print(f"    {run}", file=out)
+    print(f"  cut it again: moxi memory snapshot add NEW --like {item.name}", file=out)
+    return codes.OK
+
+
+def _snapshot_remove(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        removed = snapshot.remove(args.name, force=args.force)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot remove")
+    line = f"snapshot {removed.name} removed, with {len(removed.runs)} runs: {removed.path}"
+    if removed.forced:
+        line += f" ({len(removed.forced)} still held their lock)"
+    print(line, file=out)
+    if removed.left is not None:
+        print("  some of its files couldn't be taken away yet; the next cut removes them: "
+              f"{removed.left}", file=out)
+    return codes.OK
+
+
+_SNAPSHOT_VERBS = {
+    "add": _snapshot_add,
+    "check": _snapshot_check,
+    "list": _snapshot_list,
+    "probe": _snapshot_probe,
+    "remove": _snapshot_remove,
+    "show": _snapshot_show,
+}
 
 
 _VERBS = {
@@ -683,7 +897,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "while config import.from names the folder.")
     p.add_argument("export_dir", metavar="DIR", help="the export folder")
 
-    p = verbs.add_parser("snapshot", help="cut a memory snapshot",
+    p = verbs.add_parser("snapshot", help="cut, list, show and remove memory snapshots",
                          description="Memory snapshots: frozen copies of the index, the "
                                      "session table, the transcripts and the notes as they "
                                      "stood just before a moment.")
@@ -693,15 +907,16 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "add", help="cut a memory snapshot",
         description="Cut a memory snapshot named NAME of everything dated before TIME: a "
                     "trimmed copy of the index and the session table, a list of the "
-                    "transcript files up to TIME, and the notes as they stood then. It "
-                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+                    "transcript files up to TIME, the notes as they stood then, and each "
+                    "named repo cut to its last commit before TIME. It runs no ingest and "
+                    "writes nothing outside memory's snapshots folder.")
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name: lower-case letters, digits and -")
-    p.add_argument("--at", required=True, metavar="TIME",
+    p.add_argument("--at", metavar="TIME",
                    help="the moment: everything dated before it is kept, everything at or "
                         "after it left out. Set it at or before the first record that "
                         "planned the test, not at the prompt's own time. A time as Moxi "
-                        "shows one, ISO 8601 or epoch seconds")
+                        "shows one, ISO 8601 or epoch seconds. Needed unless --like")
     p.add_argument("--prompt-file", metavar="FILE",
                    help="the test prompt's text: lists the records before TIME most "
                         "likely to carry it or its plan, each to settle before the cut "
@@ -730,6 +945,55 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")
+    p.add_argument("--repo-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this repo, cut to its last commit before TIME, "
+                        "beside config snapshot.repo_dirs (repeatable)")
+    p.add_argument("--like", metavar="NAME",
+                   help="cut at the moment of the snapshot NAME with the parameters it "
+                        "recorded, the options given here added")
+    p.add_argument("--replace", action="store_true",
+                   help="replace a snapshot of this name once the new one is cut whole")
+    p = snapshot_verbs.add_parser(
+        "check", help="check a finished seat run for leaks",
+        description="Read a finished run of a seat on the memory snapshot NAME through "
+                    "the live sessions, and flag what reached its agents from outside the "
+                    "snapshot. Run it outside the seat. Writes nothing.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot the run used")
+    p.add_argument("--session", action="append", required=True, metavar="ID",
+                   help="the run's main session, first; again for each other session of "
+                        "the run, such as a fork child (repeatable). Their subagents are "
+                        "read too")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: the run's own prompt, and flags text "
+                        "carrying snapshot.flag_share or more of its word weight")
+    p = snapshot_verbs.add_parser(
+        "list", help="list the memory snapshots",
+        description="List the memory snapshots: each one's moment, runs, transcript files "
+                    "that no longer check out, and old-schema when this memory can't read "
+                    "it. Writes nothing.")
+    p = snapshot_verbs.add_parser(
+        "probe", help="probe a sandboxed seat's OS sandbox",
+        description="Inside a sandboxed seat: try the run's canary and a write and read "
+                    "in the run's state/, and append the line to the run's "
+                    "sandbox-signs.jsonl. Exits 0 only when the canary was refused and "
+                    "the run written and read.")
+    p = snapshot_verbs.add_parser(
+        "show", help="show one memory snapshot",
+        description="Show what the memory snapshot NAME holds and left out, and which of "
+                    "its transcript files no longer check out. Writes nothing.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name")
+    p = snapshot_verbs.add_parser(
+        "remove", help="remove a memory snapshot",
+        description="Remove the memory snapshot NAME's folder with its runs; the runs "
+                    "ledger stays, so later snapshots still leave those runs out. Refused "
+                    "while a run still holds its lock.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name")
+    p.add_argument("--force", action="store_true",
+                   help="remove it even while a run still holds its lock; Windows "
+                        "doesn't allow that, and the remove is refused there")
     return parser
 
 
@@ -743,6 +1007,19 @@ def _positive(text: str) -> int:
     return n
 
 
+def _sandbox_refusal(args) -> str | None:
+    """In a sandboxed seat, every command but the probe probes first (`seat_refusal`)."""
+    import os
+
+    from . import snapshot_sandbox
+
+    if not snapshot_sandbox.seat_sandboxed(os.environ):
+        return None
+    if args.verb == "snapshot" and args.snapshot_verb == "probe":
+        return None
+    return snapshot_sandbox.seat_refusal(os.environ)
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi memory") -> int:
     from moxi.config import ConfigError
 
@@ -750,6 +1027,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi memory") -> int
         args = _parser(prog).parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    refused = _sandbox_refusal(args)
+    if refused is not None:
+        print(f"{prog} {args.verb}: {refused}", file=sys.stderr)
+        return codes.REFUSED
     try:
         return _VERBS[args.verb](args, sys.stdout, prog)
     except ConfigError as exc:

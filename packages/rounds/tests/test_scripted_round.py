@@ -18,6 +18,7 @@ import shlex
 import sys
 from pathlib import Path
 
+import design_kit
 import pytest
 from moxi import cli
 from moxi_rounds import log, numbers
@@ -140,14 +141,16 @@ def build_report(round_dir, name, stage, head, verdict, pass_, *tables) -> str:
 
 def design_report(version: int, verdict: str, pass_: str, state: str) -> list[str]:
     return ['kind = "design"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
-            f'by = "{CHECKER}"', 'model = "a-model"', f"design = {version}", "",
+            f'by = "{CHECKER}"', 'model = "a-model"', f"design = {version}",
+            *(['exists = "searched"'] if pass_ == "full" else []), "",
             "[[finding]]", 'id = "L1"', 'severity = "major"', f'state = "{state}"',
             'text = "B2 does not say where the backup goes"']
 
 
 def finding(state: str) -> list[str]:
     return ["", "[[finding]]", 'id = "L1"', 'severity = "major"', f'state = "{state}"',
-            'text = "the reader drops the last line"']
+            'text = "the reader drops the last line"',
+            *(['goes = "fix"'] if state == "open" else [])]
 
 
 DECISION = ['', '[[decision]]', 'id = "M1"', 'weight = "major"', 'forecloses = false',
@@ -161,10 +164,10 @@ def design(more: str = "") -> str:
 PLAN = block('[[question]]', 'id = "Q1"', 'text = "Should the writer keep a backup?"',
             'blocks = ["B2"]', 'options = { a = "Yes", b = "No" }', '',
             '[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "reader"',
-            'after = []', '', '  [[stage.slice]]', '  id = "1a"',
+            'done_when = "tests"', 'after = []', '', '  [[stage.slice]]', '  id = "1a"',
             '  what = "the reader"', '  minutes = 30', '',
             '[[stage]]', 'id = "B2"', 'repo = "proj-a"', 'branch = "writer"',
-            'after = ["B1"]', '', '  [[stage.slice]]', '  id = "2a"',
+            'done_when = "tests"', 'after = ["B1"]', '', '  [[stage.slice]]', '  id = "2a"',
             '  what = "the writer"', '  minutes = 30')
 
 
@@ -177,7 +180,7 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step design   by lead, tier second")
     round_dir = after("write: design.md in ", s.said)
-    (round_dir / "design.md").write_text(design(), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(design())), encoding="utf-8")
     s.do("moxi rounds fold proj-a/scripted")
 
     s.read("proj-a/scripted")
@@ -191,8 +194,8 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step verify-design   by checker, "
             "tier third")
-    (round_dir / "design.md").write_text(
-        design(" The backup goes beside the file it keeps."),
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+        design(" The backup goes beside the file it keeps."))),
         encoding="utf-8")
     s.do("moxi rounds fold proj-a/scripted")
 
@@ -301,7 +304,9 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
             "numbers:")
     closed = s.do("moxi rounds verdict proj-a/scripted <your report>",
                   report(reports, "retro-report.md", "The round went as planned.",
-                         'kind = "retro"', f'by = "{WORKER}"', 'model = "a-model"'),
+                         'kind = "retro"', f'by = "{WORKER}"', 'model = "a-model"',
+                         "[done_when]", 'answer = "yes"', 'ran = "the round\'s pages"',
+                         'saw = "both builds on them"'),
                   by=WORKER)
     assert closed.startswith(
         f"recorded for proj-a/scripted: the retrospective, by {WORKER}, model a-model")

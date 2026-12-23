@@ -5,6 +5,7 @@ every time, because it moves."""
 from __future__ import annotations
 
 import shutil
+import subprocess
 
 import pytest
 from conftest import GitRepo
@@ -110,3 +111,84 @@ def test_snapshots_read_each_repo_once(git_repo, counted):
     assert snapshots.git(git_repo.root) is first
     assert snapshots.git(str(git_repo.root)) is first
     assert sum("for-each-ref" in call for call in counted) == 1, counted
+
+
+def test_a_file_at_a_commit_is_told_from_a_tree_and_from_nothing(git_repo):
+    head = git_repo.commit("src/a.txt")
+    git = Git(git_repo.root)
+    assert git.is_file_at(head, "src/a.txt")
+    assert not git.is_file_at(head, "src")
+    assert not git.is_file_at(head, "src/b.txt")
+
+
+#: A file name whose bytes are not UTF-8 (`é` as Latin-1 writes it), and one that is.
+ODD_NAME, UTF8_NAME = b"caf\xe9.txt", "café.txt".encode()
+
+
+def git_bytes(repo: GitRepo, *args: str, stdin: bytes = b"") -> bytes:
+    """Run git in `repo` with `stdin` as bytes; what it printed, as bytes."""
+    done = subprocess.run(["git", "-C", str(repo.root), *args], env=repo.env(),
+                          input=stdin, capture_output=True, check=True)
+    return done.stdout
+
+
+def with_files(repo: GitRepo, base: str, files: dict[bytes, bytes],
+               message: str = "files with any name") -> str:
+    """A commit on `base` whose tree is `base`'s and a file for each name of `files`,
+    made through git's plumbing, so no name need be one this system's disk can hold."""
+    entries = git_bytes(repo, "ls-tree", "-z", base)
+    for name, data in files.items():
+        blob = git_bytes(repo, "hash-object", "-w", "--stdin", stdin=data).strip()
+        entries += b"100644 blob " + blob + b"\t" + name + b"\0"
+    tree = git_bytes(repo, "mktree", "-z", stdin=entries).strip().decode()
+    return git_bytes(repo, "commit-tree", tree, "-p", base, "-m", message).strip().decode()
+
+
+def test_a_changed_path_that_is_not_utf_8_is_read_with_its_odd_bytes_written_out(
+        git_repo):
+    base = git_repo.rev()
+    head = with_files(git_repo, base, {ODD_NAME: b"odd\n", UTF8_NAME: b"utf-8\n"})
+
+    found = Git(git_repo.root).changed_paths(base, head)
+
+    assert found == frozenset({"caf\\xe9.txt", "café.txt"})
+    # Each can be written as UTF-8: no lone surrogate stands for a byte.
+    assert [one.encode("utf-8") for one in sorted(found)] == [b"caf\\xe9.txt", UTF8_NAME]
+
+
+#: Names a line-based count would read wrong: one with a space, one with a line break,
+#: one that isn't ASCII and one that isn't UTF-8.
+COUNTED_NAMES = (b"two words.txt", b"line\nbreak.txt", UTF8_NAME, ODD_NAME)
+
+
+def test_a_commit_s_files_are_counted_one_per_name_whatever_it_holds(git_repo, counted):
+    base = git_repo.rev()
+    head = with_files(git_repo, base, {name: b"x\n" for name in COUNTED_NAMES})
+    git = Git(git_repo.root)
+    before = len(git_bytes(git_repo, "ls-tree", "-r", "-z", "--name-only", base)
+                 .split(b"\0")) - 1
+
+    assert git.file_count(head) == before + len(COUNTED_NAMES)
+    counted.clear()
+    assert git.file_count(head) == before + len(COUNTED_NAMES)
+    assert counted == []
+
+
+def test_a_file_under_a_tree_counts_and_the_tree_does_not(git_repo, counted):
+    head = git_repo.commit("src/deep/a.txt")
+    git = Git(git_repo.root)
+    names = git_bytes(git_repo, "ls-tree", "-r", "-z", "--name-only", head).split(b"\0")
+    assert b"src/deep/a.txt" in names
+    assert git.file_count(head) == len([one for one in names if one])
+
+
+def test_a_commit_the_repo_lacks_can_t_be_counted_and_is_asked_again(git_repo, counted):
+    git = Git(git_repo.root)
+    missing = "1" * 40
+    with pytest.raises(gitreads.GitError):
+        git.file_count(missing)
+    with pytest.raises(gitreads.GitError):
+        git.file_count(missing)
+    assert sum("ls-tree" in call for call in counted) == 2, counted
+    with pytest.raises(gitreads.GitError):
+        git.file_count("main")

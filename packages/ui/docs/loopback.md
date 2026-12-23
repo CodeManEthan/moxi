@@ -34,6 +34,18 @@ profile:
 Gates 1 and 3 don't run on a Unix socket, which no browser can open and which lives in a
 directory only you can enter. Every listener binds loopback only.
 
+### The person mark
+
+The shell records whether the terminal that opened a browser session or paired a phone
+passed the core's person test. For a marked session it adds `X-Moxi-Person: 1` to the
+request it proxies to a page server. For every other session it adds nothing. A browser's
+own header never reaches upstream.
+
+ui interface 4 exposes `moxi_ui.api.person()`, which is true only while a handler serves
+one marked request, and the names `PERSON_HEADER` and `PERSON_ENV`. `PERSON_ENV` is
+`MOXI_UI_PERSON`, the mark Settings puts only on its own `moxi config` write child. A
+page server does not infer a person from the header itself; it reads `person()`.
+
 ### The gateway profile
 
 The UI shell's second listener, the one a tunnel forwards a phone to, runs a third
@@ -223,6 +235,11 @@ Route("/api/uploads/file", "upload", "moxi_usage.pagehandlers:take_file",
   whole body. The base writes the body, as it arrives, to a new file in the folder,
   created there and never opened over one that exists (0600 on Linux and macOS, the
   folder's list on Windows), so the body is never held whole.
+- A page sends it with `upload(module, path, file, onProgress)` from `/m/ui/client.js`:
+  the query goes in `path` (`"api/uploads/file?run=...&n=1"`), the file is a `Blob`, and
+  `onProgress(sent, total)` hears the bytes sent as the body goes. It sends the key and
+  the Content-Type above and resolves as `api` does, with the status and the answer's
+  JSON (status 0 when no answer came).
 - The handler gets `call.upload`, an `Upload` with the file's `path` and `size_bytes`,
   and the checked query. The file is the handler's from then on: it moves or removes it.
 - Nothing is left behind: a body refused with 413, a client that goes away mid-body, a

@@ -36,6 +36,45 @@ def test_launch_record_homes_expand_under_the_recorded_home(tmp_path):
     assert Path(recycle.codex_sessions(row, {})) == home / "codex" / "sessions"
 
 
+def _recorded(home: Path, **names) -> dict:
+    """A recorded base environment that names `home` as the home on any system."""
+    return {"HOME": str(home), "USERPROFILE": str(home), **names}
+
+
+def test_a_record_without_claude_config_dir_is_under_its_own_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "now-claude"))
+    home = tmp_path / "launch"
+    cache = SimpleNamespace(projects_root=lambda given: given)
+    for base in (_recorded(home), _recorded(home, CLAUDE_CONFIG_DIR=""),
+                 _recorded(home, ANTHROPIC_API_KEY=None)):
+        row = SimpleNamespace(harness="claude", base_env=base, env={})
+        assert Path(recycle.claude_projects(cache, row)) == home / ".claude" / "projects"
+
+
+def test_a_record_that_proves_no_claude_home_keeps_the_configured_root(tmp_path):
+    home = tmp_path / "launch"
+    cache = SimpleNamespace(projects_root=lambda given: given)
+    for harness, base in (("claude", None), ("claude", {}),
+                          ("claude", {"PATH": str(tmp_path / "bin")}),
+                          ("claude", _recorded(home, CLAUDE_CONFIG_DIR=None)),
+                          ("codex", _recorded(home))):
+        row = SimpleNamespace(harness=harness, base_env=base, env={})
+        assert recycle.claude_projects(cache, row) is None
+    row = SimpleNamespace(harness="claude", base_env=_recorded(home), env={})
+    assert recycle.claude_projects(SimpleNamespace(), row) is None
+
+
+def test_a_recorded_claude_config_dir_still_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "now-claude"))
+    home = tmp_path / "launch"
+    row = SimpleNamespace(
+        harness="claude", env={},
+        base_env=_recorded(home, CLAUDE_CONFIG_DIR=str(tmp_path / "launch-claude")))
+    cache = SimpleNamespace(projects_root=lambda given: given)
+    assert Path(recycle.claude_projects(cache, row)) == (
+        tmp_path / "launch-claude" / "projects")
+
+
 def test_an_empty_recorded_codex_home_falls_through_to_the_launch(tmp_path):
     launch_home = tmp_path / "launch-codex"
     row = SimpleNamespace(base_env={"CODEX_HOME": ""},

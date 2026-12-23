@@ -36,6 +36,15 @@ read = "use"
 label = "Where the price file comes from"
 group = "Prices"
 
+[prices.fetch_unknown]
+type = "bool"
+default = false
+doc = "Fetch the price table when a session runs on a model it lacks, at most once a day per model. The launcher's five-minute watch does the fetch, as `moxi usage prices update` does it, for the models a session was told have estimated marks; where the launcher or its watch timer isn't installed, nothing is fetched. A fetch brings the whole price table, so other models' costs can change too."
+read = "use"
+label = "Fetch prices for a model the table lacks"
+line = "Once a day per model, through the launcher's watch. It brings the whole price table."
+group = "Prices"
+
 [prices.max_age_days]
 type = "int"
 default = 120
@@ -72,6 +81,23 @@ label = "Ask Codex again after"
 group = "Limits"
 unit = "seconds"
 
+[limits.muse_pull_after_s]
+type = "int"
+default = 600
+doc = "Seconds after which the newest Muse limits reading counts as stale, so limits runs muse usage --json for a new one; 0 or more."
+read = "use"
+label = "Ask Muse again after"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_muse]
+type = "bool"
+default = true
+doc = "Run muse usage --json to read Muse's plan limits, with Muse's self-update off for that one call; false starts no muse process for limits."
+read = "use"
+label = "Read Muse's limits"
+group = "Limits"
+
 [limits.antigravity_pull_after_s]
 type = "int"
 default = 600
@@ -87,6 +113,23 @@ default = true
 doc = "Run agy usage --json to read Antigravity's plan limits, with agy's self-update off for that one call; false starts no agy process for limits."
 read = "use"
 label = "Read Antigravity's limits"
+group = "Limits"
+
+[limits.grok_pull_after_s]
+type = "int"
+default = 3600
+doc = "Seconds between two reads of Grok's usage screen; 900 or more. Each read starts Grok's whole dashboard off-screen, so it runs at most this often, and not while a reading this fresh is stored."
+read = "use"
+label = "Read Grok's limits every"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_grok]
+type = "bool"
+default = true
+doc = "Usage opens Grok's dashboard in the background on a private terminal, reads the weekly percent and reset on its /usage screen, and closes it; it sends no prompt and starts no session. Off, no Grok process is started for limits; Grok's log reader still runs."
+read = "use"
+label = "Read Grok's limits"
 group = "Limits"
 
 [limits.max_age_s]
@@ -118,6 +161,15 @@ line = "Raw limit readings keep their separate limits history."
 group = "Limits"
 unit = "days"
 
+[points.burn_hours]
+type = "int"
+default = 24
+doc = "Hours of attributed token flow used for the recent usage-point burn rate; 1 or more."
+read = "use"
+label = "Measure usage-point burn over"
+group = "Limits"
+unit = "hours"
+
 [limits.projection_minutes]
 type = "int"
 default = 60
@@ -139,7 +191,7 @@ group = "Limits"
 [notice]  # noqa: MX4 -- the table of notice rows, not a switch
 type = "list"
 default = []
-doc = "Limit notices, each a [[notice]] row with harness, window, kind (mark or reset), percent for a mark, optional max_age_s, to, tell_live_agents, tell_directors, tell_queue_owner (comms' queue owner, [policy] queue_owner), interrupt, expires, text, copy_to and copy_text. A row without text uses the shipped mark or reset words; a row without copy_text uses those words followed by who was told."
+doc = "Limit notices, each a [[notice]] row with harness, window, kind (mark, reset or unscheduled-reset), percent for a mark, usage_account for an unscheduled-reset (without it every account of the harness), optional max_age_s, to, tell_live_agents, tell_directors, tell_queue_owner (comms' queue owner, [policy] queue_owner), interrupt, expires, text, copy_to and copy_text. A row without text uses the shipped words of its kind; a row without copy_text uses those words followed by who was told. An unscheduled-reset row tells once each window that reset ahead of schedule, its text taking {harness}, {account}, {window}, {percent} (used before the reset), {seen} and {reset}; with no such row nobody is told."
 read = "use"
 label = "Limit notice rows"
 group = "Limits"
@@ -155,6 +207,16 @@ read = "use"
 label = "Keep a fired mark for"
 group = "Marks"
 unit = "days"
+
+[marks.safety_limit_percent]
+type = "int"
+default = 0
+doc = "The percent of its context window past which every session Moxi starts is told to hand off, and 10 points later whoever leads it; from 1 to 80, 0 is no limit."
+read = "use"
+label = "Safety limit on context"
+line = "Every launched session is told past this share of its window, and its lead 10 points later. 0 is no limit. A change reaches a session at its next relaunch."
+group = "Marks"
+unit = "percent"
 
 [marks.handler_wait_ms]
 type = "int"

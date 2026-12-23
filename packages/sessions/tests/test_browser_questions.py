@@ -365,9 +365,11 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projec
     for name, shell in installs.items():
         page = ui_contexts(shell).pages[0]
         page.goto("/m/ui/modules")
-        cards = page.locator("#moxi-panel > moxi-ui-page [data-module]")
-        expect(cards.first).to_be_visible()
-        held[name] = sorted(set(cards.evaluate_all("all => all.map((one) => one.dataset.module)")))
+        rows = page.locator("#moxi-panel moxi-ui-modules [data-group=installed] .item[data-module]")
+        expect(rows.first).to_be_visible()
+        # The core has a row of its own, which is no module of the scan.
+        named = rows.evaluate_all("all => all.map((one) => one.dataset.module)")
+        held[name] = sorted(set(named) - {"moxi"})
     assert held["small"] == sorted(SMALL)
     assert set(held["full"]) == {found.name for found in modules.scan()} - {"projects"}
     assert len(held["full"]) > len(held["small"])
@@ -548,7 +550,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
-            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*$", re.S))
+            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*·\s*Upload\s*$", re.S))
 
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.

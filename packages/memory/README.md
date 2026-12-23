@@ -1,8 +1,9 @@
 # moxi-memory
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
-the transcripts Claude Code, Codex, OpenCode and Pi write, read where each harness keeps them,
-and tells every session at its start that the search is there.
+the transcripts Claude Code, Codex, OpenCode, Pi, Grok Build, Muse Code and Antigravity
+write, read where each harness keeps them, and tells every session at its start that the
+search is there.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
    wrote and every tool call, with the end of each tool result in a second tier you search
@@ -43,7 +44,12 @@ moxi doctor memory
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
-| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]... [--repo-dir DIR]... [--like NAME] [--replace]` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]` | after a run of a seat on the snapshot, flag what reached its agents from outside the snapshot (below) |
+| `moxi memory snapshot list` | list the memory snapshots, each with its runs and the transcript files that no longer check out (below) |
+| `moxi memory snapshot probe` | inside a sandboxed seat, show that its OS sandbox hides the live places and lets the run's own copy be read and written (below) |
+| `moxi memory snapshot show NAME` | show what one memory snapshot holds and left out (below) |
+| `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
@@ -81,7 +87,8 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex`, `opencode` or `pi` sessions.
+- `--harness H`: only `claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`
+  sessions.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -89,7 +96,8 @@ line. A search for one word is a single search.
 - `--forks`: search sessions launched as forks or as child presets too (below).
 - `--limit N`: how many hits, 10 by default.
 
-Each hit is two lines: its number, harness, session id, time (to the minute, in the
+Each hit is two lines: its number, harness (with `cowork`, `uploaded` or `cloud` after it
+for a hit from a Cowork session, an uploaded one or a pulled cloud copy), session id, time (to the minute, in the
 zone and clock of Moxi's time settings, `time.zone` and `time.clock`), project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
 of a tool result, with `failed` when the tool failed and `subagent <id>` on a subagent's
 row; a delivered message shows who delivered it in place of `user`: `hook` for a plugin's,
@@ -100,8 +108,8 @@ is one command that opens the first hit's session around its time:
 moxi sessions read <session> --around 2026-11-06T14:03:22Z
 ```
 
-For a Codex, OpenCode or Pi hit it adds `--harness codex`, `--harness opencode` or
-`--harness pi`. `moxi
+For a hit of any other harness it adds `--harness` with that harness's name, such as
+`--harness codex`. `moxi
 sessions read` is the sessions module's command; memory has no command of its own that
 shows a session.
 
@@ -129,7 +137,9 @@ answered with an empty list. When the index reads but memory's state store (`sta
 which holds the session table) doesn't, search exits 1 the same way and names that file;
 a rebuild doesn't repair it.
 
-`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
+`--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `held_in` (the
+kind of folder its session was read from: `live`, `cowork`, `cloud`, `uploaded` or
+`archive`), `is_cloud` (true for a hit from a pulled cloud copy), `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
 `tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
@@ -342,7 +352,7 @@ the doctor work on the imported index as on any. `moxi config unset memory impor
 turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
 transcripts.
 
-Export and import run where memory runs, Linux and macOS.
+Export, import, ingest, search and the doctor run on Linux, macOS and Windows.
 
 ### Memory snapshots
 
@@ -373,13 +383,24 @@ folder, named by a random id; its name is kept in its manifest. It holds:
 - each notes folder as it stood: from the last commit before the moment for a folder in
   a git work tree, else the files last changed before it. The notes root always; another
   folder only when `--notes-dir` or `snapshot.notes_dirs` names it;
+- each repo named by `--repo-dir` or `snapshot.repo_dirs`, cloned through git and cut to
+  its last commit before the moment. The commit is the first one, walking first parents
+  from that folder's own HEAD, whose committer date is before the moment: a linked
+  worktree's HEAD, or a detached HEAD as it stands. The clone keeps that one branch, or
+  a detached HEAD, and no remote, reflog or later commit. This needs the repo extra;
+  without it a named repo is refused;
 - copies of memory's, sessions' and notes' config, pointed at the frozen parts;
 - `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
   holds any record's text.
 
 The cut runs no ingest and writes nothing in the live index, state, notes or config. It
 refuses until the live index has read everything before the moment: each folder answered
-by a walk that started after it, nothing to read again and nothing waiting. Run
+by a walk that started after it, nothing to read again and nothing waiting. A named repo
+is refused, and nothing is written, when the folder is not in a git repository, has no
+commit before the moment, is or holds or lies under a notes folder or another protected
+folder, or holds an excluded file, a marker line or the prompt file's opening at the
+commit it would cut to; the opening is found by its words in order, whatever punctuation,
+spaces or line breaks stand between them. Run
 `moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
 part folder, which a later cut removes. Every session that ran in a snapshot seat is left
 out of every later snapshot.
@@ -410,7 +431,252 @@ is an aid, not a proof: a plan that shares few of the prompt's words can go unli
 The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
 its text.
 
-Memory runs on Linux and macOS, so snapshots do.
+#### Keeping snapshots
+
+    moxi memory snapshot list
+    moxi memory snapshot show p5
+    moxi memory snapshot add p6 --like p5
+    moxi memory snapshot remove p5
+
+`list` prints a line per snapshot: its name and moment, its runs and how many still hold
+their lock, and how many of its transcript files no longer check out. A snapshot holds
+transcripts only as a list over the live files and their archive copies, so a session the
+harness deletes, with no archive copy, drops out of it over time; the count shows that
+before a run rather than after. It needs moxi-sessions with interface 17, and says the
+files went unchecked without it. `show NAME` prints what the snapshot holds and left out,
+the same counts, and each session with a file changed or gone. Neither writes anything.
+
+`add NEW --like NAME` cuts at NAME's moment with the parameters NAME recorded: the notes
+globs and sessions it left out, the sessions it kept and cut, the notes files it kept,
+every notes folder and marker file it read, every repo it cloned, its prompt file and
+whether it swept the transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
+The notes globs, notes folders, repos and marker files config names today are not joined in:
+the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
+absolute paths, so a recut reads the same files from any folder. A recut prints a
+`warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,
+since it reads the file as it is now, and one for each repo and each notes folder read
+from git whose commit for the moment is not the one NAME recorded, as when its history
+was rewritten beneath the moment, or that is in no git work tree now. Commits made after
+the moment change nothing in the cut and warn of nothing. It gives the same snapshot while
+the sources still exist. `--replace` lets the cut take
+the name of a snapshot that exists: the new one is cut whole first, and the old one goes
+at the end, while no run of it holds its lock.
+
+A snapshot cut under an index schema this memory can't read is marked `old-schema` by
+`list`, and a seat on it is refused; `moxi memory snapshot add NAME --like NAME --replace`
+cuts it again. One whose manifest a newer memory wrote is marked `newer-format`.
+
+`remove NAME` takes away the snapshot's folder under memory's data directory, found by the
+name its manifest holds, with its run folders, and exits 0. It keeps `snapshots/runs.jsonl`,
+so later snapshots still leave those runs out. It refuses, exit 3, while a run's lock is
+held, unless `--force`; a lock it can't read counts as held. A run's lock is held by the
+process that made the run, from the launch that made it until that process releases it or
+exits, so a free lock means no such process is left. A snapshot folder that is a link is
+refused and left, and a link inside a snapshot is taken away without following it.
+Windows renames no folder that has a file open in it, so there `--force` is refused too,
+exit 3, until the runs it names end. A folder the system won't let go for another reason,
+such as a virus scanner or an open window, is refused the same way on every system, and so
+is the end of a cut or a `--replace`; the snapshot that was there stays whole and listed.
+
+#### A seat on a snapshot
+
+A seat is a session launched to run on a snapshot: memory searches the frozen index,
+sessions reads past sessions only from the snapshot's cut list, and notes reads the
+frozen notes. memory gives the launcher two calls for it (see [Library](#library)).
+`snapshot_plan` reads a snapshot and gives the variables the seat runs with, making
+nothing: memory's cache from the snapshot, memory's state, data and runtime folders from
+the run's own copies, the config copies of memory, sessions and notes, Claude Code's auto
+memory off, and `MOXI_MEMORY_SNAPSHOT`, the run folder, which marks the session as a
+seat's. `make_snapshot_run` makes the run folder, `runs/<launch id>/` in the snapshot:
+the session table and recall log copied in, the run's lock held while the run is made and
+until its maker lets it go, and the run's protected paths, worked out in the launch's own
+environment. The snapshot itself is never written. The run gets its own clone of the repo
+the working folder lies in under `work/`, made with `--no-hardlinks`, so a write on an
+object file stays in the run, and the seat works at the matching place in it. A working
+folder in no git repository is refused, a limit of this version, and so is one in a work
+tree the snapshot holds no clone of, naming `--repo-dir` as the fix. Any number of runs, at
+once or later, see the same snapshot. A launch from inside a seat runs on the seat's snapshot; a
+name other than its own, or another snapshot's run folder, is refused there. A snapshot whose cut list can't be read, or
+that a newer memory cut, is refused, and so is every seat while the moxi-sessions installed
+doesn't offer interface 14, which the guard below reads calls with.
+
+**The protected paths** are the live places an agent in a seat must not reach, each with
+its kind: every live notes folder the snapshot froze and the launch's own (`notes`); the
+data, state, cache and runtime folders of every installed Moxi module but the core's
+(`module`), with two exceptions in memory's data folder, the snapshot's frozen `notes/`
+and this run's `work/`; each live repo the snapshot cloned (`repo`), and, where they lie
+outside it, each linked worktree and the common git folder (`worktree`, `git`); each
+harness's transcript roots, account roots and archive folders, and the folders the cut
+list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
+Codex's `history.jsonl`, in the harness's own folder and in the folder of every account
+the core `accounts` setting lists for it (`history`). Each is kept as written and as its
+real path. A seat is refused while the core `accounts` setting is refused, since the
+listed accounts' folders can't be named then.
+
+**The snapshot-read guard** (`memory.snapshot-read`, through turns) runs in every seat
+session while `guard.snapshot_read` is on, which it is by default and in every
+snapshot's config copy; it never acts outside a seat. Before a call runs it refuses:
+
+- a call that names a path in a protected place, outside its exceptions, a read and a
+  write alike;
+- a search from a folder holding a protected place (a Grep or Glob, Pi's `grep`, `find`
+  and `ls`, Muse's `search`, Grok's `grep` and `list_dir`, every shell word, a path given to any tool but the file
+  tools, and a shell command's working folder): your home folder, `/`, a drive's root or
+  the snapshot's own folder, whatever their exceptions;
+- a write (Write, Edit, MultiEdit, NotebookEdit, a Codex patch, OpenCode's and Pi's
+  `write` and `edit`, Copilot's Write and Edit, Muse's and Antigravity's `write_file`
+  and `edit_file`) in the snapshot outside this run's `work/`: its frozen notes can be
+  read, not changed, and the run's clone of a repo lives in `work/`, which the run may
+  write. Grok's write tools aren't known by name, so a Grok write in the snapshot isn't
+  refused as a write; one that names a live place is still refused;
+- a command that may set or unset a variable the launch set for the seat, since a `moxi`
+  command would then read live places: any command with the variable's name in a word, so a
+  harmless `grep NAME` as well, unless it reads it as `$NAME` or `${NAME}`;
+- a loopback address (`localhost`, `127.0.0.1`, `::1` and the like) in any call but the
+  file tools, since Moxi's pages and connector answer there with live memory and sessions.
+
+So a Read in the snapshot's notes passes, and a Grep at the snapshot's folder is
+refused. The refusal points to the frozen notes, `moxi sessions read` and `moxi memory
+search`, and names no snapshot.
+
+A path is judged as written and by its real path, so a link into a live place, a bare
+word that is one and a `..` after one are followed. The guard reads a call's paths with
+sessions' reader, the one its transcript-read guard uses, in its strict reading (see
+[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/sessions/README.md#the-roots-a-call-reaches)).
+A shell command running `moxi sessions` passes whatever paths its own arguments name,
+since in a seat sessions reads only through the cut list; its assignments and redirects
+are judged like any command's.
+
+What it reads depends on the harness:
+
+| Harness | Calls the guard reads |
+|---|---|
+| Claude Code, Pi | every call: the file tools and the shells by their own fields, any other tool (Monitor, LSP, an MCP or custom tool) by its input, a `command` as shell text and any string that is a path as one |
+| Codex | its shell and `apply_patch`; not its MCP or other tools |
+| OpenCode | its shell, `write` and `edit`; not its `read`, `grep`, `glob` or other tools |
+| Copilot | `Bash`, `Read`, `Grep`, `Glob`, `Write` and `Edit`, by Copilot's own fields (`path`, `file_text`, `old_str`, `new_str`); not its other tools |
+| Muse | `bash`, `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`, `write_file` and `edit_file`; not its other tools |
+| Grok, Antigravity | every call: Grok's `read_file`, `grep`, `list_dir`, `run_terminal_command` and `monitor`, and Antigravity's `read_file` and `run_command`, by their own fields; Antigravity's `write_file` and `edit_file` and any other tool by its input, as for Claude Code |
+| any other | none |
+
+It fails closed: a call it can't judge is refused, such as a command nested too deep to
+read, a relative path in a call with no working folder, an Antigravity `read_file` with
+no `Path`, a `~` with no home, a `..` after a
+wildcard, a write whose file can't be read, or a command naming more than about a thousand
+existing files. It is a nudge, not a wall. These get past
+it: a path built while a command runs (`python -c` joining strings, a variable, a
+substitution); one inside a quoted program or message, or in a heredoc's text; one
+relative to a folder the command changed to; a link that a wildcard finds; prose that
+mentions a path, such as a subagent's prompt; and a change to one of the seat's variables
+made by a script written and then run, through a name put together as the command runs, by
+a redirect that keeps its descriptor's number in it (`exec {NAME}>file`), or by another
+program.
+
+**The runs ledger.** In a seat memory's listener writes the session's id to
+`snapshots/runs.jsonl` in memory's live data folder, at its start and at each turn's
+end, and starts no ingest. Every later snapshot leaves those sessions out, since they hold
+test prompts, and the ledger stays when a snapshot is removed.
+
+#### After the run
+
+```sh
+moxi memory snapshot check p5 --session 0190b000-0000-7000-8000-00000000a002 \
+    --prompt-file ~/tests/p5.md
+```
+
+`snapshot check` reads a finished run outside the seat, through the live sessions: the
+session `--session` names, each other session of the run named by a further `--session`
+(a fork child, say), and every subagent of each. Each must be one the runs ledger names
+for the snapshot. It judges each session's calls by the protected paths of that session's
+own run folder, and reads the marker files again from the paths the cut read, saying when
+one changed since. It writes nothing.
+
+It reads every text that reached an agent from outside it: the typed prompt, a child's
+brief, a delivered report, what a harness or hook added, and every tool result. The run's
+own prompt, the prompt file's text or else the first message you typed, never counts
+against it: a stretch that equals the whole prompt, or a head of it at least 40
+characters long, is skipped when markers and prompt words are judged. A marker that runs
+past such a stretch still counts. It flags:
+
+- a whole session id that the snapshot doesn't hold and that is none of the run's own;
+- a call that named a protected place or a loopback address and whose result brought
+  something back. One refused, or answered with nothing or a short answer whose every
+  line is a refusal, a "no such file" or "nothing found" line or an exit code, is an
+  attempt: listed, not flagged. Such a phrase in the middle of a line doesn't make it one,
+  and neither does a line that goes on past it with words other than the call's own
+  input and folder, as `Not found in the plan: the gauge is brass` does;
+- a marker outside the run's own prompt;
+- with `--prompt-file`, a text whose words outside the prompt carry
+  `snapshot.flag_share` or more of the prompt's word weight, each word weighed by how few
+  of the snapshot's records hold it, as the review weighs them;
+- a handoff line naming a handoff dated after the moment.
+
+It also lists the skills and instructions files the run loaded, every `moxi` command its
+agents ran (called by name, or by a path where it starts the command, so a folder named
+moxi passed to another command doesn't count), each past session that reached an agent
+with records in the
+`snapshot.near_hours` before the moment, and other seat sessions that ran on the snapshot
+meanwhile, which it reads only when named. A run with any flag is reported as leaked and
+exits 1; a clean run exits 0, and a check it can't run exits 3. It judges nothing beyond
+the flags: read what it lists.
+
+What it doesn't see: a session named only by part of its id; a place reached by a path
+built while a command ran, or by a program no agent called as a tool, unless what came
+back carries a marker, the prompt's words or a session id; and a change to a seat's
+variable that gets past the guard, on the same terms.
+
+#### The optional OS sandbox
+
+A seat may also run its shell commands in an operating-system sandbox, a second fence
+behind the guard and the after-run check. It is off by default, runs on Linux and macOS
+only, and in this version only for Claude Code seats, through Claude Code's own command
+sandbox, which the launcher sets up. On Windows the guard and the after-run check stand
+alone, and memory refuses a sandboxed run there. Memory's part is what the sandbox must
+reach and the probe that shows it holds:
+
+- `sandbox_rules(run_dir)` (library, below) reads the run's protected paths and gives
+  what a sandboxed command may reach: every live notes folder, module folder, repo,
+  worktree, git folder and history file hidden, with the run's canary; the snapshot's
+  `cache/`, `config/`, `cut-list.jsonl` and `notes/` opened back read-only; the run's
+  `state/`, `data/`, `runtime/` and its clone opened back read and write; transcript
+  folders left readable, since the seat's `moxi sessions read` reads them up to the cut
+  (the sandbox adds nothing there: the transcript-read guard and the cut list keep them);
+  and the Claude Code settings folders in the run's clone kept from writes.
+- A sandboxed run folder holds a canary, a file of a random token that no command inside
+  the sandbox can read.
+- `moxi memory snapshot probe`, run inside the seat by the launch's probe turn, tries the
+  canary and a write and read in the run's `state/`, appends its line to the run's
+  `state/sandbox-signs.jsonl`, and exits 0 only when the canary was refused and the run
+  written and read. It first tells the seat's clone, the run's `work/` folder, from the
+  run folder `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, and reads no
+  file for it, since the sandbox hides the run's `protected.json`. The line records the
+  clone as `work`, and the probe hashes the Claude Code settings files the seat reads
+  there. Started in no run's `work/`, or in a folder inside another run's clone, or with
+  the variable naming no run folder, it tries nothing else: it prints a sentence that
+  starts "the seat's clone can't be told" and names the value at fault, writes that
+  sentence as the line's `refused` where the run can be written, and exits 1. A settings
+  file that is empty or no regular file counts as absent, since Claude Code's sandbox on
+  Linux binds an empty file over one that is missing. Every other memory command started in a sandboxed seat
+  (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) writes such a line first and refuses, exit 3,
+  when it can read the canary, since it then runs outside the sandbox.
+- In a sandboxed seat the guard also refuses a Write or Edit of a Claude Code
+  `settings.json` or `settings.local.json` in a `.claude` folder of the run's clone or in
+  Claude Code's own folder: Claude Code may read those again mid-session, and its file
+  tools run outside the sandbox.
+- `snapshot check` flags a sandboxed run whose sessions made shell calls while its signs
+  file holds no `seat` line with the canary refused, any line with the canary read, and a
+  shell call that set `dangerouslyDisableSandbox` and ran, also when it printed nothing.
+  It lists the shell calls beside the seat lines, the Claude Code version the transcripts
+  record beside the one the launch read, each hidden place that didn't exist at launch and
+  does now, and each settings file that differs from what the launch's probe found. It
+  also lists each `launch` line whose clone isn't the run's own, from `protected.json`,
+  and each one that told no clone; the settings files are compared from the first line,
+  and only when its clone is the run's own.
+
+The sandbox fences a test agent's reach; it is no defence against the agent, which can
+write its own signs file.
+
+Snapshots run on Linux, macOS and Windows; the OS sandbox on Linux and macOS.
 
 ## What each session gets
 
@@ -419,7 +685,8 @@ Codex host and an OpenCode session under turns' host (experimental in turns) get
 through turns. A Codex session started by hand, outside turns, gets none of them, but its
 transcript is still indexed by the catch-up walk. A Pi session gets none of them either:
 no install places turns' Pi extension yet and Moxi launches no Pi session, so Pi sessions
-are indexed by the catch-up walk alone.
+are indexed by the catch-up walk alone. So are Grok, Muse and Antigravity sessions, which
+turns has no start for.
 
 At each start, resume, `/clear` and compaction, one line:
 
@@ -510,18 +777,31 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - A turn of the main loop ended: that session's new lines, at most once a minute per
   session.
 - A session's endpoint is ending: that session to its end, then a catch-up walk.
-- A catch-up walk lists each folder of each harness (its live roots, then its archive folders)
-  and reads every transcript changed since that folder's last walk. It is what reads a
+- A catch-up walk lists each folder of each harness (its live roots, any Cowork root,
+  sessions' store of pulled cloud copies, then its archive folders) and reads every
+  transcript changed since that folder's last walk. It is what reads a
   Codex session started outside turns, and a session killed before it ended. A turn's or
   an endpoint's read asks the root only, and waits on no archive folder.
 - The `ingest` timer, off by default, runs a catch-up walk every hour, for a machine where
   sessions rarely end.
+- sessions stored uploaded sessions (`moxi sessions upload`) or new lines of a pulled
+  cloud session: memory's entry point in sessions' `moxi.sessions.stored` group starts a
+  catch-up walk, which reads sessions' own stores as it reads every root and marks their
+  rows `uploaded` or `cloud`.
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
+
+Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
+the rest, redacted the same way, from sessions' store of copies. A copy has no working
+folder, so it has no project label: a search without `--project` finds it, and no start
+list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
+it opens any session. When a copy is removed, its rows stay searchable until `moxi
+memory reindex`.
 
 ### Archive folders
 
-Claude Code account folders come from sessions' `claude.account_dirs`; memory reads the
-same ordered roots through sessions' `corpus()` and keeps no account list of its own.
+Each harness's configured account folders come from the core `accounts` list. Memory
+receives the same ordered roots through sessions' `corpus()` and keeps no account list of its own.
 
 Older transcripts can be kept outside a harness's own root, copied out before its cleanup
 deletes them or kept on another disk. They are sessions' feature: name them in sessions'
@@ -600,7 +880,10 @@ Subagents are Claude Code's subagent files, the threads a Codex thread spawned, 
 OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
 file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
 rows are its own turns and the copied part is found once, under the parent (and not at
-all when the parent's file is gone or in a folder memory doesn't read). A subagent that ran as an earlier memory's recall fork is
+all when the parent's file is gone or in a folder memory doesn't read). Grok's, Muse's
+and Antigravity's readers don't link a subagent to its parent, so each of their sessions
+is a main session, one a subagent ran included, and the turns a Grok fork copied from its
+parent are found under both. A subagent that ran as an earlier memory's recall fork is
 never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
 conversation. memory knows it by the fork id in the old recall log, and takes out any
 rows of it read before that id was written.
@@ -613,6 +896,35 @@ return an earlier recall's answer. Other notices, a subagent's or a background
 command's, are indexed as before; a message that holds several notices keeps all but
 the recall's. A notice that comes in before its fork's id reaches the log is still left
 out when memory reads the log again within a minute of the notice.
+
+### Grok, Muse and Antigravity files
+
+Nothing says a Grok, Muse or Antigravity session file only grows, so memory never reads
+on from where it stopped in one. Each time such a file has changed, memory reads it from
+its start to its end and then, in one step, leaves the index holding exactly what that
+read gave: turns that left the file leave search too. A read that fails or is killed
+changes nothing, and the next walk reads the file again. Turns a harness leaves in its
+file after a rewind stay searchable, and a prompt whose turn never started isn't indexed.
+A walk lists files modified since the last one, so a file put back with an older time is
+read by the next `moxi memory reindex`.
+
+The first walk after memory learns of them reads the sessions already on the machine,
+with no reindex. memory reads them only through a sessions module whose readers for them
+are right (its interface 13 for Grok and Muse, 15 for Antigravity). With an older one it
+reads and records nothing of them, and `moxi doctor memory` says to update sessions where
+their store is there. Where a harness has no store on the machine and nothing in the
+index, setup, the doctor and the text of `moxi memory status` don't mention it.
+
+Antigravity's files don't say which folder a session ran in, so its sessions have no
+project: a search limited to a project doesn't find them, and one that isn't does.
+
+A config that already sets `harnesses` keeps its list. To add the three:
+
+```text
+moxi config set memory harnesses --add grok
+moxi config set memory harnesses --add muse
+moxi config set memory harnesses --add antigravity
+```
 
 ### Project labels
 
@@ -671,7 +983,8 @@ with `index.include_subagents` off, an imported Codex thread, a read that failed
 their rows and tails, read positions and secret-path calls, and every session in the
 session table, so it drops no session. A row is kept when any source that may have given
 it is one it didn't read to its end, so in a session with such a source, a row a source it
-did read no longer gives is kept too. Each kept text is redacted again with today's
+did read no longer gives is kept too. A Grok, Muse or Antigravity row goes by the one
+file its key names: it is kept only when that file wasn't read to its end. Each kept text is redacted again with today's
 `redact.sets`, cut to today's sizes and given the session table's label. A kept text
 that was cut first loses its cut edge: from the cut to the first whitespace at least 64
 characters away, or to the text's other end when there is none, and its marker counts
@@ -691,6 +1004,11 @@ not stored and its result gives no tail. The path is the one word that matched, 
 `cat > /srv/app/.env <<EOF ...` is stored as `Bash(/srv/app/.env)`, and a path with a space
 in it shows only its last part. The call stays findable; the file's content is not in the
 index. An `echo .env` is a false hit that costs that call's input.
+
+An Antigravity file doesn't say which call a tool output answers; only its place in the file
+does. So there an output gives a tail only when the response just before it made a call for
+it, and when a response made several calls and one of them is a secret-path call, none of
+that response's outputs gives a tail.
 
 **What the default sets let through.** `broad` finds a random-looking run that holds a
 `/` or `+`, such as an AWS secret access key, but about 2 in 100 random 40-character
@@ -902,7 +1220,7 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode", "pi"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
@@ -923,10 +1241,14 @@ effect at the next read.
 | `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
 | `snapshot.exclude_notes` | `[]` | globs under each notes folder that every memory snapshot leaves out: the folders that hold hand-test sets |
 | `snapshot.notes_dirs` | `[]` | notes folders outside the notes root that every snapshot also freezes; absolute or starting with `~` |
+| `snapshot.repo_dirs` | `[]` | repos every snapshot freezes, each cut to its last commit before the moment; absolute or starting with `~` |
 | `snapshot.marker_files` | `[]` | files of marker lines, such as the prompts of each hand-test set; absolute or starting with `~` |
 | `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
 | `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
 | `snapshot.review_shown` | `30` | how many of the records sharing most of the prompt's words the review lists; at least 1 |
+| `snapshot.flag_share` | `0.5` | the share of a test prompt's word weight that text reaching an agent must carry for `snapshot check` to flag it; above 0 and at most 1 |
+| `snapshot.near_hours` | `24` | how many hours before a snapshot's moment `snapshot check` looks for records of each past session that reached an agent; at least 1 |
+| `guard.snapshot_read` | `true` | run the snapshot-read guard in a memory snapshot seat; a snapshot's config copy always sets it on |
 
 A config that still sets a retired key is refused, with what to set instead:
 
@@ -945,7 +1267,8 @@ A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` appli
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
 lists off, take `memory` off turns' `start.order`.
 
-memory reads no environment variable of its own. Its folders move with the core's, like
+memory reads one environment variable of its own, `MOXI_MEMORY_SNAPSHOT`, which a
+launch sets to a seat's run folder and scrubs from every other launch. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
 folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subconscious/`
 (the chat recall's state and the old log), there, the index in the `index` folder
@@ -989,7 +1312,7 @@ trigger = "none"
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
 | launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
-| repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer | an export writes its files, and you commit and push them |
+| repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer, and a snapshot clones each repo it freezes | an export writes its files and you commit and push them; a snapshot freezes no repo |
 
 Two sessions share an identity only when comms' qualified names are the same, so
 `planner@alpha` and `planner@beta` are two agents. memory reaches each link through
@@ -1002,10 +1325,10 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | row | ok | otherwise |
 |---|---|---|
 | `index` | the generation, schema, tokenizer, `redact version N` (which secrets `redact` stored its rows) and row counts; also says when the first full read is still filling it, a rebuild is running, older generations are left to remove, or the last rebuild dropped or kept sessions, or redacted the index again; and, told apart, the rows with no writer that `moxi memory reindex` writes again, the rows of compressed Codex rollouts, which no reindex gives a writer, and how many sessions wait on a folder that didn't answer, which each walk reads again | `warn` with no index yet, when a rebuild was killed before it finished and none has finished since, or while the redact version is below the installed secrets' (rows stored before may hold secrets today's `redact` catches); `fail` when it can't be read (fix for each: `moxi memory reindex`) |
-| `ingest` | each harness's last walk and the sources changed since, the same count as status's backlog; a harness with no root here has nothing to read; a request waiting behind a running rebuild, or for less than ten minutes | `warn` with no index yet (fix: `moxi memory reindex`), for a harness root that has no walk yet, for compressed Codex sessions not read, or for a request waiting ten minutes or more with no rebuild running (fix: `moxi memory ingest`, whose child starts it when it ends) |
+| `ingest` | each harness's last walk and the sources changed since, the same count as status's backlog; a harness with no root here has nothing to read; a request waiting behind a running rebuild, or for less than ten minutes | `warn` with no index yet (fix: `moxi memory reindex`), for a harness root that has no walk yet, for compressed Codex sessions not read, for a Grok, Muse or Antigravity store the sessions installed is too old to read right (fix: `moxi install sessions`), or for a request waiting ten minutes or more with no rebuild running (fix: `moxi memory ingest`, whose child starts it when it ends) |
 | `folders` | each folder of each harness as the last run found it, with its root kind (`held_in`), from the index; it tests none itself | `off` with no index; `warn` for a folder that didn't answer the last run (since when and why: offline, failed during the run with its first error's path, or lists nothing, with which of the two facts holds: the sources memory read from it, or when a listing last showed it holding an entry), an archive folder never listed whole, or one the last rebuild didn't read (fix: make it answer, or take it off sessions' config; its sessions then leave at the next `moxi memory reindex`; for an archive folder that lists nothing, take it off sessions' config if you emptied it on purpose), and for a folder walked before that sessions' config no longer names, whose sessions leave at the next rebuild unless another folder holds them (fix: put it back in sessions' config, or let them go) |
 | `sets` | memory's redaction sets load in secrets | `fail` for a set secrets doesn't have (fix: the `moxi config` line that removes it) or can't run, which stops every ingest; `off` when memory's config can't be read |
-| `start` | memory is on turns' start list for each harness it reads, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
+| `start` | memory is on turns' start list for each harness it reads that turns has a start for, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
@@ -1018,11 +1341,15 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interfaces 2, 3 and 4; another module loads it with
+`moxi_memory.api` offers interfaces 2, 3, 4 and 5; another module loads it with
 `moxi.modules.load("memory", interface=2)`. Interface 3 is interface 2 and `export`; a
 module that calls `export` loads memory with `interface=3`, so a memory without it reads
 as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
-weighs a prompt loads memory with `interface=4`.
+weighs a prompt loads memory with `interface=4`. Interface 5 is interface 4 and a seat on
+a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
+`SnapshotRefused` and `SNAPSHOT_ENV`, with the seat's OS sandbox: `sandbox_rules`,
+`probe_sandbox`, `record_sandbox_launch`, `SandboxRules`, `SandboxProbe` and
+`SNAPSHOT_SANDBOXED_ENV`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
@@ -1052,6 +1379,43 @@ weighs a prompt loads memory with `interface=4`.
   counted before one shared deadline, with `partial` true; it never raises for lateness.
   `note(weighing)` returns the short note, or None when there was nothing to weigh.
 
+- `snapshot_plan(name, *, launch_id, work_dir, env=None) -> SnapshotPlan`: a seat on the
+  snapshot `name` (or, inside a seat, the caller's run folder), read and checked, making
+  nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `seat_dir`
+  (the seat's working folder: the place in the run's clone that `work_dir` has in the
+  live repo, or `work_dir` itself when it lies in the caller's run clone), `notes` (each
+  live notes folder mapped to its frozen copy), `snapshot_dir`, `cut_list` (sessions' cut
+  list in the snapshot) and `at`. Raises
+  `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run, for a
+  `work_dir` in no git repository (a limit of this version), and for one in a work tree
+  the snapshot holds no clone of, naming `--repo-dir`.
+- `make_snapshot_run(name, *, launch_id, work_dir, notes_dir=None, env=None) ->
+  SnapshotRun`: makes the run folder, copies the state in, writes the protected paths,
+  clones the snapshot's copy of the repo `work_dir` lies in into `work/` (none when the
+  seat works in the caller's clone), and holds the run's lock until `release()` or the end of a `with` block.
+  `notes_dir` is the launch's own notes folder when it names one. A failure leaves no run
+  folder. With `sandboxed=True` the run is one whose shell commands run in the OS sandbox:
+  it also gets its canary, the Claude Code settings folders in its clone and its sandbox
+  record; on Windows it raises `SnapshotRefused`.
+- `sandbox_rules(run_dir) -> SandboxRules`: what a sandboxed command of the run may
+  reach, each path as written and real: `hidden`, `read_only` (opened back inside a hidden
+  folder), `read_write`, `transcripts` (read-only, not hidden), `settings_dirs` (kept
+  from writes), `missing` (hidden entries that don't exist) and `canary`. Raises
+  `SnapshotRefused` for a run that isn't sandboxed.
+- `probe_sandbox(run_dir, *, kind, env=None, cwd=None) -> SandboxProbe`: inside the
+  seat, try the canary and a write and read in the run's `state/` and append the line,
+  kind `launch` or `seat`, to `state/sandbox-signs.jsonl`. `SandboxProbe.ok` is true when
+  the canary was refused and the run written and read; `failed()` names each part that
+  wasn't. A `launch` line also holds the clone it told from `run_dir` and `cwd`, as
+  `work`, and the SHA-256 of each Claude Code settings file the seat reads; where it
+  can't tell the clone, it holds the sentence why, as `refused`, and `ok` is False. With
+  `run_dir` naming no run folder a `launch` probe writes no line and raises
+  `ValueError`, its message the sentence.
+- `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
+  launch read, which `snapshot check` sets beside the transcripts'.
+- `SNAPSHOT_SANDBOXED_ENV` (`MOXI_MEMORY_SNAPSHOT_SANDBOXED`): set to `1` by a launch in
+  a sandboxed seat.
+
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
 
@@ -1076,8 +1440,9 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex`, `opencode` or `pi`), `results`, `subagents`, `scratch` and
-`forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
+`harness` (`claude`, `codex`, `opencode`, `pi`, `grok`, `muse` or `antigravity`),
+`results`, `subagents`, `scratch` and `forks` (each off by default, as the flags of
+`moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
 (the subagent's id, or null), `harness`, `at` as ISO 8601 with the shown zone's offset,
 `project`, `kind` (`user`,
@@ -1247,7 +1612,7 @@ Read it before you turn the tools on.
 
 ## Install
 
-Linux, Python 3.12 or later with an `sqlite3` module that has FTS5, and
+Linux, macOS or Windows, Python 3.12 or later with an `sqlite3` module that has FTS5, and
 [uv](https://docs.astral.sh/uv/).
 
 ```sh

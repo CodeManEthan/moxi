@@ -10,7 +10,9 @@ file the call writes, and None otherwise. It never refuses a call.
 `write`, `add`, `update` and `moved-to`, the files the call leaves at a path. A deleted
 file, and the old path of a moved one, are written by no one. Pi's `write` and `edit`
 are read so too, the model's own and each call a `codemode` script makes, which reaches
-the guard as its own call.
+the guard as its own call. Antigravity's `write_file` and `edit_file` are read from the
+`file_path` turns' profile adds. Grok's writes are not read: `touched_files` names no Grok
+write tool, since their names aren't known, so `CALLS` has no Grok entry.
 
 **Matching a written file.**
 
@@ -62,8 +64,13 @@ log = logging.getLogger(__name__)
 NAME = "watched-paths"
 #: The guard's switch, a setting of rounds' config.
 SWITCH = own.GUARD_SWITCH
-#: What the guard covers: each harness's file-writing tools.
-CALLS = {"claude": ("Write", "Edit"), "codex": ("apply_patch",),
+#: What the guard covers: each harness's file-writing tools. Copilot's `Write` and
+#: `Edit` and Muse's `write_file` and `edit_file` are read by turns' `touched_files`
+#: from `path`, Antigravity's `write_file` and `edit_file` from `file_path`. Grok has no
+#: entry, since `touched_files` names no Grok write.
+CALLS = {"antigravity": ("edit_file", "write_file"),
+         "claude": ("Write", "Edit"), "codex": ("apply_patch",),
+         "copilot": ("Edit", "Write"), "muse": ("edit_file", "write_file"),
          "opencode": ("write", "edit"), "pi": ("write", "edit")}
 #: The kinds of `touched_files` entry that leave a file at a path.
 WRITES = ("write", "add", "update", "moved-to")

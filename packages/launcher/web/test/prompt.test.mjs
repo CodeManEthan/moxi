@@ -3,12 +3,20 @@ import test from "node:test";
 
 import { fieldsFor, filledFields, launchBodyForPreview, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
 import {
-  briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, nextAgentName, notesOf, NO_TARGETS,
+  briefFileOf, buttonWords, CLOUD_NO_FILE, CLOUD_NO_SCRATCH, CLOUD_PRESSED, CLOUD_SAYS, CLOUD_STARTING, cloudDim, cloudRequest,
+  cloudStarted, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, nextAgentName, notesOf, NO_TARGETS,
   afterNoAnswer, aroundLaunches, parseAgentNames, parseTargets, PRESSED, UNREAD_TARGETS, previewed, relabelOf, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed,
   formUnread, NO_PLACE, notLaunched, placeTime, samePick, SCRATCH_PICK, takesInbox, takesScratch, tilde, typedFolder, valueOf, whereFace,
   withProjects,
+  CLOUD_NOTES_NOTE, NOTES_DEFAULT, NOTES_NONE, notesFace, notesKept, notesMenu, notesMoved, notesQuery, notesSent,
+  notesToggled, OWN_NOTES_WORDS, parseNotesChoices,
 } from "../src/prompt-model.ts";
+import { ACP, acpOffered, runWords, SESSIONS_PAGE, SESSIONS_SAYS } from "../src/prompt-model.ts";
+import { pastLine } from "../src/address-model.ts";
+import { runningWhere } from "../src/facts-model.ts";
+import { runningWords } from "../src/preset-model.ts";
+import { whereWords } from "../src/preview.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 import { setHarnessNames } from "../src/harness-names.ts";
@@ -1090,3 +1098,275 @@ test("a name filled in a scope is sent back and compared bare, as the ticket sig
   assert.equal(launchBodyForPreview(base, scoped).values.identity, "kestrel-lead");
   assert.equal(relabelOf("kestrel-lead", scoped, choice), null);
 });
+
+// --- a session started in the cloud -----------------------------------------------------------
+
+const CLOUD = { target: "cloud" };
+const SHOP = { kind: "project", key: "shop" };
+const WITH_CLOUD = { ...TARGETS, cloud_offered: true };
+
+test("the listing offers the cloud only where it says so, slots read or not", () => {
+  assert.equal(parseTargets(WITH_CLOUD).cloud, true);
+  assert.equal(parseTargets(TARGETS).cloud, false);
+  assert.equal(parseTargets({ ...TARGETS, cloud_offered: "yes" }).cloud, false);
+  assert.equal(parseTargets(null).cloud, false);
+  assert.equal(NO_TARGETS.cloud, false);
+  assert.deepEqual(parseTargets({ ...NO_SLOTS, unread: true, cloud_offered: true }), { ...UNREAD_TARGETS, cloud: true });
+  // The default is never the cloud.
+  assert.deepEqual(parseTargets(WITH_CLOUD).default, SLOT_2);
+});
+
+test("the menu has a Cloud row after Headless only while the listing offers it", () => {
+  assert.equal(runMenu(parseTargets(TARGETS), SLOT_2, clock).others.some((row) => row.lead === "Cloud"), false);
+  const menu = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock);
+  assert.deepEqual(menu.others.map((row) => row.lead), ["Your terminal", "Headless", "Cloud"]);
+  assert.deepEqual(menu.others[2], { lead: "Cloud", words: CLOUD_SAYS, run: CLOUD, current: false });
+  assert.equal(runMenu(parseTargets(WITH_CLOUD), CLOUD, clock).others[2].current, true);
+});
+
+test("the Cloud row is dim with its reason while Scratch is on the line or a brief file is set", () => {
+  assert.equal(cloudDim(SHOP, null), null);
+  assert.equal(cloudDim({ kind: "folder", path: "~/shop" }, ""), null);
+  assert.equal(cloudDim(SCRATCH_PICK, null), CLOUD_NO_SCRATCH);
+  assert.equal(cloudDim(SHOP, "/work/brief.md"), CLOUD_NO_FILE);
+  assert.equal(CLOUD_NO_SCRATCH, "needs a project or a folder in a git checkout");
+  assert.equal(CLOUD_NO_FILE, "starts from the text in the box; clear the brief file first");
+  for (const why of [CLOUD_NO_SCRATCH, CLOUD_NO_FILE]) {
+    const row = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock, why).others[2];
+    assert.deepEqual([row.lead, row.words, row.run], ["Cloud", why, null]);
+  }
+});
+
+test("a Cloud pick falls back to the default while it is dim or not offered, and comes back after", () => {
+  const targets = parseTargets(WITH_CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD), CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SCRATCH_PICK, null)), SLOT_2);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, "/work/brief.md")), SLOT_2);
+  // The pick is held: a project back on the line brings Cloud back.
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, null)), CLOUD);
+  assert.deepEqual(runOf(parseTargets(TARGETS), CLOUD), SLOT_2);
+});
+
+test("the button says a cloud start", () => {
+  assert.equal(buttonWords(CLOUD), "Launch in the cloud");
+  // A cloud session takes no comms name, so a project preset's next name is not promised.
+  assert.equal(buttonWords(CLOUD, "kestrel-helper"), "Launch in the cloud");
+});
+
+test("a cloud start sends the place and the box's text, and nothing else", () => {
+  const set = { brief: "fix the cart", model: "opus", permission_mode: "plan", handoff: "/work/h.md" };
+  assert.deepEqual(cloudRequest(SHOP, set), { project: "shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest({ kind: "folder", path: "~/shop" }, set), { cwd: "~/shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: null }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: "" }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SCRATCH_PICK, {}), { scratch: true });
+});
+
+const cloudLine = (piece, state, text) => ({ piece, state, text });
+const LINES = [cloudLine("project", "done", "shop"), cloudLine("loadout", "warning", "not pushed since its last change"),
+               cloudLine("memory", "skipped", "not installed"), cloudLine("origin", "not-checked", "offline"),
+               cloudLine("", "done", "a line with no piece")];
+const LINK = "https://claude.ai/code/new?environment=env_1";
+
+test("a started cloud session draws every line in order by its state, then the link", () => {
+  assert.deepEqual(CLOUD_PRESSED.lines.map((line) => line.text), [CLOUD_STARTING]);
+  assert.equal(inFlight(CLOUD_PRESSED), true);
+  const flight = cloudStarted({ status: 200, data: { refused: null, lines: LINES, link: LINK, project: "shop" } });
+  assert.equal(inFlight(flight), false);
+  assert.equal(flight.started, false);
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"],
+    ["cloud", "warning", "loadout: not pushed since its last change"],
+    ["cloud", "dim", "memory: not installed"],
+    ["cloud", "dim", "origin: offline"],
+    ["cloud", "plain", "a line with no piece"],
+    ["cloud-ready", "plain",
+     "Ready for shop. Open it to start the session on claude.ai, where you pick its mode and send the task."],
+  ]);
+  assert.equal(flight.lines[5].link, LINK);
+});
+
+test("a cloud refusal draws after the lines cloud gave, its problem alone with no hint", () => {
+  const refused = { code: "cloud-refused", row: null, problem: "origin: not on GitHub", hint: "" };
+  const flight = cloudStarted({ status: 200, data: { refused, lines: LINES.slice(0, 1), link: null, project: "shop" } });
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"], ["refused", "problem", "origin: not on GitHub"]]);
+  assert.equal(flight.lines.some((line) => line.link !== undefined), false);
+  const own = { code: "no-cloud", row: null, problem: "cloud is not installed", hint: "moxi install cloud" };
+  assert.deepEqual(cloudStarted({ status: 200, data: { refused: own, lines: [], link: null, project: null } }).lines
+    .map((line) => line.text), ["cloud is not installed. moxi install cloud"]);
+});
+
+test("a cloud answer with no https link, or no answer, is a failure line", () => {
+  for (const link of [null, "javascript:alert(1)", "http://claude.ai/x"]) {
+    const flight = cloudStarted({ status: 200, data: { refused: null, lines: [], link, project: "shop" } });
+    assert.deepEqual(flight.lines.map((line) => [line.name, line.tone]), [["failed", "problem"]]);
+  }
+  assert.match(cloudStarted({ status: 0, data: null }).lines[0].text, /^The cloud start failed: no answer from the shell/);
+  const ready = cloudStarted({ status: 200, data: { refused: null, lines: [], link: LINK, project: null } });
+  assert.match(ready.lines[0].text, /^Ready\. Open it/);
+});
+
+// --- the notes a cloud session gets ---------------------------------------------------------
+
+const choice = (name, fields = {}) => ({ name, label: name, own: false, pickable: true, reason: "", ...fields });
+const NOTES_ANSWER = {
+  state: "up", detail: null, offered: true, available: true, reason: "", place_refused: null, refused: null,
+  choices: [choice("shop", { own: true }), choice("books"), choice("cards"), choice("docs", { pickable: false, reason: "never exported" }),
+            choice("maps")],
+};
+const notesOk = (data = NOTES_ANSWER) => parseNotesChoices({ status: 200, data });
+const READ = notesOk();
+
+test("the listing offers a notes pick only where it says so", () => {
+  assert.equal(parseTargets({ ...WITH_CLOUD, cloud_notes_offered: true }).cloudNotes, true);
+  assert.equal(parseTargets(WITH_CLOUD).cloudNotes, false);
+  assert.equal(parseTargets({ ...WITH_CLOUD, cloud_notes_offered: "yes" }).cloudNotes, false);
+  assert.equal(parseTargets(null).cloudNotes, false);
+  assert.equal(NO_TARGETS.cloudNotes, false);
+});
+
+test("the notes choices are read in cloud's order, and a failed or refused read is none", () => {
+  assert.deepEqual(READ.choices.map((row) => row.name), ["shop", "books", "cards", "docs", "maps"]);
+  assert.deepEqual(READ.choices[3], { name: "docs", label: "docs", own: false, pickable: false, reason: "never exported" });
+  assert.deepEqual(notesOk({ ...NOTES_ANSWER, choices: [{ name: "x", own: "yes" }, { label: "no name" }] }).choices,
+                   [{ name: "x", label: "x", own: false, pickable: false, reason: "" }]);
+  const away = notesOk({ ...NOTES_ANSWER, available: false, reason: "notes is not installed", choices: [] });
+  assert.deepEqual([away.available, away.reason], [false, "notes is not installed"]);
+  assert.equal(notesOk({ ...NOTES_ANSWER, place_refused: "the notes repo" }).placeRefused, "the notes repo");
+  assert.equal(READ.placeRefused, null);
+  assert.equal(parseNotesChoices({ status: 500, data: NOTES_ANSWER }), null);
+  assert.equal(notesOk({ ...NOTES_ANSWER, state: "failed" }), null);
+  assert.equal(notesOk({ ...NOTES_ANSWER, refused: { code: "bad-value", problem: "p", hint: "h", row: null } }), null);
+});
+
+test("the notes read names a project or a folder, and nothing else", () => {
+  assert.equal(notesQuery(SHOP), "project=shop");
+  assert.equal(notesQuery({ kind: "folder", path: "~/my shop" }), "cwd=~%2Fmy%20shop");
+  assert.equal(notesQuery(SCRATCH_PICK), null);
+  assert.equal(notesQuery(null), null);
+});
+
+test("the notes face names the own row first, then the others, past two as +N", () => {
+  assert.equal(notesFace(READ, NOTES_DEFAULT), "shop");
+  assert.equal(notesFace(READ, { own: true, others: ["cards"] }), "shop, cards");
+  assert.equal(notesFace(READ, { own: false, others: ["cards", "books"] }), "books, cards");
+  assert.equal(notesFace(READ, { own: true, others: ["maps", "books", "cards"] }), "shop, books +2");
+  assert.equal(notesFace(READ, { own: false, others: [] }), NOTES_NONE);
+  // A pick the answer can't give is not named.
+  assert.equal(notesFace(READ, { own: false, others: ["docs"] }), NOTES_NONE);
+});
+
+test("the notes menu gives the own row its words and dims a row cloud can't give", () => {
+  const rows = notesMenu(READ, { own: true, others: ["books"] });
+  assert.deepEqual(rows.map((row) => [row.name, row.checked, row.dim, row.words]), [
+    ["shop", true, false, OWN_NOTES_WORDS], ["books", true, false, ""], ["cards", false, false, ""],
+    ["docs", false, true, "never exported"], ["maps", false, false, ""]]);
+});
+
+test("a click picks and unpicks a row, the own row included", () => {
+  let picks = notesToggled(NOTES_DEFAULT, { name: "books", own: false });
+  assert.deepEqual(picks, { own: true, others: ["books"] });
+  picks = notesToggled(picks, { name: "shop", own: true });
+  assert.deepEqual(picks, { own: false, others: ["books"] });
+  assert.deepEqual(notesToggled(picks, { name: "books", own: false }), { own: false, others: [] });
+});
+
+test("nothing is sent at cloud's default, and only what differs from it otherwise", () => {
+  assert.deepEqual(notesSent(READ, NOTES_DEFAULT), {});
+  assert.deepEqual(notesSent(READ, { own: true, others: ["maps", "books"] }), { notes: ["books", "maps"] });
+  assert.deepEqual(notesSent(READ, { own: false, others: [] }), { own_notes: false });
+  assert.deepEqual(notesSent(READ, { own: true, others: ["docs", "gone"] }), {});
+  // An own row cloud doesn't list, or can't give, is never left out by the press.
+  const noOwn = notesOk({ ...NOTES_ANSWER, choices: NOTES_ANSWER.choices.slice(1) });
+  assert.deepEqual(notesSent(noOwn, { own: false, others: [] }), {});
+  const ownAway = notesOk({ ...NOTES_ANSWER, choices: [choice("shop", { own: true, pickable: false, reason: "never exported" })] });
+  assert.deepEqual(notesSent(ownAway, { own: false, others: [] }), {});
+});
+
+test("a cloud start carries the notes sent, and the same body as before at the default", () => {
+  const set = { brief: "fix the cart" };
+  assert.deepEqual(cloudRequest(SHOP, set, {}), cloudRequest(SHOP, set));
+  assert.deepEqual(cloudRequest(SHOP, set, { notes: ["books"], own_notes: false }),
+                   { project: "shop", task: "fix the cart", notes: ["books"], own_notes: false });
+  assert.deepEqual(cloudRequest(SHOP, set, { notes: [] }), { project: "shop", task: "fix the cart" });
+});
+
+test("a place change picks the own row again and keeps only the picks the new answer gives", () => {
+  const moved = notesMoved({ own: false, others: ["books", "cards", "docs"] });
+  assert.deepEqual(moved, { own: true, others: ["books", "cards", "docs"] });
+  const there = notesOk({ ...NOTES_ANSWER, choices: [choice("home", { own: true }), choice("cards"),
+                                                     choice("books", { pickable: false, reason: "no session can reach it" })] });
+  assert.deepEqual(notesKept(there, moved), { own: true, others: ["cards"] });
+  // A held name that is the new place's own row is let go too.
+  const own = notesOk({ ...NOTES_ANSWER, choices: [choice("cards", { own: true })] });
+  assert.deepEqual(notesKept(own, { own: true, others: ["cards"] }), { own: true, others: [] });
+});
+
+test("the dim line names the notes picked while they can be", () => {
+  assert.match(CLOUD_NOTES_NOTE, /the notes picked here/);
+});
+
+// --- a launch on turns' ACP host: the Sessions page ----------------------------------------
+
+const SESSIONS = { target: "acp" };
+const MODES = (acp) => [{ target: "acp", mode: acp, fixed: [] }, { target: "terminal", mode: "interactive", fixed: [] }];
+
+test("the menu has a Sessions page row while the form names an acp mode, or while it is picked", () => {
+  assert.equal(acpOffered(MODES("acp")), true);
+  assert.equal(acpOffered(MODES(null)), false);
+  assert.equal(acpOffered([]), false);
+  assert.deepEqual(runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock, null, true).others.map((row) => row.lead),
+                   ["Your terminal", "Headless", SESSIONS_PAGE, "Cloud"]);
+  const row = runMenu(parseTargets(TARGETS), SLOT_2, clock, null, true).others[2];
+  assert.deepEqual(row, { lead: "Sessions page", words: SESSIONS_SAYS, run: SESSIONS, current: false });
+  assert.equal(runMenu(parseTargets(TARGETS), SESSIONS, clock, null, true).others[2].current, true);
+  // Not offered, it is gone, unless it is the choice now.
+  assert.equal(runMenu(parseTargets(TARGETS), SLOT_2, clock).others.some((one) => one.lead === SESSIONS_PAGE), false);
+  const held = runMenu(parseTargets(TARGETS), SESSIONS, clock).others.find((one) => one.lead === SESSIONS_PAGE);
+  assert.deepEqual([held.run, held.current], [SESSIONS, true]);
+});
+
+test("a Sessions page pick holds whatever the slots say, and the launch says acp", () => {
+  for (const listing of [TARGETS, NONE_FREE, NO_SLOTS]) assert.deepEqual(runOf(parseTargets(listing), SESSIONS), SESSIONS);
+  assert.deepEqual(runOf(parseTargets(TARGETS), SESSIONS, CLOUD_NO_SCRATCH), SESSIONS);
+  const sent = launchRequest(FORM_FIELDS, null, SET, SESSIONS);
+  assert.equal(sent.values.target, ACP);
+  assert.equal("slot" in sent.values, false);
+  assert.equal(buttonWords(SESSIONS), "Launch on the Sessions page");
+  assert.equal(buttonWords(SESSIONS, "kestrel-3"), "Launch kestrel-3");
+  assert.equal(runWords(SESSIONS), "on the Sessions page");
+});
+
+test("an acp launch is said to run on the Sessions page wherever the page says where", () => {
+  // The preview.
+  assert.equal(whereWords("acp"), ", on the Sessions page");
+  assert.equal(whereWords("slot"), ", in a slot");
+  assert.equal(whereWords("terminal"), ", in a terminal");
+  // A running launch: in `agents`, on a seat's line, and its started line.
+  assert.equal(runningWhere({ target: "acp", slot: null, project_key: null, folder: "" }), "on the Sessions page");
+  const entry = { where: { target: "acp", slot: null, project_key: null, folder: "" } };
+  assert.equal(runningWords(entry), "running on the Sessions page");
+  assert.equal(startedWords(launch("started", { target: "acp", slot: null }), clock), "Started on the Sessions page · 19:06");
+  // The session a resume address names.
+  const past = { harness: "grok", target: "acp", slot: null, identity: null, project_key: "shop", cwd: "/work/shop",
+                 created_at: "" };
+  assert.equal(pastLine("s1", past, { projects: true, home: "/home/you", times: TIMES, now: 0 }), "grok · Sessions page · shop");
+});
+
+test("a row only the acp target takes is sent on it and not from a terminal", () => {
+  const catalog = parseCatalog({ state: "up", detail: null, harnesses: [{ name: "toy", fields: [
+    field("harness", { type: "enum", values: ["toy"] }), field("brief"), field("cwd", { type: "path" }),
+    field("target", { type: "enum", values: ["acp", "headless", "slot", "terminal"], default: "terminal" }),
+    field("identity", { needs_absent: true, shown: false, note: "toy launches take no comms name",
+                        targets: { acp: { needs_absent: false, shown: true, note: null } } }),
+  ] }] });
+  const form = parseForm({ state: "up", detail: null, harness: "toy", refused: null, modes: MODES("acp"), accounts: [],
+                           rows: [{ name: "identity", value: "", items: null, source: "shipped", withheld: false }] });
+  const set = { brief: "go", identity: "kestrel" };
+  const on = (target) => filledFields(fieldsFor(catalog, "toy", target), form, NO_PRESET);
+  assert.equal(launchRequest(on("acp"), form, set, SESSIONS).values.identity, "kestrel");
+  const terminal = launchRequest(on("terminal"), form, set, { target: "terminal" });
+  assert.equal("identity" in terminal.values || terminal.leave_out.includes("identity"), false);
+});
+

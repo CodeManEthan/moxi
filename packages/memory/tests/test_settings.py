@@ -37,7 +37,8 @@ RETIRED = {
 
 def test_every_key_has_its_default():
     read = settings.read()
-    assert read["harnesses"] == ["claude", "codex", "opencode", "pi"]
+    assert read["harnesses"] == ["claude", "codex", "opencode", "pi", "grok",
+                                 "muse", "antigravity"]
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]
@@ -50,6 +51,7 @@ def test_every_key_has_its_default():
     assert read["prompt_note.wait_ms"] == 800
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
+    assert read["guard.snapshot_read"] is True
     assert read["recall.scope"] == "project-first"
     assert read["recall.max_points"] == 5
     assert read["recall.prefetch_hits"] == 8
@@ -68,6 +70,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     assert {key.name for key in live} == {
         "export.dirs",
         "export.sets",
+        "guard.snapshot_read",
         "harnesses",
         "import.from",
         "index.include_subagents",
@@ -85,16 +88,20 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
         "redact.sets",
         "reminder.enabled",
         "snapshot.exclude_notes",
+        "snapshot.flag_share",
         "snapshot.marker_files",
         "snapshot.marker_min_words",
+        "snapshot.near_hours",
         "snapshot.notes_dirs",
+        "snapshot.repo_dirs",
         "snapshot.review_days",
         "snapshot.review_shown",
         "weigh.glue",
     }
     assert {key.name for key in retired} == set(RETIRED)
     assert all(key.read == "use" and key.env is None for key in live)
-    assert not hasattr(module, "INTERNAL_ENV") and not hasattr(module, "SESSION_ENV")
+    assert set(module.INTERNAL_ENV) == set(module.SESSION_ENV) == {
+        "MOXI_MEMORY_SNAPSHOT", "MOXI_MEMORY_SNAPSHOT_SANDBOXED"}
 
 
 def test_an_edit_takes_effect_at_the_next_read():
@@ -123,7 +130,11 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[prompt_note]\nwait_ms = 1501\n", "prompt_note.wait_ms"),
     ('[snapshot]\nmarker_files = ["prompts.md"]\n', "snapshot.marker_files"),
     ('[snapshot]\nnotes_dirs = ["notes"]\n', "snapshot.notes_dirs"),
+    ('[snapshot]\nrepo_dirs = ["repo"]\n', "snapshot.repo_dirs"),
     ("[snapshot]\nmarker_min_words = 0\n", "snapshot.marker_min_words"),
+    ("[snapshot]\nnear_hours = 0\n", "snapshot.near_hours"),
+    ("[snapshot]\nflag_share = 0.0\n", "snapshot.flag_share"),
+    ("[snapshot]\nflag_share = 1.5\n", "snapshot.flag_share"),
     ("[snapshot]\nreview_days = 0\n", "snapshot.review_days"),
     ("[snapshot]\nreview_shown = 0\n", "snapshot.review_shown"),
 ])

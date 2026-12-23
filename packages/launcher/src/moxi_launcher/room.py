@@ -7,8 +7,10 @@ passes an entry's `limit` table unchanged and never reads a window or compares a
 itself: it acts on the answer's `has_room` and `wrap`, and shows `why`, `window`,
 `used_percent` and `room_at`.
 
-- An entry with no rule (no `marks` and no `wrap_marks`) has room and never wraps; usage
-  is not asked.
+- An entry with no rule (no `marks` and no `wrap_marks`) still asks usage when usage is
+  installed so a recent `signed-out` account holds the queue entry; only `signed-out`
+  holds such an entry, and without usage or on any other answer or failure it has room
+  (`NO_RULE`) and never wraps.
 - usage not installed, or loading without the interface: an entry with a rule has no room
   and no wrap, reason `usage-missing`.
 - A call that raises (usage raises on a rule badly shaped) or runs past
@@ -37,6 +39,7 @@ USAGE_INTERFACE: int | None = 12
 ASK_S = 10.0
 USAGE_MISSING = "usage-missing"
 USAGE_ERROR = "usage-error"
+OWN_KEY = "own-key"
 
 
 @dataclass(frozen=True)
@@ -51,11 +54,16 @@ class Answer:
     used_percent: Any = None
     room_at: Any = None
     detail: Mapping[str, Any] = field(default_factory=dict)
+    #: usage's window that decided a usage-point floor, as JSON, or None.
+    floor_window: Mapping[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {"has_room": self.has_room, "wrap": self.wrap, "reason": self.reason,
-                "why": self.why, "window": self.window,
-                "used_percent": _plain(self.used_percent), "room_at": _plain(self.room_at)}
+        out = {"has_room": self.has_room, "wrap": self.wrap, "reason": self.reason,
+               "why": self.why, "window": self.window,
+               "used_percent": _plain(self.used_percent), "room_at": _plain(self.room_at)}
+        if self.floor_window is not None:
+            out["floor_window"] = dict(self.floor_window)
+        return out
 
 
 def _plain(value: Any) -> Any:
@@ -67,6 +75,10 @@ def _plain(value: Any) -> Any:
 
 NO_RULE = Answer(has_room=True, wrap=False, reason="no-rule",
                  why="no limit rule: always room")
+#: The answer for a lane whose runs bill the person's own API key: the plan's readings
+#: aren't what they spend, so its marks neither hold a job nor wrap a run up.
+BILLS_OWN_KEY = Answer(has_room=True, wrap=False, reason=OWN_KEY,
+                       why="runs bill your own API key, so the plan's limits don't hold it")
 
 
 def usage_api() -> Any | None:
@@ -105,39 +117,65 @@ def _bounded(call: Callable[[], Any], timeout_s: float) -> Any:
 
 
 def has_rule(limit: Mapping[str, object] | None) -> bool:
+    """Whether a limit is a rule: marks, wrap marks or a usage-point floor."""
     limit = limit or {}
-    return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
+    return (bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
+            or has_floor(limit))
+
+
+def has_floor(limit: Mapping[str, object] | None) -> bool:
+    """Whether a limit sets `min_usage_points_left`."""
+    return (limit or {}).get("min_usage_points_left") is not None
 
 
 def ask(harness: str, limit: Mapping[str, object] | None, *,
-        usage_account: str | None = None, api: Any = ...,
+        usage_account: str | None = None, work: str | None = None, api: Any = ...,
         timeout_s: float = ASK_S) -> Answer:
-    """The room answer for one entry's rule."""
-    if not has_rule(limit):
-        return NO_RULE
+    """The room answer for one entry's rule. `work` is the job's work label, passed to
+    usage only when the rule has a usage-point floor, so a rule without one asks as
+    before."""
+    ruled = has_rule(limit)
     if api is ...:
         api = usage_api()
     if api is None:
+        if not ruled:
+            return NO_RULE
         return Answer(has_room=False, wrap=False, reason=USAGE_MISSING,
                       why="usage is not installed or offers no room interface, so a rule "
                           "can't be read")
+    rule = dict(limit) if ruled else {}
+    extra: dict[str, Any] = {}
+    if usage_account is not None:
+        extra["usage_account"] = usage_account
+    if has_floor(limit):
+        extra["work"] = work
     try:
-        if usage_account is not None:
-            call = lambda: api.room(harness, dict(limit), usage_account=usage_account)
-        else:
-            call = lambda: api.room(harness, dict(limit))
+        call = lambda: api.room(harness, rule, **extra)
         room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- any failure of usage is no room
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
+        if not ruled:
+            return NO_RULE
         return Answer(has_room=False, wrap=False, reason=USAGE_ERROR,
                       why=f"usage's room call failed: {exc}",
                       detail={"error": type(exc).__name__})
     get = (room.get if isinstance(room, Mapping)
            else (lambda name, default=None: getattr(room, name, default)))
+    reason = str(get("reason", "") or "")
+    if not ruled:
+        if reason == "signed-out" and not bool(get("has_room", False)):
+            return Answer(has_room=False, wrap=False, reason="signed-out",
+                          why=str(get("why", "") or ""))
+        return NO_RULE
+    floor_window = get("floor_window")
+    as_dict = getattr(floor_window, "as_dict", None)
+    if callable(as_dict):
+        floor_window = as_dict()
     return Answer(bool(get("has_room", False)), bool(get("wrap", False)),
-                  str(get("reason", "") or ""), str(get("why", "") or ""),
-                  get("window"), get("used_percent"), get("room_at"))
+                  reason, str(get("why", "") or ""),
+                  get("window"), get("used_percent"), get("room_at"),
+                  floor_window=floor_window if isinstance(floor_window, Mapping) else None)
 
 
 def at_limit(harness: str, *, usage_account: str | None = None, api: Any = ...,
@@ -181,9 +219,16 @@ def limit_reached(harness: str, *, usage_account: str | None = None, api: Any = 
 
 def no_readings(harness: str, limit: Mapping[str, object] | None, *,
                 account: str) -> Answer:
-    """Apply a limit rule to an unlisted account, whose every reading is unknown."""
+    """Apply a limit rule to an unlisted account, whose every reading is unknown. With no
+    reading there is no rate, so a usage-point floor never applies there: a rule with no
+    marks but a floor has room, with the reason and words usage gives a floor that
+    applies to no window."""
     rule = limit or {}
     marks = rule.get("marks")
+    if not marks and has_floor(rule):
+        return Answer(has_room=True, wrap=False, reason="no-rate",
+                      why=f"The usage-point floor doesn't apply: {harness} account "
+                          f"{account} has no readings, so no rate was ever known.")
     if not marks:
         return Answer(has_room=True, wrap=False, reason="no-rule",
                       why=f"{harness} account {account} has no marks to hold it")
@@ -245,6 +290,7 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
     return check
 
 
-__all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
-           "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "no_readings", "pulls", "rule_checker", "usage_api"]
+__all__ = ["ASK_S", "BILLS_OWN_KEY", "NO_RULE", "OWN_KEY", "USAGE_ERROR",
+           "USAGE_INTERFACE", "USAGE_MISSING", "Answer", "UsageMissing", "ask",
+           "at_limit", "expected", "has_floor", "has_rule", "limit_reached", "no_readings",
+           "pulls", "rule_checker", "usage_api"]

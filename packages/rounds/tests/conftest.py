@@ -89,6 +89,18 @@ def source_prefix(fenced, tmp_path, monkeypatch) -> Path:
     return prefix
 
 
+@pytest.fixture(autouse=True)
+def own_check_temp(fenced, monkeypatch) -> Path:
+    """A command's temp folder goes in the test's own short directory, never the
+    machine's `/tmp`, where a kept folder of a real check would be counted with a
+    test's: the fence's temp folders are all too long to fit, so the short place is
+    where each goes."""
+    from moxi_rounds import check_temp
+
+    monkeypatch.setattr(check_temp, "SHORT_PLACE", str(fenced.short))
+    return fenced.short
+
+
 def own_path(path: Path, tmp_path: Path, fence) -> Path:
     """`path`, when it is inside the test's own tmp (`tmp_path` or the fence's short
     directory); else the test fails, naming it."""
@@ -421,3 +433,94 @@ def git_repo(fenced, _git_template, tmp_path) -> GitRepo:
     root = tmp_path / "repo"
     shutil.copytree(_git_template, root, symlinks=True)
     return GitRepo(root)
+
+
+# -- the operator's words a comms message carries ----------------------------------------
+
+#: The relay the stand-in's messages come from, and the senders it says may carry the
+#: operator's words: invented names.
+RELAY = "relay-app"
+SENDERS = (RELAY, "helper-relay")
+
+
+def operator_words(number, said=None, asked=None, *, author=RELAY, tier="standing",
+                   attribution="verified", senders=SENDERS, found=True, why=None):
+    """An answer as comms' `operator_words` gives one: the message `number` carries the
+    quotes `said` (with `asked`), or with `said` None none that count, for `why`
+    (a missing line, by default)."""
+    if said is None and why is None:
+        why = "it doesn't end in a ::words line."
+    return SimpleNamespace(
+        found=found, senders=tuple(senders), author=author if found else None,
+        tier=tier if found else None, attribution=attribution if found else None,
+        timestamp="2026-01-02T03:04:05Z" if found else None,
+        said=None if said is None else tuple(said), asked=asked, why=why)
+
+
+class FakeComms:
+    """comms' API as `heard.of_message` reads it, answering from `answers` (a message's
+    number to what `operator_words` gives) and every other message with no words from
+    a counted sender; `raises`, when set, is raised by the next read instead. `read`
+    holds the numbers asked, in order, and `on_read`, when set, is called with each
+    before it is answered."""
+
+    class DaemonOffline(Exception):
+        pass
+
+    class DaemonError(Exception):
+        pass
+
+    def __init__(self):
+        self.answers: dict[int, SimpleNamespace] = {}
+        self.read: list[int] = []
+        self.raises: Exception | None = None
+        self.on_read = None
+
+    def operator_words(self, message_id):
+        number = int(message_id)
+        self.read.append(number)
+        if self.on_read is not None:
+            self.on_read(number)
+        if self.raises is not None:
+            raised, self.raises = self.raises, None
+            raise raised
+        return self.answers.get(number) or operator_words(number)
+
+
+@pytest.fixture(autouse=True)
+def heard_stand_in(fenced, monkeypatch) -> SimpleNamespace:
+    """Every ruling's read of a comms message, answered here: comms is `FakeComms`, and
+    `ruling.rule` is wrapped so that a call with a `comms:<digits>` pointer and `said`
+    has that `said` moved out of the call and made the message's one quote, with no ask,
+    which `rule` then copies as it is. A call with such a pointer and no `said` reads a
+    message with no words. A `said` that says nothing or is past `SAID_MAX_CHARS` stays
+    in the call, for `rule` to refuse as it refuses any. Gives `fake`, the comms, and
+    `rule` and `comms_api`, the functions as rounds ships them."""
+    from moxi_rounds import heard, pointers, ruling
+
+    fake = FakeComms()
+    real_rule, real_comms_api = ruling.rule, heard.comms_api
+
+    def rule(*args, **kwargs):
+        record, said = kwargs.get("record"), kwargs.get("said")
+        if kwargs.get("answered_by") is None and pointers.shape(record) == pointers.COMMS:
+            number = pointers.number(record)
+            fake.answers.pop(number, None)
+            if said is not None and said.strip() and len(said) <= ruling.SAID_MAX_CHARS:
+                del kwargs["said"]
+                fake.answers[number] = operator_words(number, (said,))
+        return real_rule(*args, **kwargs)
+
+    monkeypatch.setattr(heard, "comms_api", lambda: (fake, ""))
+    monkeypatch.setattr(ruling, "rule", rule)
+    return SimpleNamespace(fake=fake, rule=real_rule, comms_api=real_comms_api)
+
+
+@pytest.fixture
+def real_heard(heard_stand_in, monkeypatch) -> FakeComms:
+    """`ruling.rule` as rounds ships it, reading `FakeComms`, whose answers the test
+    sets; gives the fake."""
+    from moxi_rounds import ruling
+
+    monkeypatch.setattr(ruling, "rule", heard_stand_in.rule)
+    return heard_stand_in.fake

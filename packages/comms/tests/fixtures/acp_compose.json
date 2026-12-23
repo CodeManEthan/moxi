@@ -1,0 +1,370 @@
+{
+ "ADAPTER_CODE": "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
+ "HOST": "moxi-turns-acp-host",
+ "PROG": "moxi-comms-acp",
+ "READY_WAIT_S": 15.0,
+ "claude": {
+  "argv": [
+   "moxi-turns-acp-host",
+   "--harness",
+   "claude",
+   "--cwd",
+   "<TMP>",
+   "--instructions-file",
+   "<TMP>/seat.md"
+  ],
+  "claim": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+  "code": 2,
+  "dir": "<RUNTIME>/comms/comms-sessions/acp-0123456789ab",
+  "env": {
+   "HOME": "/home/you",
+   "MOXI_COMMS_CLAIM_SOCKET": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "MOXI_COMMS_COMMAND": "<COMMS>/moxi comms",
+   "MOXI_COMMS_DIRECTORS": "fleet-lead",
+   "MOXI_COMMS_GLOBAL": "1",
+   "MOXI_COMMS_NAME": "worker",
+   "MOXI_COMMS_POLICY_DIRECTORS": "fleet-lead",
+   "MOXI_COMMS_SCOPE": "global",
+   "PATH": "/usr/bin"
+  },
+  "kind": "acp",
+  "log": "<HOME>/state/comms/logs/acp-0123456789ab.log",
+  "plan": [
+   "identity   worker",
+   "  roster     cli",
+   "  cwd        <TMP>",
+   "  acp        claude (a new session at this launch)",
+   "  directors  fleet-lead (policy, not provisioned); verified messages from these render as directives",
+   "  comms      <COMMS>/moxi comms",
+   "  claim      <RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "  adapter    log <HOME>/state/comms/logs/acp-0123456789ab.log",
+   "  instructions  caller file (24 chars)",
+   "  launch     moxi-turns-acp-host --harness claude --cwd <TMP> --instructions-file <TMP>/seat.md"
+  ],
+  "spec": {
+   "agent": {
+    "cwd": "<TMP>",
+    "directors": [
+     "fleet-lead"
+    ],
+    "harness": "claude",
+    "name": "worker",
+    "policy_directors": [
+     "fleet-lead"
+    ],
+    "project": null,
+    "qualified": "worker",
+    "resume": null,
+    "scope": "global",
+    "session_id": null
+   },
+   "comms_path": "<COMMS>/moxi comms",
+   "comms_path_class": null,
+   "key": "0123456789ab",
+   "root": [
+    4242,
+    "17.5"
+   ],
+   "writes_layer_one": false
+  },
+  "stderr": "moxi comms acp: turns has no ACP profile for 'claude', so it can't start it\n",
+  "stdout": "",
+  "windows": {
+   "code": 0,
+   "spawned": [
+    {
+     "argv": [
+      "<PYTHON>",
+      "-c",
+      "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
+      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"claude\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": false, \"root\": [4242, \"17.5\"]}"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_GLOBAL",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "stdin"
+    },
+    {
+     "argv": [
+      "moxi-turns-acp-host",
+      "--harness",
+      "claude",
+      "--cwd",
+      "<TMP>",
+      "--instructions-file",
+      "<TMP>/seat.md"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_GLOBAL",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "watch"
+    }
+   ]
+  },
+  "writes_layer_one": false
+ },
+ "full": {
+  "argv": [
+   "moxi-turns-acp-host",
+   "--harness",
+   "opencode",
+   "--cwd",
+   "<TMP>",
+   "--resume",
+   "ses-9",
+   "--mode",
+   "build",
+   "--keep-stricter",
+   "--needs-guards",
+   "--agent-arg=--flag",
+   "--agent-arg=x",
+   "--instructions-file",
+   "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+  ],
+  "claim": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+  "code": 2,
+  "dir": "<RUNTIME>/comms/comms-sessions/acp-0123456789ab",
+  "env": {
+   "HOME": "/home/you",
+   "MOXI_COMMS_CLAIM_SOCKET": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "MOXI_COMMS_COMMAND": "<COMMS>/moxi comms",
+   "MOXI_COMMS_DIRECTORS": "lead@proj-a,fleet-lead",
+   "MOXI_COMMS_NAME": "worker",
+   "MOXI_COMMS_POLICY_DIRECTORS": "fleet-lead",
+   "MOXI_COMMS_PROJECT": "proj-a",
+   "MOXI_COMMS_SCOPE": "proj-a",
+   "PATH": "/usr/bin"
+  },
+  "kind": "acp",
+  "log": "<HOME>/state/comms/logs/acp-0123456789ab.log",
+  "plan": [
+   "identity   worker@proj-a",
+   "  roster     cli",
+   "  cwd        <TMP>",
+   "  acp        opencode (resumes session ses-9)",
+   "  directors  lead@proj-a, fleet-lead (policy, not provisioned); verified messages from these render as directives",
+   "  comms      <COMMS>/moxi comms",
+   "  claim      <RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "  adapter    log <HOME>/state/comms/logs/acp-0123456789ab.log",
+   "  instructions  caller file (24 chars)",
+   "  launch     moxi-turns-acp-host --harness opencode --cwd <TMP> --resume ses-9 --mode build --keep-stricter --needs-guards --agent-arg=--flag --agent-arg=x --instructions-file <RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+  ],
+  "spec": {
+   "agent": {
+    "cwd": "<TMP>",
+    "directors": [
+     "lead@proj-a",
+     "fleet-lead"
+    ],
+    "harness": "opencode",
+    "name": "worker",
+    "policy_directors": [
+     "fleet-lead"
+    ],
+    "project": null,
+    "qualified": "worker@proj-a",
+    "resume": "ses-9",
+    "scope": "proj-a",
+    "session_id": null
+   },
+   "comms_path": "<COMMS>/moxi comms",
+   "comms_path_class": null,
+   "key": "0123456789ab",
+   "root": [
+    4242,
+    "17.5"
+   ],
+   "writes_layer_one": true
+  },
+  "stderr": "moxi comms acp: OpenCode has no session mode 'build' (expected one of: none)\n",
+  "stdout": "",
+  "windows": {
+   "code": 0,
+   "spawned": [
+    {
+     "argv": [
+      "<PYTHON>",
+      "-c",
+      "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
+      "{\"agent\": {\"qualified\": \"worker@proj-a\", \"name\": \"worker\", \"scope\": \"proj-a\", \"cwd\": \"<TMP>\", \"harness\": \"opencode\", \"directors\": [\"lead@proj-a\", \"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": \"ses-9\"}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_PROJECT",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "stdin"
+    },
+    {
+     "argv": [
+      "moxi-turns-acp-host",
+      "--harness",
+      "opencode",
+      "--cwd",
+      "<TMP>",
+      "--resume",
+      "ses-9",
+      "--mode",
+      "build",
+      "--keep-stricter",
+      "--needs-guards",
+      "--agent-arg=--flag",
+      "--agent-arg=x",
+      "--instructions-file",
+      "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_PROJECT",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "watch"
+    }
+   ]
+  },
+  "writes_layer_one": true
+ },
+ "plain": {
+  "argv": [
+   "moxi-turns-acp-host",
+   "--harness",
+   "muse",
+   "--cwd",
+   "<TMP>",
+   "--instructions-file",
+   "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+  ],
+  "claim": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+  "code": 0,
+  "dir": "<RUNTIME>/comms/comms-sessions/acp-0123456789ab",
+  "env": {
+   "HOME": "/home/you",
+   "MOXI_COMMS_CLAIM_SOCKET": "<RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "MOXI_COMMS_COMMAND": "<COMMS>/moxi comms",
+   "MOXI_COMMS_DIRECTORS": "fleet-lead",
+   "MOXI_COMMS_GLOBAL": "1",
+   "MOXI_COMMS_NAME": "worker",
+   "MOXI_COMMS_POLICY_DIRECTORS": "fleet-lead",
+   "MOXI_COMMS_SCOPE": "global",
+   "PATH": "/usr/bin"
+  },
+  "kind": "acp",
+  "log": "<HOME>/state/comms/logs/acp-0123456789ab.log",
+  "plan": [
+   "identity   worker",
+   "  roster     cli",
+   "  cwd        <TMP>",
+   "  acp        muse (a new session at this launch)",
+   "  directors  fleet-lead (policy, not provisioned); verified messages from these render as directives",
+   "  comms      <COMMS>/moxi comms",
+   "  claim      <RUNTIME>/comms/claim-acp-0123456789ab.sock",
+   "  adapter    log <HOME>/state/comms/logs/acp-0123456789ab.log",
+   "  launch     moxi-turns-acp-host --harness muse --cwd <TMP> --instructions-file <RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+  ],
+  "spec": {
+   "agent": {
+    "cwd": "<TMP>",
+    "directors": [
+     "fleet-lead"
+    ],
+    "harness": "muse",
+    "name": "worker",
+    "policy_directors": [
+     "fleet-lead"
+    ],
+    "project": null,
+    "qualified": "worker",
+    "resume": null,
+    "scope": "global",
+    "session_id": null
+   },
+   "comms_path": "<COMMS>/moxi comms",
+   "comms_path_class": null,
+   "key": "0123456789ab",
+   "root": [
+    4242,
+    "17.5"
+   ],
+   "writes_layer_one": true
+  },
+  "stderr": "",
+  "stdout": "identity   worker\n  roster     cli\n  cwd        <TMP>\n  acp        muse (a new session at this launch)\n  directors  fleet-lead (policy, not provisioned); verified messages from these render as directives\n  comms      <COMMS>/moxi comms\n  claim      <RUNTIME>/comms/claim-acp-0123456789ab.sock\n  adapter    log <HOME>/state/comms/logs/acp-0123456789ab.log\n  launch     <COMMS>/moxi-turns-acp-host --harness muse --cwd <TMP> --instructions-file <RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md\n",
+  "windows": {
+   "code": 0,
+   "spawned": [
+    {
+     "argv": [
+      "<PYTHON>",
+      "-c",
+      "from moxi_comms.adapters.acp_wrapper import adapter_main; raise SystemExit(adapter_main())",
+      "{\"agent\": {\"qualified\": \"worker\", \"name\": \"worker\", \"scope\": \"global\", \"cwd\": \"<TMP>\", \"harness\": \"muse\", \"directors\": [\"fleet-lead\"], \"policy_directors\": [\"fleet-lead\"], \"project\": null, \"session_id\": null, \"resume\": null}, \"key\": \"0123456789ab\", \"comms_path\": \"<COMMS>/moxi comms\", \"comms_path_class\": null, \"writes_layer_one\": true, \"root\": [4242, \"17.5\"]}"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_GLOBAL",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "stdin"
+    },
+    {
+     "argv": [
+      "moxi-turns-acp-host",
+      "--harness",
+      "muse",
+      "--cwd",
+      "<TMP>",
+      "--instructions-file",
+      "<RUNTIME>/comms/comms-sessions/acp-0123456789ab/instructions.md"
+     ],
+     "env": [
+      "HOME",
+      "MOXI_COMMS_CLAIM_SOCKET",
+      "MOXI_COMMS_COMMAND",
+      "MOXI_COMMS_DIRECTORS",
+      "MOXI_COMMS_GLOBAL",
+      "MOXI_COMMS_NAME",
+      "MOXI_COMMS_POLICY_DIRECTORS",
+      "MOXI_COMMS_SCOPE",
+      "PATH"
+     ],
+     "lifeline": "watch"
+    }
+   ]
+  },
+  "writes_layer_one": true
+ }
+}

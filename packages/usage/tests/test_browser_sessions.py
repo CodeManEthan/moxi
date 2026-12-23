@@ -16,6 +16,7 @@ pytest-xdist in any order.
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from datetime import date, timedelta
@@ -27,6 +28,7 @@ from playwright.sync_api import expect
 from tab_shells import DEAREST, SECOND, SESSIONS, SONNET, open_tab, run, seed_shell, session_id, view_of
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
 press = _browser.press
 settled = _browser.settled
 ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
@@ -153,7 +155,7 @@ def first_page_of(rows: int):
     def answer(route):
         url = route.request.url
         if "top=500" in url and "skip=" not in url:
-            route.fulfill(response=route.fetch(url=url.replace("top=500", f"top={rows}")))
+            route.fulfill(response=fetch_read(route, url=url.replace("top=500", f"top={rows}")))
         else:
             route.continue_()
     return answer
@@ -345,7 +347,7 @@ def test_an_open_range_menu_keeps_its_element_and_focus_when_the_day_turns_over(
     tomorrow = []
 
     def status(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         if turning and isinstance(body.get("today"), str):
             body["today"] = (date.fromisoformat(body["today"]) + timedelta(days=1)).isoformat()
@@ -518,7 +520,11 @@ def test_the_cursor_moves_past_the_rows_drawn_and_keeps_its_row_in_view(page):
     expect(row).to_have_class("on")
     shown = box_of(tab).bounding_box()
     drawn = row.bounding_box()
-    assert shown["y"] <= drawn["y"] and drawn["y"] + drawn["height"] <= shown["y"] + shown["height"] + 0.5, (shown, drawn)
+    # Whole pixels: the row's edges go to the pixel inside them and the box's to the pixel outside, so an
+    # overhang under one pixel (the browser's sub-pixel snapping) passes and one of two pixels or more fails.
+    top_in = math.ceil(drawn["y"]) >= math.floor(shown["y"])
+    bottom_in = math.floor(drawn["y"] + drawn["height"]) <= math.ceil(shown["y"] + shown["height"])
+    assert top_in and bottom_in, (shown, drawn)
     # The first rows are no longer drawn: their space is kept above.
     expect(table_of(tab).locator("tbody tr[data-index='0']")).to_have_count(0)
 

@@ -4,13 +4,19 @@ says of each build given as `steps.Seen`."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
+import design_kit
 import pytest
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
+from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, render_step, ruling, showing, steps,
-                         step_workers, verdicts, workers)
+from moxi_rounds import (board, checking, closing, drift, events, freezing, index,
+                         listing, log, next_step, opening, render_step, ruling, showing, steps,
+                         step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -53,7 +59,7 @@ def stage(id_: str, *, after=(), round_=None) -> str:
         return "\n".join(["[[stage]]", f'id = "{id_}"', f'round = "{round_}"',
                           "after = []"])
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "kestrel"',
-                      f'branch = "branch-{id_.lower()}"',
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
                       f"after = [{', '.join(repr(one) for one in after)}]"])
 
 
@@ -65,7 +71,7 @@ def question(id_: str, blocks: str | None = None) -> str:
 def fold(round_dir, *entries, prose: str = "") -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n{prose}```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="lead")
 
 
@@ -76,6 +82,8 @@ def verdict(round_dir, word: str = "publishable", **keys) -> None:
     count = next(_reports)
     lines = [f'verdict = "{word}"', 'pass = "full"', 'by = "checker"', 'model = "m"']
     lines += [f"{key} = {value}" for key, value in keys.items()]
+    if keys.get("kind") == '"design"':
+        lines.append('exists = "searched"')
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# Report {count}\n\n```toml rounds\n" + "\n".join(lines) + "\n```\n",
                     encoding="utf-8")
@@ -820,6 +828,7 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
 
 @pytest.mark.parametrize(("event", "expected"), [
     ({"type": "build.dropped", "stage": "B2"}, ("commission", "B2")),
+    ({"type": "build.level", "stage": "B2", "level": "Plain"}, ("commission", "B2")),
     ({"type": "ruling.recorded", "rules": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.settled", "id": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.raised", "id": "B1.M2"}, ("ratify", None)),
@@ -856,6 +865,7 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
       "pass": "drift"}, "drift re-check passed"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "fold-first"}, "sent back"),
     ({"type": "build.commissioned"}, "commissioned"),
+    ({"type": "build.level", "stage": "B1", "level": "Plain"}, "level set"),
     ({"type": "finding.marked", "id": "B1.L2", "state": "fixed"}, "B1.L2 marked fixed"),
     ({"type": "build.dropped"}, "dropped"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "publishable",
@@ -863,6 +873,9 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
     ({"type": "brief.sized", "stage": "B1", "slice": 2}, "brief sized"),
     ({"type": "ruling.recorded", "id": "B1.M2", "rules": "B1.M2"}, "ruling recorded"),
     ({"type": "ci.read", "reading": "green"}, "CI green"),
+    ({"type": "check.sending"}, "check being sent to a cloud session"),
+    ({"type": "check.sent"}, "send to a cloud session ended"),
+    ({"type": "check.unfinished"}, "check in a cloud session not finished"),
     ({"type": "wait.marked", "id": "B1.W1", "state": "done"}, "job marked done"),
     ({"type": "finish.action", "stage": "B1", "id": "merge", "kind": "merge",
       "state": "ok"}, "finish: merge ok"),
@@ -1040,6 +1053,23 @@ def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit)
     assert items.questions == ("Q1",)
 
 
+def test_an_install_step_is_the_directors_switch_and_not_the_operators(kit):
+    kit()
+    view = switch_state(install_switch(), switch_stage_finished("B1"))
+    body = dict(index._switches(view))["N1"]
+    restored = switches.from_body("N1", body)
+    found = dataclasses.replace(switch_shown(view), settings=own.load(),
+                                project_lead="round-lead")
+    made = board.part(found, {}, models={})
+
+    assert restored.kind == switches.INSTALL
+    assert switches.obligation(restored).by == switches.DIRECTOR
+    assert listing.operator_owes(body) is None
+    close = board.close_cell(made, board.Items())
+    assert (close["state"], close["word"], close["by"]) == (
+        "owed", "switch", "round-lead")
+
+
 # -- each stage's facts and the round's versions -----------------------------------------
 
 def line_of(made: board.Part, stage_id: str, reader=None) -> dict:
@@ -1128,3 +1158,26 @@ def test_a_fix_round_with_no_design_serves_when_it_opened_and_no_versions(kit):
     assert value["opened_at"] is not None
     assert (value["versions"], value["version"]) == ([], None)
     assert value["lines"][0]["waits"] == []
+
+
+def test_the_fix_step_has_no_column_and_its_worker_record_breaks_nothing(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    append(round_dir, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
+           head=TIP, by="checker", model="m", report="report.md", findings=[
+               {"id": "L2", "severity": "major", "state": "open", "text": "a slip",
+                "goes": "fix"}], decisions=[])
+    append(round_dir, step_workers.EVENT, step="fix", stage="B1", worker="fixer-1",
+           role="builder")
+    made = part(seen=seen_of("B1"))
+    columns = board.columns([made.state.steps])
+
+    assert "fix" not in [one["id"] for one in columns]
+    assert cell_of(made, "fix", "B1")["state"] == "owed"
+    value = board.round_value(made, columns, board.Items(), step=None, counts={})
+    assert "fix" not in [one["column"] for line in value["lines"]
+                         for one in line["cells"] if "column" in one]
+    found = board.record(made, "verify-build", "B1", board.Items())
+    assert [one["id"] for one in found["findings"]["open"]] == ["B1.L2"]
+    assert "goes" not in found["findings"]["open"][0]

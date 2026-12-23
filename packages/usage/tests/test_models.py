@@ -258,6 +258,7 @@ def test_the_shipped_table_carries_litellms_license_notice():
 # --- the shipped table's own rows for models newer than its LiteLLM snapshot -------------
 
 NEWER = {"claude-fable-5-2": "anthropic", "claude-mythos-5-2": "anthropic",
+         "claude-opus-5-6": "anthropic", "claude-sonnet-5-6": "anthropic",
          "big-pickle": "opencode", "minimax-m3.1-flash-free": "opencode",
          "space-bunny-free": "opencode"}
 
@@ -281,10 +282,28 @@ def test_the_fable_and_mythos_rows_carry_every_price_the_multipliers_read(model)
     assert thresholds.write_multiplier(facts, 0.0) == (1.25, None)
 
 
+@pytest.mark.parametrize(("model", "prices"), [
+    ("claude-opus-5-6", (4.0, 20.0, 0.2, 5.0, 8.0)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 0.1, 2.5, 4.0))])
+def test_the_opus_and_sonnet_5_6_rows_carry_their_window_and_every_price(model, prices):
+    from moxi_usage import thresholds
+
+    table = models.Table(models.shipped())
+    facts = table.lookup(model)
+    assert step(facts) == (2, model)
+    assert facts.provider == "anthropic" and facts.provenance.filled == ()
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == prices
+    assert (facts.window, facts.max_output) == (1000000, 128000)
+    assert thresholds.read_multiplier(model, table=table) == (0.05, None)
+    assert thresholds.write_multiplier(facts, 1.0) == (2.0, None)
+
+
 #: Each fast tier's prices on Anthropic's pricing page: input, output, cache read, 5-minute
 #: and 1-hour cache write. The cache prices are the model's own caching multipliers over
-#: the fast input price (Opus 5.5 reads at 0.05x, Fable and Mythos 5.2 at 0.025x).
-FAST = {"claude-opus-5-5": (8.0, 40.0, 0.4, 10.0, 16.0),
+#: the fast input price (Opus 5.5 and 5.6 read at 0.05x, Fable and Mythos 5.2 at 0.025x).
+FAST = {"claude-opus-5-6": (8.0, 40.0, 0.4, 10.0, 16.0),
+        "claude-opus-5-5": (8.0, 40.0, 0.4, 10.0, 16.0),
         "claude-opus-5": (10.0, 50.0, 1.0, 12.5, 20.0),
         "claude-opus-4-8": (10.0, 50.0, 1.0, 12.5, 20.0),
         "claude-fable-5-2": (16.0, 80.0, 0.4, 20.0, 32.0),
@@ -342,7 +361,8 @@ def test_the_newer_rows_come_from_the_supplement_with_its_source_and_date():
         provenance = rows[model]["provenance"]
         assert provenance["source"] == "supplement" and rows[model]["provider"] == provider
         (cited,) = provenance["supplement"]
-        assert cited["source"] and cited["as_of"] == "2026-11-20"
+        read = "2026-12-21" if model.endswith("-5-6") else "2026-11-20"
+        assert cited["source"] and cited["as_of"] == read
 
 
 # --- Grok Build's and Muse Code's models ------------------------------------------------
@@ -414,6 +434,91 @@ def test_a_request_provider_still_comes_before_the_xai_and_meta_prefixes():
     }))
     assert step(table.lookup("grok-z-1")) == (3, "xai/grok-z-1")
     assert step(table.lookup("grok-z-1", provider="kyma")) == (3, "kyma/grok-z-1")
+
+
+# --- Antigravity's Gemini 4 Neon ------------------------------------------------------
+
+#: The ids Antigravity records for Gemini 4 Neon, its thinking level at the end.
+NEON_IDS = ("gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium",
+            "gemini-4-neon-high", "gemini-4-neon-xhigh")
+
+
+@pytest.mark.parametrize("model", NEON_IDS)
+@pytest.mark.parametrize("provider", [None, "gemini", "google"])
+def test_each_gemini_4_neon_id_is_priced_by_the_prefix_row(model, provider):
+    facts = models.Table(models.shipped()).lookup(model, provider=provider)
+    assert step(facts) == (6, "gemini-4-neon")
+    assert facts.provider == "gemini" and facts.priced
+    assert (facts.input, facts.output, facts.cache_read) == (3.0, 15.0, 0.15)
+    # the page gives no cache-write price, and no provider default fills one in
+    assert facts.cache_write_5m is UNKNOWN and facts.cache_write_1h is UNKNOWN
+    assert facts.provenance.filled == ()
+
+
+def test_another_gemini_4_model_keeps_its_own_row_and_a_near_id_is_not_neon():
+    table = models.Table(models.shipped())
+    argon = table.lookup("gemini-4-argon", provider="gemini")
+    assert step(argon) == (3, "gemini/gemini-4-argon")
+    assert (argon.input, argon.output, argon.cache_read) == (2.0, 10.0, 0.1)
+    assert step(table.lookup("gemini-4-argon")) == (7, None)
+    assert step(table.lookup("gemini-4-neo")) == (7, None)
+    assert step(table.lookup("gemini-4-neo", provider="gemini")) == (7, None)
+
+
+def test_the_gemini_4_neon_row_comes_from_the_supplement_with_its_source_and_date():
+    row = models.shipped()["prefixes"]["gemini-4-neon"]
+    provenance = row["provenance"]
+    (cited,) = provenance["supplement"]
+    assert provenance["source"] == "supplement" and cited["as_of"] == "2026-12-22"
+    assert "aistudio.google.com" in cited["source"]
+    assert cited["fields"] == ["cache_read", "input", "output", "provider"]
+    assert {key for key in row if key != "provenance"} == set(cited["fields"])
+
+
+def test_a_report_over_an_antigravity_session_on_neon_prices_every_token(tmp_path):
+    from moxi.store import transaction
+    from moxi_sessions import api as sessions
+    from moxi_usage import reports, store
+
+    path = tmp_path / "brain" / "brain-1" / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True)
+    steps = [{"type": "USER_INPUT", "step_index": 0, "content": "fix it"},
+             {"type": "PLANNER_RESPONSE", "step_index": 1, "model": "gemini-4-neon-high",
+              "input_tokens": 1200, "cache_read_tokens": 30000, "output_tokens": 800},
+             {"type": "PLANNER_RESPONSE", "step_index": 2, "model": "gemini-4-neon-high",
+              "input_tokens": 500, "cache_read_tokens": 40000, "output_tokens": 2500}]
+    path.write_bytes(b"".join(
+        json.dumps({"created_at": "2026-12-01T01:02:03Z", **entry}).encode() + b"\n"
+        for entry in steps))
+    source = sessions.Source("antigravity", str(path), "brain-1")
+    rows = [store.request_row(record, lane="antigravity", path=str(path))
+            for record in sessions.records(source, kinds={"request"})]
+    assert [(row.model, row.provider) for row in rows] == [("gemini-4-neon-high", "google")] * 2
+
+    conn = store.open_index()
+    try:
+        touched: set[int] = set()
+        with transaction(conn):
+            file_id = store.upsert_file(
+                conn, lane="antigravity", path=str(path), part="", touched=touched,
+                harness="antigravity", rank=0, kind="main", read_at=1.0,
+                session_id="brain-1", size=100, first_ts=rows[0].ts, last_ts=rows[-1].ts)
+            store.upsert_requests(conn, file_id, rows, touched=touched)
+            store.claim(conn, touched)
+        report = reports.models_report(conn, table=models.Table(models.shipped()))
+    finally:
+        conn.close()
+
+    [row] = report.rows
+    assert row["model"] == "gemini-4-neon-high"
+    assert row["unpriced_tokens"] == 0 and row["unpriced_models"] == []
+    assert report.unpriced_models == [] and report.total["unpriced_tokens"] == 0
+    # fresh input 1,200 + 500 at $3, cache reads 30,000 + 40,000 at $0.15 and output
+    # 800 + 2,500 at $15, per million tokens
+    assert row["cost"] == pytest.approx((1700 * 3.0 + 70000 * 0.15 + 3300 * 15.0) / 1e6)
+    assert report.total["cost"] == pytest.approx(row["cost"])
+    # Antigravity records no cache-write count, so both requests still say it is unknown
+    assert row["unknown_rows"] == 2 and not row["complete"]
 
 
 # --- Pi's models ----------------------------------------------------------------------

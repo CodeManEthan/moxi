@@ -10,8 +10,11 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set. The stamps alone are what a launch records and `preview` shows;
-the whole environment goes to the child only.
+when those rows are set, a memory snapshot seat's variables (`memory_seat`), and
+`MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
+for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
+has them. The stamps alone are what a launch records and `preview` shows; the whole
+environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
 whole line, elsewhere one word), or a brief, `values_json` or `argv_json` past the launch
@@ -26,13 +29,15 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from moxi import files, harnesses, modules, names, paths
+from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
@@ -41,7 +46,11 @@ from ..codex_trust import Trust
 from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
+from ..scratch import SCRATCH_ENV
 from ..skills import Skill
+
+if TYPE_CHECKING:
+    from .codex import UserConfig as CodexUserConfig
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -61,42 +70,6 @@ RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 KEEP_WARM_LINE = ("on; subagents of yours and agents you direct at work keep you warm; "
                   'for other work you hand out, open a hold with "moxi launcher keep-warm '
                   'hold <name>" and release it when the work is done')
-#: What every scrub removes besides the modules' own session stamps: every `CLAUDE*`
-#: name but those in `CLAUDE_KEEP`, and the agent marker. A Claude Code session sets
-#: `CLAUDE*` names in what it starts, and new ones come with new versions, so the scrub
-#: drops the prefix and keeps only a named list.
-SCRUB_PREFIXES = ("CLAUDE",)
-SCRUB_NAMES = ("AI_AGENT",)
-#: The `CLAUDE*` names the scrub keeps: the user's own Claude Code configuration and
-#: sign-in, as Claude Code's environment variable reference documents them. A session
-#: never sets these in what it starts; without them the launched Claude would read
-#: another configuration folder, sign in another way or not at all, or lose a security
-#: choice the user made.
-CLAUDE_KEEP = frozenset({
-    # Where the configuration lives.
-    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
-    "CLAUDE_CODE_TMPDIR",
-    # Sign-in and the model provider.
-    "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
-    "CLAUDE_CODE_OAUTH_SCOPES", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-    "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH",
-    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "CLAUDE_CODE_SKIP_MANTLE_AUTH",
-    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", "CLAUDE_CODE_SKIP_AWS_CRED_CACHE",
-    "CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS", "CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK",
-    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-    # How it connects: client certificates, trusted CAs, the proxy.
-    "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
-    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE",
-    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
-    # Security and traffic choices, and the wrappers its commands run under.
-    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "CLAUDE_CODE_SCRIPT_CAPS",
-    "CLAUDE_CODE_MCP_ALLOWLIST_ENV", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-    "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_PROCESS_WRAPPER",
-    # The shell it runs.
-    "CLAUDE_CODE_SHELL", "CLAUDE_CODE_GIT_BASH_PATH",
-})
 
 #: Codex's own location, configuration and sign-in names, as Codex's environment
 #: variable reference documents them, with the API key its built-in OpenAI provider
@@ -112,11 +85,16 @@ CODEX_KEEP = frozenset({
     "CODEX_CA_CERTIFICATE",
 })
 
+#: The row a launch's scratch folder is added to, on each harness whose catalog has it.
+SCRATCH_ADD_DIR = "add_dir"
+
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
 
 #: The turns interface that exports its fork-parent session stamp.
 _TURNS_FORK_INTERFACE = 3
+#: The turns interface that gives a session the old-code line its launch stamped.
+_TURNS_OLD_CODE_INTERFACE = 10
 
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
@@ -170,6 +148,8 @@ ENV_CLASS = MappingProxyType({
     "OPENAI_API_KEY": CREDENTIAL, "OPENAI_FEDERATION_RULE_ID": RECORDED,
     "OPENAI_IDENTITY_TOKEN_FILE": RECORDED, "OPENAI_WORKLOAD_IDENTITY_CONTEXT": CREDENTIAL,
     "CODEX_CA_CERTIFICATE": RECORDED,
+    # Muse: the person's own key, in a child only while `muse.use_api_key` is on.
+    "META_API_KEY": CREDENTIAL,
     # The providers the switches above pick: their region, profile, project and resource
     # names, and their keys, tokens and endpoints.
     "AWS_REGION": RECORDED, "AWS_DEFAULT_REGION": RECORDED, "AWS_PROFILE": RECORDED,
@@ -275,7 +255,9 @@ class Context:
     round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
     composer's `reach` row. `compaction_enabled` is the
     launcher's setting;
-    false makes a composer apply its harness's per-run control. `codex_context_window`
+    false makes a composer apply its harness's per-run control. `own_key` names the API key
+    variable the run keeps and bills (`own_key.kept`), None when it keeps none.
+    `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
@@ -296,6 +278,9 @@ class Context:
     wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
     (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
+    `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
+    (`turns.grok_points`, `{"pre", "after", "reason"}`), asked for a Grok launch that
+    isn't over ACP, else None.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -336,10 +321,20 @@ class Context:
     queue_dirs: tuple[str, ...] = ()
     queue_dirs_line: str | None = None
     compaction_enabled: bool = True
+    #: `relaunch.after_update` as the launch read it: off, no launch is asked to restart
+    #: after an update (`option_stamps`).
+    relaunch_after_update: bool = True
+    own_key: str | None = None
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
     pi_trust: Trust | None = None
     pi_fork_file: str | None = None
+    #: The launch's own scratch folder's absolute path (`scratch.place_of`), stamped as
+    #: `SCRATCH_ENV`; None stamps nothing.
+    launch_scratch_dir: str | None = None
+    #: What a Codex launch read of the user's `config.toml` for its scratch folder
+    #: (`codex.UserConfig`); None for every other launch.
+    codex_config: CodexUserConfig | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
@@ -347,12 +342,20 @@ class Context:
     host: str | None = None
     #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
     acp_host: str | None = None
+    #: Whether that host is told the launch allows a permission posture off the default.
+    acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
+    #: What the launch says of the guards that miss some of the harness's calls over ACP.
+    acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
     pi_leg: bool | None = None
+    grok_points: Mapping[str, object] | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -365,6 +368,9 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
+    #: rows' carry; None for a launch on none.
+    seat: Any = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -374,10 +380,14 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
-        a queued run's job id."""
+        a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
+        id, then the launch's scratch folder (`SCRATCH_ENV`)."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
-        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **job}
+        seat = dict(self.seat.stamps) if self.seat is not None else {}
+        scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
+        return {**option_stamps(values, queue_stop=self.queue_stop,
+                                after_update=self.relaunch_after_update),
+                **self.extra_stamps, **seat, **job, **scratch}
 
 
 @dataclass(frozen=True)
@@ -414,7 +424,8 @@ class Composition:
     it in a file, also written before the start. `options_file` is an OpenCode host
     launch's config object file and `instructions_file` its seat text file, each
     written before the start and named on the host's argv. `unset_env` names the variables taken out of
-    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    the child's environment after the scrub (the catalog's `env_remove`, less a key the
+    run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
@@ -446,6 +457,8 @@ class Composition:
     skills_hash: str | None = None
     start_plan: Any = None
     start_kept: Mapping[str, int] = field(default_factory=dict)
+    #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
+    seat: Any = None
 
 
 # -- values -----------------------------------------------------------------------------
@@ -467,6 +480,22 @@ def recorded(harness: str, values: Mapping[str, object], mode: str,
     kept = {name: value for name, value in values.items()
             if not (name in rows and rows[name].owned and name not in catalog.launcher())}
     return {**kept, "mode": mode, "not_applied": list(not_applied)}
+
+
+def with_launch_scratch(harness: str, mode: str, applied: Mapping[str, object],
+                     ctx: Context) -> dict[str, object]:
+    """`applied` with the launch's scratch folder (`ctx.launch_scratch_dir`) after its own
+    `add_dir` entries, once, where `harness`'s catalog has the row and `mode` takes it;
+    as it is otherwise. Composed only: the launch's values never hold it."""
+    out = dict(applied)
+    row = catalog.load(harness).rows.get(SCRATCH_ADD_DIR)
+    if not ctx.launch_scratch_dir or row is None or mode not in row.modes:
+        return out
+    given = [str(item) for item in out.get(SCRATCH_ADD_DIR) or ()]
+    if ctx.launch_scratch_dir not in given:
+        given.append(ctx.launch_scratch_dir)
+    out[SCRATCH_ADD_DIR] = given
+    return out
 
 
 def cwd_of(values: Mapping[str, object]) -> str:
@@ -748,25 +777,22 @@ def scratch_root_problem(root: Path | None = None) -> str | None:
 
 def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = frozenset(),
           *, is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """A copy of `environ` without any session's stamps.
+    """A copy of `env` without any session's stamps.
 
-    Removes every `CLAUDE*` name but the user's configuration and sign-in
-    (`CLAUDE_KEEP`), `AI_AGENT`, and each name in `session_env`, the modules'
-    `SESSION_ENV` keys, where a key ending in `_` is a prefix.
+    The core's `scrub_claude` removes every `CLAUDE*` name but the user's configuration
+    and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`; then each name in `session_env`, the
+    modules' `SESSION_ENV` keys, where a key ending in `_` is a prefix, is removed.
     """
     norm = str.upper if is_windows else (lambda name: name)
-    claude = tuple(norm(p) for p in SCRUB_PREFIXES)
-    keep = {norm(n) for n in CLAUDE_KEEP}
     prefixes = tuple(norm(n) for n in session_env if n.endswith("_"))
-    names = {norm(n) for n in (*SCRUB_NAMES, *(n for n in session_env
-                                                if not n.endswith("_")))}
+    names = {norm(n) for n in session_env if not n.endswith("_")}
 
     def scrubbed(name: str) -> bool:
         name = norm(name)
-        return (name in names or name.startswith(prefixes)
-                or (name.startswith(claude) and name not in keep))
+        return name in names or name.startswith(prefixes)
 
-    return {name: value for name, value in env.items() if not scrubbed(name)}
+    kept = modules.scrub_claude(env, is_windows=is_windows)
+    return {name: value for name, value in kept.items() if not scrubbed(name)}
 
 
 def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
@@ -862,16 +888,69 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
+@dataclass(frozen=True)
+class CacheWords:
+    """How one harness's composer names what the cache-timer rows need
+    (`cache_row_problem`): the launch (`an OpenCode launch`), the host that gives the
+    launcher its session, the install that brings that host, and why the harness's
+    window can't take the rows."""
+
+    launch: str
+    host: str
+    install: str
+    window: str
+
+
+def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
+    than off."""
+    rows = []
+    if values.get("keep_warm") == "on":
+        rows.append("keep_warm")
+    if values.get("recycle_on_expiry") not in (None, "", "off"):
+        rows.append("recycle_on_expiry")
+    return tuple(rows)
+
+
+def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
+                      sockets: bool = True) -> tuple[str, str] | None:
+    """Why a launch can't take the cache-timer row `row` set (its problem and hint), or
+    None when it can. Neither row can act where turns' host can't reach the session:
+    where Python has no Unix sockets (`sockets` False, for a host that needs them), or
+    outside host mode, where no turns session exists to ask about. Nor in a window (a
+    terminal or slot target), whose half-typed prompt Moxi can't see. Each composer that
+    takes the rows refuses by this rule, and the resolver leaves a `[defaults]` value
+    out by it."""
+    if not sockets:
+        return (f"{words.launch} can't take {row} on this system: {words.host} reaches "
+                "its session over Unix sockets, which Python has none of here",
+                f"leave {row} out")
+    if mode != "host":
+        return (f"{words.launch} in {mode} mode can't take {row}: only {words.host} "
+                "gives the launcher a session to keep warm or recycle",
+                f"{words.install}, or leave {row} out")
+    if target != "headless":
+        return (f"{words.launch} with a window can't take {row}: {words.window}",
+                f"launch it headless, or leave {row} out")
+    return None
+
+
 def option_stamps(values: Mapping[str, object], *,
-                  queue_stop: str | None = None) -> dict[str, str]:
+                  queue_stop: str | None = None,
+                  after_update: bool = True) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
     it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
-    session the fleet lead."""
+    folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
+    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
+    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    offers it. With `after_update` (`relaunch.after_update`), a launch that may relaunch
+    itself (`relaunch_armed`) stamps the old-code line (`selfrecycle.OLD_CODE_LINE`) under
+    turns' `OLD_CODE_LINE_ENV`, where turns offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -882,6 +961,11 @@ def option_stamps(values: Mapping[str, object], *,
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
+    if after_update and relaunch_armed(values):
+        from .. import selfrecycle
+
+        _stamp(env, "turns", _TURNS_OLD_CODE_INTERFACE, "OLD_CODE_LINE_ENV",
+               selfrecycle.OLD_CODE_LINE)
     if queue_stop_holds(values, queue_stop):
         found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
         if found.ok and found.api is not None:
@@ -897,8 +981,16 @@ def option_stamps(values: Mapping[str, object], *,
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
+    if catalog.is_set(values.get(catalog.HAND_IN_ROOT)):
+        _stamp(env, "usage", catalog.STOP_ROOT_USAGE_INTERFACE, "STOP_ROOT_ENV",
+               str(values[catalog.HAND_IN_ROOT]))
+    if values.get(catalog.STOP_AT_COMMIT) is True:
+        _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
+               "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 
@@ -916,6 +1008,20 @@ def relaunch_holds(values: Mapping[str, object]) -> bool:
         harness=str(values.get("harness") or "claude"), target=str(target or ""),
         in_slot=target == "slot", cwd=str(values.get("cwd") or "") or None,
         values=values, source=None, told=True) is None
+
+
+def relaunch_armed(values: Mapping[str, object]) -> bool:
+    """Whether a launch of `values` may relaunch itself, by `selfrecycle.missing` without
+    `told`: set to relaunch, a Claude slot launch where slots run, not in a scratch folder,
+    with a handoff folder, with or without a warn-at mark. A launch not yet placed in a
+    slot counts as in one when its target is a slot."""
+    from .. import selfrecycle
+
+    target = values.get("target")
+    return selfrecycle.missing(
+        harness=str(values.get("harness") or "claude"), target=str(target or ""),
+        in_slot=target == "slot", cwd=str(values.get("cwd") or "") or None,
+        values=values, source=None) is None
 
 
 def stop_holds(values: Mapping[str, object]) -> bool:
@@ -1158,23 +1264,104 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
             raise TooLong(what, size, WORD, "bytes")
 
 
+# -- a sandboxed memory snapshot seat ---------------------------------------------------
+
+@dataclass(frozen=True)
+class Sandbox:
+    """How a harness puts a sandboxed memory snapshot seat's shell calls in an operating
+    system sandbox: `mechanism`, what carries it, and `minimum`, the oldest version of the
+    harness whose mechanism the launch checks take; or, for a harness with none, `missing`,
+    why it has none."""
+
+    mechanism: str = ""
+    minimum: str = ""
+    missing: str = ""
+
+
+#: Each harness's mechanism for the `memory_snapshot_sandboxed` row. Claude Code's own
+#: command sandbox alone carries it; a harness not named here has no command sandbox of
+#: its own either.
+SANDBOXES: Mapping[str, Sandbox] = MappingProxyType({
+    "claude": Sandbox(mechanism="Claude Code's own command sandbox", minimum="2.1.323"),
+    "codex": Sandbox(missing="its sandbox modes leave reads open across the disk, so they "
+                             "can't hide a live folder"),
+    "opencode": Sandbox(missing="it has no command sandbox of its own"),
+    "pi": Sandbox(missing="it has no command sandbox of its own"),
+})
+#: A harness the table doesn't name.
+NO_SANDBOX = Sandbox(missing="it has no command sandbox of its own")
+#: Claude Code's shell-call prefix, which a sandboxed seat refuses from the launch's
+#: environment: it would wrap the agent's commands with a program the sandbox doesn't know.
+SHELL_PREFIX_ENV = "CLAUDE_CODE_SHELL_PREFIX"
+#: The systems a sandboxed seat runs on, as `sys.platform` starts.
+SANDBOX_SYSTEMS = ("darwin", "linux")
+
+
+class SandboxRefused(catalog.Refused):
+    """A sandboxed memory snapshot seat that can't start as asked: the system, the
+    harness, a launch check, or a setting and its file."""
+
+    code = "memory-snapshot-sandboxed"
+
+
+def sandbox_of(harness: str) -> Sandbox:
+    """`harness`'s row of the sandbox table."""
+    return SANDBOXES.get(harness, NO_SANDBOX)
+
+
+def refuse_sandbox(harness: str, env: Mapping[str, str], *,
+                   system: str | None = None) -> Sandbox:
+    """The mechanism of a sandboxed seat on `harness`, launched from `env`. Raises
+    `SandboxRefused` on a system other than Linux and macOS, for a harness with no
+    mechanism (a limit of this version), and when `env` carries its own
+    `CLAUDE_CODE_SHELL_PREFIX`."""
+    row = "memory_snapshot_sandboxed"
+    system = sys.platform if system is None else system
+    if not system.startswith(SANDBOX_SYSTEMS):
+        raise SandboxRefused(row, f"a seat's OS sandbox runs on Linux and macOS, not "
+                                  f"{system}; here the snapshot-read guard and the "
+                                  "after-run check stand alone",
+                             "launch the seat with memory_snapshot_sandboxed off")
+    found = sandbox_of(harness)
+    if not found.mechanism:
+        raise SandboxRefused(row, f"a {harness} seat can't be sandboxed in this version: "
+                                  f"{found.missing}",
+                             "launch it with memory_snapshot_sandboxed off, or launch a "
+                             "claude seat")
+    if (env.get(SHELL_PREFIX_ENV) or "").strip():
+        raise SandboxRefused(row, f"the launch's environment sets {SHELL_PREFIX_ENV}, "
+                                  "which would wrap the seat's commands with a program "
+                                  "the sandbox doesn't know",
+                             f"unset {SHELL_PREFIX_ENV} for the launch, or launch with "
+                             "memory_snapshot_sandboxed off")
+    return found
+
+
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
            "RECYCLE_ON_EXPIRY_ENV",
-           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
+           "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
-           "BYPASS", "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
+           "BYPASS",
+           "CacheWords",
+           "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
+           "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
+           "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
-           "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
+           "Unreadable", "agent_role", "base_env",
+           "cache_row_problem",
+           "cache_rows_set",
+           "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "forked_from",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
-           "options_path", "prompt_path", "relaunch_holds", "stop_holds",
+           "options_path", "prompt_path", "relaunch_armed", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "SCRATCH_ADD_DIR", "with_launch_scratch",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
            "settings_content", "settings_file", "settings_path",

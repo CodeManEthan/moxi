@@ -433,6 +433,22 @@ def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
                            "rest of the machine)")
 
 
+def test_the_doctors_memory_words_name_the_first_in_lines_declared_figure(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+                 "reserve_mib = 1024\ngrowth_mib = 512\n")
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=2048)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 3072)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; the first in line waits for memory: 3.0G available, 3.5G "
+                           "needed (declared 2.0G, 1.0G reserve and 0.5G for the rest of "
+                           "the machine)")
+
+
 def with_fields(k: int, **fields) -> None:
     """Add `fields` to the holder record of place `k`."""
     place = check_line.slot_path(checking.lock_file(), k)
@@ -669,6 +685,42 @@ def test_the_doctor_warns_of_a_quiet_holder(tmp_path):
                        "takes it")
 
 
+def hold_by_hand(**more) -> None:
+    """A command held a place by hand for longer than a quiet output is given."""
+    import time
+
+    path = checking.lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_line.holder_file(path).write_text(json.dumps({
+        **check_line.me(), "step": "hold", "name": "static", "repo": "proj-a",
+        "since": log.stamp(time.time() - check_line.QUIET_S - 60), **more}),
+        encoding="utf-8")
+
+
+def test_the_doctor_names_a_held_command_and_never_calls_it_hung_from_its_start_alone():
+    hold_by_hand()
+    ticket = check_line.take(checking.lock_file(), {
+        **check_line.me(), "step": "hold", "name": "other", "repo": "proj-a"})
+
+    row = by_name()["check lock"]
+    check_line.remove(ticket)
+
+    pid = os.getpid()
+    assert (row.state, row.detail) == (
+        "ok", f"held by pid {pid} (hold static, repo proj-a) for 31 min; its output is its "
+        f"caller's own; 1 waiting: 1. pid {pid} hold other for 0 min")
+
+
+def test_the_doctor_names_a_held_command_whose_holder_is_gone(monkeypatch):
+    hold_by_hand(pid=-1)
+    monkeypatch.setattr(check_line, "run_alive", lambda record: True)
+
+    row = by_name()["check lock"]
+
+    assert row.state == "warn" and "pid -1 (hold static), is gone" in row.detail
+    assert "(hold static): the place frees" in row.fix
+
+
 def test_the_doctor_counts_an_empty_output_from_when_the_lock_was_taken(tmp_path):
     import time
 
@@ -830,3 +882,194 @@ def test_the_doctor_names_a_queue_file_that_ends_in_a_line_with_no_line_end(
     path.write_bytes(tail)
     (row,) = doctor._queues()
     assert "no line end" in repr(row) and str(path) in row.fix
+
+
+@pytest.mark.parametrize("bad, why", [
+    (b"not json", "not JSON"),
+    (b'["a", "list"]', "JSON but no object"),
+    (b'{"event": "run", "note": "\xff\xfe"}', "not UTF-8"),
+], ids=["not-json", "no-object", "not-utf8"])
+def test_the_doctor_names_a_queue_file_it_cant_read_and_goes_on(monkeypatch, bad, why):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a", "proj-b"])
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"event": "run"}\n' + bad + b'\n{"event": "run"}\n')
+    with pytest.raises((ValueError, AttributeError)):
+        queue_file.read("proj-a")   # the lander still stops at the line
+
+    found = by_name()
+
+    row = found["queue proj-a"]
+    assert row.state == "warn", row
+    assert f"line 2 of the queue file can't be read ({why})" in row.detail
+    assert row.fix == f"mend or remove line 2 of {path}"
+    assert found["queue proj-b"].state == "ok"
+    assert {"check lock", "private files", "leftovers"} <= set(found)
+
+
+def test_the_doctor_names_a_queue_file_whose_fields_dont_fold(monkeypatch):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    path = queue_file.queue_file("proj-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"event": "batch", "state": "built", "members": 5}\n')
+
+    (row,) = doctor._queues()
+
+    assert row.state == "warn" and "the queue file can't be read (TypeError" in row.detail
+    assert str(path) in row.fix
+
+
+# -- the first in line, read as the line reads it ------------------------------------------
+
+def stale_ticket(path: Path) -> None:
+    """Make the ticket at `path` read as untouched for longer than a ticket stays fresh."""
+    import time
+
+    then = time.time() - check_line.TICKET_STALE_S - 30
+    os.utime(path, (then, then))
+
+
+def test_a_lander_first_beside_a_pre_check_parts_place_is_not_said_to_wait_on_it(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 2048\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=1024)
+    with_fields(1, step=check_line.PRECHECK_STEP, part="lint", alone=True)
+    lander = wait_in_line("queue/proj-a", "b3", memory_mib=1024, first=True)
+    by_lander = by_name()["check lock"].detail
+    check_line.remove(lander)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    by_check = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert "the first in line waits" not in by_lander
+    assert by_check.endswith("; the first in line waits: proj-a/other B1 runs alone")
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["none-held", "beside"])
+@pytest.mark.parametrize("gate, words", [
+    ("start_free_mib = 4096",
+     "waiting for free memory: 2.0G available, any start needs 4.0G"),
+    ('start_spacing_s = { "2" = 30 }',
+     "waiting for the machine's load: 5.0, a start needs it under 2"),
+], ids=["floor", "load"])
+def test_the_doctor_names_the_gate_that_holds_the_first_in_line(
+        write_config, holder, monkeypatch, gate, words, beside):
+    write_config(f"[check_lock]\nat_once = 2\n{gate}\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 2048)
+    monkeypatch.setattr(check_line, "load_now", lambda: 5.0)
+    held = hold(holder, 1, memory_mib=100) if beside else None
+    wait_in_line("proj-a/w", "B1", memory_mib=100)
+
+    detail = by_name()["check lock"].detail
+    if held is not None:
+        held.stdin.close()
+
+    assert detail.endswith(
+        f"; the first in line is held by the gate before any start: {words}")
+
+
+def test_the_doctor_names_the_spacing_while_the_last_start_holds_its_place(
+        write_config, holder, monkeypatch):
+    import time
+
+    write_config('[check_lock]\nat_once = 2\nstart_spacing_s = { "8" = 600 }\n')
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    monkeypatch.setattr(check_line, "load_now", lambda: 1.0)
+    path = checking.lock_file()
+    tag = a_tag()
+    wait_in_line("proj-a/w", "B1", memory_mib=100)
+    check_line.last_start_file(path).write_text(
+        json.dumps({"at_s": time.time() - 5, "k": 1, "run_tag": tag}), encoding="utf-8")
+    gone = by_name()["check lock"].detail
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, run_tag=tag)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert "held by the gate" not in gone   # the run started last holds no place
+    assert ("; the first in line is held by the gate before any start: waiting between "
+            "starts: 600 s apart at load 1.0, the last ") in detail
+
+
+def test_a_stale_ticket_at_the_head_is_not_the_first_in_line_described(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nworkers_max = 16\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, workers=12)
+    stale_ticket(wait_in_line("proj-a/s", "B1", memory_mib=100, workers=2))
+    wait_in_line("proj-a/w", "B1", memory_mib=100, workers=8)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert ("; the first in line waits for test workers: 12 of 16 in use, its 8; "
+            in detail)
+
+
+def test_the_doctor_says_the_window_after_a_whole_check_holds_the_first_in_line(
+        write_config):
+    import time
+
+    write_config("[check_lock]\nat_once = 2\nbetween_checks_s = 600\n")
+    wait_in_line("proj-a/w", "B1")
+    check_line.window_file(checking.lock_file()).write_text(
+        json.dumps({"at_s": time.time()}), encoding="utf-8")
+    held_back = by_name()["check lock"].detail
+    wait_in_line("proj-a/p", "B2", step=check_line.PRECHECK_STEP, part="lint")
+
+    detail = by_name()["check lock"].detail
+
+    assert ("; the first in line is a whole check waiting for the window after a whole "
+            "check (check_lock.between_checks_s): runs that are not whole checks may "
+            "start first for ") in held_back
+    assert detail.index("proj-a/p B2") < detail.index("proj-a/w B1")
+    assert "waiting for the window" not in detail
+
+
+def test_a_poll_of_the_line_and_the_doctor_find_the_same_first_and_reason(
+        write_config, holder, monkeypatch):
+    from test_check_slots import fields
+
+    from moxi_rounds import settings as own
+
+    write_config("[check_lock]\nat_once = 2\nworkers_max = 16\n")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 8192)
+    held = hold(holder, 1, memory_mib=100)
+    with_fields(1, workers=12)
+    stale_ticket(wait_in_line("proj-a/s", "B1", memory_mib=100, workers=2))
+    fronts: list = []
+    if hasattr(check_line, "front"):
+        reading = check_line.front
+        monkeypatch.setattr(check_line, "front",
+                            lambda *args, **kwargs: fronts.append(
+                                reading(*args, **kwargs)) or fronts[-1])
+    seen: dict = {}
+
+    class Polled(Exception):
+        pass
+
+    def on_poll(ticket: Path) -> None:
+        seen.update(ticket=ticket, detail=by_name()["check lock"].detail,
+                    reason=check_line.ticket_at(ticket).fields[check_line.WAITING_ON])
+        raise Polled
+
+    with pytest.raises(Polled), check_line.slot(
+            checking.lock_file(), fields("proj-a/w"), memory_mib=100, workers=8,
+            limits=lambda: checking.lock_limits(own.load()), available=lambda: 8192,
+            on_poll=on_poll):
+        pass
+    held.stdin.close()
+
+    assert seen["reason"] == "workers"
+    assert ("; the first in line waits for test workers: 12 of 16 in use, its 8; "
+            in seen["detail"])
+    (found,) = fronts
+    assert found.ticket.path == seen["ticket"]
+    assert found.decision.reason == seen["reason"]

@@ -37,10 +37,12 @@ gets neither, and a seat with instructions says so in one warning line; the post
 then goes on the opening prompt's second line.
 
 In `host` mode `add_dir` and `trust_cwd` are `--option` items whose key is a TOML dotted
-key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`. The
-host reads the key as TOML does, so the quoted directory stays one part, dots and all,
-and its quotes come off. Plain `codex -c` splits a key at every dot and keeps the quotes,
-which is why the other modes trust the directory with an inline table instead.
+key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`; and
+`search`, which the host has no flag for, is the item `web_search="live"`, after the
+`config` items so the row wins over a `web_search` among them. The host reads the key as
+TOML does, so the quoted directory stays one part, dots and all, and its quotes come off.
+Plain `codex -c` splits a key at every dot and keeps the quotes, which is why the other
+modes trust the directory with an inline table instead.
 
 **The folder's trust** is settled on the argv in every mode (`codex_trust`, read into
 `Context.codex_trust`): `trusted` for the launch folder with `trust_cwd` on, and with it
@@ -63,10 +65,32 @@ passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE
 `catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
 `--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
 
+**Live web search.** A launch whose command turns live web search on gets one warning,
+`LIVE_SEARCH`, read off its flags and passed-on words once they are put together
+(`live_search`), never off its prompt: the window's `--search`, or a `web_search`
+override of `live` or `indexed` in what the started program reads (`-c` and `--config`
+in the window and `codex exec`, `--option` under the host). What a `--profile`, the
+user's own Codex config or a feature switch sets is not read.
+
 **Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row adds one
 `skills.config` override after its `config` items (`-c`, or the host's `--option`) that
 switches off, by its `SKILL.md`'s path, every skill the session would see that the row
 does not keep. The launch records the override's SHA-256 as `skills_hash`.
+
+**The scratch folder** (`Context.launch_scratch_dir`, `scratch_rows`). Codex builds each tool
+shell's environment from its `shell_environment_policy`, so a launch adds one `config`
+item after its own and the skills override, `shell_environment_policy.set.
+MOXI_LAUNCHER_SCRATCH='<path>'` (a TOML literal string; a basic one for a path holding a
+single quote), never a whole table. A policy that is include-only (`include_only`, or an
+include in `filters`) still drops it: one in the settings Codex reads for the launch
+(`user_config`: the user's `config.toml`, the profile the launch names, and a trusted
+project's own `.codex/config.toml` files) or in the launch's own `config` items gives a
+warning, and is left as it is; a layer that can't be read gives one too. The folder also goes after the
+launch's own `add_dir` entries, except under a `read-only` sandbox, where `codex
+--add-dir` exits at once. In host mode that row is `writable_roots`, which replaces the
+user's own list: with no `add_dir` asked for, the list those settings give comes first;
+a layer of them that can't be read leaves the folder out, with a warning. Nothing of it is
+in the launch's values.
 
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
@@ -78,16 +102,36 @@ refused. A relaunch, a repair and a recycle are not resumes, and start a new thr
 A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
+
+Where turns gives a reason its Codex host can't start on this system
+(`presets.codex_host_refusal`), a launch with a comms name is refused before anything
+starts, and so is one in a window while turns' codex extra is installed, each with that
+reason (`refused`). A headless launch without a name is `exec`, with the reason in its
+warning (`refused_warning`), and its resume or fork is refused with it. Without the extra
+a window opens plain Codex, as above.
+
+**Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set need
+turns' host, Unix sockets for it, and no window (`refuse_cache_rows`, OpenCode's rule
+with Codex's words): outside host mode nothing asks about the session, where Python has
+no Unix sockets (Windows) the host can't reach it, and Codex's window doesn't show Moxi a
+half-typed prompt, so Moxi starts no nudge, clear or compact there. Each is refused
+(`NotCarried`); one set in `[defaults]` is left out by the resolver, with a warning,
+before it gets here. A host launch grants turns `clear` or `compact` as
+`recycle_on_expiry` names (`common.commands`).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import os
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 from moxi import harnesses as harness_table
 
-from .. import catalog, skills
+from .. import catalog, codex_trust, skills
 from . import common
 from .common import Composition, Context, NoBrief, NotYet
 
@@ -96,12 +140,12 @@ HARNESS = "codex"
 ORDER = ("update_check",
          "model_auto_compact_token_limit",
          "model_context_window",
-         "cwd", "model", "sandbox", "approval", "skip_git_check", "profile", "search",
-         "add_dir", "config", "trust_cwd")
+         "cwd", "model", "sandbox", "approval", "access_mode", "skip_git_check", "profile",
+         "search", "add_dir", "config", "trust_cwd")
 HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
               "model_auto_compact_token_limit",
               "model_context_window",
-              "add_dir", "config", "trust_cwd")
+              "add_dir", "config", "search", "trust_cwd")
 #: The row whose spelling passes the folder's trust level.
 TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
@@ -111,8 +155,81 @@ HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns 
                 "its codex extra, or this system has no Unix sockets for it), so this "
                 "headless Codex launch runs as codex exec: turns can't reach it, and no "
                 "steer goes into its turn")
+#: What a window or named Codex launch can do where turns' Codex host can't start on
+#: this system; a launch without a name gives no identity to leave out.
+REFUSED_HINT = ("run codex yourself in that folder (codex resume for an earlier "
+                "session), or launch headless without an identity, which runs codex exec")
+REFUSED_HINT_UNNAMED = ("run codex yourself in that folder (codex resume for an earlier "
+                        "session), or launch headless, which runs codex exec")
 MODELS_CACHE = "models_cache.json"
+#: The warning of a launch whose command turns live web search on (`live_search`).
+LIVE_SEARCH = ("live web search is on: Codex searches the web without asking, and "
+               "Moxi's guards don't check its searches")
+#: The values of Codex's `web_search` that reach the live web.
+LIVE_SEARCH_VALUES = frozenset({"indexed", "live"})
+#: The flags whose `key=value` override the program started in each mode reads.
+OVERRIDE_FLAGS = {"exec": ("-c", "--config"), "host": ("--option",),
+                  "interactive": ("-c", "--config")}
+_UNSET = object()
+
+
+def refused(reason: str, *, named: bool) -> NotYet:
+    """The refusal of a Codex launch with a comms name (`named`) or in a window, where
+    turns gives `reason` why its Codex host can't start on this system."""
+    if named:
+        return NotYet("identity", "a Codex launch with an identity runs under turns' Codex "
+                      f"host, which can't start here: {reason}", REFUSED_HINT)
+    return NotYet("target", "a Codex launch in a window runs under turns' Codex host, "
+                  f"which can't start here: {reason}", REFUSED_HINT_UNNAMED)
+
+
+def refused_warning(reason: str) -> str:
+    """The warning of a headless Codex launch without a name that runs as `codex exec`
+    because turns gives `reason` why its Codex host can't start on this system."""
+    return (f"turns' Codex host can't start here: {reason}. Launching codex exec "
+            "without turns, so no steer reaches its turn")
+
+
+def _host_refusal(ctx: Context) -> str | None:
+    """turns' reason its Codex host can't start on this system, asked only with turns."""
+    if "turns" not in ctx.modules:
+        return None
+    from ..presets import codex_host_refusal
+
+    return codex_host_refusal()
 COMPACTION_LIMIT = 10_000_000
+#: How the cache-timer rows' refusal names a Codex launch (`refuse_cache_rows`).
+CACHE_WORDS = common.CacheWords(
+    launch="a Codex launch", host="turns' Codex host",
+    install="install moxi-turns with its codex extra",
+    window=("Codex's window doesn't show Moxi a half-typed prompt, so Moxi starts no "
+            "nudge, clear or compact there"))
+
+
+class NotCarried(catalog.Refused):
+    """A row set for a Codex launch that its mode, target or system can't carry."""
+
+    code = "not-carried"
+
+
+def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
+    """Why a Codex launch in `mode` on `target` can't take the cache-timer row `row` set,
+    or None (`common.cache_row_problem`). turns' Codex host reaches Codex over Unix
+    sockets, so where Python has none (Windows) no launch can take it."""
+    from ..presets import unix_sockets
+
+    return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS,
+                                    sockets=unix_sockets())
+
+
+def refuse_cache_rows(values: Mapping[str, object], mode: str, target: str) -> None:
+    """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set where neither can
+    act (`cache_row_problem`): where Python has no Unix sockets, outside turns' host, and
+    in a window (a terminal or slot target)."""
+    for row in common.cache_rows_set(values):
+        found = cache_row_problem(row, mode, target)
+        if found is not None:
+            raise NotCarried(row, *found)
 
 
 def context_window(model: object, env: Mapping[str, str]) -> int | None:
@@ -140,6 +257,87 @@ def context_window(model: object, env: Mapping[str, str]) -> int | None:
     return None
 
 
+def live_search(words: Sequence[str], mode: str) -> bool:
+    """Whether `words`, the flags and passed-on words of a Codex launch in `mode` (never
+    its prompt), turn live web search on: the window's `--search`, which wins whatever
+    override stands beside it, or else the last `web_search` override the started
+    program reads (`OVERRIDE_FLAGS`) with a value in `LIVE_SEARCH_VALUES`. An override
+    is `-c key=value`, `-ckey=value`, `-c=key=value`, or a long flag with its value as
+    the next word or after `=`. Under `-c` and `--config` the key is the text before the
+    first `=`, trimmed; under the host's `--option` it is a TOML dotted key. The value
+    is read as TOML, else as the bare text with the quotes around it taken off, as Codex
+    and turns' host read it. Reading stops at a `--`."""
+    flags = OVERRIDE_FLAGS.get(mode, ())
+    found: object = None
+    words = [str(word) for word in words]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if word == "--search" and mode == "interactive":
+            return True
+        flag, item = _override(word, flags)
+        if flag is None:
+            continue
+        if item is None:
+            if i >= len(words):
+                break
+            item, i = words[i], i + 1
+        value = _web_search(item, dotted=flag == "--option")
+        if value is not _UNSET:
+            found = value
+    return isinstance(found, str) and found in LIVE_SEARCH_VALUES
+
+
+def _override(word: str, flags: Sequence[str]) -> tuple[str | None, str | None]:
+    """The override flag of `flags` that `word` is, and its attached item, if any."""
+    for flag in flags:
+        if word == flag:
+            return flag, None
+        if flag.startswith("--"):
+            if word.startswith(f"{flag}="):
+                return flag, word[len(flag) + 1:]
+        elif word.startswith(flag):
+            return flag, word[len(flag):].removeprefix("=")
+    return None, None
+
+
+def _web_search(item: str, *, dotted: bool) -> object:
+    """The value `item` gives `web_search`, or `_UNSET` when it overrides another key."""
+    if dotted:
+        at = item.find("=")
+        while at != -1 and _dotted_key(item[:at]) is None:
+            at = item.find("=", at + 1)
+        if at == -1 or _dotted_key(item[:at]) != ["web_search"]:
+            return _UNSET
+    else:
+        at = item.find("=")
+        if at == -1 or item[:at].strip() != "web_search":
+            return _UNSET
+    text = item[at + 1:]
+    try:
+        return tomllib.loads(f"value = {text}")["value"]
+    except tomllib.TOMLDecodeError:
+        return text.strip().strip("\"'")
+
+
+def _dotted_key(key: str) -> list[str] | None:
+    """`key`'s parts read as a TOML dotted key, or None when it is not one."""
+    if "\n" in key or "\r" in key:
+        return None
+    try:
+        node: object = tomllib.loads(f"{key} = 0")
+    except tomllib.TOMLDecodeError:
+        return None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        (part, node), = node.items()
+        parts.append(part)
+    return parts if node == 0 and not isinstance(node, bool) and parts else None
+
+
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
     """The launch's comms name, when it has one and comms is installed."""
     identity = values.get("identity")
@@ -165,6 +363,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
         if not identity:
             from ..presets import unix_sockets
 
+            reason = _host_refusal(ctx)
+            if reason is not None:
+                return "exec", (refused_warning(reason),)
             if "turns" in ctx.modules and ctx.host and unix_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
@@ -177,6 +378,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
                          "wrapper (moxi comms codex), which this comms does not offer",
                          f"install {needed('comms')}, or leave the identity out")
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise refused(reason, named=True)
         if "turns" not in ctx.modules or not ctx.host:
             raise NotYet("identity", "a Codex launch with an identity runs under turns' "
                          "Codex host, which can't start here",
@@ -186,6 +390,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     if "turns" in ctx.modules:
         if ctx.host:
             return "host", ()
+        reason = _host_refusal(ctx)
+        if reason is not None and _extra_installed():
+            raise refused(reason, named=False)
         return "interactive", ("turns' Codex host can't start here (it is not "
                                "installed, or turns lacks its codex extra), so this Codex "
                                "launch runs without turns: its brief is the opening "
@@ -211,8 +418,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         _resumable(mode_, identity, ctx)
     if ctx.fork_of and mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("fork", "only turns' Codex host forks a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex fork")
         raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
                      f"runs in {mode_} mode", "install moxi-turns with its codex extra")
+    # After the refusals of a launch that can't start at all: their reason comes first.
+    refuse_cache_rows(values, mode_, str(values.get("target") or "terminal"))
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text,
@@ -259,6 +472,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         if override is not None:
             applied["config"] = [*(applied.get("config") or ()), override]
         skills_hash = skills.digest(override or "")
+    if ctx.launch_scratch_dir:
+        warnings += scratch_rows(applied, ctx, mode_, host=host,
+                                 read_only=values.get("sandbox") == "read-only")
     trust = ctx.codex_trust
     if trust is not None:
         if trust.level is not None:
@@ -289,6 +505,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
             [prompt] if prompt is not None else []) + flags + extra
+    if live_search(flags + extra, mode_):
+        warnings.append(LIVE_SEARCH)
 
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
                         fork_of=ctx.fork_of,
@@ -312,6 +530,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        skills_hash=skills_hash)
 
 
+def _extra_installed() -> bool:
+    from ..presets import _codex_extra_installed
+
+    return _codex_extra_installed()
+
+
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
     """Refuse a Codex resume that turns' host can't make: one with no thread id, one in a
     mode other than `host`, or one with an identity whose comms' Codex wrapper can't
@@ -323,22 +547,275 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "Codex launch with an identity can't be resumed",
                      "upgrade moxi-comms")
     if mode_ != "host":
+        reason = _host_refusal(ctx)
+        if reason is not None:
+            raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and it "
+                         f"can't start here: {reason}", "use codex resume")
         raise NotYet("resume", "only turns' Codex host resumes a Codex thread, and this "
                      f"launch runs in {mode_} mode",
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
+# -- the launch's scratch folder ----------------------------------------------------------
+
+#: The config key Codex builds each tool shell's environment from.
+SHELL_POLICY = "shell_environment_policy"
+#: The `add_dir` row's host-mode key, which replaces the user's own list.
+WRITABLE_ROOTS = ("sandbox_workspace_write", "writable_roots")
+
+
+@dataclass(frozen=True)
+class UserConfig:
+    """What a Codex launch reads of Codex's own settings for its scratch folder
+    (`user_config`): the user's `config.toml` path, the merged `writable_roots` (empty
+    when none is set), `problem` when a layer is there and can't be read, `include_only`,
+    a line naming an include-only shell environment policy the merged settings set (None
+    for none), and `include_from`, the layers whose own policy sets it."""
+
+    path: str
+    writable_roots: tuple[str, ...] = ()
+    problem: str | None = None
+    include_only: str | None = None
+    include_from: tuple[str, ...] = ()
+
+
+#: The folder of a project's own Codex config, and the markers of a project's root when
+#: the settings set no `project_root_markers`.
+PROJECT_DIR = ".codex"
+ROOT_MARKERS = (".git",)
+
+
+def profile_file(env: Mapping[str, str], profile: str) -> Path:
+    """The file Codex's `--profile <profile>` layers on the user's config."""
+    return codex_trust.config_file(env).with_name(f"{profile}.config.toml")
+
+
+def profiles(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The profiles in the Codex home of a session with environment `env`."""
+    home = codex_trust.config_file(env).parent
+    try:
+        names = sorted(entry.name for entry in home.iterdir())
+    except OSError:
+        return ()
+    return tuple(name.removesuffix(".config.toml") for name in names
+                 if name.endswith(".config.toml") and name != codex_trust.CONFIG_FILE)
+
+
+def user_config(env: Mapping[str, str], *, cwd: str | None = None,
+                profile: str | None = None) -> UserConfig:
+    """Read the settings Codex itself uses for a launch in `cwd` with environment `env`,
+    as codex-cli lays them, each later layer winning key by key: the user's
+    `config.toml`; the launch's `profile`, `<CODEX_HOME>/<profile>.config.toml`; then each
+    `.codex/config.toml` from the project's root (the nearest folder at or above `cwd`
+    holding one of `project_root_markers`, `.git` by default, else `cwd`) down to `cwd`,
+    each only where those settings trust its folder (`codex_trust.level_of`): for a trust
+    the launch passes on its command line Codex reads no project file. A layer that is
+    missing adds nothing; one that can't be read or doesn't parse is named in `problem`,
+    and the layers after it are still read."""
+    base = codex_trust.config_file(env)
+    problems: list[str] = []
+    layers: list[tuple[str, dict]] = []
+
+    def read(path: Path) -> None:
+        try:
+            config = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            problems.append(f"{path} can't be read: {exc}")
+            return
+        layers.append((str(path), config))
+
+    read(base)
+    if profile:
+        read(profile_file(env, profile))
+    if cwd:
+        known = _merged(config for _, config in layers)
+        projects = known.get("projects")
+        projects = projects if isinstance(projects, Mapping) else {}
+        here = Path(os.path.abspath(cwd))
+        for project_dir in _project_dirs(here, known.get("project_root_markers")):
+            if codex_trust.level_of(projects, str(project_dir))[0] == codex_trust.TRUSTED:
+                read(project_dir / PROJECT_DIR / codex_trust.CONFIG_FILE)
+    merged = _merged(config for _, config in layers)
+    found = include_only(merged.get(SHELL_POLICY))
+    where = tuple(path for path, config in layers
+                  if include_only(config.get(SHELL_POLICY))) if found else ()
+    table = merged.get(WRITABLE_ROOTS[0])
+    roots = table.get(WRITABLE_ROOTS[1], []) if isinstance(table, Mapping) else []
+    if not isinstance(roots, list) or not all(isinstance(item, str) for item in roots):
+        problems.append(f"Codex's settings set {'.'.join(WRITABLE_ROOTS)} to something "
+                        "other than a list of paths")
+        roots = []
+    return UserConfig(str(base), tuple(roots), "; ".join(problems) or None, found, where)
+
+
+def _merged(configs) -> dict:
+    """The tables `configs` merged in order, a later value winning; tables merge key by
+    key, any other value (a list too) is replaced whole."""
+    out: dict = {}
+    for config in configs:
+        _merge_into(out, config)
+    return out
+
+
+def _merge_into(into: dict, config: Mapping) -> None:
+    for key, value in config.items():
+        if isinstance(value, Mapping) and isinstance(into.get(key), dict):
+            _merge_into(into[key], value)
+        else:
+            into[key] = _merged([value]) if isinstance(value, Mapping) else value
+
+
+def _project_dirs(cwd: Path, markers: object) -> list[Path]:
+    """The folders from the project's root down to `cwd`, root first."""
+    names = (tuple(markers) if isinstance(markers, list)
+             and all(isinstance(name, str) for name in markers) else ROOT_MARKERS)
+    root = cwd
+    for candidate in (cwd, *cwd.parents):
+        if any(os.path.lexists(candidate / name) for name in names):
+            root = candidate
+            break
+    found = [cwd]
+    while found[-1] != root:
+        found.append(found[-1].parent)
+    return found[::-1]
+
+
+def include_only(policy: object) -> str | None:
+    """What makes Codex's `shell_environment_policy` table `policy` include-only, or None:
+    a non-empty `include_only`, or any `filters` entry that includes."""
+    if not isinstance(policy, Mapping):
+        return None
+    found = []
+    if policy.get("include_only"):
+        found.append("include_only")
+    filters = policy.get("filters")
+    entries = (list(filters.values()) if isinstance(filters, Mapping)
+               else list(filters) if isinstance(filters, list) else [])
+    if any(entry == "include" or (isinstance(entry, Mapping)
+                                  and ("include" in entry or "include" in entry.values()))
+           for entry in entries):
+        found.append("an include in filters")
+    return " and ".join(found) or None
+
+
+def items_policy(items: Sequence[object]) -> object:
+    """The `shell_environment_policy` table a launch's own `config` items set, as Codex
+    reads them in order (a key split at each dot, the value as TOML); items that don't
+    read are passed over."""
+    config: dict[str, object] = {}
+    for item in items:
+        key, sep, raw = str(item).partition("=")
+        if not sep:
+            continue
+        parts = [part.strip() for part in key.split(".")]
+        try:
+            value = tomllib.loads(f"v = {raw}")["v"]
+        except tomllib.TOMLDecodeError:
+            continue
+        node = config
+        for part in parts[:-1]:
+            inner = node.get(part)
+            if not isinstance(inner, dict):
+                inner = node[part] = {}
+            node = inner
+        node[parts[-1]] = value
+    return config.get(SHELL_POLICY)
+
+
+def toml_string(text: str) -> str:
+    """`text` as a TOML literal string, so a Windows path's backslashes stay as they are;
+    a text a literal string can't hold (a single quote, a control character) as a basic
+    string with its escapes."""
+    if "'" in text or any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in text):
+        return catalog.toml_literal(text)
+    return f"'{text}'"
+
+
+def scratch_item(path: str) -> str:
+    """The `config` item that sets the scratch variable in every tool shell Codex runs,
+    beside whatever the user's own `shell_environment_policy` keeps."""
+    from ..scratch import SCRATCH_ENV
+
+    return f"{SHELL_POLICY}.set.{SCRATCH_ENV}={toml_string(path)}"
+
+
+def scratch_rows(applied: dict[str, object], ctx: Context, mode_: str, *, host: bool,
+                 read_only: bool) -> list[str]:
+    """Add the launch's scratch folder (`ctx.launch_scratch_dir`) to `applied`: one
+    `scratch_item` after its `config` items, and the folder after its `add_dir` entries.
+    Under a read-only sandbox `add_dir` gets nothing (`codex --add-dir` there exits at
+    once). In host mode the row becomes `writable_roots`, which replaces the user's own:
+    with no `add_dir` asked for, the user's list from `config.toml` comes first, and when
+    that file can't be read the folder is left out, with a warning. Returns the warnings,
+    with one naming an include-only shell environment policy the variable won't pass."""
+    path = str(ctx.launch_scratch_dir)
+    warnings: list[str] = []
+    own_items = list(applied.get("config") or ())
+    applied["config"] = [*own_items, scratch_item(path)]
+    user = ctx.codex_config
+    policies = ([(", ".join(user.include_from) or user.path, user.include_only)]
+                if user is not None else [])
+    policies.append(("this launch's config items", include_only(items_policy(own_items))))
+    if user is not None and user.problem is not None:
+        warnings.append(f"whether Codex's {SHELL_POLICY} lets MOXI_LAUNCHER_SCRATCH ({path}) "
+                        f"into its tool shells can't be told: {user.problem}")
+    for where, found in policies:
+        if found:
+            warnings.append(f"Codex's {SHELL_POLICY} in {where} sets {found}, so its tool "
+                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path}); the "
+                            "launcher leaves your policy as it is")
+    if read_only or mode_ not in catalog.load(HARNESS).rows["add_dir"].modes:
+        return warnings
+    given = list(applied.get("add_dir") or ())
+    if host and not given:
+        if user is not None and user.problem is not None:
+            warnings.append(f"the scratch folder {path} is not added to "
+                            f"{'.'.join(WRITABLE_ROOTS)}: {user.problem}, and the list "
+                            "would replace yours")
+            return warnings
+        given = list(user.writable_roots) if user is not None else []
+    applied["add_dir"] = [*given, path]
+    return warnings
+
+
 __all__ = [
+    "CACHE_WORDS",
     "COMPACTION_LIMIT",
     "HARNESS",
     "HOST_MISSING",
     "HOST_ORDER",
+    "LIVE_SEARCH",
+    "LIVE_SEARCH_VALUES",
     "MODELS_CACHE",
     "ORDER",
+    "OVERRIDE_FLAGS",
+    "PROJECT_DIR",
+    "REFUSED_HINT",
+    "REFUSED_HINT_UNNAMED",
+    "ROOT_MARKERS",
+    "SHELL_POLICY",
     "TRUST",
     "TRUST_ROW",
+    "WRITABLE_ROOTS",
+    "NotCarried",
+    "UserConfig",
+    "cache_row_problem",
     "comms_identity",
     "compose",
     "context_window",
+    "include_only",
+    "items_policy",
+    "live_search",
     "mode",
+    "profile_file",
+    "profiles",
+    "refuse_cache_rows",
+    "refused",
+    "refused_warning",
+    "scratch_item",
+    "scratch_rows",
+    "toml_string",
+    "user_config",
 ]

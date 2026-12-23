@@ -45,7 +45,28 @@ debt whose work tree is gone is cleared. When it can't, the pass ends `index-bus
 commits nothing. The work tree's index is never written but by that catch-up, so a pass that ends
 any other way leaves it as it found it.
 
-Every path the committer hands git is literal by its own form (`:(literal)<path>`). A list
+A changed path whose folder in the work tree, read from the top down with `lstat`, is now
+a link (or a junction) is taken out of the own index with `update-index --force-remove`
+and named, `removed from the index: its folder <folder> is now a link`. Nothing is done to
+it on disk, and nothing is read through the link; the commit holds it as removed, and the
+link itself is staged as any new path. A folder that is missing or can't be read is no
+link, and the top of the work tree is never checked: a plain deletion goes as any other.
+The spec's state keeps each such folder (`behind_link`) with the first `NAMED` of those
+paths and their count while the folder is still a link, and the doctor shows it.
+
+The rest is staged in batches, each at most `ADD_BATCH_PATHS` paths and `ADD_BATCH_BYTES`
+bytes and each `git add` under `ADD_BATCH_TIMEOUT_S`. A batch that runs out of time is left
+out, each path named with that reason, and the lock a stopped git leaves beside the own
+index is removed; the batches before it stay staged. A pass stages at most
+`ADD_PASS_PATHS` paths and starts no batch after `ADD_PASS_S`; what is left waits for the
+next pass, which the line says. A batch git refuses (a path deleted since status read it)
+is tried again once status has been read again; on that second try a batch git still
+refuses is halved until the paths it refuses are found, each named with git's reason, in
+at most `ADD_SPLIT_CALLS` adds a pass, past which a piece is left out whole. When no batch
+could be staged, the pass ends `error`.
+
+Every path the committer hands git is literal by its own form (`:(literal)<path>`), or a
+name `update-index --stdin` reads as it is. A list
 of changed paths goes on stdin (`--pathspec-from-file=- --pathspec-file-nul`); the only
 paths in argv are the spec's own, at most 64 paths and 8 KiB. Every call goes through
 `git()` with a clean environment: the committer sets no pathspec variable and passes no
@@ -63,7 +84,7 @@ The git calls of a pass (`own` marks a call on the own index):
 | dirty | `status --porcelain -z --untracked-files=all --no-renames -- <spec paths>` |
 | staged before | `diff-index --cached --raw -z --no-renames <base> -- <spec paths>` |
 | own index | `read-tree -m <base>` (`read-tree --empty` on an unborn branch), own |
-| stage | `add --all --pathspec-from-file=- --pathspec-file-nul`, own |
+| stage | paths behind a link: `update-index --force-remove -z --stdin`, own; per batch, `add --all --pathspec-from-file=- --pathspec-file-nul`, own |
 | ours | `diff-index --cached --raw -z -M <base> -- <spec paths>`, own |
 | drop | `reset -q <base> --pathspec-from-file=- --pathspec-file-nul` (`rm --cached -q --ignore-unmatch` on an unborn branch), then the `diff-index` again to verify, own |
 | message | `interpret-trailers --in-place --no-divider --trailer k=v... <file>`; `config --get commit.cleanup`; `stripspace [--strip-comments]` |
@@ -116,6 +137,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -161,6 +183,19 @@ MAX_SLOW = 4
 MAX_PUSH_TIMEOUT = PUSH_TIMEOUT * 2 ** MAX_SLOW
 #: How many left-out or unjudged paths a result's line names before "and N more".
 NAMED = 5
+#: A batch of `git add` holds at most this many paths, and this many bytes of files (one
+#: file over it is a batch of its own); each add runs under `ADD_BATCH_TIMEOUT_S`.
+ADD_BATCH_PATHS = 1000
+ADD_BATCH_BYTES = 64 * 1024 * 1024
+ADD_BATCH_TIMEOUT_S = DEFAULT_TIMEOUT
+#: A pass stages at most this many paths, and starts no batch this many seconds after its
+#: first; the rest waits for the next pass.
+ADD_PASS_PATHS = 10_000
+ADD_PASS_S = 120.0
+#: The most adds a pass spends halving the batches git refuses.
+ADD_SPLIT_CALLS = 32
+#: The longest `Spec.doc`.
+DOC_MAX_CHARS = 200
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 _TARGET = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*")
@@ -169,6 +204,10 @@ _REMOTE = re.compile(r"[^\s]+")
 
 #: The clock; tests replace it.
 _now = time.time
+#: The reparse tag of a Windows junction (`stat.IO_REPARSE_TAG_MOUNT_POINT` there).
+_MOUNT_POINT = 0xA0000003
+#: How the committer reads a folder's own entry, never through a link; tests replace it.
+_lstat = os.lstat
 #: Numbers this process's own index files.
 _own_count = itertools.count(1)
 
@@ -188,6 +227,11 @@ class Spec:
     Prepared. Either callable may be given as a `"pkg.mod:fn"` string. `push` names the
     remote to push to (None: no push); `push_backoff_s` is the seconds after a failed push
     before the next attempt; `max_bytes` caps each file's size (None: no cap).
+
+    Two fields say what runs it, for a reader such as repo's page, and change nothing in a
+    pass: `doc` is one line saying what the spec does for its user (`commits and pushes
+    your notes on its own`), and `timer` the `<module>/<name>` of the timer that runs it
+    (its row id on the Services page). Each is None when its module says nothing.
     """
 
     name: str
@@ -201,6 +245,8 @@ class Spec:
     push: str | None = None
     push_backoff_s: float = 300
     max_bytes: int | None = 10 * 1024 * 1024
+    doc: str | None = None
+    timer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -237,7 +283,8 @@ class PrepareContext:
 @dataclass(frozen=True)
 class CommitResult:
     """One pass's outcome. `status` is the commit part's (one of `STATUSES`); `left` holds
-    each path left out, with why; `unjudged` each committed path prepare didn't judge;
+    each path left out, with why, and each path a landed commit removed because its folder
+    is now a link; `unjudged` each committed path prepare didn't judge;
     `pushed` the branches pushed level with their remote; `push_error` what failed in the
     push part; `hook_lines` every line git and the git hooks printed; `pushed_part`, for
     each branch pushed a piece short of its tip, `(branch, sent, left)`: the commits the
@@ -349,6 +396,13 @@ def spec_problem(spec: Spec) -> str | None:
     if spec.push is not None and (not isinstance(spec.push, str)
                                   or not _REMOTE.fullmatch(spec.push)):
         return "push names a remote, or is None"
+    if spec.doc is not None and (not isinstance(spec.doc, str) or not spec.doc.strip()
+                                 or "\n" in spec.doc or "\0" in spec.doc
+                                 or len(spec.doc) > DOC_MAX_CHARS):
+        return f"doc is one line of at most {DOC_MAX_CHARS} characters, or None"
+    if spec.timer is not None and (not isinstance(spec.timer, str)
+                                   or not _NAME.fullmatch(spec.timer)):
+        return "timer is the <module>/<name> of a timer, or None"
     return None
 
 
@@ -439,7 +493,11 @@ def _take(where: _Where, wait: float | None):
     if wait is None:
         got = gate.acquire()
     elif wait > 0:
-        got = gate.acquire(timeout=wait)
+        # a timed acquire can return a little before its timeout on Windows
+        while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise files.LockTimeout(path, os.getpid())
+        got = True
     else:
         got = gate.acquire(blocking=False)
     if not got:
@@ -592,7 +650,8 @@ def _from_section(top: Path, name: str, section: dict[str, list[str]]) -> Spec:
                 message=_one(section, "message"), trailers=_one(section, "trailers"),
                 prepare=_one(section, "prepare"), push=_one(section, "push") or None,
                 push_backoff_s=_number(section, "push-backoff-s", 300),
-                max_bytes=_number(section, "max-bytes", 10 * 1024 * 1024, int))
+                max_bytes=_number(section, "max-bytes", 10 * 1024 * 1024, int),
+                doc=_one(section, "doc"), timer=_one(section, "timer"))
     problem = spec_problem(spec)
     if problem:
         raise SpecError(f"the saved spec: {problem}")
@@ -620,7 +679,8 @@ def _fields(spec: Spec) -> list[tuple[str, str]]:
     out.append(("author", f"{spec.author[0]} <{spec.author[1]}>"))
     out.append(("min-interval-s", _plain(spec.min_interval_s)))
     for var, value in (("message", spec.message), ("trailers", spec.trailers),
-                       ("prepare", spec.prepare), ("push", spec.push)):
+                       ("prepare", spec.prepare), ("push", spec.push), ("doc", spec.doc),
+                       ("timer", spec.timer)):
         if value is not None:
             out.append((var, value))
     out.append(("push-backoff-s", _plain(spec.push_backoff_s)))
@@ -711,6 +771,10 @@ class _Pass:
         self.sha: str | None = None
         self.files: list[str] = []
         self.left: list[tuple[str, str]] = []
+        #: path -> the folder above it that is now a link, for each path taken out
+        self.behind: dict[str, str] = {}
+        #: how many paths wait for the next pass
+        self.waiting = 0
         self.dropped = False
         self.unjudged: list[str] = []
         self.pushed: list[str] = []
@@ -731,6 +795,8 @@ class _Pass:
         self.push_lines: list[str] = []
         #: branch -> the sha a push of it sent, or None to forget it
         self.pushed_sha: dict[str, str | None] = {}
+        #: branch -> when a push of it went out
+        self.pushed_at: dict[str, float] = {}
         #: branch -> its piece size entry (`{"step": n, "slow": k}`), or None to drop it
         self.push_step: dict[str, dict | None] = {}
         #: (branch, sent, left) of each piece short of its branch's tip that went up
@@ -747,10 +813,17 @@ class _Pass:
     def end(self, status: str, detail: str = "") -> None:
         self.status, self.detail = status, detail
 
+    def _behind_left(self) -> tuple[tuple[str, str], ...]:
+        if not self.landed:
+            return ()
+        return tuple((path, _behind_reason(link_dir))
+                     for path, link_dir in self.behind.items())
+
     def result(self) -> CommitResult:
         return CommitResult(
             status=self.status or "error", detail=self.detail, sha=self.sha,
-            files=tuple(self.files), left=tuple(self.left), unjudged=tuple(self.unjudged),
+            files=tuple(self.files), left=tuple(self.left) + self._behind_left(),
+            unjudged=tuple(self.unjudged),
             pushed=tuple(self.pushed),
             push_error="; ".join(self.push_errors) or None,
             hook_lines=tuple(self.hook_lines), spec=self.name, detached=self.detached,
@@ -1100,36 +1173,57 @@ def _commit_part(spec: Spec, p: _Pass, state: dict) -> None:
 def _attempt(spec: Spec, p: _Pass, since: float | None) -> None:
     """One try at a commit from one base; raises `_Again` when the branch moved."""
     p.left, p.dropped, p.unjudged, p.hook_lines = [], False, [], []
+    p.behind, p.waiting = {}, 0
     commit_id = head_commit(p.where.top)
     base = _Base(commit_id, commit_id or empty_tree(p.where.top), _head_ref(p))
+    deadline = time.monotonic() + ADD_PASS_S
+    index: Path | None = None
+    # The second try's paths: those of the batches git refused on the first.
+    retry: set[str] | None = None
+    staged, failed = 0, ""
     for attempt in (1, 2):
         candidates = _dirty(p, spec.paths)
+        if retry is not None:
+            candidates = [c for c in candidates if c[1] in retry]
         if not candidates:
-            p.end("clean")
-            return
+            break
         before = _blobs(_staged(p, spec.paths, renames=False, base=base.tree))
-        p.left = []
         stage = []
+        behind: list[str] = []
+        seen_dirs: dict[str, str | None] = {}
         for _, path in candidates:
             if path in before:
                 p.left.append((path, "staged by someone else"))
             elif path.endswith("/"):
                 p.left.append((path, "a nested repository"))
+            elif (link := _link_above(p.where.top, path, seen_dirs)) is not None:
+                p.behind[path] = link
+                behind.append(path)
             elif spec.max_bytes is not None and _size(p.where.top / path) > spec.max_bytes:
                 p.left.append((path, f"over {spec.max_bytes} bytes"))
             else:
                 stage.append(path)
-        if not stage:
-            p.end("clean")
-            return
-        index = _own_index(p, base)
-        done = _g(p, "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
-                  stdin_data=_stdin(stage), extra_env=own_index_env(index))
-        if done.returncode == 0:
+        if not stage and not behind:
             break
-        if attempt == 2:
-            p.end("error", "git add failed twice: " + _last_line(done.stderr))
-            return
+        if index is None:
+            index = _own_index(p, base)
+        if behind:
+            _force_remove(p, index, behind)
+        if len(stage) > ADD_PASS_PATHS:
+            p.waiting += len(stage) - ADD_PASS_PATHS
+            stage = stage[:ADD_PASS_PATHS]
+        added = _add_batches(p, index, stage, deadline, split=attempt == 2)
+        staged += added.staged
+        failed = added.failed or failed
+        if not added.refused:
+            break
+        retry = set(added.refused)
+    if failed and not staged:
+        p.end("error", "git add failed for every batch: " + failed)
+        return
+    if index is None or (not staged and not p.behind):
+        p.end("clean")
+        return
     ours = _staged(p, spec.paths, renames=True, base=base.tree, index=index)
     if not ours:
         p.end("clean")
@@ -1187,6 +1281,142 @@ def _own_index(p: _Pass, base: _Base) -> Path:
     return index
 
 
+def _behind_reason(link_dir: str) -> str:
+    return f"removed from the index: its folder {link_dir} is now a link"
+
+
+def _is_link(st) -> bool:
+    """Whether an `lstat` result is a link, or on Windows a junction."""
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _MOUNT_POINT
+
+
+def _link_above(top: Path, path: str, seen_dirs: dict[str, str | None]) -> str | None:
+    """The folder above `path` (relative to `top`) that is now a link, the first from the
+    top down, or None. Each folder's own entry is read with `_lstat`, never through a
+    link; one missing, unreadable or no longer a folder ends the walk with None.
+    `seen_dirs` keeps each folder's answer for the next path: `link`, `folder`, or
+    None."""
+    parts = path.split("/")[:-1]
+    for n in range(1, len(parts) + 1):
+        parent_dir = "/".join(parts[:n])
+        if parent_dir not in seen_dirs:
+            try:
+                st = _lstat(top / parent_dir)
+            except OSError:
+                kind = None
+            else:
+                kind = ("link" if _is_link(st) else
+                        "folder" if stat.S_ISDIR(st.st_mode) else None)
+            seen_dirs[parent_dir] = kind
+        kind = seen_dirs[parent_dir]
+        if kind == "link":
+            return parent_dir
+        if kind is None:
+            return None
+    return None
+
+
+def _still_a_link(top: Path, link_dir: str) -> bool:
+    try:
+        return _is_link(_lstat(top / link_dir))
+    except OSError:
+        return False
+
+
+def _force_remove(p: _Pass, index: Path, paths: list[str]) -> None:
+    """Take `paths` out of the own index, reading nothing in the work tree."""
+    data = b"".join(os.fsencode(x) + b"\0" for x in paths)
+    done = _g(p, "update-index", "--force-remove", "-z", "--stdin", stdin_data=data,
+              extra_env=own_index_env(index))
+    if done.returncode != 0:
+        raise GitFailed(("update-index",), done.returncode, done.stderr)
+
+
+class _Added:
+    """What `_add_batches` did: how many paths it staged, the paths of the batches git
+    refused that it left for a second try, and the words of the last failure it named
+    ("" for none)."""
+
+    __slots__ = ("staged", "refused", "failed", "splits")
+
+    def __init__(self) -> None:
+        self.staged, self.refused, self.failed, self.splits = 0, [], "", 0
+
+
+def _batches(p: _Pass, paths: list[str]) -> list[list[str]]:
+    """`paths` in order, cut into batches of at most `ADD_BATCH_PATHS` paths and
+    `ADD_BATCH_BYTES` bytes."""
+    out: list[list[str]] = []
+    batch: list[str] = []
+    size = 0
+    for path in paths:
+        n = _size(p.where.top / path)
+        if batch and (len(batch) >= ADD_BATCH_PATHS or size + n > ADD_BATCH_BYTES):
+            out.append(batch)
+            batch, size = [], 0
+        batch.append(path)
+        size += n
+    if batch:
+        out.append(batch)
+    return out
+
+
+def _add(p: _Pass, index: Path, paths: list[str]) -> tuple[str, str] | None:
+    """`git add` of `paths` on the own index, under `ADD_BATCH_TIMEOUT_S`: None when git
+    took them, else ("time" or "refused", why)."""
+    try:
+        done = _g(p, "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
+                  stdin_data=_stdin(paths), extra_env=own_index_env(index),
+                  timeout_s=ADD_BATCH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        # git writes the index to its lock and renames it, so a git stopped partway leaves
+        # the index as the batches before it left it, and maybe the lock, the pass's own.
+        index.with_name(index.name + ".lock").unlink(missing_ok=True)
+        return "time", f"git add ran past {ADD_BATCH_TIMEOUT_S:g} s"
+    if done.returncode == 0:
+        return None
+    return "refused", _last_line(done.stderr)
+
+
+def _add_batches(p: _Pass, index: Path, paths: list[str], deadline: float, *,
+                 split: bool) -> _Added:
+    """Stage `paths` in the own index batch by batch, each batch's failure its own. A
+    batch that runs out of time is left out, its paths named. One git refuses is kept for
+    a second try, or with `split` halved until the paths git refuses are found, each named;
+    past `ADD_SPLIT_CALLS` halving adds a piece is named whole. No batch starts after
+    `deadline`: its paths wait for the next pass."""
+    out = _Added()
+    batches = _batches(p, paths)
+    for number, batch in enumerate(batches):
+        if time.monotonic() >= deadline:
+            p.waiting += sum(len(x) for x in batches[number:])
+            break
+        pieces = [batch]
+        while pieces:
+            piece = pieces.pop()
+            failed = _add(p, index, piece)
+            if failed is None:
+                out.staged += len(piece)
+                continue
+            kind, why = failed
+            if kind == "time":
+                out.failed = why
+                p.left += [(x, why) for x in piece]
+            elif not split:
+                out.refused += piece
+            elif len(piece) == 1:
+                out.failed = f"git add refused it: {why}"
+                p.left.append((piece[0], out.failed))
+            elif out.splits >= ADD_SPLIT_CALLS or time.monotonic() >= deadline:
+                out.failed = f"git add refused its batch of {len(piece)}: {why}"
+                p.left += [(x, out.failed) for x in piece]
+            else:
+                out.splits += 1
+                half = len(piece) // 2
+                pieces += [piece[half:], piece[:half]]
+    return out
+
+
 def _remove_own_files(where: _Where, mine: list[Path]) -> None:
     """Remove this pass's own index files, and other passes' once they are older than
     twice `COMMIT_TIMEOUT`."""
@@ -1234,13 +1464,25 @@ def _drop(p: _Pass, spec: Spec, ours: list[Change], drops: dict[str, str], index
         return ours
     if added:
         rest = []
+        links = set()
         for c in kept:
             if c.status == "D":
                 p.left.append((c.path, "held back: an added file was dropped"))
                 gone.append(c.path)
+                link_dir = p.behind.pop(c.path, None)
+                if link_dir is not None:
+                    links.add(link_dir)
             else:
                 rest.append(c)
-        kept = rest
+        # A link goes back with the tracked paths it replaced.
+        kept = []
+        for c in rest:
+            if c.path in links:
+                p.left.append((c.path, "held back: the tracked paths it replaced were "
+                                       "held back"))
+                gone.append(c.path)
+            else:
+                kept.append(c)
     if base.commit is None:
         args = ["rm", "--cached", "-q", "--ignore-unmatch"]
     else:
@@ -1356,12 +1598,15 @@ def _after_landing(spec: Spec, p: _Pass, base: _Base, new: str) -> None:
         # In the foreground: `git()` ends what a git it ran left running.
         _g(p, "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false",
            "maintenance", "run", "--auto", "--quiet", timeout_s=COMMIT_TIMEOUT)
-    if owed is None:
-        p.end("committed")
-    else:
+    words = []
+    if owed is not None:
         n = len(p.files)
-        p.end("committed", f"the index of {n} committed path{'s' if n != 1 else ''} is "
-                           f"owed: {owed}")
+        words.append(f"the index of {n} committed path{'s' if n != 1 else ''} is owed: "
+                     f"{owed}")
+    if p.waiting:
+        words.append(f"{p.waiting} more {'paths wait' if p.waiting != 1 else 'path waits'}"
+                     " for the next pass")
+    p.end("committed", "; ".join(words))
 
 
 def _hook(spec: Spec, p: _Pass, event: str, *args: str, env: dict[str, str],
@@ -1699,6 +1944,7 @@ def _landed(p: _Pass, piece: _Piece, reached: str, said: list[str], *,
             step *= 2
     if reached == piece.tip:
         p.pushed.append(branch)
+        p.pushed_at[branch] = _now()
         if piece.tip:
             p.pushed_sha[branch] = piece.tip
         step = None
@@ -1846,6 +2092,25 @@ def _push_reason(lines: list[str], code: int) -> str:
 
 # -- the record part ----------------------------------------------------------------------
 
+def _behind_links(p: _Pass, held, now: float) -> dict:
+    """Folder -> `since`, `paths` (the first `NAMED`) and `count` of the tracked paths
+    under it a landed commit removed because the folder is now a link: those of this pass,
+    and those `held` from before while each folder is still a link."""
+    out = {link_dir: item for link_dir, item in (held or {}).items()
+           if isinstance(item, dict) and _still_a_link(p.where.top, link_dir)}
+    if not p.landed:
+        return out
+    grouped: dict[str, list[str]] = {}
+    for path, link_dir in p.behind.items():
+        grouped.setdefault(link_dir, []).append(path)
+    for link_dir, paths in grouped.items():
+        item = out.get(link_dir) or {}
+        named = sorted({*(item.get("paths") or []), *paths})
+        out[link_dir] = {"since": item.get("since", now), "paths": named[:NAMED],
+                       "count": int(item.get("count") or 0) + len(paths)}
+    return out
+
+
 def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     """The state file first, then the doctor records, then the sweep of this repo."""
     now = _now()
@@ -1878,14 +2143,30 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
         before = entry.get("left") or {}
         entry["left"] = {path: {"since": (before.get(path) or {}).get("since", now),
                                 "why": why} for path, why in p.left}
+        links = _behind_links(p, entry.get("behind_link"), now)
+        if links:
+            entry["behind_link"] = links
+        else:
+            entry.pop("behind_link", None)
     push = dict(entry.get("push") or {})
     for branch, value in p.push_state.items():
         if value is None:
             push.pop(branch, None)
-        else:
-            if "failed_at" not in value and branch in push:
-                value = {**push[branch], **value}
-            push[branch] = value
+            continue
+        # A branch's push failing keeps one `since`, when its first failure in a row was
+        # seen, beside its latest; the entry goes once a push of it clears, so the state
+        # holds one entry per failing branch however long it fails. An entry an older repo
+        # wrote has no `since`, and gets none until it clears: when it began isn't known.
+        # A run begins at its first failure's own time, which a slow push leaves well
+        # before the pass ends; a failure with no time of its own begins it now.
+        before = push.get(branch)
+        if before is None:
+            value = {**value, "since": value.get("failed_at", now)}
+        elif "failed_at" not in value:
+            value = {**before, **value}
+        elif "since" in before:
+            value = {**value, "since": before["since"]}
+        push[branch] = value
     entry["push"] = push
     steps = dict(entry.get("push_step") or {})
     for branch, value in p.push_step.items():
@@ -1898,15 +2179,19 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     else:
         entry.pop("push_step", None)
     pushed_sha = dict(entry.get("pushed_sha") or {})
+    pushed_at = dict(entry.get("pushed_at") or {})
     for branch, sha in p.pushed_sha.items():
         if sha is None:
             pushed_sha.pop(branch, None)
+            pushed_at.pop(branch, None)
         else:
             pushed_sha[branch] = sha
-    if pushed_sha:
-        entry["pushed_sha"] = pushed_sha
-    else:
-        entry.pop("pushed_sha", None)
+    pushed_at.update(p.pushed_at)
+    for name, value in (("pushed_sha", pushed_sha), ("pushed_at", pushed_at)):  # noqa: MX7 -- state keys, not shown text
+        if value:
+            entry[name] = value
+        else:
+            entry.pop(name, None)
     _change_state(p.where.cgd, lambda specs: specs.__setitem__(p.name, entry))
 
     ledger = _records.ledger()
@@ -2054,8 +2339,12 @@ def _clear_gone(cgd: Path) -> list:
 def listing(root) -> list[dict]:
     """The repo's saved specs and the specs that ran without being saved, each with its
     last result, as `moxi repo specs --json` prints them. `push` holds each branch whose
-    last push failed, `push_step` each branch's piece size (`{"step": n, "slow": k}`, each
-    key only when set), and `pushed` each branch's last pushed commit.
+    last push failed, with that failure's `failed_at` and `error` and the `since` of the
+    run of failures it ends (absent when not known); `push_step` each branch's piece size
+    (`{"step": n, "slow": k}`, each key only when set); `pushed` each branch's last pushed
+    commit, and `pushed_at` when the committer last pushed each branch. `behind_link`
+    holds each folder now a link whose tracked paths a commit removed, with `since`, the
+    first `NAMED` of those `paths` and their `count`.
 
     Three runs of passes outlast the passes after them that aren't conclusive, each as
     when it began and how many passes it has lasted, both None when it isn't running:
@@ -2083,7 +2372,10 @@ def listing(root) -> list[dict]:
                       >= STALE_INDEX_PASSES,
                       "push": entry.get("push") or {},
                       "push_step": entry.get("push_step") or {},
-                      "pushed": entry.get("pushed_sha") or {}, "left": entry.get("left") or {},
+                      "pushed": entry.get("pushed_sha") or {},
+                      "pushed_at": entry.get("pushed_at") or {},
+                      "left": entry.get("left") or {},
+                      "behind_link": entry.get("behind_link") or {},
                       "records": sorted(k for k, v in keys.items() if v.get("cgd") == want
                                         and (v.get("subject") or {}).get("spec") == name
                                         and v.get("kind") in ("commit", "push"))}
@@ -2094,7 +2386,8 @@ def listing(root) -> list[dict]:
                                 "min_interval_s": spec.min_interval_s, "message": spec.message,
                                 "trailers": spec.trailers, "prepare": spec.prepare,
                                 "push": spec.push, "push_backoff_s": spec.push_backoff_s,
-                                "max_bytes": spec.max_bytes}
+                                "max_bytes": spec.max_bytes, "doc": spec.doc,
+                                "timer": spec.timer}
             except SpecError as exc:
                 item["problem"] = str(exc)
         out.append(item)

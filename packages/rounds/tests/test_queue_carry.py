@@ -25,8 +25,9 @@ from test_queue_local import VALUES, local_ci, recorded
 from test_queue_stack import configure_cap, make_stack, pass_obj
 from test_queue_telling import FakeComms
 
-from moxi_rounds import (batching, check_line, checking, ci, joining, leads, queue_ci,
-                         queue_file, queue_view, rebuilding, settings, telling)
+from moxi_rounds import (batching, check_line, checking, ci, joining, lander, leads,
+                         queue_ci, queue_file, queue_view, quiet, rebuilding, settings,
+                         telling)
 
 REACH_PY = """
 import sys
@@ -1031,6 +1032,302 @@ def ended_checks(batch_id: str | None = None) -> list[dict]:
     return [one for one in batch.runs if one.get("kind") == batching.CARRY_CHECK_ENDED]
 
 
+def test_a_background_carry_holds_its_own_quiet_ticket_until_a_pass_reads_its_end(
+        repo, ready, fake, lander_pass, tmp_path):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+
+    lander_pass()
+
+    (handle,) = fake.started
+    (ticket,) = quiet.live_tickets()
+    assert ticket.verb == "carry check" and ticket.repo == "proj-a"
+    assert fake.checks[-1]["command_env"] == {quiet.TICKET_ENV: str(ticket.path)}
+    ran = tmp_path / "update-ran"
+    with pytest.raises(quiet.QuietTimeout):
+        quiet.run([sys.executable, "-c",
+                   f"from pathlib import Path; Path({str(ran)!r}).touch()"],
+                  patience_minutes=0, give_up_minutes=0, poll_s=0.01)
+    assert not ran.exists()
+
+    gate.set()
+    assert handle.wait(fake.GATE_S)
+    assert quiet.live_tickets() == [ticket]
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert quiet.live_tickets() == []
+
+
+class Updating:
+    """A lander of `proj-a` run until an install update stops it. Its first pass starts a
+    carry's check; `quiet.run` then holds the lander back, in a thread, and `between` is
+    called before the lander's next pass. `ran` holds what the queue said of the carry
+    when the update's command ran, and `stopped` what the lander's run gave."""
+
+    def __init__(self, fake, monkeypatch, between):
+        self.ran: list[tuple[list[dict], list[dict], list[dict]]] = []
+        self.said: list[str] = []
+        self.ensured: list[bool] = []
+        threads: list[threading.Thread] = []
+        real_run = quiet._run_command
+        monkeypatch.setattr(quiet, "_sleep", lambda _s: time.sleep(0.01))
+
+        def command(words):
+            self.ran.append((carry_events(), wait_events(), ended_checks()))
+            return real_run(words)
+
+        def ensure(repo, *, env=None, spawn=None):
+            assert not lander.held(repo, env)
+            self.ensured.append(bool(self.ran))
+
+        monkeypatch.setattr(quiet, "_run_command", command)
+        monkeypatch.setattr(lander, "ensure", ensure)
+
+        def step(repo):
+            batching.step(repo, candidate_ci=fake, comms=None, say=self.said.append,
+                          clock=lambda: 0.0, lock_wait_s=0)
+
+        def sleep(_s):
+            assert not threads, "the lander ran a whole pass while the update waited"
+            threads.append(threading.Thread(target=quiet.run, args=(
+                [sys.executable, "-c", "pass"],), kwargs={
+                    "patience_minutes": 0, "give_up_minutes": 1, "poll_s": 0.01}))
+            threads[0].start()
+            wait_for(lambda: quiet.live_pending() is not None, PROC_WAIT_S,
+                     what="the waiting update")
+            between()
+
+        self.stopped = lander.run("proj-a", step=step, sleep=sleep, poll_s=0.05,
+                                  say=self.said.append)
+        for one in threads:
+            one.join(PROC_WAIT_S)
+            assert not one.is_alive()
+
+
+def forget_carries() -> None:
+    """What a new lander process starts with: no carry's or local check, no run in the
+    check line and no tag it knows."""
+    batching._CARRYING.clear()
+    batching._KNOWN_TAGS.clear()
+    batching._LOCAL_CHECKS.clear()
+    batching._IN_LINE.clear()
+
+
+@pytest.mark.parametrize("ends", ["before the next pass", "while the lander waits",
+                                  "while the lander reads the target"])
+def test_a_check_that_ends_while_an_update_waits_keeps_its_result(
+        repo, ready, fake, lander_pass, monkeypatch, ends):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+
+    def between():
+        if ends == "before the next pass":
+            gate.set()
+            assert fake.started[0].wait(fake.GATE_S)
+            return
+        if ends == "while the lander reads the target":
+            read_target = batching._Pass.batch_target
+
+            def batch_target(*args, **kwargs):
+                gate.set()
+                assert fake.started[0].wait(fake.GATE_S)
+                return read_target(*args, **kwargs)
+
+            monkeypatch.setattr(batching._Pass, "batch_target", batch_target)
+            return
+        real = batching.read_carry
+
+        def read_carry(*args, **kwargs):
+            unread = real(*args, **kwargs)
+            gate.set()
+            return unread
+
+        monkeypatch.setattr(batching, "read_carry", read_carry)
+
+    update = Updating(fake, monkeypatch, between)
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    ((carried, waits, stopped),) = update.ran
+    assert [one["carried"] for one in carried] == [True]
+    assert waits == [] and stopped == []
+    assert quiet.live_tickets() == []
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    forget_carries()
+
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert repo.rev("main") == carried[0]["commit"]
+    assert len(fake.started) == len(fake.checks) == len(carry_checks()) == 1
+    assert len(carry_events()) == 1 and ended_checks() == []
+
+
+@pytest.mark.parametrize("code", [1, batching.MACHINE_EXIT])
+def test_a_check_that_fails_while_an_update_waits_keeps_its_result(
+        repo, ready, fake, lander_pass, monkeypatch, code):
+    fake.check_code = code
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+
+    def between():
+        gate.set()
+        assert fake.started[0].wait(fake.GATE_S)
+
+    update = Updating(fake, monkeypatch, between)
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    ((carried, waits, stopped),) = update.ran
+    if code == 1:
+        assert [one["check"]["exit_code"] for one in carried] == [1] and waits == []
+        assert queue().batches[0].ended
+    else:
+        assert [one["check"]["exit_code"] for one in waits] == [code] and carried == []
+    assert stopped == [] and quiet.live_tickets() == []
+    assert len(fake.started) == 1
+
+
+def tickets_at(monkeypatch, at: dict[str, list[str]], name: str) -> None:
+    """Note in `at` which quiet tickets stand when `_Pass.name` has done its writes."""
+    real = getattr(batching._Pass, name)
+
+    def call(self, *args, **kwargs):
+        done = real(self, *args, **kwargs)
+        kind = args[1] if name == "run_event" else name
+        at.setdefault(kind, []).extend(one.verb for one in quiet.live_tickets())
+        return done
+
+    monkeypatch.setattr(batching._Pass, name, call)
+
+
+def test_a_member_that_leaves_while_an_update_waits_ends_the_batch_before_the_update(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gated(fake)
+    moved(repo, ready, lander_pass)
+    at: dict[str, list[str]] = {}
+
+    def between():
+        monkeypatch.setattr(batching._Pass, "read_member", gone)
+        tickets_at(monkeypatch, at, "run_event")
+        tickets_at(monkeypatch, at, "departed")
+
+    def gone(_self, _member):
+        raise batching._MemberGone("its tip moved")
+
+    update = Updating(fake, monkeypatch, between)
+
+    assert update.stopped == "updated" and fake.started[0].ended()
+    ((_carried, _waits, stopped),) = update.ran
+    assert [one["why"] for one in stopped] == ["a member left"]
+    assert queue().batches[0].ended
+    assert at[batching.CARRY_CHECK_ENDED] == at["departed"] == ["carry check"]
+    assert quiet.live_tickets() == []
+
+
+def test_a_round_lock_busy_at_the_second_read_never_ends_the_lander(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gated(fake)
+    moved(repo, ready, lander_pass)
+    reads: list[str] = []
+
+    def read_member(_self, member):
+        reads.append(member.name)
+        raise batching._MemberGone("its tip moved") if len(reads) == 1 \
+            else batching._MemberWait(member)
+
+    update = Updating(fake, monkeypatch, lambda: monkeypatch.setattr(
+        batching._Pass, "read_member", read_member))
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    assert any("waits for its round lock; the next lander reads it again" in line
+               for line in update.said)
+    assert [one["why"] for one in ended_checks()] == ["a member left"]
+    assert quiet.live_tickets() == []
+
+
+def test_a_target_that_moves_while_an_update_waits_ends_the_check_and_frees_the_update(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gated(fake)
+    at: dict[str, list[str]] = {}
+    tickets_at(monkeypatch, at, "run_event")
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+
+    update = Updating(fake, monkeypatch,
+                      lambda: repo.commit("again.txt", "main moved again"))
+
+    assert update.stopped == "updated" and fake.started[0].ended()
+    ((carried, waits, stopped),) = update.ran
+    assert carried == [] and waits == []
+    assert [one["why"] for one in stopped] == [f"the target moved off {head[:12]}"]
+    assert at[batching.CARRY_CHECK_ENDED] == ["carry check"]
+    assert quiet.live_tickets() == []
+
+
+def test_a_changed_install_gives_up_the_check_and_never_holds_the_update(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gate = gated(fake)
+    moved(repo, ready, lander_pass)
+
+    def between():
+        gate.set()
+        assert fake.started[0].wait(fake.GATE_S)
+        monkeypatch.setattr(quiet, "record_stamp", lambda **_more: quiet.RecordStamp(
+            "done", "later", ("b" * 40,)))
+
+    update = Updating(fake, monkeypatch, between)
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    assert update.ran == [([], [], [])]
+    assert not batching.holds_carry("proj-a") and quiet.live_tickets() == []
+
+
+def test_an_update_ends_a_waiting_local_check_and_lets_its_ticket_go_before_the_lock(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    fake.word = ci.PENDING
+    fake.local_gate = threading.Event()
+    ready()
+    lander_pass()
+    batch = queue().running()
+    (waiting,) = fake.started
+    released: list[tuple[bool, list, list[str]]] = []
+    real_release = batching.release_local
+
+    def release_local(repo_name, **more):
+        real_release(repo_name, **more)
+        try:
+            lander.held(repo_name)
+            mine = False
+        except RuntimeError as exc:  # the lock is not re-entrant: this thread holds it
+            mine = "locked by this thread" in str(exc)
+        released.append((mine, [
+            one.verb for one in quiet.live_tickets()], [
+            str(one.get("why")) for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.LOCAL_ENDED]))
+
+    monkeypatch.setattr(batching, "release_local", release_local)
+
+    update = Updating(fake, monkeypatch, lambda: None)
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    assert released == [(True, [], [batching.UPDATE_WHY])]
+    assert waiting.ended() and quiet.live_tickets() == []
+    assert batching._LOCAL_CHECKS == {} and batching._IN_LINE == {}
+    assert sum("ended the local check" in line for line in update.said) == 1
+    forget_carries()
+    fake.local_gate.set()
+
+    lander_pass()
+
+    starts = [one for one in queue().batch(batch.id).runs
+              if one.get("kind") == batching.LOCAL_STARTED]
+    assert len(starts) == 2 and starts[-1]["tag"] == fake.started[-1].tag != waiting.tag
+    assert fake.started[-1].wait(fake.GATE_S)
+    fake.word = ci.GREEN
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [one["exit_code"] for one in queue().batch(batch.id).runs
+            if one.get("kind") == batching.LOCAL] == [0]
+
 def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
@@ -1185,7 +1482,7 @@ def local_stack(ready, fake, lander_pass, configure, **upper_ci):
     return lower, upper
 
 
-def test_a_short_pass_leaves_a_pushed_batch_with_no_local_run_unread(
+def test_a_short_pass_reads_ci_and_starts_no_local_check_for_a_batch_that_owes_one(
         repo, ready, fake, lander_pass, configure):
     lower, upper = local_stack(ready, fake, lander_pass, configure,
                                local_refusal="the line was not free in time")
@@ -1200,21 +1497,22 @@ def test_a_short_pass_leaves_a_pushed_batch_with_no_local_run_unread(
     assert carry_checks(lower.id)
     assert fake.locals.count(str(upper.candidate)) == 1
     assert batching.LOCAL not in kinds_of(upper.id)
-    assert batching.READ not in kinds_of(upper.id)
+    assert batching.LOCAL_WAIT in kinds_of(upper.id)
+    assert batching.READ in kinds_of(upper.id)
+    assert kinds_of(upper.id).count(batching.LOCAL_STARTED) == 1
     gate.set()
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass(2.0)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert fake.locals.count(str(upper.candidate)) == 2
+    lander_pass(3.0)
     assert batching.LOCAL in kinds_of(upper.id)
 
 
-def test_a_short_pass_reruns_nothing_for_a_batch_whose_local_run_is_red(
+def test_a_short_pass_asks_cis_rerun_and_starts_no_second_local_run(
         repo, ready, fake, lander_pass, configure):
     lower, upper = local_stack(ready, fake, lander_pass, configure, local_code=1)
-    (local,) = [one for one in queue().batch(upper.id).runs
-                if one.get("kind") == batching.LOCAL]
-    assert local["exit_code"] == 1
+    assert batching.LOCAL not in kinds_of(upper.id)
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN
@@ -1223,16 +1521,21 @@ def test_a_short_pass_reruns_nothing_for_a_batch_whose_local_run_is_red(
 
     lander_pass(2.0)
 
+    (local,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.LOCAL]
+    assert local["exit_code"] == 1
     assert carry_checks(lower.id)
-    assert fake.reruns == [] and len(fake.locals) == ran
-    assert batching.RERUN not in kinds_of(upper.id)
+    assert fake.reruns == [(("101",), True)] and len(fake.locals) == ran
+    (rerun,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.RERUN]
+    assert rerun["local"] is True and rerun["runs"] == ["101"]
     gate.set()
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass(3.0)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
-    (rerun,) = [one for one in queue().batch(upper.id).runs
-                if one.get("kind") == batching.RERUN]
-    assert rerun["local"] is True and len(fake.locals) == ran + 1
+    assert len(fake.locals) == ran + 1
+    assert len([one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.RERUN]) == 1
 
 
 def test_a_lone_members_eject_and_its_notice_go_out_in_a_short_pass(
@@ -1313,8 +1616,7 @@ def a_new_lander(fake, gate) -> dict:
     gate.set()
     assert first.wait(fake.GATE_S)
     gate.clear()
-    batching._CARRYING.clear()
-    batching._KNOWN_TAGS.clear()
+    forget_carries()
     (started,) = carry_checks()
     return started
 
@@ -1545,8 +1847,7 @@ def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
     monkeypatch.setattr(queue_ci, "_said", said)
     monkeypatch.setattr(queue_ci.ci, "run_jobs", lambda *_args, **_kwargs: (
         (), [{"name": "linux", "conclusion": "failure"}]))
-    monkeypatch.setattr(queue_ci.failing, "failed_jobs",
-                        lambda jobs, _names: [one["name"] for one in jobs])
+    monkeypatch.setattr(queue_ci.failing, "failed_of", lambda jobs, _names: list(jobs))
     read = queue_ci.Read(ci.RED, ("7",))
 
     candidate_ci.rerun(tmp_path, ["7"], failed=True)
@@ -1564,4 +1865,3 @@ def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
         queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S, 60, queue_ci.PUSH_TIMEOUT_S,
         60, 60]
     assert queue_ci.PUSH_TIMEOUT_S == 300
-

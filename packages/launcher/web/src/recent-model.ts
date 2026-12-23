@@ -21,8 +21,8 @@ import type { LaunchBody } from "./panel.ts";
 import { rowLabel } from "./options-model.ts";
 import type { PanelField, Word } from "./options-model.ts";
 import { fillText } from "./fill-model.ts";
-import { chipFace, tilde } from "./prompt-model.ts";
-import type { Pick, Run, Targets } from "./prompt-model.ts";
+import { ACP, SESSIONS_PAGE, chipFace, tilde } from "./prompt-model.ts";
+import type { LaunchRun, Pick, Run, Targets } from "./prompt-model.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -80,6 +80,7 @@ export function ranWhere(recent: Ran): string {
   if (recent.target === "slot") return recent.slot === null ? "Ran in a slot" : `Ran in slot ${recent.slot}`;
   if (recent.target === "headless") return "Ran headless";
   if (recent.target === "terminal") return "Ran in your terminal";
+  if (recent.target === ACP) return `Ran on the ${SESSIONS_PAGE}`;
   return "Ran";
 }
 
@@ -275,7 +276,7 @@ function sentence(problem: string, hint: string): string {
  * use` beside it when the slot the recent ran in (`ran`) is taken; in a new slot; the command
  * copied; or why it can't run again.
  */
-export function cardAct(answer: RecentAnswer, run: Run, ran: Ran,
+export function cardAct(answer: RecentAnswer, run: LaunchRun, ran: Ran,
                         targets: Targets | null): Act {
   if (answer.refused !== null) {
     return { text: `Can't run again: ${sentence(answer.refused.problem, answer.refused.hint)}`, beside: "", runs: false };

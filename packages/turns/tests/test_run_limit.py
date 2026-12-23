@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 import moxi_turns
@@ -9,6 +11,10 @@ from moxi_turns import run_limit as rl
 from moxi_turns import tool_list
 from moxi_turns.guards import GUARDS, Deny, Found, Loaded, On, ToolCall
 from moxi_turns.guards.run import GuardRunner, decide
+
+#: Where Claude Code's bash is, as a person on Windows tells it: Claude Code has a shell
+#: part there only where it finds a bash, so the tests that call `Bash` say where it is.
+GIT_BASH = {"CLAUDE_CODE_GIT_BASH_PATH": os.path.join("Git", "bin", "bash.exe")}
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +73,7 @@ def test_a_call_refused_by_the_tool_list_does_not_use_the_call_limit(monkeypatch
            ("sessions",)),
     ))
     env = {
+        **GIT_BASH,
         rl.RUN_LIMIT_ENV: rl.run_limit_stamp(60, 2),
         tool_list.TOOLS_ENV: tool_list.stamp(["read"], "/work"),
     }
@@ -98,7 +105,7 @@ def test_a_forks_tool_list_refusal_does_not_use_the_call_limit(monkeypatch, tmp_
         On(Found(rl.GUARD_ID, by_name["run-limit"], "module", module="turns"),
            ("sessions",)),
     ))
-    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(60, 2)}
+    env = {**GIT_BASH, rl.RUN_LIMIT_ENV: rl.run_limit_stamp(60, 2)}
     runner = _runner("claude", env, loaded, tmp_path)
     runner.set_fork_list("fork-1", tool_list.stamp(["read"], "/work"))
 
@@ -147,7 +154,7 @@ def test_a_missing_turn_start_or_bad_stamp_refuses():
 def test_the_reporting_childs_report_command_remains_available(monkeypatch):
     monkeypatch.setattr(rl, "_clock", lambda: 200.0)
     tools = tool_list.stamp([rl.REPORT_COMMAND], "/work")
-    env = {tool_list.TOOLS_ENV: tools}
+    env = {**GIT_BASH, tool_list.TOOLS_ENV: tools}
     report = call("Bash", {"command": "moxi turns report 'done'"}, started_at=100.0,
                   seconds=1, env=env)
     assert denied(report) is None
@@ -168,7 +175,7 @@ def test_the_report_exception_needs_the_listed_command(monkeypatch):
 def test_the_shipped_guard_covers_claude_and_pi_calls_and_runs_by_the_stamp():
     guard = {item.name: item for item in GUARDS}["run-limit"]
     assert guard.problems() == []
-    assert guard.calls == {"claude": ("*",), "pi": ("*",)}
+    assert guard.calls == {"claude": ("*",), "grok": ("*",), "pi": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
 
@@ -224,6 +231,7 @@ def test_the_run_limit_stand_in_preserves_only_a_listed_safe_report_command(tmp_
     tl_loaded = Loaded(on=(On(Found(tool_list.GUARD_ID, tl_guard, "module", module="turns"),
                               ("sessions",)),))
     env = {
+        **GIT_BASH,
         rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1),
         tool_list.TOOLS_ENV: tool_list.stamp(["read", rl.REPORT_COMMAND], "/work"),
     }
@@ -560,13 +568,13 @@ def test_the_claude_endpoints_refusal_path_marks_its_session():
     from moxi_turns.claude_endpoint import ClaudeHarness
 
     known = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
-        ledger=SimpleNamespace(session_id="s-known"), env={}))
+        ledger=SimpleNamespace(session_id="s-known"), env={}, refresh_code=dict))
     assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}
     assert rl.run_limit_reached("claude", "s-known") is True
     assert rl.run_limit_reached("claude", "s-body") is False
     unknown = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
-        ledger=SimpleNamespace(session_id=None), env={}))
+        ledger=SimpleNamespace(session_id=None), env={}, refresh_code=dict))
     assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}
     assert rl.run_limit_reached("claude", "s-body") is True

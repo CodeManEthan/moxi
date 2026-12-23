@@ -9,7 +9,6 @@ from that home's runtime directory, never from the test's (`own_roots`) or the u
 from __future__ import annotations
 
 import json
-import os
 import time
 import weakref
 from collections.abc import Callable, Iterable
@@ -17,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from moxi.files import replace
 
 CLOCKS = "/m/cache/api/clocks"
 #: The shell's push channel carrying cache's topic.
@@ -46,7 +47,7 @@ def put(shell: Any, record: dict, text: str | None = None) -> None:
     path = records_dir / f"{record['session']}.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(record) if text is None else text)
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def clear(shell: Any) -> None:
@@ -65,14 +66,14 @@ def put_reading(shell: Any, *, now: float | None = None, tick: float = 1,
     seconds before it (never, with None). Returns the reading as the page server sends
     it."""
     now = time.time() if now is None else now
-    sent = {"tick_at": now - tick, "listed_at": None if listed is None else now - listed,
-            "stale_after": stale_after}
+    doc = {"tick_at": now - tick, "listed_at": None if listed is None else now - listed,
+           "stale_after": stale_after}
     path = shell.runtime_dir("cache") / "watch.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(".watch.json.tmp")
-    tmp.write_text(json.dumps({"v": 1, "pid": 4242, **sent}) if text is None else text)
-    os.replace(tmp, path)
-    return sent
+    tmp.write_text(json.dumps({"v": 1, "pid": 4242, **doc}) if text is None else text)
+    replace(tmp, path)
+    return {**doc, "unread": []}
 
 
 def clear_reading(shell: Any) -> None:

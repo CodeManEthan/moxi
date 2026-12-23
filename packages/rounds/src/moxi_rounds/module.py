@@ -1,16 +1,18 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 8, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 12, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
 interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
 build's `worktree` and `scratch` to `stage_build`, interface 8 adds
-`make_step_scratch`), the verb `moxi rounds`, with
+`make_step_scratch`, interface 9 adds `reading`, interface 10 adds `launch_results`,
+interface 11 `levels` and `build_levels`, interface 12 adds `check_due`'s
+`check-waits-verdict` and `early`), the verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -35,6 +37,10 @@ OPTIONAL = {
     "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
             "line moxi repo rules gives for its staged tree, in a repo where repo's "
             "commit-proof piece is registered.",
+    "cloud": "Starts a project's check in a Claude cloud session, through the cloud task "
+             "its cloud_check.start names. Without it, or with one that doesn't offer "
+             "interface 3, a waiting check of such a project refuses before it pushes "
+             "anything; every other check runs as it does without it.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "
@@ -50,8 +56,10 @@ OPTIONAL = {
                 "shows them. Without it a build records the session only and the "
                 "startup section is off.",
     "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
-                "records the launch that started its session. Without it claims record "
-                "no launch id.",
+                "records the launch that started its session, and tells the launcher's "
+                "run queue when a check in a queued command job waits for the check "
+                "lock and when it runs. Without it claims record no launch id, and a "
+                "waiting check stays in the queue's command count.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.
@@ -63,14 +71,31 @@ QUESTIONS = {
 }
 #: The send-only comms name the lander's messages go out under.
 RESERVED_NAMES = ["rounds"]
-#: rounds reads its root locators through `moxi.paths` and no other variable.
-INTERNAL_ENV = {}
+#: rounds reads its root locators through `moxi.paths`, and one launcher stamp beside
+#: them; its own internal variable is the quiet gate's ticket a gated process passes to
+#: the commands it runs.
+INTERNAL_ENV = {
+    "MOXI_LAUNCHER_QUEUE_RUN": "launcher stamp: the request id of the queued command "
+                               "run this process belongs to, read by a waiting check "
+                               "to tell the queue when it leaves and rejoins the "
+                               "command count",
+    "MOXI_ROUNDS_CHECK_BEGAN": "check stamp: the round, the stage and the round's last "
+                               "event as a check began, given to the fresh process that "
+                               "takes its place after an update of the install, so a "
+                               "result recorded meanwhile still ends it",
+    "MOXI_ROUNDS_QUIET_TICKET": "quiet gate stamp: the live ticket file of the gated "
+                                "rounds process that started this one, so a gated "
+                                "verb it runs writes no ticket of its own",
+}
 #: rounds stamps no variable on a session.
 SESSION_ENV = {}
 #: The config schema; every key is read at its use.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: What a change of the config does that only the person at the keyboard may: taking off
+#: the rule that small fixes go in as a group.
+CONFIG_FENCE = "moxi_rounds.small_fixes:rule_taken_off"
 #: One short pass retries pending lander notices and finds unchanged round obligations.
 TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
                        "switch": "notices.timer",
@@ -90,15 +115,25 @@ SEGMENT = None
 #: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
 #: size; the shots, the screenshots and index of each set `moxi rounds render` takes,
 #: kept while their build is open and removed by its finish or drop, with no age limit
-#: since nothing sweeps them; and the trial merges' kept answers, which a finish runs
-#: again whenever it reads one, kept to a size. The logs themselves are the user's files, in the folders the user
-#: chose, and the lock files hold nothing, so neither is a store.
+#: since nothing sweeps them; the stall record, which the notice pass writes and which
+#: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
+#: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
+#: runs again whenever it reads one, kept to a size; and the cloud sessions, one small
+#: file a project with a row for each check's session this machine has going, which only
+#: bounds how many go at once. The logs themselves are the user's files, in the folders
+#: the user chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
+          "cloud_sessions": {"root": "state", "path": "cloud-sessions", "kind": "dir",
+                             "private": True, "retention": "keep", "rebuildable": False,
+                             "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
+          "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},

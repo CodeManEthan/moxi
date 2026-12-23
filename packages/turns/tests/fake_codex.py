@@ -23,13 +23,8 @@ Driven by the environment it inherits from the host:
                           Codex
     FAKE_CODEX_HOOKS_ERROR  set: `hooks/list` answers with an error
     FAKE_CODEX_SILENT     set: the app-server opens its socket and never answers
-    FAKE_CODEX_TTY        how `features list` answers for `unified_exec_tty`: `absent`
-                          leaves its row out, `on` reads true whatever is set, `hang`
-                          never answers; else the row is the last `-c` given for it, then
-                          `CODEX_HOME`'s config.toml, then true
-
-`codex features list [-c KEY=VALUE]...` prints a feature list, and exits 1 with a reason
-when the config.toml doesn't parse.
+    FAKE_CODEX_CHILD      set: the window and the app-server each start one long-lived
+                          child and record its pid in their event, as `child`
 
 `hooks/list` also lists the user's hooks in `CODEX_HOME` (else `~/.codex`), from
 `hooks.json` and the `[hooks]` table of `config.toml`, each trusted by Codex's rule: the
@@ -37,14 +32,19 @@ when the config.toml doesn't parse.
 matcher (`user_hooks`).
 
 Each event records the process's pid, parent, process group and session, and whether
-its stdin is a terminal.
+its stdin is a terminal. The window's event also says whether its stdin and stdout are a
+console (on Windows by the console's mode, which the NUL device lacks; elsewhere by
+`isatty`). On Windows the window turns line input, echo and processed input off in the
+console's input mode, as Codex does, and puts nothing back, so a test sees who does.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -53,6 +53,11 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+#: The console input mode bits the window turns off on Windows: processed input, line
+#: input and echo.
+RAW_INPUT_OFF = 0x0001 | 0x0002 | 0x0004
+# The children `FAKE_CODEX_CHILD` starts, held so they are never collected.
+_children: list = []
 #: What `account/rateLimits/read` answers by default: the shape Codex 0.153 gave.
 LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
                                                          "windowDurationMins": 300}},
@@ -93,12 +98,78 @@ def event(kind: str, **fields) -> None:
         fh.write(json.dumps(line) + "\n")
 
 
+def child() -> int | None:
+    """With `FAKE_CODEX_CHILD` set, start one long-lived child and return its pid."""
+    if not os.environ.get("FAKE_CODEX_CHILD"):
+        return None
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    started = subprocess.Popen([python, "-c", "import time; time.sleep(3600)"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    _children.append(started)
+    return started.pid
+
+
+def console_mode(fd: int) -> int | None:
+    """The console mode of `fd` on Windows, or None when it is not a console."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def is_console(fd: int) -> bool | None:
+    if os.name == "nt":
+        return console_mode(fd) is not None
+    try:
+        return os.isatty(fd)
+    except OSError:
+        return None
+
+
 def events(records_dir: Path, kind: str | None = None) -> list[dict]:
     path = records_dir / "events.jsonl"
     if not path.exists():
         return []
     found = [json.loads(line) for line in path.read_text().splitlines() if line]
     return [e for e in found if kind is None or e["event"] == kind]
+
+
+def end_recorded(records_dir: Path) -> list[int]:
+    """End every process the events name that still runs (each event's process and its
+    `child`), and wait until all are gone; the pids that still run when the wait is over.
+    A process that started after its event was written has a pid the system gave out
+    again: it is left alone."""
+    from moxi import proc as moxi_proc
+    from moxi_dev.testing import PROC_WAIT_S
+
+    # SIGTERM is TerminateProcess on Windows, which has no SIGKILL.
+    kill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while True:
+        left = []
+        for item in events(records_dir):
+            for pid in (item["pid"], item.get("child")):
+                found = moxi_proc.identity(pid) if pid and pid != os.getpid() else None
+                # A start time read is right to within a second.
+                if (found is not None and found.started <= item["t"] + 1
+                        and moxi_proc.alive(found)):
+                    left.append(pid)
+        if not left or time.monotonic() > deadline:
+            return left
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, kill)
+        time.sleep(0.05)
 
 
 def calls(records_dir: Path) -> list[dict]:
@@ -112,8 +183,6 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
         print("codex-cli 0.160.0 (stub)")
         return 0
-    if argv[:2] == ["features", "list"]:
-        return features(argv[2:])
     if argv[:1] == ["app-server"]:
         socket = argv[argv.index("--listen") + 1].removeprefix("unix://")
         return AppServer(socket, argv).run()
@@ -121,33 +190,6 @@ def main(argv: list[str]) -> int:
         return window(argv[argv.index("resume") + 1])
     print(f"fake codex: unknown command {argv}", file=sys.stderr)
     return 2
-
-
-# -- the feature list --------------------------------------------------------------------
-
-def features(flags: list[str]) -> int:
-    event("features", flags=flags, cwd=os.getcwd())
-    given = os.environ.get("FAKE_CODEX_TTY")
-    while given == "hang":
-        time.sleep(0.05)
-    config = codex_home() / "config.toml"
-    try:
-        value = tomllib.loads(config.read_text() if config.exists() else "").get(
-            "features", {}).get("unified_exec_tty", True)
-    except tomllib.TOMLDecodeError as exc:
-        print(f"Error: failed to load configuration\n\nCaused by:\n    {config}: {exc}",
-              file=sys.stderr)
-        return 1
-    for word in flags:
-        key, _, text = word.partition("=")
-        if key == "features.unified_exec_tty":
-            value = text == "true"
-    rows = {"hooks": True, "unified_exec": True, "unified_exec_tty": value or given == "on"}
-    if given == "absent":
-        del rows["unified_exec_tty"]
-    for name, on in rows.items():
-        print(f"{name:<40} {'under development':<18} {str(on).lower()}")
-    return 0
 
 
 # -- the app-server ----------------------------------------------------------------------
@@ -175,13 +217,16 @@ class AppServer:
     def run(self) -> int:
         from websockets.sync.server import unix_serve
 
+        import unix_listener
+
         stop = threading.Event()
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
-        server = unix_serve(self.handle, path=self.socket, compression=None)
+        server = unix_serve(self.handle, sock=unix_listener.listen(self.socket),
+                            compression=None)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         echo = os.environ.get("FAKE_CODEX_ECHO")
         event("app-server", echo=os.environ.get(echo) if echo else None,
-              argv=self.argv)
+              argv=self.argv, child=child())
         while not stop.wait(0.05):
             pass
         server.shutdown()
@@ -413,9 +458,21 @@ def _hook_keys(argv: list[str]) -> list[str]:
 def window(thread_id: str) -> int:
     try:
         foreground = os.tcgetpgrp(0) == os.getpgrp()
-    except OSError:
+    except (OSError, AttributeError):    # Windows has no terminal process groups
         foreground = None
-    event("window", thread=thread_id, foreground=foreground)
+    console = None
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        console = console_mode(0)
+        if console is not None:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.SetConsoleMode(wintypes.HANDLE(msvcrt.get_osfhandle(0)),
+                                  wintypes.DWORD(console & ~RAW_INPUT_OFF))
+    event("window", thread=thread_id, foreground=foreground, console=console,
+          stdin_console=is_console(0), stdout_console=is_console(1), child=child())
     quit_file = records() / "quit" if records() is not None else None
 
     def ended(*_):

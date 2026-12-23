@@ -5,14 +5,17 @@ and appends one event, `verdict.recorded`. That event is the whole of the verdic
 holds the kind of report, what the pass was, the verdict's word, the version of the
 design the pass read, the model and the author the report names, the report's file
 and the SHA-256 of its bytes, every finding of its block, and what the verdict takes
-out of the record. The report's file is read and never written.
+out of the record. Recorded inside a launch, it also carries the launch's request id
+(`launch`, read as a claim reads it with `acts.launch_id`). The report's file is read
+and never written.
 
 A report of a design, of a build, of a step of the user's own, of a round's major
 decisions or a retrospective is recorded here.
 
 **A retro report** (`kind = "retro"`) is the round's written retrospective: it carries
-no verdict word and no lists, and its event holds who wrote it, the model, and the
-report's path and hash. It is refused in a flow with no `retro` step, which gets the
+no verdict word and no lists, only the answer to the round's done-when line where
+the round has one (`done_when.retro_unmet`), and its event holds who wrote it, the
+model, and the report's path and hash. It is refused in a flow with no `retro` step, which gets the
 numbers only. Recorded, it makes the round's `retro` step done, and the round closes
 on it once nothing else is waited for.
 
@@ -39,6 +42,11 @@ then waits on the operator as that waiting item, and the build finishes. A defec
 base pictures do not show, or on a page the base could not shoot, is new, and the report
 keeps it open.
 
+**Where a finding goes.** The event of a build or step report keeps each open
+finding's `goes`, the checker's word for who takes it next (`report_block`); a finding
+that is not open has none. The newest report that lists a finding decides where it
+goes, as it decides its state (`findings`).
+
 **A majors report** declares the decisions no build report will carry, each with its
 stage, and names in `stages` the builds it covers, so it can say a build has none. Each
 stage it names has a build, and its author built none of the stages it names: a
@@ -57,8 +65,11 @@ a finding new to the build takes an id no earlier report of the stage used
 (`findings`). Each waiting item the report lists is an open waiting item of the round
 from the moment it is recorded, and takes an id no earlier report of the stage used;
 a later report of the same build may list an item again with the sentence on record,
-and it is the same item (`waits`). Each decision it lists is a record of the round in a
-question's basic form, and stays on it: a decision listed again keeps its sentence and
+and it is the same item (`waits`). The report answers the stage's done-when line in
+`[done_when]` where the checker is its owner, and only there (`done_when.report_unmet`);
+a `wait` is recorded as one more waiting item, `W<k>` the next id free in the stage,
+or the one an earlier report of the build gave the same `until` (`done_when.fields`).
+Each decision it lists is a record of the round in a question's basic form, and stays on it: a decision listed again keeps its sentence and
 may be as heavy or heavier, never lighter (`decisions`). A report whose model the
 `models` setting places in a weaker tier than the `verify-build` step names for its
 pass is recorded with `model_tiers.BELOW_TIER`.
@@ -102,12 +113,24 @@ rows did not run on, and a publishable one on a version that fails it; a fold-fi
 report on a version that fails it is recorded (`tracing.outcome`). A version frozen
 where the check was not asked for refuses nothing.
 
+**What exists.** A design report of a full pass over a version that declares
+`[[exists]]` rows says `exists = "searched"`, and is refused without it
+(`exists.report_unmet`); a re-check, or a version with none, may say it or not. The
+event keeps the word, and each finding's `missed`.
+
 **Noted, not refused.** One full pass reads a design. A report of a full pass
 recorded after another one is recorded all the same, with the flag
 `brake.EXTRA_FULL_PASS`. A report whose model the `models` setting places in a weaker
 tier than the step names for its pass is recorded with `model_tiers.BELOW_TIER`.
 
 The standing of a design, which its verdicts give, is `versions.standing`.
+
+**The quiet gate.** `record` announces itself to the quiet gate before recording
+(`quiet.enter`, with the install's record read at the process's start). On a live
+pending or a changed record it removes its ticket, waits until the update clears
+(`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec` on POSIX, a
+child on Windows). Started nested under a live ticket (`quiet.TICKET_ENV`) it
+writes no ticket and does not wait.
 """
 
 from __future__ import annotations
@@ -120,8 +143,9 @@ from pathlib import Path
 
 from moxi import times
 
-from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
-               folders, model_tiers, open_builds, places, questions, render_step,
+from . import (acts, brake, builds, checking, decisions, done_when, ending, exists,
+               findings, finish_gates, flows,
+               folders, model_tiers, open_builds, places, questions, quiet, render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
 from . import settings as own
@@ -360,6 +384,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 f"give it an id no report of the stage used; a waiting item on record "
                 f"is marked done with {waits.mark_line(name, f'{stage}.{one.id}')}"))
     unmet += _decisions_unmet(state, [(stage, one) for one in block.decisions])
+    unmet += done_when.report_unmet(state, block, name=name)
     if block.kind == report_block.BUILD:
         unmet += _switches_unmet(state, block, fenced=fenced or {})
     unmet += _again(state, block, shown)
@@ -412,6 +437,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
         "model": block.model, "by": block.by,
         "report": report, "sha256": block.sha256}
     fields |= lists(block)
+    fields |= done_when.fields(state, block, fields.get("waits"), build)
     noted = model_tiers.flags(settings["models"], state.steps, step,
                               pass_=block.pass_, model=block.model)
     if noted:
@@ -624,13 +650,18 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
 
 def _finding(one: report_block.Finding) -> dict:
     """A finding of a report's block as its verdict's event holds it: a render
-    report's with its `page`, and `before` when it is true."""
+    report's with its `page`, and `before` when it is true; an open one of a build or
+    step report with where it `goes`."""
     entry: dict[str, object] = {"id": one.id, "severity": one.severity,
                                 "state": one.state, "text": one.text}
+    if one.goes is not None:
+        entry["goes"] = one.goes
     if one.page is not None:
         entry["page"] = one.page
     if one.before:
         entry["before"] = True
+    if one.missed is not None:
+        entry["missed"] = one.missed
     return entry
 
 
@@ -728,12 +759,14 @@ def _of_retro(state: states.State, block: report_block.ReportBlock, *, name: str
             "retrospective is recorded on it: the round gets its numbers only; a flow "
             "that has one is the lead's to move it to",
             f"moxi rounds mark {name} --flow NAME"))
+    unmet += done_when.retro_unmet(state, block, name=name)
     unmet += _again(state, block, shown)
     if unmet:
         raise Refused(unmet)
     fields: dict[str, object] = {"kind": block.kind, "model": block.model,
                                  "by": block.by, "report": report,
-                                 "sha256": block.sha256}
+                                 "sha256": block.sha256,
+                                 **done_when.fields(state, block, None, None)}
     # One pass writes a retrospective, so it is held to the step's own tier.
     noted = model_tiers.flags(settings["models"], state.steps, report_block.RETRO,
                               pass_=report_block.FULL, model=block.model)
@@ -758,6 +791,35 @@ def _fenced(block: report_block.ReportBlock) -> dict[str, list[str]]:
 
 def record(name: str, report: Path | str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
+    """Record a report's verdict under the quiet gate (see `_record_gated`).
+
+    Captures the install's record at start, announces before recording, and on a
+    live pending or a changed record removes its ticket, waits for the update to
+    clear and starts again fresh (`quiet.restart`: `exec` on POSIX, a child on
+    Windows, whose code this raises as `quiet.Restarted`). A verdict started
+    nested under a live ticket (`quiet.TICKET_ENV`) writes no ticket and does
+    not wait."""
+    start_stamp = quiet.record_stamp()
+    project, slug = folders.split(name)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    full_name = f"{home.project}/{slug}"
+    try:
+        ticket = quiet.enter("verdict", start_stamp, round_name=full_name)
+    except quiet.Blocked:
+        quiet.wait_clear()
+        raise quiet.Restarted(quiet.restart()) from None
+    try:
+        with quiet.passing(ticket):
+            return _record_gated(name, report, by=by, settings=settings,
+                                 wait_s=wait_s, at=at)
+    finally:
+        if ticket is not None:
+            quiet.remove(ticket.path)
+
+
+def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
+                  wait_s: float = write.WAIT_S, at: str | None = None) -> Recorded:
     """Record the verdict of the report file `report` on the round `name`,
     `<project>/<slug>`.
 
@@ -790,7 +852,15 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
             return _Read(error=exc)
         return _Read(block=block, fenced=_fenced(block))
 
+    launch = acts.launch_id()
+
     def recorded(view, result):
+        entry = _recorded(view, result)
+        if launch is not None:
+            entry = replace(entry, fields={**entry.fields, "launch": launch})
+        return entry
+
+    def _recorded(view, result):
         if view.facts.error is not None:
             raise view.facts.error
         block = view.facts.block
@@ -827,6 +897,7 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
         traced = _traced(state, block, name=name)
         if traced is not None:
             unmet.append(traced)
+        unmet += exists.report_unmet(state, block, name=name)
         if unmet:
             raise Refused(unmet)
         fields: dict[str, object] = {
@@ -834,6 +905,8 @@ def record(name: str, report: Path | str, *, by: str, settings=None,
             "design": block.design, "model": block.model, "by": block.by,
             "report": path(report, round_dir), "sha256": block.sha256,
             **lists(block)}
+        if block.exists is not None:
+            fields[exists.KEY] = block.exists
         if block.verdict == report_block.PUBLISHABLE:
             applied, left = applies(state, block.design, name=name)
             fields["applied"] = [_entry(one) for one in applied]

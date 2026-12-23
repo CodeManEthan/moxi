@@ -84,7 +84,9 @@ def test_the_verbs_that_act_stay_four():
     forks the session's adapter, which binds the name as any session binds it. The verb
     itself posts nothing and reaches no credential, so the acting four are still four.
     `codex` is the same wrapper for a Codex session, through turns' Codex host,
-    `opencode` for an OpenCode session, through its own server, and `pi` for a Pi session.
+    `opencode` for an OpenCode session, through its own server, `pi` for a Pi session,
+    `acp` for any ACP session through turns' ACP host, and `terminal` for a tool in the
+    person's own terminal, through turns' terminal host.
 
     `migrate` is the STORE verb: it moves comms 0.2's files into comms.db through the
     store's one opener, as the daemon's start does, or with `--dry-run` says what that
@@ -96,21 +98,25 @@ def test_the_verbs_that_act_stay_four():
     name a program holds, writing comms.db and this process's credential chain. It posts
     nothing either: a send under the name goes through `send --as`, one of the four.
     `notices` reads the durable expiry list and can explicitly timestamp one row as
-    resolved; it posts nothing and reaches no credential."""
+    resolved; it posts nothing and reaches no credential. `unseen` reads the messages
+    sent into a terminal that hasn't shown them, and asks the daemon to send one again
+    or let it go; it posts nothing and reaches no credential either."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
            == "verb"][0]
     assert set(sub.choices) == {"send", "reply", "agents", "history", "help", "whois",
                                 "explain", "cache", "doctor", "owner", "whoami",
-                                "claude", "codex", "opencode", "pi", "migrate", "remove",
-                                "reserved",
-                                "send-only", "exit-session", "status", "notices"}
+                                "acp", "claude", "codex", "opencode", "pi", "terminal",
+                                "migrate",
+                                "remove", "reserved",
+                                "send-only", "exit-session", "status", "notices",
+                                "unseen"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
-    wrapper = {"claude", "codex", "opencode", "pi"}
-    store_verb = {"migrate", "reserved", "send-only", "notices"}
+    wrapper = {"acp", "claude", "codex", "opencode", "pi", "terminal"}
+    store_verb = {"migrate", "reserved", "send-only", "notices", "unseen"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw
@@ -128,21 +134,22 @@ def test_the_verbs_that_act_stay_four():
                                                                     cli.cmd_owner}
 
 
-def test_the_built_in_adapter_kinds_stay_six():
+def test_the_built_in_adapter_kinds_stay_closed():
     """The compiled-in enum against a literal, in the shape `test_the_verbs_that_act_stay
     _four` uses: a closed set stays closed by being written down twice, in two places that
     have to be changed together.
 
-    comms' own register kinds are `claude-shim | codex | opencode | pi | connector | speech`;
-    any other kind comes from a module's entry point in `moxi.comms.kinds`
-    (test_kinds.py). An unknown kind is refused at the frame, not discovered later at
-    delivery time. A name that sends and receives nothing is a reserved name, which binds
-    as no kind.
+    comms' own register kinds are `claude-shim | codex | opencode | pi | copilot | muse |
+    antigravity | grok | connector | speech`; any other kind comes from a module's entry
+    point in `moxi.comms.kinds` (test_kinds.py). An unknown kind is refused at the frame,
+    not discovered later at delivery time. A name that sends and receives nothing is a
+    reserved name, which binds as no kind.
     """
     from moxi_comms.daemon import ADAPTER_KINDS
 
-    assert ADAPTER_KINDS == ("claude-shim", "codex", "opencode", "pi", "connector", "speech")
-    assert len(set(ADAPTER_KINDS)) == 6
+    assert ADAPTER_KINDS == ("claude-shim", "codex", "opencode", "pi", "copilot", "muse",
+                             "antigravity", "grok", "connector", "speech")
+    assert len(set(ADAPTER_KINDS)) == 10
 
 
 def test_the_daemon_holds_no_posting_credential(rig):
@@ -298,7 +305,6 @@ def test_retired_vocabulary_scanner_rejects_an_extra_site_in_an_allowed_file(tmp
 _RETIRED_TEST_SLOT_FILES = {
     "test_binding_tokens.py",      # protocol frames intentionally exercise the old field
     "test_codex_roster.py",        # the retired roster-key refusal
-    "test_opencode_server.py",     # the retired roster-key refusal
     "test_settings.py",            # the retired config-key refusal
     "test_hygiene.py",             # this file contains the scanner's mutation sample
 }

@@ -11,7 +11,9 @@ def test_the_package_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_the_alert_pass_is_announced_and_loads():
+def test_the_alert_pass_is_announced_and_loads(fake):
+    """The doctor's rows read services' `units` through the fake: on Windows the timer
+    inventory is a `schtasks` call, which the test fence refuses."""
     from importlib import import_module
     from importlib.metadata import entry_points
 

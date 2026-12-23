@@ -482,12 +482,12 @@ def test_comms_words_for_the_connectors_binding_reach_the_page(monkeypatch):
     binding, null on every other row."""
     app = api.RosterRow(qualified="claude-app", name="claude-app", scope="global",
                         live=True, kind="agent", module=None, tier="chosen",
-                        adapter="connector", via="A chat app, through the connector")
+                        adapter="connector", via="Claude's apps, through the connector")
     stub_rows(monkeypatch, (app, LEAD_ROW))
     status, body = run(get(served(), "/api/roster"))
     assert (status, body["state"]) == (200, "up")
     assert {r["qualified"]: r["via"] for r in body["rows"]} == {
-        "claude-app": "A chat app, through the connector", "lead": None}
+        "claude-app": "Claude's apps, through the connector", "lead": None}
 
 
 @pytest.mark.parametrize("bad", [{"directors": (1,)}, {"directors": ({},)},

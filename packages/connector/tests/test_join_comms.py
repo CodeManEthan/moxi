@@ -269,7 +269,7 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
     config.check_text(f'[connector]\nidentity = "{me}"\n')
     first, second = "session_" + "d4" * 12, "session_" + "a1" * 12
     if word != "missing":
-        address.record_session(me, first)
+        address.record_session(me, first, names=(me,))
 
     def change(doc):
         if word == "fell-back":
@@ -280,8 +280,8 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
         return doc
 
     if word != "missing":
-        address.update(change, identity=me)
-    assert address.wake_state(address.read(identity=me), me) == word
+        address.update(change, name=me, names=(me,))
+    assert address.wake_state(address.read(name=me, names=(me,)), me) == word
     state, provider = comms("connector").build()
     state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
     asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
@@ -294,7 +294,7 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
         return got
 
     line = asyncio.run(main())["wake"]
-    before, _, after = address.wake_line(me).partition(me)
+    before, _, after = address.wake_line(me, names=(me,)).partition(me)
     assert line.startswith(before) and line.endswith(after)
     shown = line[len(before):len(line) - len(after)]
     if length <= IDENTIFIER_MAX_CHARS:
@@ -542,39 +542,6 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
     wait_for(lambda: not unread(rig))
 
 
-def test_a_sign_in_that_names_an_identity_has_comms_tools_and_reads_only_its_own_mail(
-        rig, registry, door):
-    bound(registry)
-    mine = post(rig, "for the default")
-    wait_for(lambda: pending() == [mine])
-    body = comms("machine_line").compose(["grok-bot"], "for the bot")
-    theirs = str(rig.record.post_as_identity("planner@proj-a", rig.names_channel, body).id)
-
-    async def read(d, identity):
-        _, tokens = await d.sign_in(identity=identity)
-        access = [("authorization", f"Bearer {tokens['access_token']}")]
-        schemas = await schemas_through(d, access)
-        assert set(NAMES) <= set(schemas)
-        got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
-        result = validate_result(got.json()["result"], schemas, "check_messages")
-        return [m["id"] for m in result["structuredContent"]["messages"]]
-
-    async def main():
-        d = await door()
-        assert await asyncio.to_thread(comms("connector").COMMS.check_identity,
-                                       "grok-bot") is None
-        for thread in registry.push_identities(frozenset({None, "grok-bot"})):
-            await asyncio.to_thread(thread.join, PROC_WAIT_S)
-        link = comms("connector").COMMS.identities.get("grok-bot").link
-        await asyncio.to_thread(wait_for, link.pending)
-        assert await read(d, "grok-bot") == [theirs]
-        assert await read(d, None) == [mine]
-        await d.close()
-
-    asyncio.run(main())
-    assert not [r for r in registry.status_rows() if r.name == "comms identity kind"]
-
-
 # -- a caller that hangs up, on a real socket ---------------------------------------------------
 
 def sent_by_me(rig) -> str | None:
@@ -805,8 +772,91 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
         SimpleNamespace(log=logged.update)))
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text
+    connector_cfg = comms("config").load().connector
     assert [line for line in got.text.splitlines()
             if line in startup.SESSION_LINES.values()] == [startup.SESSION_NOT_TESTED]
     assert logged["session_word"] == "not-tested" and session not in got.text
-    kept = comms("chat_address").read()
+    kept = comms("chat_address").read(name=connector_cfg.identity,
+                                       names=connector_cfg.names)
     assert kept["session"] == session and (kept["seq"], kept["attempt"]) == (0, None)
+
+
+# -- two names: each identifier picks its own name's mail ---------------------------------------
+
+CALL = "claude-call"
+
+
+@pytest.fixture
+def two_names(rig):
+    """The installed providers started with comms' `[connector] identities` listing
+    `CALL` beside `ME`, ringing off; stopped at the end."""
+    from moxi_connector.providers import Registry
+
+    RIG.write_config(None, f'[connector]\nidentities = ["{CALL}"]\nring_chat = false\n')
+    found = Registry.from_group()
+    asyncio.run(found.start(dict(os.environ)))
+    yield found
+    asyncio.run(found.stop())
+
+
+def post_to(rig, name, text):
+    body = comms("machine_line").compose([name], text)
+    return str(rig.record.post_as_identity("planner@proj-a", rig.names_channel, body).id)
+
+
+def pending_of_name(name) -> list[str]:
+    return [str(p["message_id"]) for p in comms("connector").COMMS.links[name].pending()]
+
+
+def test_with_two_names_each_identifier_reads_only_its_names_mail(two_names, rig):
+    """The door over comms' provider with two names: a call with each name's identifier
+    reads only that name's mail, and one that is missing or names no listed name reads
+    the default name's. `startup` under an identifier shows that name's mail line and
+    records the chat's session as that name's address."""
+    wait_for(lambda: {r.name: r.level for r in two_names.status_rows()}.get(
+        f"comms identity: {CALL}") == "ok" and any(
+            r.name == "comms identity" and r.level == "ok" for r in two_names.status_rows()))
+    to_call, to_app = post_to(rig, CALL, "for the call"), post_to(rig, ME, "for the app")
+    wait_for(lambda: pending_of_name(CALL) == [to_call] and pending_of_name(ME) == [to_app])
+    session = "session_" + "c3" * 12
+    got = asyncio.run(two_names.startup.call(
+        {"identifier": CALL, "session": session}, SimpleNamespace(log=lambda **_: None)))
+    assert f"You are {CALL} in comms. 1 message waits" in got.text
+    assert f"You are {ME} in comms" not in got.text
+    names = comms("config").load().connector.names
+    assert comms("chat_address").read(name=CALL, names=names)["session"] == session
+    assert comms("chat_address").read(name=ME, names=names) is None
+
+    async def main():
+        host = Host(two_names, calllog=MemoryLog())
+        clock = Clock()
+        oauth = OAuth(grants.Store(), host.calllog, callbacks={"claude": CALLBACKS},
+                      clock=clock)
+        host.signin, host.redirect_uris = oauth, CALLBACKS
+        app = build_app(ORIGIN, host)
+        await app.start()
+        d = Door(Front(app, host), oauth, clock)
+        _, tokens = await d.page_sign_in()
+        access = [("authorization", f"Bearer {tokens['access_token']}")]
+        read = {}
+        for rid, identifier in enumerate((CALL, "grok", None), start=2):
+            args = {} if identifier is None else {"identifier": identifier}
+            got = await request(d.front, "POST", "/mcp",
+                                call("check_messages", args, rid=rid), headers=access)
+            result = got.json()["result"]
+            assert not result["isError"], result
+            read[identifier] = [m["id"] for m in result["structuredContent"]["messages"]]
+            if identifier == "grok":
+                late = post_to(rig, ME, "later for the app")
+                while pending_of_name(ME) != [late]:
+                    await asyncio.sleep(0.01)
+                read["late"] = late
+        await d.close()
+        return read, [r.get("identity") for r in host.calllog.rows
+                      if r.get("tool") == "check_messages"]
+
+    read, logged = asyncio.run(main())
+    assert read[CALL] == [to_call]
+    assert read["grok"] == [to_app]
+    assert read[None] == [read["late"]]
+    assert logged == [CALL, ME, ME]

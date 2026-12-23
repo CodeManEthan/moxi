@@ -10,8 +10,18 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
 #: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
 #: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`; interface
-#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7})
+#: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`);
+#: interface 8 adds the linked-chat read (`api.chat_link`) and the operator's words in a
+#: message: their read (`api.operator_words`) and the `words` and `asked` keywords of
+#: `api.send` and `api.check` that write them; interface 9 adds the read of the replies to
+#: one message (`api.replies_to`); interface 10 is 9 plus the terminal wrapper
+#: (`api.TERMINAL_WRAPPER`, `moxi comms terminal`); interface 11 is 9 plus the person
+#: mark (`api.attributed`'s `person`, `api.keeps_person_mark`); interface 12 is 10 and
+#: 11 together plus the ACP wrapper's host options (`api.ACP_WRAPPER_FLAGS`); interface
+#: 13 is 12 plus a send-only name's message that takes replies (`api.send_as`'s
+#: `replies_until`, `api.end_replies`, `api.keeps_marked_replies`, `api.replies_to`'s
+#: `person`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -25,15 +35,18 @@ OPTIONAL = {
                 "4, an adapter records each answer beside the launch's run files until "
                 "the first turn error, so a queued run can distinguish completed work "
                 "from a harness error. Through interface 2, comms revokes a granted "
-                "sender when its launch ends. Without launcher no launch record is "
-                "written, and the grant stays until its claiming process ends or it is "
-                "revoked directly.",
+                "sender when its launch ends. Through interface 10, the daemon asks "
+                "whether a name is a seat's and whose launch a bind is: a session the "
+                "launcher started as another name is refused a seat's name, and one whose "
+                "launch can't be shown binds it with a mark. Without launcher no launch "
+                "record is written, the grant stays until its claiming process ends or it "
+                "is revoked directly, and no name is a seat's.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
              "every agent reads as having no cache, gets its mail at once, and each "
              "send reports it unchecked.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
-    "connector": "comms' tools in the chat apps, text chat and voice mode, through the "
+    "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
                  "public MCP host, and the mail waiting for them in its startup tool; it "
                  "brings the secrets extra with it, and while secrets can't redact that "
                  "line is off",
@@ -92,13 +105,12 @@ CONFIG_CHECK = "moxi_comms.config:check_text"
 #: The non-expiring expiry notices comms sends to the configured queue owner.
 RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; the folder chat-address holds one file an
-#: identity of the connector's, made when comms first binds it, with its chat's address
-#: and ring state, and each file's lock; chat-address.json and its lock are the one
-#: address an older comms kept, which the connector moves into the folder at its start;
-#: wakes.json, which no verb here writes, is the name of the wake routes' file, with its
-#: lock; ring is the empty folder a ring runs `claude` in, which holds nothing private;
-#: the rest are folders a holder or an adapter makes on first use.
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the default
+#: connector name's chat address, written when a chat first gives `startup` its session
+#: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
+#: every other listed name's address file and its lock; ring is the empty folder a ring
+#: runs `claude` in, which holds nothing private; the rest are folders a holder or an
+#: adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -116,14 +128,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
-    "chat-addresses": {"root": "state", "path": "chat-address", "kind": "dir",
+    "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},
-    "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,
-              "retention": "keep", "rebuildable": False, "lazy": True},
-    "wakes-lock": {"root": "state", "path": "wakes.json.lock", "kind": "file",
-                   "private": True, "retention": "keep", "rebuildable": True,
-                   "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
 }

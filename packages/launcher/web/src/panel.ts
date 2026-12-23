@@ -125,12 +125,42 @@ export function parseCatalog(data: unknown): Catalog | null {
 /** The row that picks the harness. */
 export const HARNESS = "harness";
 
+/** One launch target's answer for a row, where it differs from the row's own: whether the
+ * row is offered there, whether it is drawn, and the note that says why not. */
+export interface TargetAnswer {
+  needs_absent: boolean;
+  shown: boolean;
+  note: string | null;
+}
+
+function isAnswer(value: unknown): value is TargetAnswer {
+  return isTable(value) && typeof value.needs_absent === "boolean" && typeof value.shown === "boolean"
+    && (value.note === null || typeof value.note === "string");
+}
+
+/** The answer `field` takes for a launch on `target`: that target's, where `/api/catalog`
+ * sends one for it (`targets`), else none, so the row keeps its own. With no target, a row
+ * that some target takes counts as taken: the first such target's answer, while its own
+ * says it isn't offered. */
+export function targetAnswer(field: FieldDescriptor, target?: string): TargetAnswer | null {
+  const sent = (field as unknown as Fields).targets;
+  const targets: Fields = isTable(sent) ? sent : {};
+  if (target !== undefined && target !== "") {
+    const there = Object.hasOwn(targets, target) ? targets[target] : undefined;
+    return isAnswer(there) ? there : null;
+  }
+  if (field.needs_absent !== true) return null;
+  return Object.values(targets).find((there): there is TargetAnswer => isAnswer(there) && !there.needs_absent) ?? null;
+}
+
 /**
- * The fields the form draws for a `harness` launch, each name once. The harness row
- * shows `harness` as its value, so the form reads as the launch it describes. Empty when
- * the catalog has no such harness.
+ * The fields the form draws for a `harness` launch on `target`, each name once: each row
+ * with that target's answer laid over the harness's (`targetAnswer`). With no target, a row
+ * some target of the harness takes is offered. The harness row shows `harness` as its
+ * value, so the form reads as the launch it describes. Empty when the catalog has no such
+ * harness.
  */
-export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescriptor[] {
+export function fieldsFor(catalog: Catalog | null, harness: string, target?: string): FieldDescriptor[] {
   const found = catalog?.harnesses.find((item) => item.name === harness);
   if (found === undefined) return [];
   const seen = new Set<string>();
@@ -138,7 +168,10 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
   for (const field of found.fields) {
     if (seen.has(field.name)) continue;
     seen.add(field.name);
-    out.push(field.name === HARNESS ? { ...field, default: harness } : field);
+    const answer = targetAnswer(field, target);
+    const laid = answer === null ? field
+      : { ...field, needs_absent: answer.needs_absent, shown: answer.shown, note: answer.note };
+    out.push(field.name === HARNESS ? { ...laid, default: harness } : laid);
   }
   return out;
 }
@@ -319,6 +352,17 @@ export interface FormRow {
   withheld: boolean;
 }
 
+/** One account the form offers for its harness: its id (empty for an unlisted folder a
+ * preset pins, which `folder` names), its name, the marks beside it, and whether the launch
+ * gets it unless another is picked. */
+export interface FormAccount {
+  id: string;
+  name: string;
+  marks: string[];
+  chosen: boolean;
+  folder: string | null;
+}
+
 /** The command a launch composes in one place the `target` row names (null where the
  * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
@@ -336,6 +380,15 @@ export interface Form {
   rows: FormRow[];
   refused: Refusal | null;
   modes: FormMode[];
+  /** The harness's accounts, when it has more than one; else empty. */
+  accounts: FormAccount[];
+}
+
+function formAccounts(data: unknown): FormAccount[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((item): item is Fields => isTable(item) && typeof item.id === "string")
+    .map((item) => ({ id: item.id as string, name: text(item.name) ?? "", marks: texts(item.marks),
+                      chosen: item.chosen === true, folder: text(item.folder) }));
 }
 
 function formModes(data: unknown): FormMode[] {
@@ -348,15 +401,17 @@ function formModes(data: unknown): FormMode[] {
 export function parseForm(data: unknown): Form | null {
   const read = standing(data);
   if (read === null) return null;
-  if (read.state === "error") return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [] };
-  const { harness, rows, refused, modes } = read.fields;
+  if (read.state === "error") {
+    return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [], accounts: [] };
+  }
+  const { harness, rows, refused, modes, accounts } = read.fields;
   if (typeof harness !== "string" || !Array.isArray(rows)) return null;
   const kept = rows.filter((row): row is Fields => isTable(row) && typeof row.name === "string")
     .map((row) => ({ name: row.name as string, value: text(row.value),
                      items: Array.isArray(row.items) ? texts(row.items) : null,
                      source: text(row.source) ?? "shipped", withheld: row.withheld === true }));
   return { state: "up", detail: null, harness, rows: kept, refused: isRefusal(refused) ? refusal(refused) : null,
-           modes: formModes(modes) };
+           modes: formModes(modes), accounts: formAccounts(accounts) };
 }
 
 /** The `/api/form` path for a choice, for `harness` when one is asked, and with the comms

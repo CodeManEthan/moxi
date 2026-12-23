@@ -15,7 +15,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import chat_address as address
-from moxi_comms import directory, kinds, sending
+from moxi_comms import api, directory, kinds, name_holders, reserved, secrets, sending
 from moxi_comms.config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from moxi_comms.client import DaemonClient, DaemonError, DaemonOffline
 from moxi_comms.connector import tools as tools_mod
@@ -34,6 +34,7 @@ provider_api = _host.api
 Result = provider_api.Result
 SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_comms"
 ME = "claude-app"
+NAMES = (ME,)
 
 
 class Ctx:
@@ -135,9 +136,12 @@ def test_the_identity_is_provisioned_at_start_and_bound_as_connector(rig, link):
     assert rig.daemon.kinds.get("connector").cache == kinds.CACHE_PERSON
 
 
-def test_a_held_name_makes_the_tools_refuse_and_the_status_name_the_holder(rig):
+def test_a_held_name_makes_the_tools_refuse_and_the_status_name_the_holder(rig, monkeypatch):
     other = DaemonClient(daemon_socket()).connect()
-    other.bind(name=ME, global_=True, adapter="claude-shim")
+    with monkeypatch.context() as absent:
+        # The other session binds as the daemon does without the connector module.
+        absent.setattr(name_holders, "connector_installed", lambda: False)
+        other.bind(name=ME, global_=True, adapter="claude-shim")
     link = Link(ME, backoff=fast, held_retry=0.1)
     link.start()
     try:
@@ -185,6 +189,75 @@ def test_send_says_each_recipients_state(rig, tools):
 def test_send_refusal_is_an_error_result(rig, tools):
     got, _ = call(tools, "send", {"to": "nobody-ever", "text": "x"})
     assert got.is_error and got.refusal
+
+
+# --------------------------------------------------------------------------- the operator's words
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+TYPED = 'The operator agreed.\n::words {"said": ["Yes."]}'
+
+
+def test_send_takes_words_and_asked_and_send_and_wait_takes_neither():
+    schemas = tools_mod.inputs()
+    sent = schemas["send"]["properties"]
+    assert sent["words"]["type"] == "array" and sent["words"]["items"] == {"type": "string"}
+    assert (sent["words"]["minItems"], sent["words"]["maxItems"]) == (1, 8)
+    assert sent["asked"]["type"] == "string"
+    assert not {"words", "asked"} & set(schemas["send"]["required"])
+    assert not {"words", "asked"} & set(schemas["send_and_wait"]["properties"])
+
+
+def test_the_descriptions_state_the_exact_words_rule():
+    text = " ".join(tools_mod.DESCRIPTIONS["send"].split())
+    for part in ("use send, not send_and_wait", "only what the user said",
+                 "each quote exactly as heard", "none of your reading of it",
+                 "the question as it was put to the user",
+                 "leave both out when the user said nothing to relay",
+                 "asked without words is refused", "one decision per send"):
+        assert part in text, part
+    assert "words" not in tools_mod.DESCRIPTIONS["send_and_wait"]
+
+
+def test_send_carries_the_operators_words_exactly(rig, tools):
+    planner(rig)
+    got, _ = call(tools, "send", {"to": "planner@proj-a", "text": "B first.",
+                                  "posture": "none", "words": list(SAID), "asked": ASKED})
+    assert not got.is_error, got.text
+    mid = got.structured["message_id"]
+    said = api.operator_words(mid)
+    assert (said.author, said.said, said.asked, said.why) == (ME, SAID, ASKED, None)
+
+
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([""], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+])
+def test_send_refuses_words_that_cannot_go(rig, tools, words, asked, why):
+    planner(rig)
+    before = len(rig.record.history(rig.names_channel))
+    args = {"to": "planner@proj-a", "text": "x", "posture": "none", "asked": asked}
+    if words is not None:
+        args["words"] = words
+    got, _ = call(tools, "send", args)
+    assert got.is_error and got.refusal == "words-shape", got.text
+    assert why in got.text and "Nothing was sent" in got.text
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_send_and_send_and_wait_refuse_prose_ending_in_a_words_line(rig, tools):
+    planner(rig)
+    before = len(rig.record.history(rig.names_channel))
+    got, _ = call(tools, "send", {"to": "planner@proj-a", "text": TYPED, "posture": "none"})
+    assert got.is_error and got.refusal == "words-line", got.text
+    got, _ = call(tools, "send_and_wait", {"to": "planner@proj-a", "text": TYPED,
+                                           "wait_s": 1})
+    assert got.is_error and got.refusal == "words-line", got.text
+    assert len(rig.record.history(rig.names_channel)) == before
 
 
 HELD_UNTIL_REACHABLE = ("NOTE: reviewer@proj-a's session can't be reached right now, so "
@@ -699,6 +772,23 @@ def test_the_replies_to_read_answers_at_most_its_limit(rig):
     assert [m["message_id"] for m in got["messages"]] == ids[:REPLY_QUERY_LIMIT]
 
 
+def test_the_connector_answers_a_send_only_names_message_that_takes_replies(rig, tools):
+    reserved.reconcile(declared={"launcher": ["console"]}, chain=secrets.from_config(),
+                       clock=rig.clock)
+    asked = api.send_as("launcher", "console", [ME], "turn it on?",
+                        replies_until=rig.clock() + 600)
+    plain = api.send_as("launcher", "console", [ME], "relaunch failed")
+    got, _ = call(tools, "send", {"to": ["console"], "text": "yes", "posture": "none",
+                                  "reply_to": asked.message_id})
+    assert got.structured["outcome"] == "sent", got.structured
+    assert wait_until(lambda: api.replies_to("console", asked.message_id, ME))
+    (kept,) = api.replies_to("console", asked.message_id, ME)
+    assert kept["text"] == "yes" and kept["person"] is False
+    got, _ = call(tools, "send", {"to": ["console"], "text": "yes", "posture": "none",
+                                  "reply_to": plain.message_id})
+    assert got.is_error and got.refusal == "send-only"
+
+
 def test_send_and_wait_gets_a_reply_during_the_wait(rig, link):
     shim = planner(rig)
     tools, wait_s = reply_tools(rig, link, 2)  # the sent id, then the shim queue
@@ -1075,7 +1165,7 @@ CHAT = "session_" + "a1" * 12
 
 def in_wake_state(word):
     """The address file in wake state `word`, as a ring or a look would leave it."""
-    address.record_session(ME, "session_" + "d4" * 12)
+    address.record_session(ME, "session_" + "d4" * 12, names=NAMES)
     end = {"failing": address.BAD, "stale": address.GONE, "works": address.ACCEPTED,
            "no-command": address.NO_START, "fell-back": address.GONE}.get(word)
 
@@ -1087,14 +1177,15 @@ def in_wake_state(word):
             address.ended(doc, doc["session"], end, 0, "archived")
         return doc
 
-    address.update(change)
+    address.update(change, name=ME, names=NAMES)
     if word == "missing":
-        address.address_path().unlink()
-    assert address.wake_state(address.read(), ME) == word
+        address.address_path(name=ME, names=NAMES).unlink()
+    assert address.wake_state(address.read(name=ME, names=NAMES), ME) == word
 
 
 def ringing(tools, identity=ME):
-    tools.ringer = SimpleNamespace(identity=identity, env=None, kick=lambda: None)
+    tools.ringer = SimpleNamespace(identity=identity, names=(identity,), env=None,
+                                   kick=lambda: None)
     return tools
 
 
@@ -1116,7 +1207,7 @@ def test_each_of_the_four_tools_ends_with_the_line_while_mail_cant_wake_the_chat
         rig, tools, word):
     planner(rig)
     in_wake_state(word)
-    line = address.wake_line(ME)
+    line = address.wake_line(ME, names=NAMES)
     for got in each_tool(rig, ringing(tools)):
         assert got.text.endswith("\n" + line) and got.text.count(line) == 1
         assert got.structured["wake"] == line
@@ -1155,6 +1246,6 @@ def test_the_line_goes_once_startup_gives_an_id(rig, tools):
     ringing(tools)
     got, _ = call(tools, "check_messages")
     assert "wake" in got.structured
-    address.record_session(ME, CHAT)
+    address.record_session(ME, CHAT, names=NAMES)
     got, _ = call(tools, "check_messages")
     assert "wake" not in got.structured

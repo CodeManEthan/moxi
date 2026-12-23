@@ -28,10 +28,14 @@
    as gone files do.
 3. **Reuse.** A file whose reuse keys match its row is not read: live files on `(dev, ino,
    size, mtime_ns)`, archive files on `(size, mtime_ns)`, since `dev` and `ino` don't
-   survive a remount or a copy. A reused row still takes its lane's rank now and, for a
-   Codex rollout, its import marks now, so a mark that flips later moves the claim for
-   its keys. The OpenCode database has no reuse key: the pass always reads it from its
-   stored cursor, which costs little when nothing changed.
+   survive a remount or a copy. A reused row still takes its lane's rank now, its kind
+   and agent id from the listing now, and, where the listing names a parent (or, for
+   Antigravity, names none), its `parent_session` from the listing now; for a
+   Codex rollout it also takes its import marks now, so a mark that flips later moves the claim for
+   its keys. A reused row also takes the account it belongs to now (below), so a file
+   indexed before its account's sign-in changed is put right without a read. The OpenCode
+   database has no reuse key: the pass always reads it from its stored cursor, which
+   costs little when nothing changed.
    **Archive ranks.** Before any lane runs, every row of every archive lane in the config
    takes that lane's rank now, in one transaction with the claim of its keys, whether
    the lane runs in this pass or not and whether it is online, offline or held. So when
@@ -58,6 +62,17 @@
    per distinct `cwd` per pass. A key once stored is never derived again. A `cwd` that no
    longer exists is never looked up and never guessed at; the row stays without a key and
    reports group it by its `cwd`.
+
+**A file's account.** A file takes its lane's account (`usage_account_id`; an archive
+lane has none), except that for a lane whose harness has a sign-in command, a file whose
+first request (`first_ts`, from the requests it holds) is inside one of that account's
+sign-in spans belongs to no account: the readings store keeps the spans (`signin`), and
+the pass reads them once at its start, creating and migrating nothing. A file is filed
+whole, so one begun before a span keeps its account for every later request, and a file
+with no request yet takes its lane's. A read file is judged after its read, and a reused
+one on its stored `first_ts`; a held row waits until it is listed again. While the
+readings store can't be read (the reason is in `readings_error`), a stored file keeps
+the account it has and a new one gets none. A rebuild files every file the same way.
 
 **Marks follow requests.** The pass keeps each source's compaction markers (`marks`)
 beside its requests: every path that writes, replaces, deletes or holds a source's
@@ -420,6 +435,26 @@ def _kind(entry: Any) -> str:
     return "main"
 
 
+def _listed_parent(entry: Any) -> str | None:
+    """The parent session the listing names for this entry, else None. An entry from
+    a sessions without that field gives None, as it did before the field."""
+    parent = getattr(entry, "parent_id", None)
+    return parent if isinstance(parent, str) and parent else None
+
+
+def _parent_change(lane: Lane, entry: Any, row: dict) -> dict[str, Any]:
+    """The `parent_session` a reused row takes from its listing: for Antigravity the
+    listing's parent (or none), and for any lane a parent the listing names. Where
+    the listing names none for another lane, the row keeps the parent its header
+    gave."""
+    parent = _listed_parent(entry)
+    if lane.harness == ANTIGRAVITY:
+        return {"parent_session": parent} if row["parent_session"] != parent else {}
+    if parent is not None and row["parent_session"] != parent:
+        return {"parent_session": parent}
+    return {}
+
+
 # --- the pass ---------------------------------------------------------------------------
 
 #: The default for `projects=`: look the module up when the pass needs it.
@@ -445,6 +480,11 @@ class _Pass:
         #: The sessions with a live main transcript, worked out after the live lane ran
         #: and before the first archive lane.
         self.live_mains: set[str] | None = None
+        #: Each account's sign-in spans, read once at the pass's start, or None when the
+        #: readings store could not be read (`_file_account`).
+        self.spans: dict[str, list[tuple[float, float | None]]] | None = {}
+        #: The harnesses whose shipped row has a sign-in command.
+        self.signin_harnesses: frozenset[str] = frozenset()
 
     def cancelled(self) -> bool:
         if self.result.cancelled:
@@ -532,6 +572,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             store.set_meta(conn, store.META_PASS_STARTED, str(started))
         run = _Pass(conn, now=started, rebuild=rebuild, readings=readings, env=env,
                     cancel=cancel, result=result)
+        _read_spans(run)
         if wanted is None:
             _drop_unconfigured(run, {lane.id for lane in every})
         _rank_archives(run, every)
@@ -570,6 +611,43 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
                 result.readings_error = (detail if result.readings_error is None
                                          else f"{result.readings_error}; {detail}")
         return result
+
+
+def _read_spans(run: _Pass) -> None:
+    """The sign-in spans, once, from the readings store as it is (never the `readings`
+    a caller hands the pass), creating and migrating nothing. A store that can't be read
+    is said in `readings_error` and leaves `run.spans` None."""
+    from moxi import harnesses as core_harnesses
+
+    from . import readings as readings_store
+
+    run.signin_harnesses = frozenset(
+        name for name, facts in core_harnesses.built_in().items()
+        if facts.signin_status is not None)
+    try:
+        run.spans = readings_store.stored_spans(run.env)
+    except Exception as exc:                            # the index doesn't wait on it
+        run.spans = None
+        run.result.readings_error = f"sign-in spans: {exc}"
+
+
+def _file_account(run: _Pass, lane: Lane, first_ts: float | None,
+                  row: dict | None) -> str | None:
+    """The account a file of `lane` belongs to: its lane's, but none when its first
+    request (`first_ts`) is inside a sign-in span of that account. A file with no request
+    takes its lane's. Only a lane whose harness has a sign-in command is checked. While
+    the spans can't be read, a stored file keeps the account it has and a new one gets
+    none."""
+    account = lane.usage_account_id
+    if account is None or lane.harness not in run.signin_harnesses:
+        return account
+    if run.spans is None:
+        return None if row is None else row["usage_account_id"]
+    if first_ts is None:
+        return account
+    from .readings import inside_span
+
+    return None if inside_span(run.spans.get(account, ()), first_ts) else account
 
 
 def _take_lock(stack: ExitStack, path: Path, wait: float,
@@ -809,9 +887,12 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
                 and not run.rebuild):
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
+                ("kind", _kind(entry)), ("agent_id", entry.source.agent_id),
                 ("dev", _stored(entry.dev)), ("ino", _stored(entry.ino)),
                 ("source_root", lane.source_root),
-                ("usage_account_id", lane.usage_account_id)) if row[name] != value}
+                ("usage_account_id", _file_account(run, lane, row["first_ts"], row)),
+            ) if row[name] != value}
+            change.update(_parent_change(lane, entry, row))
             if change:
                 updates.append((row["id"], change))
             result.reused += 1
@@ -1018,6 +1099,12 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if entry.header is not None:
         fields.update(header_facts(entry.header))
     fields.update(got.facts)
+    if "parent_session" not in fields:
+        parent = _listed_parent(entry)
+        if parent is not None:
+            fields["parent_session"] = parent
+        elif lane.harness == ANTIGRAVITY:
+            fields["parent_session"] = None
     fields.update(cursor=got.cursor, held=None, excluded=None, read_at=run.now)
     whole = got.reset or cursor is None
     if got.title is not None or whole:
@@ -1041,6 +1128,10 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     store.add_prompts(conn, file_id, got.prompts)
     store.upsert_loads(conn, file_id, got.loads.values(), touched=touched)
     _settle_times(conn, [file_id], touched)
+    first_ts = conn.execute("SELECT first_ts FROM files WHERE id = ?",
+                            (file_id,)).fetchone()[0]
+    store.update_file(conn, file_id, touched=touched,
+                      usage_account_id=_file_account(run, lane, first_ts, row))
     _send_limits(run, got.limits, lane)
 
 

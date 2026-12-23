@@ -7,7 +7,8 @@ that polls lanes) calls its `Alert` at each poll with its ticket. The first poll
 - to whom: a check's round's lead (`lead_name`: the round's own, else its project's);
   a lander's `ci.local` run, whose ticket names no round, its project's director;
 - what: the round and stage, how long it has waited, how many live tickets are ahead of
-  it, what holds the lock's places now (each holder's round and stage, since when, and
+  it, what holds the lock's places now (each holder's round and stage, or the name of a
+  command held by hand (`moxi rounds line --hold`), since when, and
   when its output was last written, or `may be hung` past `check_line.QUIET_S`), and,
   for a coordinated wait, each lane whose last poll could not reach it, with the reason
   the lane gave (`words`). It reads the line as the doctor's check lock row does,
@@ -101,8 +102,9 @@ def _output_age_s(record: Mapping, now_s: float) -> float | None:
 
 
 def _running(lock_path: Path, at_once: int, now_s: float) -> list[str]:
-    """Each live holder of a place, in words: its round and stage, since when, and its
-    output's last write, or that it may be hung."""
+    """Each live holder of a place, in words: its round and stage, or a held command's
+    name, since when, and its output's last write, or that it may be hung; nothing of the
+    output for a held command, which names none."""
     from moxi import times
 
     out = []
@@ -111,12 +113,12 @@ def _running(lock_path: Path, at_once: int, now_s: float) -> list[str]:
         if record is None:
             continue
         since = check_line.seconds(record.get("since"))
-        words = f"{record.get(write.ROUND)} {record.get('stage')}"
+        words = check_line.run_name(record)
         if since is not None:
             words += f", since {times.clock(since)}"
         if check_line.quiet(record, now_s):
             words += ", may be hung"
-        else:
+        elif record.get("step") != check_line.HOLD_STEP:
             age_s = _output_age_s(record, now_s)
             words += (", no output yet" if age_s is None
                       else f", last output {times.duration(age_s)} ago")
@@ -125,13 +127,15 @@ def _running(lock_path: Path, at_once: int, now_s: float) -> list[str]:
 
 
 def _ahead(lock_path: Path, ticket: Path) -> int:
-    """How many live tickets stand ahead of `ticket` in the line."""
+    """How many live tickets stand ahead of `ticket` in a line it stands in too
+    (`check_line.share_a_place`)."""
     line = sorted((one for one in check_line.tickets(lock_path) if not one.dead),
                   key=check_line.order)
     own_one = next((one for one in line if one.path == ticket), None)
     if own_one is None:
         return len(line)
-    return sum(1 for one in line if check_line.order(one) < check_line.order(own_one))
+    return sum(1 for one in line if check_line.order(one) < check_line.order(own_one)
+               and check_line.share_a_place(one, own_one))
 
 
 def words(fields: Mapping, waited_s: float, *, ahead: int, running: list[str],

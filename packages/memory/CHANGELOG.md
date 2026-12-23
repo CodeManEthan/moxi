@@ -2,6 +2,169 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Grok and Antigravity: every call of either is read in a
+  seat, a tool it doesn't name by its input. Their file tools aren't read for a loopback
+  address, and Antigravity's `write_file` and `edit_file` are refused under the snapshot
+  outside the run's `work/`. Grok's write tools aren't known by name, so a Grok write in
+  the snapshot isn't refused as a write; one that names a live place still is. An
+  Antigravity `read_file` with no `Path` is refused in a seat.
+- memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
+  store as one more Claude Code folder, in every tier and redacted as the rest. The
+  session table records `is_cloud` for such a session (state schema 7), which gets no
+  project label, so no start list or export takes it. A hit from one carries `is_cloud`
+  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
+  in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session
+  teleported by hand shares with its pulled copy stays one row, under the session read
+  first. A removed copy's rows stay until `moxi memory reindex`.
+- A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
+  default, on Linux and macOS only, which the launcher puts in place. Memory's part:
+  `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings
+  folders in its clone and a sandbox record, and is refused on Windows, where the
+  snapshot-read guard and the after-run check stand alone; `sandbox_rules(run_dir)` says
+  what a sandboxed command may reach; `probe_sandbox` and the new `moxi memory snapshot
+  probe` try the canary and the run's `state/` and write a line to
+  `sandbox-signs.jsonl`; `record_sandbox_launch` notes the harness version the launch
+  read. These join interface 5. A new session variable, `MOXI_MEMORY_SNAPSHOT_SANDBOXED`:
+  every memory command started with it probes first and refuses, exit 3, when it can read
+  the canary. In a sandboxed seat the guard refuses a Write or Edit of a Claude Code
+  settings file in the run's clone or in Claude Code's own folder, and `snapshot check`
+  flags a sandboxed run's shell calls with no sign of the sandbox, a probe that read the
+  canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
+  lists the shell calls, the harness versions, protected places made after launch and
+  settings files changed since it.
+- The launch probe of a sandboxed seat, `moxi memory snapshot probe`, no longer reads the
+  run's `protected.json`, which Claude Code's sandbox hides, so a sandboxed launch is no
+  longer refused for it. It tells the seat's clone from the run folder
+  `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, reads no file for it,
+  and records it in the `launch` line as `work`. Where it can't tell the clone (a working
+  folder in no run's `work/` or inside another run's clone, or a variable that names no
+  run folder) it tries nothing else, prints a sentence that starts "the seat's clone
+  can't be told" and names the value at fault, writes it as the line's `refused` where
+  the run can be written, and exits 1; the public `probe_sandbox` raises `ValueError`
+  for a run folder that is no run folder. A settings file that is empty or no regular
+  file counts as absent, as Claude Code's sandbox on Linux binds an empty file over a
+  missing one. `snapshot check` lists each `launch` line whose clone isn't the run's own
+  and each that told none, and compares the settings files only when the first line's
+  clone is the run's. A new test runs the probe in a real sandbox (bubblewrap on Linux,
+  Seatbelt on macOS) and skips with what is missing where neither works, except under
+  `MOXI_TEST_BUBBLEWRAP=1`, which the repository's Linux check jobs set.
+- memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
+  verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
+  guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
+  file as before.
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
+- On Windows an archive folder that lists nothing is no longer taken as answering when
+  memory read sources from it: the count of sources read from under a folder now goes by
+  Windows' separator, where before it found none.
+- `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
+  system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
+  On Windows that is so for `remove --force` while a run holds its lock, and the refusal
+  names the runs. A snapshot whose replacement can't be put in place is put back.
+- `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
+  from git that gives another commit for the moment than the one NAME recorded, or that
+  is in no git work tree now; a commit made after the moment gives no warning.
+- A seat on a snapshot protects the harness history files (Claude Code's `history.jsonl`
+  and `file-history/`, Codex's `history.jsonl`) in the folder of every account the core
+  `accounts` setting lists, beside the harness's own folder.
+- The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
+  `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
+  `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
+  `write_file` and `edit_file`. Other tools of either harness are still not read.
+- `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]`, the after-run
+  check of a seat on a snapshot: it reads the run's sessions and their subagents through
+  the live sessions, outside the seat, and flags a session id the snapshot doesn't hold, a
+  call at a protected place or a loopback address that brought something back, a marker
+  outside the run's own prompt, text carrying `snapshot.flag_share` of the prompt's word
+  weight, and a handoff dated after the moment; it lists the attempts, the skills and
+  instructions files loaded, the `moxi` commands run, past sessions with records in the
+  `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
+  It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
+  `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- memory receives every configured account root from sessions' `corpus()`, which reads
+  the core `accounts` list. memory keeps no account list or harness layout of its own.
+  A seat on a snapshot is refused while that setting is refused, so no listed account's
+  folder is left out of the seat's protected paths.
+- A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
+  clone cut to that folder's last commit before the moment, from its own HEAD by first
+  parent and committer date, with no remote, reflog or later commit. The cut refuses a
+  folder in no git repository, one with no commit before the moment, one that is, holds
+  or lies under a notes folder or another protected folder, and one whose tree at that
+  commit holds an excluded file, a marker line or the prompt file's opening (its words in
+  order, whatever stands between them), naming each file. Each run clones that
+  into its `work/` folder with `--no-hardlinks`, and `SnapshotPlan.seat_dir` names the
+  seat's working folder, the matching place in that clone. A seat whose working folder
+  is in no git repository is refused, a limit of this version, and so is one in a work
+  tree the snapshot holds no clone of, naming `--repo-dir`. This needs the repo extra (`moxi install
+  memory --with repo`); without it a named repo is refused.
+- `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
+  how many still hold their lock, and how many of its transcript files no longer check
+  out (with moxi-sessions' interface 17), `show` naming each session with a file changed
+  or gone. `list` marks a snapshot cut under an index schema this memory can't read
+  `old-schema`, and a seat on one is refused with `moxi memory snapshot add NAME --like
+  NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
+  snapshot's folder with its runs and keeps the runs ledger, refusing while a run's lock
+  is held unless forced. `snapshot add --like NAME` cuts at NAME's moment with the
+  parameters it recorded, not today's config lists, and warns of each prompt or marker
+  file whose SHA-256 differs from the one recorded; a cut records those files as absolute
+  paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
+- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
+  and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
+  import still run on Linux and macOS only.
+- memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
+  when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
+  the upload store as it reads every root, its rows marked `uploaded`.
+- A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
+  variables a seat runs with and the snapshot's cut list, making nothing; `make_snapshot_run` makes the run folder in
+  the snapshot (the session table and recall log copied in, the run's lock, the run's
+  clone of the frozen repo the working folder lies in under `work/`, and the
+  run's protected paths: live notes folders, every installed module's folders but the
+  core's, each live repo the snapshot cloned and, outside it, its linked worktrees and
+  common git folder, transcript and archive folders and harness history files, each with
+  its kind, memory's data folder with the snapshot's frozen notes and this run's `work/`
+  as its exceptions). A launch from
+  inside a seat runs on its snapshot, and another snapshot's name or run folder is
+  refused there. A snapshot whose cut list can't be read is refused, and so is every seat
+  while the moxi-sessions installed doesn't offer interface 14.
+- The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
+  whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
+  setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
+  refuses a call that names or searches above a protected place, a write in the snapshot
+  outside the run's `work/`, a command that names a variable the launch set for the seat other than to read
+  it, and a loopback address outside the file tools, and refuses a call it can't judge. On
+  Claude Code and Pi it reads every tool, one it doesn't know by its input; on Codex the
+  shell and patches, and on OpenCode the shell and writes. It needs moxi-sessions'
+  interface 14, for the strict `named_under`, `changed_env` and `find_loopback`; cutting a
+  snapshot needs interface 12 as before.
+- In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
+  later snapshot leaves out, and starts no ingest.
+- memory indexes Grok Build and Muse Code sessions: config `harnesses` may name `grok` and
+  `muse` and names both by default, and `moxi memory search --harness` and the chat's
+  `search_memory` take them. The next ordinary walk reads the sessions already on the
+  machine, with no reindex. A config that sets `harnesses` keeps its list; add the two with
+  `moxi config set memory harnesses --add grok` and `--add muse`.
+- A Grok or Muse file is read from its start to its end each time it changes, and one
+  transaction leaves the index holding exactly what that read gave, so turns that left the
+  file leave search. A read that fails, is killed or makes no progress changes nothing and
+  is done again.
+- memory reads the two only through a sessions that offers interface 13. With an older one
+  it reads and records nothing of them, and the doctor's `ingest` row says to update
+  sessions where their store is there.
+- Where Grok or Muse has no store on the machine and nothing in the index, setup, the
+  doctor and the text of `moxi memory status` don't mention it.
+- The doctor's `start` row asks only about harnesses turns has a start for.
+- memory indexes Antigravity sessions too, as it does Grok's and Muse's, through a sessions
+  that offers interface 15: `antigravity` is a name `harnesses`, `--harness` and
+  `search_memory` take, in the default list. A config that sets `harnesses` adds it with
+  `moxi config set memory harnesses --add antigravity`. These sessions have no project, so a
+  search limited to a project doesn't find them.
+- An Antigravity tool output is searchable (with `--results`) only when the response
+  just before it made a call for it, and not when that response made a call that names a
+  secret path, since the file ties an output to its call by place alone.
+- Recall's session and start locks no longer give up a few ms before their timeout on
+  Windows under Python 3.13 and later.
+
 ## 0.1.1 (2026-12-18)
 
 - `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only

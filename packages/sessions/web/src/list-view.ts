@@ -63,6 +63,10 @@
 // launcher's cache fact wins. The list is drawn again when a warm record's time comes, so
 // the row turns cold then. A read that fails draws nothing of it. cache's routes are not
 // the gateway's, so the phone reads none of it.
+//
+// At the desk the filter line ends in `Upload` (alone on a line of its own where no filter
+// line is drawn), which opens the Upload panel (`upload.ts`) under it; the list reads again
+// when an upload is done. The upload routes are not the gateway's, so the phone draws none.
 
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
@@ -73,6 +77,8 @@ import { api, components, gateway, installed, navigate, place, readLater, subscr
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
 import { Feed } from "./feed.ts";
+import "./upload.ts";
+import { UPLOAD } from "./upload-model.ts";
 import { parseFolders, parseSession } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
@@ -238,6 +244,10 @@ export class SessionsList extends LitElement {
   /** The find field's text as typed; it becomes the filters' `find` after the wait. */
   #typed = "";
   #menu: FilterKey | null = null;
+  /** Whether the Upload panel is open, and the panel: one element, which keeps its run when
+   * the list is drawn in another state and the panel moves. */
+  #uploading = false;
+  #panel: HTMLElement | null = null;
   #folders: Feed<FoldersAnswer> | null = null;
   #narrow = "";
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
@@ -810,7 +820,7 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const { status, subagents, session, cache, resume, transcript, box, cloud } = view;
     const openBox = (event: MouseEvent): void => {
       if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -844,6 +854,8 @@ export class SessionsList extends LitElement {
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
         ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
+        ${cloud !== null ? html`<a href=${cloud.href} target="_blank" rel="noopener noreferrer"
+          data-action="claude">${cloud.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -908,10 +920,17 @@ export class SessionsList extends LitElement {
     // turns' page is linked in every state of the list: beside the count, or alone where no
     // filter line is drawn.
     const turnsTitle = this.#turnsTitle();
-    const alone = turnsTitle !== null ? html`<div class="filt" data-line="turns"><span class="fs"></span><span class="n">${
-      this.#turnsLink(turnsTitle)}</span></div>` : nothing;
-    if (status?.state === "gone") return html`${address}${alone}${this.#status(status)}`;
-    if (state === null) return html`${address}${alone}${status !== null ? this.#status(status) : nothing}`;
+    const uploads = !gateway();
+    const panel = uploads && this.#uploading ? this.#uploadPanel() : nothing;
+    const alone = turnsTitle !== null || uploads ? html`<div class="filt" data-line="turns"><span class="fs"></span><span
+      class="n">${turnsTitle !== null ? this.#turnsLink(turnsTitle) : nothing}${turnsTitle !== null && uploads
+      ? html`<span class="sep">·</span>` : nothing}${uploads ? this.#uploadButton() : nothing}</span></div>${panel}`
+      : nothing;
+    // Every state draws through one template, so the line above the list and its controls
+    // stay the same elements when the first answer lands and a press on one still counts.
+    const drawn = (head: unknown, rest: unknown) => html`${address}${head}${rest}`;
+    if (status?.state === "gone") return drawn(alone, this.#status(status));
+    if (state === null) return drawn(alone, status !== null ? this.#status(status) : nothing);
     const desk = !gateway();
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
@@ -920,9 +939,8 @@ export class SessionsList extends LitElement {
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return html`${address}
-      ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle)}` : alone}
-      ${status !== null ? this.#status(status) : nothing}
+    return drawn(filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}`
+      : alone, html`${status !== null ? this.#status(status) : nothing}
       ${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
         : view.groups.length || view.running !== null ? html`<div class="grps" data-part="groups">
@@ -930,7 +948,7 @@ export class SessionsList extends LitElement {
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
-      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`;
+      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
   }
 
   #status(status: StatusLine) {
@@ -947,7 +965,7 @@ export class SessionsList extends LitElement {
     </div>`;
   }
 
-  #filt(line: FilterLine, count: string | null, turnsLink: string | null) {
+  #filt(line: FilterLine, count: string | null, turnsLink: string | null, uploads: boolean) {
     return html`<div class="filt" data-part="filters" @keydown=${(event: KeyboardEvent) => {
         if (event.key === "Escape" && this.#menu !== null) this.#openMenu(null);
       }}>
@@ -964,10 +982,32 @@ export class SessionsList extends LitElement {
           @click=${() => this.#pick({ folder: null, project: null, harness: null, when: { kind: "any" } })}>${
             line.clear}</button></span>` : nothing}
       </span>
-      ${count !== null || turnsLink !== null ? html`<span class="n">${turnsLink !== null ? this.#turnsLink(turnsLink)
-        : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>` : nothing}${count !== null
-        ? html`<span data-line="count">${count}</span>` : nothing}</span>` : nothing}
+      ${count !== null || turnsLink !== null || uploads ? html`<span class="n">${turnsLink !== null
+        ? this.#turnsLink(turnsLink) : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>`
+        : nothing}${count !== null ? html`<span data-line="count">${count}</span>` : nothing}${uploads
+        && (turnsLink !== null || count !== null) ? html`<span class="sep">·</span>` : nothing}${uploads
+        ? this.#uploadButton() : nothing}</span>` : nothing}
     </div>`;
+  }
+
+  /** `Upload`, which opens the Upload panel under the filter line, or closes it. */
+  #uploadButton() {
+    return html`<button type="button" class="x" data-action="upload" aria-expanded=${this.#uploading ? "true" : "false"}
+      @click=${() => this.#upload(!this.#uploading)}>${UPLOAD}</button>`;
+  }
+
+  #uploadPanel(): HTMLElement {
+    if (this.#panel === null) {
+      this.#panel = document.createElement("moxi-sessions-upload");
+      this.#panel.addEventListener("close", () => this.#upload(false));
+      this.#panel.addEventListener("uploaded", () => this.#readList());
+    }
+    return this.#panel;
+  }
+
+  #upload(open: boolean): void {
+    this.#uploading = open;
+    this.requestUpdate();
   }
 
   /** The link to turns' page, worded with its title; a plain click shows it in place. */

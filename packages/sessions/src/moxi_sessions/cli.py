@@ -7,6 +7,12 @@ the newest sessions, and one session's turns.
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
                        [--results] [--json]
+    moxi sessions cloud add|list|pull|remove ...
+    moxi sessions upload PATH... [--format NAME] [--json]
+    moxi sessions uploads list|remove ...
+
+`cloud` keeps the list of cloud Claude Code sessions whose transcripts sessions pulls
+(`moxi_sessions.cloudcli`). `upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
@@ -53,9 +59,10 @@ each tool result row of `--json` its `output`, `output_cut_chars` and `withheld_
 as `moxi_sessions.view` says): redacted the same way, then cut to its first and last
 4,000 characters with a line naming how many were cut between them. A result whose call's
 input names a secret path, or whose call is not among the records read, prints why its
-output is withheld instead. `--results` needs the redaction: without the secrets module
-(or with one that offers no `secret_path`) it refuses, exit 3, naming why and
-`moxi install secrets`. Without `--harness`, `read` asks each
+output is withheld instead, and so does every output of an Antigravity response that made
+such a call, and one the response just before it made no call for. `--results` needs the
+redaction: without the secrets module (or with one that offers no `secret_path`) it
+refuses, exit 3, naming why and `moxi install secrets`. Without `--harness`, `read` asks each
 harness's non-archive roots for the session, the way `find` does, and reads the one that
 holds it; only when none holds it does it test every harness's archive folders together
 (one wait) and ask them. With `--harness`, it asks that harness's non-archive roots, then its archive
@@ -84,14 +91,14 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cowork, view
+from . import claude, cloudcli, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import (ARCHIVE, COWORK, CUT, LIVE, configured_cut, root, root_origin,
-                     roots as harness_roots)
+from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, configured_cut, root,
+                     root_origin, roots as harness_roots)
 
 #: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
 #: `gmtime`, which stops at year 3000 on Windows.
@@ -176,8 +183,15 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    cloudcli.add_parser(verbs)
+    uploadcli.add_verbs(verbs)
+
     args = parser.parse_args(argv)
+    if args.verb == "cloud":
+        return cloudcli.run(args, prog)
     try:
+        if args.verb in ("upload", "uploads"):
+            return uploadcli.run(args, prog)
         if args.verb == "find":
             return _find(args, prog)
         if args.verb == "read":
@@ -244,8 +258,7 @@ def _root_entries(harness: str, origin) -> list[dict]:
     entries: list[dict] = []
     for position, hr in enumerate(harness_roots(harness)):
         if hr.held_in == LIVE:
-            source = (origin.detail if position == 0 else
-                      "claude.account_dirs" if harness == CLAUDE else origin.detail)
+            source = origin.detail if position == 0 else "the core accounts list"
             entries.append({"root": str(hr.path), "held_in": LIVE, "from": source})
         elif hr.held_in == COWORK:
             summary = cowork.summarize_root(hr.path)
@@ -259,6 +272,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == UPLOADED:
+            entries.append({"root": str(hr.path), "held_in": UPLOADED,
+                            "from": "sessions' upload store (moxi sessions upload)"})
         elif hr.held_in == CUT:
             entries.append({"root": str(hr.path), "held_in": CUT, "from": "cut_list",
                             "cut_from": hr.cut_from})
@@ -371,7 +387,7 @@ def _list(args, prog: str) -> int:
     for row in rows:
         label = row["name"] or row["folder"] or "-"
         held_in = row.get("held_in")
-        if held_in in ("cowork", "uploaded"):
+        if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
         print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
                          label, row["session"])))
@@ -550,7 +566,14 @@ def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
         around=shown.around, earlier=shown.earlier, later=shown.later, ended=shown.ended,
-        records=rows), indent=2))
+        lacks=_lacks(args.harness, session), records=rows), indent=2))
+
+
+def _lacks(harness: str, session: str) -> list[str]:
+    """What a stored cloud copy doesn't hold, in words; empty for any other session."""
+    from . import cloud
+
+    return cloud.lacks_of(session) if harness == "claude" else []
 
 
 def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
@@ -587,3 +610,5 @@ def _header_lines(out, harness: str, session: str, source, header: dict) -> None
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
+    for line in _lacks(harness, session):
+        out.write(line + "\n")

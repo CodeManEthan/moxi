@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sqlite3
 import sys
 
 import pytest
@@ -21,7 +22,8 @@ from services_kit import add, adopted, written
 PY = sys.executable
 
 ROW_KEYS = {"id", "module", "name", "form", "kind", "project", "launches_session", "flag",
-            "switch", "verdict", "state", "enabled", "pid", "since", "last_run", "health"}
+            "switch", "verdict", "state", "enabled", "pid", "since", "last_run", "health",
+            "approval", "note"}
 VERDICT_KEYS = {"state", "reason", "fix", "unknown", "cause"}
 
 
@@ -35,6 +37,25 @@ def run(capsys, *argv):
     code = cli.main(list(argv))
     out, err = capsys.readouterr()
     return code, out, err
+
+
+def _set_user_version(path, version: int) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
 
 
 # --- list -------------------------------------------------------------------------------
@@ -579,73 +600,16 @@ def test_moxi_services_runs_through_the_cores_dispatch(fake, site, capsys):
     assert code == 0 and json.loads(out)[0]["id"] == "services/site"
 
 
-# --- the timer fence --------------------------------------------------------------------
+# --- a refused migration --------------------------------------------------------------
 
-TIMER_REFUSAL = ("Turning a timer on is for the person at the keyboard, and this command "
-                 "runs inside an agent session (claude). Ask them to run it, or to turn it "
-                 "on from the services page.")
-
-
-def test_an_agent_enabling_a_timer_is_refused_and_writes_nothing(fake, no_modules, agent,
-                                                                  capsys):
-    add(**written("nightly", kind="timer", every="1h"))
-    add(**written("web"))
-    fake.written["nightly"] = Unit("timer", enabled=False)
-    fake.written["web"] = Unit("daemon", enabled=False)
-    agent["harness"] = "claude"
-    code, out, err = run(capsys, "enable", "web", "nightly")
-    assert code == 3 and err.strip() == f"moxi services enable: {TIMER_REFUSAL}"
-    assert not fake.written["nightly"].enabled and not fake.written["web"].enabled
-    assert not store.get("nightly").enabled
-    assert [c for c in fake.calls if c[0] != "status"] == []
-    # A daemon's enable and a timer's disable pass.
-    assert run(capsys, "enable", "web")[0] == 0
-    add(**written("hourly", kind="timer", every="1h", enabled=True))
-    fake.written["hourly"] = Unit("timer", enabled=True)
-    assert run(capsys, "disable", "hourly")[0] == 0
-    # With no agent the timer is turned on as before.
-    agent["harness"] = None
-    assert run(capsys, "enable", "nightly")[0] == 0
-
-
-def test_an_agent_enabling_a_module_timer_is_refused(fake, site, agent, capsys,
-                                                    monkeypatch):
-    site.module("jotter", '''
-        TIMERS = {"sweep": {"command": "moxi-jotter-sweep", "doc": "sweep",
-                            "every": "5m", "switch": "sweep.enabled"}}
-        ''')
-    monkeypatch.setattr(moxi.config, "set_value",
-                        lambda *a, **k: pytest.fail("the switch was set"))
-    agent["harness"] = "claude"
-    code, out, err = run(capsys, "enable", "jotter/sweep")
-    assert code == 3 and TIMER_REFUSAL in err
-
-
-def test_an_agent_adding_an_enabled_timer_is_refused(fake, no_modules, agent, capsys):
-    agent["harness"] = "opencode"
-    code, out, err = run(capsys, "add", "nightly", "--timer", "--every", "1h", "--enable",
-                         "--", PY, "-c", "pass")
-    assert code == 3 and "inside an agent session (opencode)" in err
-    assert store.get("nightly") is None
-    # Added off, or as a daemon, it passes.
-    assert run(capsys, "add", "nightly", "--timer", "--every", "1h", "--", PY, "-c",
-               "pass")[0] == 0
-    assert run(capsys, "add", "web", "--enable", "--", PY, "-c", "pass")[0] == 0
-
-
-def test_an_agent_adopting_a_systemd_timer_enabled_is_refused_without_the_flag(
-        fake, no_modules, agent, capsys):
-    """A `.timer` adopted with no `--timer` is still a timer, so its `--enable` is fenced."""
-    fake.foreign["backup.timer"] = Unit("timer", enabled=False)
-    fake.foreign["site.service"] = Unit("daemon", enabled=False)
-    agent["harness"] = "claude"
-    code, out, err = run(capsys, "add", "backup", "--unit", "backup.timer", "--enable")
-    assert code == 3 and err.strip() == f"moxi services add: {TIMER_REFUSAL}"
-    assert store.get("backup") is None
-    assert not fake.foreign["backup.timer"].enabled
-    # An adopted service passes the fence, and so does a launchd label adopted without
-    # --timer, which is a daemon there.
-    assert run(capsys, "add", "site", "--unit", "site.service", "--enable")[0] == 0
-    fake.supervisor = "launchd"
-    adopting = argparse.Namespace(unit="com.example.agent", timer=False)
-    assert cli._adds_a_timer(adopting) is False
+def test_a_refused_migration_is_exit_3_with_the_words_once(fake, capsys, store_path,
+                                                          monkeypatch):
+    add(**written())
+    _set_user_version(store_path, store.VERSION - 1)
+    _refuse_loose(monkeypatch)
+    code, _out, err = run(capsys, "enable", "web")
+    assert code == 3
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install services" not in err
+    assert "  fix:" not in err

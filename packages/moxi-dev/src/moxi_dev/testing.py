@@ -401,10 +401,11 @@ every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
-itself and the test read what it printed. A test that doesn't call it still records its
-outcome.
+itself and the test read what it printed. Under the gate, a timed test that passes
+without calling it fails and says what call is missing. A test that fails or skips
+without a reading records its cause.
 
-Selection. Five variables, read from the environment pytest starts with, change what
+Selection. Six variables, read from the environment pytest starts with, change what
 runs; `moxi-dev check` sets them for each suite, and a contributor may set them by hand:
 
 - `MOXI_TEST_TIERS=all` puts back every test of the `browser`, `slow` and `build` tiers
@@ -427,6 +428,12 @@ runs; `moxi-dev check` sets them for each suite, and a contributor may set them 
   `build`) whose tests are never put back, whatever the variables above ask; the
   package's `-m` still deselects them. `moxi-dev check` sets `browser` for a package
   whose browser tests can't run because Playwright's Chromium can't start.
+- `MOXI_TEST_PART=k/n` (n of 1 or more, k from 1 to n) keeps every nth test of what the
+  rest of the selection, the run's own `-m` and `-k` and `MOXI_TEST_TIMED` leave, in
+  collected order, from the kth on: the n parts of one collection hold each of its tests
+  once, and every xdist worker keeps the same ones. A part left with no test ends the
+  run with pytest's exit code 5. CI's browser jobs run a package's browser tests split
+  so; `MOXI_TEST_SHARD`, the pre-check's split by node-id hash, is another variable.
 
 A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 `(<expression>) or lifted`, so pytest's own deselection keeps it and `-k` still applies.
@@ -438,9 +445,9 @@ under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each ti
 has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
 `loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
-`failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
-has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
-seconds it waited in all. It goes to the path in
+`failure` (a failure's text, kept when the gate voided it), `reason` (a skip's or
+xfail's reason) and `waited_s`; and the file has a `gate` entry: the gauge, the line,
+the deadline, the gate's first sample and the seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written. While the run is live, its controller flushes each phase's
@@ -528,6 +535,7 @@ from moxi_dev.kit_names import KEPT_LOCATOR as KEPT_LOCATOR
 from moxi_dev.kit_names import KEPT_MOXI_ENV as KEPT_MOXI_ENV
 from moxi_dev.kit_names import LEAVE_OUT_ENV as LEAVE_OUT_ENV
 from moxi_dev.kit_names import PARENT_PID_ENV as PARENT_PID_ENV
+from moxi_dev.kit_names import PART_ENV as PART_ENV
 from moxi_dev.kit_names import RUN_INPUT_ATTR as RUN_INPUT_ATTR
 from moxi_dev.kit_names import SELECTION_ENV as SELECTION_ENV
 from moxi_dev.kit_names import SHARD_ENV as SHARD_ENV
@@ -1586,6 +1594,8 @@ def pytest_configure(config: pytest.Config) -> None:
     # Per run, from the environment this pytest started with; a pytest run inside a
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
+    # Registered first, so it runs after the timed split, the last of the selection.
+    config.pluginmanager.register(_Part(), "moxi-dev-part")
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
     config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
@@ -1755,6 +1765,7 @@ class Selection:
     timed: str = ""                     # "", "hold" or "only"
     left_out: frozenset[str] = frozenset()   # tiers never put back
     shard: tuple[int, int] | None = None      # one-based k, power-of-two n
+    part: tuple[int, int] | None = None       # one-based k, any n
 
     def lifts(self, item: pytest.Item) -> bool:
         """Whether this run puts `item` back: a `browser`, `slow` or `build` test, never
@@ -1804,8 +1815,9 @@ def selection(env: Mapping[str, str]) -> Selection:
         raise pytest.UsageError(f"{LEAVE_OUT_ENV} names tiers of {', '.join(LIFTABLE)}, "
                                 f"comma-separated; {', '.join(map(repr, bad))} is not one")
     shard = _shard(env.get(SHARD_ENV, "").strip())
+    part = _part(env.get(PART_ENV, "").strip())
     return Selection(all_tiers=tiers == "all", changed=changed, findings=frozenset(names),
-                     timed=timed, left_out=frozenset(left_out), shard=shard)
+                     timed=timed, left_out=frozenset(left_out), shard=shard, part=part)
 
 
 def _shard(raw: str) -> tuple[int, int] | None:
@@ -1820,6 +1832,18 @@ def _shard(raw: str) -> tuple[int, int] | None:
     if n < 1 or n & (n - 1) or not 1 <= k <= n:
         raise pytest.UsageError(
             f"{SHARD_ENV} is k/n with n a power of two and k from 1 to n; it is {raw!r}")
+    return k, n
+
+
+def _part(raw: str) -> tuple[int, int] | None:
+    """The one-based part in `raw`; a bad value is a pytest usage error."""
+    if not raw:
+        return None
+    found = re.fullmatch(r"([0-9]+)/([0-9]+)", raw)
+    k, n = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
+    if not 1 <= k <= n:
+        raise pytest.UsageError(
+            f"{PART_ENV} is k/n with n of 1 or more and k from 1 to n; it is {raw!r}")
     return k, n
 
 
@@ -1978,6 +2002,26 @@ class _TimedSplit:
             config.stash[_HELD] = held
             if hasattr(config, "workeroutput"):
                 config.workeroutput[_HELD_KEY] = held
+
+
+class _Part:
+    """Keeps one part of what the rest of the selection left (module doc, Selection)."""
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config,
+                                      items: list[pytest.Item]) -> None:
+        # trylast and registered before the timed split: after every other selection,
+        # pytest's -m and -k among them, so the parts split what the run would run.
+        chosen = config.stash.get(_SELECTION, None)
+        if chosen is None or chosen.part is None:
+            return
+        k, n = chosen.part
+        keep = items[k - 1::n]
+        kept_ids = {id(item) for item in keep}
+        dropped = [item for item in items if id(item) not in kept_ids]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = keep
 
 
 class _ShardCount:
@@ -2804,7 +2848,7 @@ class _Gate:
             "outcome": report.outcome, "clock": "wall", "gauge": self.gauge.kind,
             "other": None, "line": self.line, "reading": None, "budget": None,
             "unit": None, "failure": report.longreprtext if report.failed else None,
-            "waited_s": 0.0}
+            "reason": None, "waited_s": 0.0}
         entry.update(item.stash.get(_READING, {}))
         kept_out = item.stash.get(_KEPT_OUT, None) if call.when == "call" else None
         if kept_out is not None:
@@ -2826,6 +2870,21 @@ class _Gate:
                 report.outcome = "skipped"
                 # The shape pytest gives a skip: where, and the reason after `Skipped: `.
                 report.longrepr = (os.fspath(where), (line or 0) + 1, f"Skipped: {reason}")
+        if call.when == "call" and report.passed and not hasattr(report, "wasxfail") \
+                and _READING not in item.stash:
+            failure = (f"{item.nodeid} passed with no reading: a timed test reports what "
+                       "it measured with timed_reading(value, budget, unit), or fails or "
+                       "skips with its cause")
+            report.outcome = "failed"
+            report.longrepr = failure
+            entry.update(outcome="failed", failure=failure)
+        wasxfail = getattr(report, "wasxfail", None)
+        if wasxfail is not None:
+            entry["reason"] = str(wasxfail)
+        elif report.skipped:
+            text = (str(report.longrepr[2]) if isinstance(report.longrepr, tuple)
+                    else report.longreprtext)
+            entry["reason"] = (text.rpartition("Skipped: ")[2] or text).strip()
         setattr(report, _TIMED_REPORT, entry)
         return report
 
@@ -3678,7 +3737,7 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Gauge", "GaugeReading",
            "HARNESS_HOMES", "IDLE_ENV", "Idle", "KEPT_ENV", "KEYRING_BACKEND_ENV", "LEAVE_OUT_ENV", "LIFTED",
            "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "NULL_KEYRING", "PARENT_GRACE_S",
-           "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
+           "PARENT_PID_ENV", "PARENT_POLL_S", "PART_ENV", "PROC_STAT", "PROC_WAIT_S",
            "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SELECTION_ENV", "SHARD_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS",

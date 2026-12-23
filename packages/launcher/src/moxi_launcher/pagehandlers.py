@@ -51,7 +51,10 @@ launch of that harness composes in each place it may run (`presets.mode_of`), wh
 what a row's `modes` are matched with. A brief or standing
 instructions that `[defaults]` or the preset writes inline is named `withheld`, and its
 text is not sent. A preset that can't be laid for the harness is answered with no rows and
-the resolver's refusal.
+the resolver's refusal. For a harness with several listed accounts (`moxi.accounts`) it
+names each by name, and the one a launch that sends no `account` resolves to, as the
+launch order lays it (`accounts.pin_id`, else the list's default): the form picks another
+by sending its id, and a form that leaves the pick alone sends none.
 
 **The session name** is read from `/api/name`, which renders the name template for the
 project, seat, model and comms name the form holds now, as a launch that sets no `name`
@@ -113,9 +116,11 @@ command line with `--leave-out`. A row typed in a group of rows that exclude eac
 (the place rows, a text's two spellings) makes the group's other values typed too, so two
 of them are refused. A launch writes nothing to the presets file. `/api/preview` answers
 `api.preview`'s composition and the rows left out beside every
-refusal `api.check` finds, and, for a launch not in a terminal, whether the command is on
-the PATH the launch job would start it with, which is this server's (a refusal
-`not-found` naming that PATH). A launch that names no directory, project or scratch is
+refusal `api.check` finds, and, for a launch not in a terminal, whether this server's
+environment, which the launch job would start it with, holds a credential that takes
+precedence over the settings' `apiKeyHelper` (a refusal on the row `settings`), and
+whether the command is on that environment's PATH (a refusal `not-found` naming that
+PATH). A launch that names no directory, project or scratch is
 refused `no-cwd`: the server's own directory means nothing to the user. When nothing
 refuses it and its target isn't `terminal`, the preview issues a ticket: `<request
 id>.<expiry>.<hmac>`, an HMAC-SHA256 over the request as sent, its request id and its
@@ -152,6 +157,26 @@ with the status path holding that id. What the resume meets later (a run opened 
 slot slots won't give, another resume of the session starting first) the job records as it
 records a launch's refusal.
 
+`/api/cloud-start` starts a session in the cloud through cloud's start API, the one way the
+launcher reaches cloud: `moxi.modules.load("cloud", interface=1)`, asked only when
+`modules.available` says cloud is installed, never an import. `/api/targets` says
+`cloud_offered` exactly when that load succeeds. The body names one place, a project's key
+or a folder (`~` expanded, a relative path refused); scratch, two places and none are
+refused before cloud is asked. The text in the box goes as the task, and an empty box as
+none. cloud is always asked for a link (`how="link"`), so the route never waits on a
+session it starts itself. The answer is every line cloud gave, in its order, then the link
+when it started, or cloud's refusal as `cloud-refused`. `Started` and its lines are read by
+attribute, each missing one as empty, so a field cloud adds later changes nothing here. A
+cloud start is no launch: nothing goes in the launch log.
+
+Where cloud loads at interface 2, `/api/targets` says `cloud_notes_offered`, and
+`/api/cloud-notes` passes on what cloud's `notes_choices` answers for the line's place (read
+by `cloud_place`, refused as the start refuses it), in cloud's order, each field read by
+attribute. It is not the gateway's, since it names other projects. A start's `notes` and
+`own_notes` go to cloud's `start` only where cloud loads at interface 2, and are refused as
+`no-cloud-notes` before `start` is called where it doesn't; a body with neither is the
+interface 1 start. cloud checks each name and refuses one it can't give.
+
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
@@ -183,20 +208,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from moxi import accounts as core_accounts
 from moxi import aio, files, modules, paths, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
 # keep-sorted start
+from . import accounts
 from . import agent_names
 from . import api
 from . import catalog
 from . import children
+from . import counting
 from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import key_helper
 from . import listing
 from . import names
 from . import parks
@@ -325,13 +354,31 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
     return words, notes
 
 
+def _answer(row: catalog.Row, available: Callable[[str], bool], harness: str,
+            target: str | None, notes: list[str]) -> dict[str, Any]:
+    """Whether `row` is offered for a `harness` launch on `target` (None: the file's
+    `links`, `catalog.not_offered`), as the form reads it: `needs_absent`, `shown`, and
+    `note`, the reason it isn't offered, else `notes` on its values."""
+    why = catalog.not_offered(row, available, harness, target)
+    return {"needs_absent": why is not None,
+            "shown": why is None and all(available(module) for module in row.shown_with),
+            "note": why[0] if why is not None else ("; ".join(notes) or None)}
+
+
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
     whose catalog entry has no `label` is called by its name, the underscores as spaces.
     A row this install doesn't offer for the harness, or one a plain harness's launch
-    can't carry, is marked `needs_absent` with the reason in `note`."""
-    why = catalog.not_offered(row, available, harness)
+    can't carry, is marked `needs_absent` with the reason in `note`: the answer for a
+    target no mode names its own `links` for. `targets` holds, by launch target of the
+    harness (`catalog.launch_targets`), each target's answer that differs from it."""
     values, notes = _offered_values(row, available, harness)
+    answer = _answer(row, available, harness, None, notes)
+    by_target = {}
+    for target in catalog.launch_targets(harness):
+        there = _answer(row, available, harness, target, notes)
+        if there != answer:
+            by_target[target] = there
     default, items = _value_of(row, row.default)
     return {
         "name": row.name, "type": row.type, "doc": row.doc,
@@ -342,14 +389,15 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "hidden": row.hidden, "posture": row.posture,
         # The form reads one module's name; a row needing several says so in `note`.
         "requires": row.requires if isinstance(row.requires, str) else None,
-        "needs_absent": why is not None,
-        "note": why[0] if why is not None else ("; ".join(notes) or None),
+        "needs_absent": answer["needs_absent"],
+        "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
-        "shown": why is None and all(available(module) for module in row.shown_with),
+        "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
+        "targets": by_target,
     }
 
 
@@ -366,7 +414,7 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
         "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
-        "not_yet": sorted(children.NOT_YET.get(name, ())),
+        "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 
 
@@ -407,6 +455,47 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
     return [field(row, available, harness) for row in rows if row.settable]
+
+
+def _usage_signins(harness: str | None) -> Mapping[str, Any]:
+    """Stored sign-in states from usage's interface 15, or empty when unavailable."""
+    if not _available()("usage"):
+        return {}
+    found = modules.load("usage", interface=15)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        return found.api.signin_states(harness=harness)
+    except Exception as exc:  # noqa: BLE001 -- unread sign-in leaves the field null
+        _log_once(exc, "reading account sign-in states from usage failed")
+        return {}
+
+
+def read_accounts(call: Any) -> dict[str, Any]:
+    """`GET /api/accounts`: each listed account (configured or implicit), with its
+    stored sign-in state from usage when usage offers interface 15 and a read exists."""
+    harness = call.query.get("harness")
+    with call.busy("read"):
+        try:
+            listed = [row for row in core_accounts.listed(harness)
+                      if row.harness in catalog.HARNESSES]
+            signins = _usage_signins(harness)
+            rows = []
+            for row in listed:
+                status = signins.get(row.id)
+                rows.append({
+                    "id": row.id,
+                    "harness": row.harness,
+                    "name": row.name,
+                    "default": bool(row.default),
+                    "configured": bool(row.configured),
+                    "signin_state": None if status is None else str(status.state),
+                    "signin_reason": (None if status is None or status.reason is None
+                                      else str(status.reason)),
+                })
+        except Exception as exc:  # noqa: BLE001 -- page route never raises on unexpected errors
+            return _failed(exc, "reading accounts failed", accounts=[])
+        return _up(accounts=rows)
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
@@ -802,6 +891,44 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     return out
 
 
+#: The marks of an account the launch form offers, by where the launch's pin came from.
+_PIN_MARKS = {presets.DEFAULTS: "from [defaults]", presets.PRESET: "from preset"}
+
+
+def form_accounts(laid: presets.Layered) -> list[dict[str, Any]]:
+    """The accounts the launch form offers for the harness `laid` was laid for: none when
+    the harness has fewer than two listed accounts, else each by name, in the list's order,
+    marked `default` and with where a pin came from. The one `chosen` is the account the
+    launch resolves to when the form sends none (`accounts.pin_id` of the layers, else the
+    list's default): an unlisted folder a pin names is offered first, under an empty id,
+    and an id it names that the list doesn't hold, marked `not listed`. A list that can't
+    be read offers none, so the form keeps its rows; a launch is still refused by the
+    list's own check."""
+    try:
+        listed = core_accounts.listed(laid.harness)
+    except ConfigError:
+        return []
+    if len(listed) < 2:
+        return []
+    pinned = accounts.pin_id(laid.values, laid.harness)
+    pin_row = accounts.ACCOUNT if laid.values.get(accounts.ACCOUNT) else "profile_dir"
+    pin_mark = _PIN_MARKS.get(laid.sources.get(pin_row, ""), "from preset")
+    out: list[dict[str, Any]] = []
+    for row in listed:
+        marks = (["default"] if row.default else []) + ([pin_mark] if row.id == pinned else [])
+        out.append({"id": row.id, "name": row.name, "marks": marks,
+                    "chosen": row.id == pinned if pinned is not None else row.default,
+                    "folder": None})
+    if pinned == accounts.UNLISTED:
+        profile_dir = str(laid.values.get("profile_dir") or "")
+        out.insert(0, {"id": "", "name": "", "marks": [f"unlisted, {pin_mark}"],
+                       "chosen": True, "folder": profile_dir})
+    elif pinned is not None and all(row.id != pinned for row in listed):
+        out.insert(0, {"id": pinned, "name": pinned, "marks": [f"not listed, {pin_mark}"],
+                       "chosen": True, "folder": None})
+    return out
+
+
 def _form_harness(request: presets.Request, asked: str | None) -> str:
     """The harness a refused form is drawn for: the one asked, else the layers', else the
     shipped default when even that can't be read."""
@@ -850,6 +977,21 @@ def modes(harness: str, identity: str | None,
     return out
 
 
+def form_laid(request: presets.Request, harness: str | None,
+              available: Callable[[str], bool]) -> presets.Layered:
+    """The layers `/api/form` fills its rows from, for `harness` when one is asked: the
+    rows some launch target of the harness takes (`presets.layered`'s `some_target`), since
+    the page picks the target after it reads the form, the preset checked as `check`
+    checks it. A request that check refuses is laid as a launch on the layers' target lays
+    it, whose refusal, if it refuses too, is the form's."""
+    found = presets.read()
+    try:
+        return presets.layered(request, harness=harness, presets=found, available=available,
+                               some_target=True)
+    except REFUSALS:
+        return presets.layered(request, harness=harness, presets=found, available=available)
+
+
 def form(seat: str | None = None, project_preset: str | None = None,
          harness: str | None = None, identity: str | None = None) -> dict[str, Any]:
     """`/api/form`'s answer: the harness the form is drawn for (`harness`, else the one the
@@ -858,17 +1000,20 @@ def form(seat: str | None = None, project_preset: str | None = None,
     unknown or not laid for `harness`, a presets file that can't be read) is answered
     with no rows and its refusal. The `harness` row holds the layers' harness, which is
     `harness` only when none is asked or the layers name the one asked. `modes` is for
-    the harness the form is drawn for, under the comms name `identity`."""
+    the harness the form is drawn for, under the comms name `identity`; `accounts` is
+    `form_accounts`'s. The rows are those some launch target takes (`form_laid`), since
+    the page picks the target after it reads the form."""
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        laid = presets.layered(request, harness=harness, available=available)
+        laid = form_laid(request, harness, available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
-                   refused=_refusal(exc))
+                   accounts=[], refused=_refusal(exc))
     return _up(harness=laid.harness, rows=form_rows(laid),
-               modes=modes(laid.harness, identity, available), refused=None)
+               modes=modes(laid.harness, identity, available), accounts=form_accounts(laid),
+               refused=None)
 
 
 def read_form(call: Any) -> dict[str, Any]:
@@ -880,7 +1025,8 @@ def read_form(call: Any) -> dict[str, Any]:
                         query.get("identity"))
         except Exception as exc:
             return _failed(exc, "reading the launch form failed",
-                           harness=_shipped_harness(), rows=[], modes=[], refused=None)
+                           harness=_shipped_harness(), rows=[], modes=[], accounts=[],
+                           refused=None)
 
 
 # -- the launch log -------------------------------------------------------------------------
@@ -1202,7 +1348,14 @@ def _crash_reserved(conn: sqlite3.Connection | None, api: Any, listing: Any) -> 
 
 
 def targets_now() -> dict[str, Any]:
-    """`/api/targets`' answer. Where slots is installed, loads and can run, each
+    """`/api/targets`' answer: where slots puts a launch now (`slot_targets`), whether a
+    session may be started in the cloud, and whether its notes may be picked at the start."""
+    return {**slot_targets(), "cloud_offered": cloud_offered(),
+            "cloud_notes_offered": cloud_notes_offered()}
+
+
+def slot_targets() -> dict[str, Any]:
+    """Where a launch may run now, apart from the cloud. Where slots is installed, loads and can run, each
     registered slot in number order, and a default that names the slot a launch naming
     none would take, or none when it would take a new slot. A slot is `choosable` when a
     launch may name it: launchable, or missing with no hold (made again at launch), and
@@ -1240,7 +1393,8 @@ def read_targets(call: Any) -> dict[str, Any]:
             return targets_now()
         except Exception as exc:
             return _failed(exc, "reading where a launch may run failed", slots=[],
-                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS))
+                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS),
+                           cloud_offered=False, cloud_notes_offered=False)
 
 
 # -- /api/name ------------------------------------------------------------------------------
@@ -1544,8 +1698,12 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
                    known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting; `known` as
-    `harness_name` takes it."""
+    `harness_name` takes it. `count` is the words `queue list` prints of a running job's
+    place in the command count, null where it prints none; `watcher` is true for a job
+    added with `--watcher`."""
     pos = raw.get("position")
+    settings_map = raw.get("settings") if isinstance(raw.get("settings"), Mapping) else {}
+    words = raw.get("count") if group == "running" else None
     bound_s = raw.get("bound_s")
     is_command = raw.get("harness") == "command"
     harness = "command" if is_command else str(raw["harness"])
@@ -1577,12 +1735,15 @@ def _queue_job_row(raw: Mapping[str, Any], group: str,
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
         "notices": _queue_notices(notices),
+        "count": words if isinstance(words, str) and words != counting.IN_COUNT else None,
+        "watcher": settings_map.get(counting.WATCHER) is True,
     }
 
 
 def gather_queue() -> dict[str, Any]:
     """The `queue` topic and `/api/queue`: rotation entries in rotation order, then
-    running, waiting (in pick order from `tick.listing()`) and last ended jobs."""
+    running, waiting (in pick order from `tick.listing()`) and last ended jobs, and the
+    command count's numbers (`counts`, null when the read failed)."""
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
@@ -1596,10 +1757,11 @@ def gather_queue() -> dict[str, Any]:
         jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()), known)
                 for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
-                   walked=int(listed.get("walked") or 0), jobs=jobs)
+                   walked=int(listed.get("walked") or 0), jobs=jobs,
+                   counts=dict(listed["counts"]))
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", entries=[], presets_error=None,
-                       walked=0, jobs=[])
+                       walked=0, jobs=[], counts=None)
 
 
 def read_queue(call: Any) -> dict[str, Any]:
@@ -2044,13 +2206,14 @@ def _is_path(row: catalog.Row) -> bool:
 
 
 def tokens(values: Mapping[str, Any], harness: str,
-           available: Callable[[str], bool]) -> tuple[list[str], dict[str, object]]:
+           available: Callable[[str], bool],
+           target: object = None) -> tuple[list[str], dict[str, object]]:
     """The form's values as the words a `harness` launch's command line would type,
     each with its row's option, and the values the command line can't type (an optional
     switch set off, a list emptied), already typed. A value spelled as the command line
     spells it; a path must be absolute (or start with `~`), since the page server's own
     directory means nothing to the user. Raises a refusal for a row the harness doesn't
-    have or this install doesn't offer, and for a bad spelling."""
+    have or this install doesn't offer on `target`, and for a bad spelling."""
     words: list[str] = []
     typed: dict[str, object] = {}
     extra: list[str] = []
@@ -2088,7 +2251,7 @@ def tokens(values: Mapping[str, Any], harness: str,
         else:
             words.append(f"{option}={value}")
             continue
-        why = row.unoffered(available, harness)
+        why = row.unoffered(available, harness, target)
         if why is not None:
             raise catalog.NeedsModule(row, *why)
         typed[name] = row.check(direct)
@@ -2120,16 +2283,19 @@ def _named_preset(found: presets.Presets, seat: str | None,
 
 
 def launch_request(body: Mapping[str, Any], request_id: str):
-    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, and the
-    words of its `moxi launcher run` command.
+    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, marked
+    `from_page`, and the words of its `moxi launcher run` command, which carry no such
+    mark.
 
     `body` carries the whole form: `values`, each field showing a value, and `leave_out`,
     each field shown empty. A row in both, and `harness` left out, are refused
     `bad-value`. An emptied list, and a switch with an optional value set off, read as
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
-    layers'). Then each row is compared with what `presets.layered` gives it for the same
-    preset and harness: a value equal to it is dropped, and the rest are typed. A
+    layers'), and a row its target (`values["target"]`, else the layers',
+    `presets.target_of`) doesn't take is refused. Then each row is compared with what
+    `presets.layered` gives it for the same preset, harness and target: a value equal to
+    it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
     one-spelling rules kept that layer's value, and the value is set; else it is dropped,
     since no layer's choice is there to remove. Who set the row counts, not its value: a
@@ -2165,7 +2331,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             del values[name]
             asked_out.append(name)
 
-    words, direct = tokens(values, harness, available)
+    target = values.get("target") or presets.target_of(
+        replace(asked, left_out=tuple(asked_out)), presets=found)
+    words, direct = tokens(values, harness, available, target)
     parsed = catalog.parse(words, harness, available=available,
                            off_posture=bool(body.get("off_posture", False)),
                            source="the page")
@@ -2173,10 +2341,15 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
 
-    offered = catalog.offered(harness, available)
+    offered = catalog.offered(harness, available, target)
+    for name in sent:
+        row = catalog.row(harness, name)
+        if name not in offered and row is not None and row.settable:
+            raise catalog.NeedsModule(
+                row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)
     laid = presets.layered(replace(asked, left_out=unoffered), harness=harness,
-                           presets=found, available=available)
+                           target=target, presets=found, available=available)
     layered = laid.values
 
     typed = {name: value for name, value in sent.items() if value != layered[name]}
@@ -2200,7 +2373,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
-                                extra_source="the page",
+                                from_page=True, extra_source="the page",
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:
@@ -2210,7 +2383,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if off_posture:
         command.append("--off-posture")
     kept, _ = tokens({name: values[name] for name in values
-                      if name in typed and name != catalog.EXTRA}, harness, available)
+                      if name in typed and name != catalog.EXTRA}, harness, available,
+                     target)
     command += kept
     for name in left_out:
         command += ["--leave-out", name]
@@ -2247,7 +2421,8 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     launch then started in its caller's directory), and absent when the preset or
     `[defaults]` named it; the brief is `brief` alone, the text the launch read,
     whichever spelling gave it. A row this install no longer offers for the launch's
-    harness is named in `not_offered` instead. `leave_out` has each row the request
+    harness on any of its targets (`catalog.offered_somewhere`, since the request
+    hands on no target) is named in `not_offered` instead. `leave_out` has each row the request
     left out, and each one it set to nothing (a list emptied, a switch with an optional
     value set off, a text emptied). A brief row is there only when `brief` is not in
     `values`, and both are there when the launch left one out and read no brief, so a
@@ -2255,7 +2430,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     launch that recorded its sources."""
     stored = row.values
     sources: Mapping[str, str] = stored["sources"]
-    offered = catalog.offered(row.harness, available)
+    offered = catalog.offered_somewhere(row.harness, available)
     values: dict[str, Any] = {}
     leave_out: list[str] = []
     not_offered: list[str] = []
@@ -2632,6 +2807,15 @@ def on_path(composition: Any) -> dict[str, Any] | None:
     return None
 
 
+def key_overridden(composition: Any) -> dict[str, Any] | None:
+    """The refusal of a launch whose settings name an `apiKeyHelper` while the environment
+    the launch job would start it with, the page server's, holds a credential that takes
+    precedence over it; None otherwise. The check is the one `launch` makes."""
+    env = common.child_env(os.environ, composition, modules.session_env())
+    found = key_helper.refusal(composition, env)
+    return None if found is None else _refusal(found)
+
+
 def _previewing(body: Mapping[str, Any], request_id: str):
     """The page's `body` as a launch under `request_id`: the request and its command's
     words, its resolved values, its composition, the refusals `api.check` finds, and
@@ -2671,11 +2855,13 @@ def _preview_child(child: children.Child) -> dict[str, Any]:
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
-    """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
-    once."""
-    terminal = composition.target == "terminal"
+    """`checked`, then, for a launch that is not in a terminal, the refusals the page
+    server's environment gives it (`key_overridden`, `on_path`), each once. A terminal
+    launch runs in the terminal's environment, which this server can't read."""
+    here = ([] if composition.target == "terminal"
+            else [key_overridden(composition), on_path(composition)])
     refused: list[dict[str, Any]] = []
-    for found in [*checked, None if terminal else on_path(composition)]:
+    for found in [*checked, *here]:
         if found is not None and found not in refused:
             refused.append(found)
     return refused
@@ -3033,8 +3219,228 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
+# -- /api/cloud-start -----------------------------------------------------------------------
+
+#: The module that starts a session in the cloud, and the interface the launcher reads.
+CLOUD = "cloud"
+CLOUD_INTERFACE = 1
+#: The interface whose `start` takes `notes` and `own_notes` and which offers `notes_choices`.
+CLOUD_NOTES_INTERFACE = 2
+#: The refusal of a notes pick where cloud does not load at `CLOUD_NOTES_INTERFACE`.
+NO_CLOUD_NOTES = ("no-cloud-notes", "this cloud can't take a notes pick",
+                  "update cloud to pick notes at launch")
+#: The refusal where cloud is not installed.
+NO_CLOUD = ("no-cloud", "cloud is not installed", "moxi install cloud")
+#: The refusal where cloud is installed and does not load: the load's own reason follows.
+CLOUD_UNLOADED = ("cloud-unloaded", "cloud is installed but does not load: {}",
+                  "run moxi doctor cloud to see what is wrong")
+#: The problem of a cloud refusal that gave no line of its own.
+CLOUD_NO_LINE = "cloud did not start the session and gave no reason"
+#: Why a cloud start takes no scratch folder, two places or none.
+NO_SCRATCH = "a cloud session needs a project or a folder in a git checkout; Scratch is neither"
+ONE_PLACE = "a cloud session starts in one place: a project or a folder"
+PICK_PLACE = "pick a project or a folder"
+
+
+def _load_cloud() -> tuple[Any | None, str | None]:
+    """cloud's API and None where cloud is installed and loads at `CLOUD_INTERFACE`; None
+    and None where it is not installed; None and the load's reason where it does not load."""
+    if not _available()(CLOUD):
+        return None, None
+    found = modules.load(CLOUD, interface=CLOUD_INTERFACE)
+    if found.ok:
+        return found.api, None
+    return None, found.reason or "no reason given"
+
+
+# The call cloud's API is read through, named here so a test can stand in for it.
+_cloud_api = _load_cloud
+
+
+def cloud_offered() -> bool:
+    """Whether a session may be started in the cloud: cloud is installed and loads."""
+    return _cloud_api()[0] is not None
+
+
+def _load_cloud_notes() -> Any | None:
+    """cloud's API where cloud is installed and loads at `CLOUD_NOTES_INTERFACE`, else None."""
+    if not _available()(CLOUD):
+        return None
+    found = modules.load(CLOUD, interface=CLOUD_NOTES_INTERFACE)
+    return found.api if found.ok else None
+
+
+# The call cloud's API for a notes pick is read through, named here so a test can stand in
+# for it.
+_cloud_notes_api = _load_cloud_notes
+
+
+def cloud_notes_offered() -> bool:
+    """Whether a cloud start may pick its notes: cloud is installed and loads at
+    `CLOUD_NOTES_INTERFACE`."""
+    return _cloud_notes_api() is not None
+
+
+def _cloud_no(code: str, problem: str, hint: str = "", row: str | None = None,
+              lines: list[dict[str, str]] | None = None,
+              project: str | None = None) -> dict[str, Any]:
+    return {"refused": {"code": code, "row": row, "problem": problem, "hint": hint},
+            "lines": lines or [], "link": None, "project": project}
+
+
+def _text_of(value: object) -> str | None:
+    return value if isinstance(value, str) and value != "" else None
+
+
+def cloud_place(body: Mapping[str, Any]) -> dict[str, str]:
+    """The one place a cloud start names, as `start`'s keyword: `key` for a project,
+    `root` for a folder, `~` expanded. Raises `catalog.BadValue` for scratch, two places,
+    none, and a relative folder."""
+    if body.get("scratch") is True:
+        raise catalog.BadValue("scratch", NO_SCRATCH, PICK_PLACE)
+    key, cwd = _text_of(body.get("project")), _text_of(body.get("cwd"))
+    if key is not None and cwd is not None:
+        raise catalog.BadValue(None, ONE_PLACE, "send a project or a folder, not both")
+    if key is None and cwd is None:
+        raise catalog.BadValue(None, ONE_PLACE, PICK_PLACE)
+    if key is not None:
+        return {"key": key}
+    root = Path(cwd).expanduser()
+    if not root.is_absolute():
+        raise catalog.BadValue("cwd", f"cwd is the relative path {cwd!r}",
+                               "give an absolute path, or one starting with ~")
+    return {"root": str(root)}
+
+
+def cloud_line(line: object) -> dict[str, str]:
+    """One of `Started.lines`, read by attribute: a missing or non-text field is empty."""
+    return {name: value if isinstance(value := getattr(line, name, ""), str) else ""
+            for name in ("piece", "state", "text")}
+
+
+def cloud_answer(started: object) -> dict[str, Any]:
+    """`/api/cloud-start`'s answer for cloud's `Started`: its lines, then the link when it
+    started, else its refusal as `cloud-refused`."""
+    lines = [cloud_line(line) for line in (getattr(started, "lines", None) or ())]
+    project = _text_of(getattr(started, "project", None))
+    if getattr(started, "ok", False) is True:
+        return {"refused": None, "lines": lines,
+                "link": _text_of(getattr(started, "link", None)), "project": project}
+    problem = _text_of(getattr(started, "refused", None)) or CLOUD_NO_LINE
+    return _cloud_no("cloud-refused", problem, lines=lines, project=project)
+
+
+def cloud_notes_asked(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The notes keywords a start's `body` asks `start` for: `notes`, its names in order
+    and each once, when it names any, and `own_notes=False` only when the body says
+    false; empty for a start at cloud's default."""
+    names = list(dict.fromkeys(name for name in body.get("notes") or ()
+                               if isinstance(name, str) and name != ""))
+    asked: dict[str, Any] = {"notes": names} if names else {}
+    if body.get("own_notes") is False:
+        asked["own_notes"] = False
+    return asked
+
+
+def cloud_started(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-start` answers for the page's `body`: the launcher's refusal where
+    cloud is absent or does not load, where the body picks notes and cloud does not load at
+    `CLOUD_NOTES_INTERFACE`, or where the body names no single place it can take; else
+    cloud's answer to `start(key=... or root=..., task=..., how="link")`, with the notes
+    picked."""
+    cloud, reason = _cloud_api()
+    if cloud is None:
+        if reason is None:
+            return _cloud_no(*NO_CLOUD)
+        code, problem, hint = CLOUD_UNLOADED
+        return _cloud_no(code, problem.format(reason), hint)
+    asked = cloud_notes_asked(body)
+    if asked:
+        cloud = _cloud_notes_api()
+        if cloud is None:
+            return _cloud_no(*NO_CLOUD_NOTES)
+    try:
+        place = cloud_place(body)
+    except catalog.Refused as exc:
+        found = _refusal(exc)
+        return _cloud_no(found["code"], found["problem"], found["hint"], row=found["row"])
+    task = _text_of(body.get("task"))
+    return cloud_answer(cloud.start(**place, task=task, how="link", **asked))
+
+
+# -- /api/cloud-notes -----------------------------------------------------------------------
+
+def _flag(value: object) -> bool:
+    return value if isinstance(value, bool) else False
+
+
+def _notes_choice(choice: object) -> dict[str, Any]:
+    """One of `NotesChoices.choices`, read by attribute: a missing text is empty and a
+    missing flag false."""
+    return {"name": _text_of(getattr(choice, "name", None)) or "",
+            "label": _text_of(getattr(choice, "label", None)) or "",
+            "own": _flag(getattr(choice, "own", False)),
+            "pickable": _flag(getattr(choice, "pickable", False)),
+            "reason": _text_of(getattr(choice, "reason", None)) or ""}
+
+
+def _notes_answer(*, offered: bool, available: bool = False, reason: str = "",
+                  place_refused: str | None = None, choices: list[dict[str, Any]] | None = None,
+                  refused: dict[str, Any] | None = None, state: str = "up",
+                  detail: str | None = None) -> dict[str, Any]:
+    return {"state": state, "detail": detail, "offered": offered, "available": available,
+            "reason": reason, "place_refused": place_refused, "choices": choices or [],
+            "refused": refused}
+
+
+def cloud_notes(query: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-notes` answers for the line's place in `query`: not offered where
+    cloud does not load at `CLOUD_NOTES_INTERFACE`, the place's refusal where `cloud_place`
+    refuses it, else what cloud's `notes_choices` answers for it, in cloud's order."""
+    cloud = _cloud_notes_api()
+    if cloud is None:
+        return _notes_answer(offered=False)
+    try:
+        place = cloud_place(query)
+    except catalog.Refused as exc:
+        return _notes_answer(offered=True, refused=_refusal(exc))
+    said = cloud.notes_choices(**place)
+    return _notes_answer(
+        offered=True, available=_flag(getattr(said, "available", False)),
+        reason=_text_of(getattr(said, "reason", None)) or "",
+        place_refused=_text_of(getattr(said, "place_refused", None)),
+        choices=[_notes_choice(choice) for choice in (getattr(said, "choices", None) or ())])
+
+
+def read_cloud_notes(call: Any) -> dict[str, Any]:
+    """`GET /api/cloud-notes`: the notes a cloud start at the line's place may pick. Not
+    the gateway's."""
+    with call.busy("read"):
+        try:
+            return cloud_notes(call.query)
+        except Exception as exc:
+            refused = _unexpected(exc, "reading a cloud start's notes choices failed")
+            return _notes_answer(offered=True, refused=refused, state="failed",
+                                 detail=refused["problem"])
+
+
+def cloud_start(call: Any) -> dict[str, Any]:
+    """`POST /api/cloud-start`: a session started in the cloud for a link the user opens.
+    Holds the page server busy while cloud works. Not the gateway's."""
+    with call.busy("launch"):
+        try:
+            return cloud_started(call.body)
+        except Exception as exc:
+            return _cloud_no(**_unexpected(exc, "a cloud start from the page failed"))
+
+
 __all__ = [
     # keep-sorted start
+    "CLOUD",
+    "CLOUD_INTERFACE",
+    "CLOUD_NOTES_INTERFACE",
+    "CLOUD_NO_LINE",
+    "CLOUD_UNLOADED",
     "EVENT_CUT",
     "FIRST_JOIN_WAIT_S",
     "GIVEN",
@@ -3042,9 +3448,14 @@ __all__ = [
     "KEY_BYTES",
     "KEY_FILE",
     "NOT_ON_PATH",
+    "NO_CLOUD",
+    "NO_CLOUD_NOTES",
     "NO_RECENT",
     "NO_RECENT_HINT",
+    "NO_SCRATCH",
     "NO_SLOTS",
+    "ONE_PLACE",
+    "PICK_PLACE",
     "PROJECTS",
     "RECENTS_MAX",
     "REFUSALS",
@@ -3062,11 +3473,22 @@ __all__ = [
     "alive",
     "body_of",
     "canonical",
+    "cloud_answer",
+    "cloud_line",
+    "cloud_notes",
+    "cloud_notes_asked",
+    "cloud_notes_offered",
+    "cloud_offered",
+    "cloud_place",
+    "cloud_start",
+    "cloud_started",
     "danger",
     "events",
     "field",
     "fields",
     "form",
+    "form_accounts",
+    "form_laid",
     "form_rows",
     "gather_launches",
     "gather_queue",
@@ -3094,7 +3516,9 @@ __all__ = [
     "preview",
     "previewed",
     "queue_job_detail",
+    "read_accounts",
     "read_catalog",
+    "read_cloud_notes",
     "read_form",
     "read_last",
     "read_launches",
@@ -3133,6 +3557,7 @@ __all__ = [
     "saved_child_preset",
     "saved_preset",
     "session_state",
+    "slot_targets",
     "spelled",
     "spelled_table",
     "targets_now",

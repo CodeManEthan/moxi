@@ -4,12 +4,17 @@ app, `tick.listing()`'s rotation entries and job ordering, and `room.pulls`."""
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
+
 from moxi_launcher import (
     compose,
+    counting,
     pagehandlers,
     presets,
     queue,
@@ -19,7 +24,8 @@ from moxi_launcher import (
     store,
     tick,
 )
-from test_page import get, post
+from test_counting import caps_of, mark, me, running_job, waiting_job
+from test_page import declared_by_route, get, post
 
 
 def _write_presets(text: str) -> Path:
@@ -197,7 +203,7 @@ def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_en
         cmd = queue_store.add(
             conn, job_id="cmd-1", by="ann", work="command", harness="command", chain="cmd-1",
             notify="lead", cwd=str(tmp_path), brief="",
-            settings={"command": True, "argv": [sys.executable, "check.py", "--fast", "extra"],
+            settings={"command": True, "argv": [sys.executable, "check.py", "--fast", "left-out-word"],
                       "cwd": str(tmp_path)},
         )
         ended = queue_store.add(
@@ -241,7 +247,7 @@ def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_en
     assert waiting_map["cmd-1"]["position"] == 4
     assert waiting_map["cmd-1"]["harness"] == "command"
     assert "check.py" in (waiting_map["cmd-1"]["summary"] or "")
-    assert "extra" not in (waiting_map["cmd-1"]["summary"] or "")
+    assert "left-out-word" not in (waiting_map["cmd-1"]["summary"] or "")
 
     assert [row["job_id"] for row in by_group["ended"]] == ["done-1"]
     assert by_group["ended"][0]["state"] == "done"
@@ -419,3 +425,137 @@ marks = [{ window = "5h", percent = 90 }]
     assert status == 200
     [entry] = listed["entries"]
     assert entry["answer"]["why"] == "5h at 95% (mark 90%)"
+
+
+# -- the command count ----------------------------------------------------------------------
+
+
+def _running_agent(conn, cwd: Path) -> queue_store.Job:
+    request_id = "req-agent-count"
+    store.insert(conn, request_id=request_id, by="queue", harness="codex", target="headless",
+                 cwd=str(cwd), argv=["codex"], env={}, posture="go", values={})
+    job = queue_store.add(conn, job_id="agent", by="ann", work="build", harness="codex",
+                          chain="agent", notify=None, cwd=str(cwd), brief="Build.",
+                          settings={"cwd": str(cwd)})
+    found = queue_store.update(
+        conn, job.seq, expect=("waiting",), state="running", entry="codex",
+        request_id=request_id,
+        runs=[{"n": 1, "request_id": request_id, "entry": "codex", "harness": "codex"}])
+    assert found is not None
+    return found
+
+
+def _queue_rows() -> tuple[dict, dict[str, dict]]:
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up", said
+    return said, {row["job_id"]: row for row in said["jobs"]}
+
+
+def _counts(**changes: int) -> dict[str, int]:
+    found = {"in_count": 0, "commands_max": 0, "counted_waiting": 0, "out": 0,
+             "run_waits_max": 0, "wanting_in": 0, "watchers": 0, "watchers_max": 0}
+    found.update(changes)
+    return found
+
+
+def test_queue_gives_each_running_jobs_count_words_as_queue_list_prints_them(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(tick, "_settings",
+                        lambda: caps_of(commands=8, run_waits=4, watchers=2))
+    conn = store.connect()
+    try:
+        running_job(conn, "plain")
+        said_jobs = [
+            running_job(conn, "out", count_wait=mark(me())),
+            running_job(conn, "counted", count_wait=mark(me(), counted=True)),
+            running_job(conn, "wants", count_wait=mark(me(), wants_in_since=store.now())),
+            running_job(conn, "apart", watcher=True, apart=True),
+        ]
+        _running_agent(conn, tmp_path)
+        waiting_job(conn, "later-watch", watcher=True)
+        words = {job.job_id: counting.words(queue_store.get(conn, job.seq))
+                 for job in said_jobs}
+    finally:
+        conn.close()
+
+    said, rows = _queue_rows()
+    listed = tick.listing()
+    assert said["counts"] == listed.data["counts"] == _counts(
+        in_count=2, commands_max=8, counted_waiting=1, out=2, run_waits_max=4, wanting_in=1,
+        watchers=1, watchers_max=2)
+    assert words["out"].startswith("outside the command count: waits for the check lock")
+    assert words["counted"].startswith("in the command count: waits for the check lock")
+    assert words["wants"].startswith("outside the command count: holds its place")
+    assert words["apart"] == "a watcher, counted apart (queue.watchers_max)"
+    for job_id, said_words in words.items():
+        assert rows[job_id]["count"] == said_words, job_id
+        [line] = [line for line in listed.lines if line.startswith(f"  {job_id}  ")]
+        assert line.endswith(f"; {said_words}"), line
+    assert [rows[job_id]["watcher"] for job_id in words] == [False, False, False, True]
+    for job_id in ("plain", "agent"):
+        assert (rows[job_id]["count"], rows[job_id]["watcher"]) == (None, False), job_id
+    assert rows["later-watch"]["group"] == "waiting"
+    assert (rows["later-watch"]["count"], rows["later-watch"]["watcher"]) == (None, True)
+
+
+def test_queue_with_both_new_caps_at_0_and_no_mark_gives_no_count_words(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(tick, "_settings", lambda: caps_of(commands=4))
+    conn = store.connect()
+    try:
+        running_job(conn, "first")
+        running_job(conn, "second")
+        _running_agent(conn, tmp_path)
+        waiting_job(conn, "next")
+    finally:
+        conn.close()
+    said, rows = _queue_rows()
+    assert said["counts"] == _counts(in_count=2, commands_max=4)
+    assert {job_id: row["count"] for job_id, row in rows.items()} == {
+        "first": None, "second": None, "agent": None, "next": None}
+    assert not any(row["watcher"] for row in rows.values())
+
+
+def test_queue_counts_with_no_launch_log_are_zeros_with_the_caps_and_create_none(monkeypatch):
+    monkeypatch.setattr(tick, "_settings",
+                        lambda: caps_of(commands=3, run_waits=2, watchers=1))
+    assert not store.path().exists()
+    said, rows = _queue_rows()
+    assert rows == {}
+    assert said["counts"] == _counts(commands_max=3, run_waits_max=2, watchers_max=1)
+    assert not store.path().exists()
+
+
+def test_a_failed_queue_read_gives_no_counts(monkeypatch):
+    def broken(**_: object) -> None:
+        raise RuntimeError("the queue can't be read")
+
+    monkeypatch.setattr(tick, "listing", broken)
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "error"
+    assert said["counts"] is None and said["jobs"] == []
+
+
+def test_a_mark_naming_a_gone_process_reads_as_in_the_count(monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: caps_of(commands=4, run_waits=2))
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone_id = proc.identity(gone.pid)
+    gone.wait(timeout=PROC_WAIT_S)
+    conn = store.connect()
+    try:
+        running_job(conn, "check", count_wait=mark(
+            (gone.pid, gone_id.started if gone_id else 1.0)))
+    finally:
+        conn.close()
+    said, rows = _queue_rows()
+    assert said["counts"] == _counts(in_count=1, commands_max=4, run_waits_max=2)
+    assert (rows["check"]["count"], rows["check"]["watcher"]) == (None, False)
+
+
+def test_a_jobs_count_words_are_marked_redact_and_the_numbers_carry_no_mark():
+    found = declared_by_route()
+    for where in ("/api/queue", "/api/events topic queue"):
+        assert found[where]["count"] == {"redact"}, where
+        assert found[where]["watcher"] == {None}, where
+        for key in _counts():
+            assert found[where][key] == {None}, (where, key)

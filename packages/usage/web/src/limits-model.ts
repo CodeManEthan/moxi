@@ -40,6 +40,9 @@ export interface LimitRow {
   /** `resets Wed 23:58`; on a `reset` row `reset 21:34`, or `reset` when the reading
    * gave no time. */
   resets: string | null;
+  /** `reset early Fri 22:01 from 88% used, ahead of Tue 00:52`: the window's period began
+   * with a reset ahead of schedule. */
+  early: string | null;
   /** `read 18:40`, the row's last words, when it was read at another minute than the
    * one its group's heading says. */
   read: string | null;
@@ -80,9 +83,11 @@ export interface LimitsModel {
 const FIVE_HOUR = 300;
 const WEEK = 10_080;
 /** Each harness's main limit: its windows are labelled by their length alone. */
-const MAIN: Record<string, string> = { claude: "plan", codex: "codex", grok: "credits", antigravity: "gemini" };
+const MAIN: Record<string, string> = {
+  claude: "plan", codex: "codex", muse: "allowance", grok: "credits", antigravity: "gemini",
+};
 const NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", opencode: "OpenCode", grok: "Grok", antigravity: "Antigravity",
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", muse: "Muse", grok: "Grok", antigravity: "Antigravity",
 };
 /** The page's name for a limit that is not its harness's main one, by `<harness>/<limit_id>`;
  * any other is its id with a capital. */
@@ -121,7 +126,13 @@ export function limitRoute(harness: string, limitId: string, minutes: number): s
 
 /** A share as a whole number, rounded down so the page never says more than is: 99.6
  * is 99, and only a share that reached 100 is 100. */
-const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+export const percent = (value: number): number => Math.floor(Math.min(100, Math.max(0, value)));
+
+/** How far through its window the clock is, in percent and not clamped: null when the
+ * window's start or its reset is not known. */
+export function windowGone(opened: number | null, resets: number | null, now: number): number | null {
+  return opened !== null && resets !== null && resets > opened ? 100 * (now - opened) / (resets - opened) : null;
+}
 
 /** A share in words: `49%`, rounded down; `under 1%` for one above zero and below one,
  * never `0%`; `100%` only at 100 or over. */
@@ -153,8 +164,7 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   const used = share === null ? null : `${percentWords(share)} used`;
   let meter: LimitMeter | null = null;
   if (share !== null) {
-    const gone = opened !== null && resets !== null && resets > opened
-      ? 100 * (now - opened) / (resets - opened) : null;
+    const gone = windowGone(opened, resets, now);
     meter = { fill: percent(share), tick: gone === null ? null : percent(gone),
               title: gone === null ? `${used}` : `${used}, ${percentWords(gone)} of the window gone` };
   }
@@ -171,10 +181,22 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     resets: fresh ? (resets === null ? null : `resets ${whenWord(resets, today, clock)}`)
       : notReported ? (observed === null ? "not reported" : `not reported since ${whenWord(observed, today, clock)}`)
       : resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
+    early: earlyWords(source, today, clock),
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
   return { row, harness: source.harness, observed, full, resets, notReported, place };
+}
+
+/** A row's reset ahead of schedule in words, or null. */
+export function earlyWords(source: Window, today: string | null, clock: Clock): string | null {
+  const early = source.unscheduled_reset;
+  if (!early) return null;
+  const seen = seconds(early.observed_at);
+  const scheduled = seconds(early.scheduled_reset_at);
+  if (seen === null || scheduled === null) return null;
+  return `reset early ${whenWord(seen, today, clock)} from ${percentWords(early.before_percent)} used, `
+    + `ahead of ${whenWord(scheduled, today, clock)}`;
 }
 
 const soonest = (rows: Drawn[]): number =>
@@ -236,7 +258,8 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
  * - A window that is `unavailable` has no row, and a harness with no row has no group.
  * - In a group the rows that fill early come first, the soonest first, then the others
  *   in the answer's order. The group that fills soonest is first; groups in which
- *   nothing fills early follow as Claude, then Codex, then Grok, then Antigravity.
+ *   nothing fills early follow as Claude, then Codex, then Muse, then Grok, then
+ *   Antigravity.
  * - Days are worded against the answer's `today`.
  */
 export function limitsModel(limits: Limits | null, now: number, clock: Clock ): LimitsModel {

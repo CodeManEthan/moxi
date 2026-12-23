@@ -217,6 +217,51 @@ def test_a_screen_whose_setting_is_off_fails_a_fresh_launch_at_once(work, harnes
     assert targets.exit_of(row()) == exits.ERROR
 
 
+#: The folder trust screen's rows in each wording, from slots' captures: the older one
+#: and Claude Code 2.1.353's.
+TRUST_ROWS = {
+    "older": [" Accessing workspace:", " /work/proj", " ❯ No, exit",
+              "   Yes, I trust this folder", " Enter to confirm · Esc to cancel"],
+    "2.1.353": [" Trust this folder?", " /work/proj",
+                " Files here can run code without asking. Learn more: "
+                "https://code.claude.com/docs/en/permissions",
+                " ❯ No, exit", "   Yes, I trust this folder",
+                " enter to confirm · esc to cancel"],
+}
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("wording", sorted(TRUST_ROWS))
+def test_the_trust_screen_in_either_wording_with_its_setting_off_fails_at_once(
+        work, harness, rig, turns, wording):
+    settings_file()
+    rows = TRUST_ROWS[wording]
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR", "rows": rows}])
+    got = api.launch(request(work, brief=BRIEF))
+    assert (got.state, got.reason, got.exit_code) == (
+        "failed", startup.SCREEN_NOT_ANSWERED, exits.ERROR)
+    assert "moxi config set launcher startup.trust_dialog true" in got.line
+    assert len(rig.calls("read_screen")) == 1 and no_key_sent(rig)
+    assert turns.calls("deliver") == []
+    [failed] = events(kind="start-failed")
+    assert failed.detail["rows"] == rows and failed.detail["screen"] == "CLAUDE_TRUST_DIR"
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("wording", sorted(TRUST_ROWS))
+def test_the_trust_screen_in_either_wording_with_its_setting_on_is_answered(
+        work, harness, rig, wording):
+    settings_file(trust_dialog=True)
+    rig.plan(frames=[{"screen": "CLAUDE_TRUST_DIR", "rows": TRUST_ROWS[wording]},
+                     {"screen": None}],
+             answers=[{"outcome": "gone", "keys": ["Down", "Enter"]}])
+    got = api.launch(request(work))
+    assert (got.state, got.exit_code) == ("started", 0)
+    assert [a["screen"] for a in rig.calls("answer_screen")] == ["CLAUDE_TRUST_DIR"]
+    [seen] = events(kind=startup.EVENT)
+    assert (seen.detail["screen"], seen.detail["outcome"]) == ("CLAUDE_TRUST_DIR", "gone")
+
+
 @pytest.mark.slot_target
 def test_the_bypass_warnings_hint_names_the_terminal_answer(work, harness, rig):
     settings_file()
@@ -296,7 +341,7 @@ CHROME_HINT = ("answer Claude Code's Claude-in-Chrome question once in a termina
 
 def test_the_three_screens_are_on_the_startup_list_with_no_setting():
     assert [name for key, name in startup.SCREENS["claude"] if key is None] == \
-        list(NEVER_ANSWERED)
+        [startup.ADD_DIR_SCREEN, *NEVER_ANSWERED]
     on = {key: True for key, _ in startup.SCREENS["claude"] if key is not None}
     for entry in startup.listed("claude", fake, on):
         assert entry.answer is (entry.setting is not None), entry.name

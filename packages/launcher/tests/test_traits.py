@@ -227,6 +227,19 @@ def queued_entry(harness: str) -> rotation.Entry:
                           values={})
 
 
+def test_wrap_marks_note_names_turns_reason_its_codex_host_cant_start(monkeypatch):
+    """A headless Codex entry's wrap_marks note says why turns' host can't start here,
+    as presets check does, and stays as it was when turns gives no reason."""
+    entry = dataclasses.replace(queued_entry("codex"), target="headless")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: "it doesn't run on Windows yet")
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here"
+        " (it doesn't run on Windows yet)")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}), host=None) == (
+        "wrap_marks can't reach its runs: turns' Codex host can't start here")
+
+
 def probe_steer_reach(harness, monkeypatch):
     """A queued entry's check: why a wrap-up steer can't reach its runs."""
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
@@ -442,8 +455,8 @@ SITES = {
                                            (True, True, False)),
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
-COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
-                  "presets._not_carried_problem", "presets.mode_of",
+COMPOSER_SITES = ("cli._catalog", "compose.acp.compose", "compose.compose",
+                  "compose.context", "presets._not_carried_problem", "presets.mode_of",
                   "tick.launch_request", "wrapup._first_turn_exit")
 
 
@@ -851,6 +864,13 @@ def loaded(api, *, ok=True):
 
 @pytest.mark.parametrize("api, ok, want", [
     (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode")), True, ("claude", "opencode")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode"), TIMED_HEADLESS_HARNESSES=(
+        "codex",)), True, ("claude", "opencode", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES=(
+        "codex", "claude")), True, ("claude", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES="codex"), True,
+     ("claude",)),
+    (SimpleNamespace(TIMED_HEADLESS_HARNESSES=("codex",)), True, ("claude",)),
     (SimpleNamespace(), True, ("claude",)),
     (SimpleNamespace(TIMED_HARNESSES="claude"), True, ("claude",)),
     (None, False, ("claude",)),
@@ -871,3 +891,8 @@ def test_the_cache_rows_are_offered_on_opencode_only_where_cache_times_it(monkey
     assert catalog.CONDITIONS["cache-timer"]("opencode") == (
         "needs cache to time opencode sessions, and cache times only claude sessions")
     assert catalog.CONDITIONS["cache-timer"](None) is None
+
+
+def test_the_cache_rows_are_offered_on_codex_where_cache_times_it_headless(monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert catalog.CONDITIONS["cache-timer"]("codex") is None

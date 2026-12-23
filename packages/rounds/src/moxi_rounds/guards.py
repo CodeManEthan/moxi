@@ -2,12 +2,18 @@
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `rounds`, so the guard's id is
 `rounds.watched-paths`. It covers the file-writing tools (Claude Code's Write and Edit,
-Codex's apply_patch, OpenCode's and Pi's write and edit), the main loop's and every
+Codex's apply_patch, Copilot's Write and Edit, Muse's write_file and edit_file,
+OpenCode's and Pi's write and edit), the main loop's and every
 subagent's, and runs only when turned on: by rounds' switch `watched_paths_guard.enabled`,
 which the install asks about, or by naming `rounds.watched-paths` on turns' `guards.run`.
 A project's `watched_paths` say what it matches once it runs, never whether it runs. It
 adds a line and never refuses; a break lets the call run, as the judge itself does on
 any error.
+
+`SETTING_KEYS` beside `GUARDS` names, per guard, rounds' settings that can move its
+verdict: the switch. The judge also reads `projects`, for each project's `watched_paths`,
+and every key rounds' own check of its config reads, but a guard that never refuses has no
+verdict for them to move.
 
 turns is reached through `moxi.modules.load`, since rounds installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.
@@ -31,4 +37,14 @@ GUARDS = (
             "the entry's note and the skills to load; it never refuses."),
 )
 
-__all__ = ["GUARDS"]
+#: rounds' settings that can move each guard's verdict, by the guard's name.
+SETTING_KEYS = {
+    NAME: (SWITCH,),
+}
+
+__all__ = [
+    # keep-sorted start
+    "GUARDS",
+    "SETTING_KEYS",
+    # keep-sorted end
+]

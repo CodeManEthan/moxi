@@ -12,7 +12,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
 (`as_json`); the lines are made from the dict and hold nothing it lacks.
 
 - `groups`: one for the step the round is at, then one for each stage of the plan
-  whose own first step that is not done is another step, then one for each other
+  whose own first step that is not done is another step, and one for a stage's `fix`
+  step while it is ready or waiting (its check or verification, the stage's first
+  step, waits on it), then one for each other
   step of the round's own (under no stage) that is ready. A group holds the step, its
   stage and state, `by`, `tier` and `model`, `reads`, `write`, `then` (each a command
   that completes the step), `waits` (each with the command that meets it; the lines
@@ -31,6 +33,10 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build a re-check, the group of the step whose report owes it, the build's
   verification or a report step of the user's own, names the re-check's `pass` and
   `why`, and its `ranges`, the target's change and the build's diff, which it reads.
+- the `fix` group's `then` is the command that writes the fixer's brief from the
+  newest build verdict's report, `moxi rounds brief ROUND B<n> --role fix --report R
+  --goes fix`, R a path that works from any folder (`fix_step.brief_line`); for a
+  stage that declared its slices at its commission, the mark that sizes a brief.
 - `briefs`: in the build, check and verification groups of a stage with an open
   build, the `moxi rounds brief` commands that write the briefs of the step's workers
   (`briefing`), printed beside the step's own.
@@ -44,7 +50,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build's steps the marks and their skills; where a round with no design step builds in
   a project it marked none of, `unweighed`, a table `{project, items}`. `brief`: in a verifying group (the design's
   verification, a build's, a report step of the user's own) each `verifier_brief` line
-  of its projects (`checklist.verifier_lines`). That group is the verifier's brief, as
+  of its projects (`checklist.verifier_lines`); in the design's verification, where the
+  version its pass reads declares `[[exists]]` rows, rounds' own line on the search of
+  the code first (`exists.search_line`), on a full pass and a re-check alike. That group is the verifier's brief, as
   the commission block is a builder's: the lead puts it first.
 - `search`: in the design group, the `moxi rounds search` command of the round's
   project, which the drafter runs for the design's subject and declares in the block's
@@ -57,6 +65,8 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   obligation the lead owes and each mark of an install question answered off, its
   step `switch N<n>`, its switch details and the mark command in `then`; the
   stall-notice clock reads it as any other group.
+- `on_hold`: in the group of a stage on hold (`on_hold.of`), whose mark holds it, the
+  mark's pointer, who made it and when. Nothing in the group waits for it.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -99,10 +109,10 @@ from collections.abc import Callable, Mapping, Sequence
 from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
-               model_tiers, notices, places, questions, queue_file, queue_view, render_step,
-               rendering, report_block, showing, sizing, skips, stages, steps, switches,
-               tracing, versions, waits as waiting_items)
+               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, holds,
+               leads, log, model_tiers, notices, on_hold, places, questions, queue_file,
+               queue_view, render_step, rendering, report_block, showing, sizing, skips,
+               stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -249,12 +259,15 @@ def _verify_design(found: showing.Shown, step: steps.Step) -> dict:
         said["files"] = [str(one) for one in pair]
         reads = [f"the diff from {pair[0]} to {pair[1]}, and the sections that "
                  "depend on it"]
+    told = _checklist_of(found, step, checklist.CHECKING, verifies=True)
+    searched = exists.search_line(found.state, asked)
+    if searched is not None:
+        told["brief"] = [searched, *told.get("brief", ())]
     return {**said, "reads": reads + _named(step),
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.DESIGN}"),
             "then": [f"moxi rounds verdict {found.name} <your report>"],
-            **_step_claim(found, step),
-            **_checklist_of(found, step, checklist.CHECKING, verifies=True)}
+            **_step_claim(found, step), **told}
 
 
 def _docket(found: showing.Shown, step: steps.Step) -> dict:
@@ -306,6 +319,17 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
     if _is_open(found, step):
         said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
+    if (build is not None and checking.by_cloud(settings, build.repo)
+            and own.cloud_check(settings, build.repo)["start"]):
+        said["then"] = [f"moxi rounds check {found.name} {step.stage} --wait, or moxi rounds "
+                        "check --wait in the build's worktree: it sends the check to a "
+                        "cloud session, waits and records the result; with --local, in "
+                        "place of --wait, it runs the scoped check here"]
+        return said
+    if build is not None and checking.by_cloud(settings, build.repo):
+        said["then"] = [f"{said['then'][0]}: it asks a cloud session for the check, or "
+                        "reads its result; with --local it runs the scoped check here"]
+        return said
     if build is not None and checking.queued(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it runs the scoped local check, pushes "
                         "nothing and reads no CI, or with --full the full check"]
@@ -437,6 +461,9 @@ RENDER_CRITERIA = (
     "too",
     "each finding carries page, the page's own name; add before = true where the page "
     "had the defect before the build",
+    "each open finding carries goes: fix for a code fix a fixer makes, design for a "
+    "change to the design, question for the operator, later for after the build (never "
+    "on a blocker or a major)",
 )
 
 
@@ -534,13 +561,34 @@ def _render_then(group: dict, found: showing.Shown, step: steps.Step, seen) -> N
         group["then"] = [run]
 
 
+def _fix(found: showing.Shown, step: steps.Step) -> dict:
+    """The fix step: the command that writes the fixer's brief from the newest build
+    verdict's report, with the findings it sends to a fixer (`fix_step`); for a stage
+    that declared its slices at its commission, whose fix brief is written by hand,
+    the mark that sizes it."""
+    said: dict = {"reads": _named(step), "then": []}
+    build = builds.current(found.state, step.stage)
+    verdict = None if build is None else drift.newest_verdict(found.state, build)
+    if (build is None or build.ended is not None or verdict is None
+            or verdict.verdict != report_block.FOLD_FIRST or not verdict.report):
+        return said
+    planned = stages.find(found.state, step.stage)
+    if planned is not None and planned.slices:
+        said["then"] = [f"write the fix's brief of each slice and size it: "
+                        f"{sizing.mark_line(found.name, step.stage)}"]
+        return said
+    report = fix_step.report_path(verdict, found.round_dir)
+    said["then"] = [fix_step.brief_line(found.name, step.stage, report)]
+    return said
+
+
 #: Each step's own lines: the step's name -> what gives the group's `reads`, `write`
 #: and `then`, and any key of its own.
 LINES: dict[str, Callable[[showing.Shown, steps.Step], dict]] = {
     steps.DESIGN: _design, steps.VERIFIES: _verify_design, steps.QUESTIONS: _docket,
     steps.COMMISSION: _commission, steps.BUILD: _build, steps.CHECK: _check,
-    steps.VERIFY_BUILD: _verify_build, render_step.RENDER: _render, steps.FINISH: _finish,
-    steps.RETRO: _retro}
+    steps.VERIFY_BUILD: _verify_build, steps.FIX: _fix, render_step.RENDER: _render,
+    steps.FINISH: _finish, steps.RETRO: _retro}
 
 
 def _waits(step: steps.Step) -> list[dict]:
@@ -656,8 +704,10 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
     group["causes"] = _causes(found, step, seen)
     if step.owes:
         group["owes"] = list(step.owes)
-    lines = LINES.get(step.step)
-    if lines is None and step.entry is not None and flows.is_user_step(step.entry):
+    # A step of the user's own may share a name with one of `LINES` (`fix`).
+    is_own = step.entry is not None and flows.is_user_step(step.entry)
+    lines = None if is_own else LINES.get(step.step)
+    if lines is None and is_own:
         lines = {flows.COMMAND: _command, flows.REPORT: _report}.get(
             step.entry.get("does"))
     if lines is _retro and not count_numbers:
@@ -680,9 +730,10 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
            fill: bool = True) -> list[dict]:
     """The groups of the round `found`, from `every`, its steps as `steps.of` read them
     with `seen`: one for the step it is at, then one for each stage of the plan whose
-    own first step not settled is another step, then one for each other step of the
-    round's own that is ready. With `fill` false no step's lines are read (see
-    `group`), so `then` and `reads` are empty."""
+    own first step not settled is another step, and one for a stage's `fix` step while
+    it is ready or waiting, then one for each other step of the round's own that is
+    ready. With `fill` false no step's lines are read (see `group`), so `then` and
+    `reads` are empty."""
     at = None
     if found.state.status == states.OPEN:
         at = next((step for step in every if not step.settled), None)
@@ -694,6 +745,12 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
                       if step.stage == stage.id and not step.settled), None)
         if first is not None and (first.step, first.stage) != (at.step, at.stage):
             found_groups.append(group(found, first, models, seen, fill=fill))
+        # The fix step that is ready or waits on the lead gets its group too: the
+        # stage's first step not settled is then its check or its verification, which
+        # wait on it.
+        fixing = _fixing(every, stage.id)
+        if fixing is not None and fixing not in (at, first):
+            found_groups.append(group(found, fixing, models, seen, fill=fill))
     # A step of the round's own that is ready gets its group too, though a stage's
     # step comes before it in the flow: ratifying can go on while a stage builds.
     for step in every:
@@ -703,8 +760,17 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
     return found_groups
 
 
+def _fixing(every: Sequence[steps.Step], stage: str) -> steps.Step | None:
+    """The built-in `fix` step of `stage` while it is ready or waiting, else None."""
+    return next((one for one in every
+                 if one.step == steps.FIX and one.stage == stage
+                 and one.state in (steps.READY, steps.WAITING)
+                 and not (one.entry is not None and flows.is_user_step(one.entry))),
+                None)
+
+
 def switch_group(name: str, one: switches.Switch,
-                 owed: switches.Obligation | None = None) -> dict:
+                 owed: switches.Obligation | None = None, *, by: str | None = None) -> dict:
     """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
     alone, when not given). An answered-off install question says to mark it and
     carries no `how`; a step carries the `how` of the way it turns, or none."""
@@ -714,9 +780,15 @@ def switch_group(name: str, one: switches.Switch,
     detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
               if owed.what == switches.MARK_OWED else
               {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
+    if one.kind == switches.INSTALL:
+        detail.update(kind=one.kind, prefix=one.prefix, host=one.host,
+                      stage=one.stage, recorded_at=one.at, recorded_n=one.raised)
+    then = ("moxi rounds installed" if one.kind == switches.INSTALL
+            else switches.mark_line(name, one.id))
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
-            "built": True, "by": owed.by, "tier": None, "model": None,
-            "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
+            "built": True, "by": owed.by if by is None else by,
+            "tier": None, "model": None,
+            "reads": [], "write": None, "then": [then],
             "questions": [], "waits": [], "causes": [],
             "switch": detail}
 
@@ -734,7 +806,7 @@ def switch_steps(state: states.State, *,
             if switches.operator_owned(one, core):
                 continue
             owed = switches.obligation(one, core)
-            if owed is not None and owed.by == switches.LEAD:
+            if owed is not None and owed.by in (switches.LEAD, switches.DIRECTOR):
                 found.append((one, owed))
     return tuple(found)
 
@@ -742,15 +814,32 @@ def switch_steps(state: states.State, *,
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The switches of `switch_steps`: the due steps the lead owes."""
-    return tuple(one for one, _owed in switch_steps(state, core=core))
+    return tuple(one for one, owed in switch_steps(state, core=core)
+                 if owed.by == switches.LEAD)
 
 
-def _groups(found: showing.Shown, models, seen) -> list[dict]:
+def _switch_by(found: showing.Shown, owed: switches.Obligation, settings) -> str:
+    """The agent name `next` gives a director-owned install step."""
+    if owed.by != switches.DIRECTOR:
+        return owed.by
+    director = own.build_setting(settings, found.project, "director")
+    lead = leads.of(found.state, found.project_lead)
+    return director or (lead or {}).get("name") or switches.DIRECTOR
+
+
+def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
+    settings = own.load() if settings is None else settings
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
+    for one in found_groups:
+        hold = (None if one["stage"] is None
+                else on_hold.of(found.state, found.register, one["stage"]))
+        if hold is not None:
+            one["on_hold"] = hold.data()
     if found.state.status == states.OPEN:
-        found_groups += [switch_group(found.name, one, owed)
+        found_groups += [switch_group(found.name, one, owed,
+                                      by=_switch_by(found, owed, settings))
                          for one, owed in switch_steps(found.state)]
     return found_groups
 
@@ -872,13 +961,25 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
     seen = checking.seen_of(found.state, found.name, settings=settings,
                           run_trial=run_trial)
     return {**said, "status": found.state.status, "flow": found.state.flow,
-            "groups": _groups(found, settings["models"], seen),
+            "groups": _groups(found, settings["models"], seen, settings),
             "close": (None if found.state.status != states.OPEN
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "warnings": _warnings(found, seen),
             "stalls": notices.stalled_rows(found.name, settings=settings)}
+
+
+def groups_of(found: showing.Shown, *, settings,
+              read: Mapping[str, object] | None = None,
+              run_trial: bool = True) -> list[dict]:
+    """The `groups` `read` gives for the round `found`, a readable round as
+    `showing.show` gave it, and nothing else of what `read` gives. `read` is the
+    round's open builds by stage as `open_builds` read them, read here when left out
+    (`checking.seen_of`); a caller that asks of several rounds reads each repo's once."""
+    seen = checking.seen_of(found.state, found.name, settings=settings, read=read,
+                            run_trial=run_trial)
+    return _groups(found, settings["models"], seen, settings)
 
 
 # -- as lines ----------------------------------------------------------------------------
@@ -930,6 +1031,8 @@ _CHECKLIST_KIND = {steps.DESIGN: checklist.DRAFTING, steps.VERIFIES: checklist.C
 
 def _group_lines(said: dict, group: dict) -> list[str]:
     lines = [_head(said, group)]
+    if group.get("on_hold") is not None:
+        lines.append(f"{on_hold.WORDS}: {on_hold.said(group['on_hold'])}")
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")
@@ -1062,7 +1165,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "groups", "groups_of", "lead_steps", "read", "stage_lines", "switch_command",
            "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA", "RENDER_UNJUDGED"]

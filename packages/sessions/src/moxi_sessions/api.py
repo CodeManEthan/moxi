@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 13, the module other Moxi modules import
+"""sessions' interfaces 2 to 19, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -31,7 +31,34 @@ Interface 13 is interface 12 with no new name: the number says Grok's and Muse's
 are right. A `records_since` on a file that ends on a held prompt is `complete`, an
 assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
 header with no recorded `cwd` gives its workspace root.
+Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`, the
+variables a tool call changes (`changed_env`) and the loopback origin a text names
+(`find_loopback`).
+
+Interface 15 is interface 14 with no new name: an Antigravity prompt, answer, thought,
+tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
+`message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
+`unmapped` no longer gets them. Its requests are what they were.
 Every call of interface 7 behaves as it did for the other harnesses.
+Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_upload`,
+`formats`, the format contract and the groups `moxi.sessions.formats` and
+`moxi.sessions.stored`), and the upload store as a root of `held_in` `UPLOADED`.
+Interface 17 is interface 16 plus how a cut list's entries check out now
+(`check_cut_list`, `CutListCheck`).
+Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, *, source)`
+records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
+for a source no person types, `startup` or `cloud-cli`, it records nothing and returns
+None while `cloud.enabled` is off), `cloud_sessions()` gives every entry of the list, `cloud_pull(session=None)` pulls one
+session, or every due one, now (raising `moxi_sessions.cloudstop.Stopped` while pulls are
+stopped because one couldn't be shown to have used no model), and `cloud` is the module that places the store
+(`cloud.store_root()`, `cloud.store_path(sid)`) and makes a session's store id
+(`cloud.store_id(key)`).
+
+Interface 19 is interface 18 plus the end of a
+Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), whether a
+plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds a session
+(`cut_list_holds`), and a copy of a cut session the harness can resume
+(`copy_cut_session`).
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -52,16 +79,24 @@ Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks every non-archive root; for Claude that is the reading process's
-  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  With no root it asks every non-archive root: the reading process's root, then every
+  configured account in the core `accounts` list, then for Claude each Cowork root and the
+  store of pulled cloud sessions, then the upload store. `include_archives=True` asks the
+  archive folders
   afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  its live roots and then its archive folders, one `Listing` each, a later folder leaving
-  out the sessions an earlier one holds.
+  its live roots, for Claude its Cowork roots and the cloud store, and then its archive
+  folders, one `Listing` each, a later folder leaving out the sessions an earlier one
+  holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
+* `ended_tasks(text)` (interface 19): the task ids whose end the Claude Code task
+  notifications a prompt opens with tell, as the prompt hook gets the prompt.
+* `ended_subagent(tool_response)` (interface 19): the agent id a Claude Code `Agent`
+  call's result tells the end of, as the `PostToolUse` hook gets the result; None for a
+  background start.
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
   each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
   (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
@@ -102,17 +137,39 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   before `at` whose text holds one of the `markers` lines, read from every file such a
   list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
   record's kind and writer).
+* `check_cut_list(path)` (interface 17): how the entries of the cut list at `path`
+  check out now, as a read through it checks them (`CutListCheck`: the entries, those
+  changed, gone or in an archive folder that doesn't answer, and the sessions with an
+  entry changed or gone).
+* `cut_list_holds(cut_list, session, *, harness)` (interface 19): whether the cut list at
+  `cut_list` holds an entry for a session of `harness`.
+* `copy_cut_session(cut_list, session, *, work_dir, env=None)` (interface 19): copy a
+  session's entries of the cut list at `cut_list`, each up to its byte, under a new id into
+  the live home the harness has in `env` (this process's environment with None), where it
+  looks for the sessions of `work_dir`, and return the new id. Refused (ValueError) for a session the list holds no entry for or an entry
+  changed or gone since the cut, with nothing written.
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
-is read):
+is read), with `exceptions`, `strict` and the two other calls in interface 14:
 
-* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
-  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
-  with every file a write call touches as turns' `touched_files` reads them: each root a
-  path it names is at or under; with `reach`, also each root at or under a path it
-  searches below or a shell command's working folder. A shell command running a `moxi`
-  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
-  and LookupError when a call needs turns' reader and turns can't be loaded.
+* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
+  the roots of `roots` that turns' tool call `call` reaches, read as the transcript-read
+  guard reads a call's paths as written (no glob, variable or `cd` of a shell command is
+  followed), with every file a write call touches as turns' `touched_files` reads them:
+  each root a path it names is at or under, through a form, as written or real, under
+  none of the folders `exceptions` maps that root to; with `reach`, also each root at or
+  under a path it searches below or a shell command's working folder, whatever its
+  exceptions. A shell command running a `moxi` verb named in `escapes` passes. `strict`
+  reads the call for a guard that fails closed: every tool by its input, every spelling
+  of a path, and an escaped command's assignments and redirects. Raises ValueError for a
+  Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
+  is past its bounds (`moxi_sessions.strictread`), and LookupError when a call needs
+  turns' reader and turns can't be loaded.
+* `changed_env(call, names)`: the first variable of `names` a command in `call` may set or
+  unset, or None: one whose whole name a word holds other than to read it (`$NAME`).
+  Raises ValueError when the command can't be read.
+* `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
+  one, or None.
 
 Each harness's transcript retention (interface 3):
 
@@ -120,6 +177,20 @@ Each harness's transcript retention (interface 3):
   Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
   sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
   It reads and changes nothing else.
+
+Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
+
+* `upload_files(paths, *, names=None, format=None)`: read one set of export files into
+  the upload store (`UploadResult`, each session `added`, `updated`, `unchanged`, `kept`,
+  `here` or `refused`), then call each `moxi.sessions.stored` entry point with each
+  harness and the ids it added or updated.
+* `uploads(harness=None)`: what the store holds, as the record says (`StoredSession`).
+* `remove_upload(harness, session, *, app=None)`: remove one stored session.
+* `formats()`: every format an upload asks, in order. A format (`FORMATS_GROUP`, the
+  entry-point group `moxi.sessions.formats`) has `name`, `doc`, `claims(member)`,
+  `read(member)` and optionally `pick(members)`; it reads a `Member` and yields a
+  `FileSession` or an `OpenCodeSession` (`MemberSession`), and `pick` answers a `Pick`.
+  `STORED_GROUP` names `moxi.sessions.stored`.
 
 The list of sessions (interface 4; `moxi_sessions.lists` says what each answers):
 
@@ -214,8 +285,9 @@ import importlib
 from typing import Any
 
 #: Each name's home module, under this package. A name whose home is itself a module
-#: (`claude`, `codex`, `opencode`, `testing`) is that module.
+#: (`claude`, `codex`, `opencode`, `testing`, `cloud`) is that module.
 _HOMES: dict[str, str] = {
+    **dict.fromkeys(("cloud",), ""),
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
@@ -226,18 +298,28 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
-    **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("CloudRefused", "cloud_add", "cloud_sessions"), "cloud"),
+    **dict.fromkeys(("cloud_pull",), "cloudpull"),
+    **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
-                     "MarkerHit"), "cutlist"),
+                     "MarkerHit", "check_cut_list", "CutListCheck", "copy_cut_session",
+                     "cut_list_holds"),
+                    "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
                     "source"),
     **dict.fromkeys(("cowork_dirs",), "cowork"),
+    **dict.fromkeys(("upload_files", "uploads", "remove_upload", "UploadResult",
+                     "MemberResult", "SessionResult", "StoredSession"), "uploads"),
+    **dict.fromkeys(("formats", "Member", "Pick", "FileSession", "OpenCodeSession",
+                     "MemberSession"), "formats"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
                      "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("ended_tasks", "ended_subagent"), "catalog"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
@@ -250,7 +332,18 @@ _HOMES: dict[str, str] = {
 __all__ = [*_HOMES]
 
 
+#: Names that are another module's under a name of their own here.
+_ALIASES = {"FORMATS_GROUP": ("formats", "GROUP"), "STORED_GROUP": ("formats", "STORED_GROUP")}
+
+__all__ += [*_ALIASES]
+
+
 def __getattr__(name: str) -> Any:
+    if name in _ALIASES:
+        home_module, own = _ALIASES[name]
+        value = getattr(importlib.import_module(f"{__package__}.{home_module}"), own)
+        globals()[name] = value
+        return value
     home = _HOMES.get(name)
     if home is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

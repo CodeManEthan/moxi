@@ -1,4 +1,8 @@
-"""directories' API, interface 1: the directory kinds and each session's folder of them.
+"""directories' API, interfaces 1 and 2: the directory kinds and each session's folder.
+
+Interface 1 is the kinds and the lookup. Interface 2 adds `find_item`, which looks for
+one item in a kind's root and then its archive folders. A caller that needs `find_item`
+loads interface 2. The functions of interface 1 are unchanged.
 
 A module that takes directories as optional reaches this through the core:
 
@@ -19,12 +23,19 @@ Interface 1 is three calls:
 
 Each raises `moxi.config.ConfigError` when the kinds file can't be read; `kind_dir`
 raises `ValueError` for a relative path or a kind there is none of.
+
+Interface 2 is interface 1 and this; a module that calls it loads directories with
+`interface=2`:
+
+- `find_item(name, path, item)`: a `Find(outcome, path, reason)`. `outcome` is `found`,
+  `not-there`, `may-be-there` or `no-folder`. `item` is a non-empty relative path.
+  Raises `ValueError` for a bad item, a relative session path or an unknown kind.
 """
 
 from __future__ import annotations
 
 from .kinds import KindSettings
-from .lookup import Resolution, kind_dir, kind_dirs
+from .lookup import Find, Resolution, find_item, kind_dir, kind_dirs
 
 
 def kind_settings() -> tuple[KindSettings, ...]:
@@ -34,4 +45,5 @@ def kind_settings() -> tuple[KindSettings, ...]:
     return kinds.read()
 
 
-__all__ = ["KindSettings", "Resolution", "kind_settings", "kind_dir", "kind_dirs"]
+__all__ = ["Find", "KindSettings", "Resolution", "find_item", "kind_dir", "kind_dirs",
+           "kind_settings"]

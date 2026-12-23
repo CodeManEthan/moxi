@@ -34,6 +34,29 @@ repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan
 - One third-party package, psutil. The core also carries copies of two released
   libraries, tomlkit 0.15.2 and packaging 26.3, so it doesn't depend on them.
 
+## Store upgrades from a checkout
+
+An installed Moxi may upgrade its stores. Code loaded from a checkout may upgrade stores
+that checkout made, but it refuses a pending schema upgrade of an installed Moxi's store,
+another checkout's store, or an older store with no owner claim. The refusal changes
+nothing and names both ways forward: use or upgrade the Moxi that owns the store, or run
+the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgrade it.
+A copy of Moxi without its `.git`, such as an unpacked archive, can make new stores but
+owns none, so it is refused at every later upgrade, also of a store it made, until you
+give that answer again.
+
+A refusal that nobody saw, such as a timer's, shows in `moxi doctor` as a failed row of the
+module that asked, with the refused command and the variable as its fix. The row goes
+once the store no longer needs it: the store is gone, has reached the version that was
+wanted or is claimed by the refused checkout, the refused code's folder is gone, or seven
+days pass without another refusal. Each store keeps only its last refusal, so when two
+checkouts are refused on one store the row names the later. A refusal less often than
+weekly, or from a drive that isn't mounted when the doctor runs, may show no row until
+its next refusal.
+That answer applies only to the command; Moxi removes it before starting agents, hosts or
+other children. A module's setup child during `moxi install` is part of the same command
+and receives the answer.
+
 ## The `moxi` command
 
 Every module runs as `moxi <module> <verb>`, for example `moxi comms send`. The core's own
@@ -105,8 +128,15 @@ commands:
   install <module> --units-only writes it` (for a switch other units share, the commands
   that turn it off, write it and turn it on again), printed after the change, or added
   to `units` under `--json`; the change and its exit are the same.
-  Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
-  is refused (exit 3): turning a timer on is for the person at the keyboard.
+  A `set`, `unset` or `answer` that would turn a module's timer or daemon on is refused
+  (exit 3) unless the run is at a person's own terminal or is the Settings page's write
+  for a page signed in there: turning one on is for the person at the keyboard. The
+  refusal names `moxi services enable <module>/<name>`, which asks the operator's
+  approval, when services is installed and can turn the unit on; else, as for a daemon's
+  login switch, it says the operator turns it on at their own terminal. Run
+  inside an agent's session, a `set` or `unset` is refused too for any other change a
+  module keeps for that person, which its announcement's `CONFIG_FENCE` names: a function given the module's settings as they stand and as the change would
+  leave them, which returns what only the person may do, in words, or None.
 - Each key that is one of the module's install questions carries `install` in `show
   --json`: the question, whether it is answered and whether it is suggested on. A key
   counts as answered when an install recorded it or the config file sets it, the same
@@ -172,10 +202,36 @@ checkout's top with the subfolder as a path; only commits that touch a source's 
 count as its being behind. The record keeps the old record's file mode, or the umask's
 for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
 environment from <root>"); `--state updating` before an update and `--state failed` after
-one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+one that stopped keep the last finished record's sources. `--run ID` names the run that
+writes, kept in the record: an updating record keeps the start of the update only from
+one updating by the same run, so an update started after one that was killed starts its
+own clock and the doctor doesn't take it for stalled; with no `--run` the start is kept
+from any record that is updating. `moxi.source.carries(repo,
 commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
+
+Long-lived Moxi processes can tell when an update replaced code they already loaded.
+`moxi.code.Held(files=None)` records the installed Moxi packages and adds a fail-open
+import observer for that process; importing `moxi.code` alone adds nothing. `files` may
+map a package name to a placed copy, such as a harness plugin, that the process would load
+again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
+`unknown`), the changed `packages`, the update time in `since`, and an explanation in
+`why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
+placed files, note which files are loaded, and check whether a package new to the process
+is installed. When a stamp moved, or such a package is there, they start one background
+comparison of the hashes and never wait for it: until it ends a look answers `unknown`,
+and a later look gives what it found. Asking for a package that isn't installed changes
+nothing. While the newest RECORD is under a minute
+old, or one is missing for under a minute, the answer stays `unknown`, and the next
+comparison starts when a stamp moves again or that minute is over. Once `old`, a process
+stays `old`. On the first read, a RECORD newer than the process means the process started
+during that update and is `old`. On Linux the process's start comes from `/proc`, floored to
+at most about 20 ms early, not from psutil, which can read it up to a second early; elsewhere,
+or when `/proc` can't be read, psutil's start is used. A command that installs and then runs Python in the same
+process counts as one process, so it can be asked once to restart; a session started from
+an installed environment does not span its own install. An editable install is `unknown`,
+because its RECORD does not move with its source.
 
 A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
 is true only with terminals on both standard input and output, no agent harness above
@@ -202,7 +258,7 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
 | `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
-| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier and the provider's plan id; only a shipped row has one |
+| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier, the provider's plan id and `who`, the one that names the signed-in account (none when the answer names nobody); only a shipped row has one |
 
 Moxi ships these rows:
 
@@ -221,7 +277,7 @@ Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude
 OpenCode's transcripts and sign-in follow `XDG_DATA_HOME`, not `OPENCODE_CONFIG_DIR`, and
 the others are not checked. Only `claude` has `signin_status`: `claude auth status`, whose
 `loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
-plan.
+plan, and whose `email` names the account signed in (`who`).
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
@@ -333,6 +389,19 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
+  user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
+  or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
+  `problem` says why when they could not all be read.
+  `moxi.units.hold(ref)` keeps a foreign daemon's changed definition from its next start
+  without stopping the current process, and `release(ref)` removes that hold without
+  starting the daemon. systemd gets a marked failing condition; launchd and Task Scheduler
+  get disabled overrides, and Moxi records each one in its state directory. `status(ref).held`
+  reports only a hold Moxi placed, never a daemon you disabled yourself, and `release` leaves
+  a daemon that was disabled before its hold disabled. If you enable a held daemon by hand,
+  it is no longer held. `hold` refuses a timer. The hold does not change
+  `definition(ref).digest`. After the current process exits, systemd and Task Scheduler keep
+  the daemon off; launchd may restart its old loaded definition until the next login.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
@@ -341,6 +410,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
+  The core records every module daemon and timer write in `unit-writes.json`. Python code
+  can read that record with `moxi.units.written`, read the program a unit would start now
+  with `moxi.units.program`, and copy the current files before restoring the recorded
+  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
 A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every

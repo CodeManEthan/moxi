@@ -184,6 +184,11 @@ class Message(Record):
     holds no such object; unknown on a harness that writes none (Codex, OpenCode). Unlike
     `origin`, it never falls back to another field.
 
+    `sent` is when the person sent a user message, in epoch seconds, beside `time`, when
+    its line was written: a prompt that waited while the agent worked can be written
+    when it joined the turn, with `sent` when it was typed. None where the record
+    doesn't say; `UNKNOWN` on any other role and on a harness that writes no such time.
+
     `injected` says whether something other than the person at the session's prompt
     submitted the message: the harness, a plugin, a channel, a peer session or a
     background task. It is read from the field the harness writes about where the message
@@ -208,6 +213,7 @@ class Message(Record):
     origin_kind: Any = UNKNOWN
     synthetic: Any = UNKNOWN
     injected: Any = UNKNOWN
+    sent: Any = UNKNOWN
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -378,7 +384,8 @@ class Other(Record):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Unmapped(Record):
     """A record no other kind maps, kept with what it may show: no content, tool input or
-    tool output. Antigravity's reader gives it (`moxi_sessions.antigravity` holds the
+    tool output. Antigravity's reader gives it for a record of a type it doesn't
+    recognise and for a subagent tracking file (`moxi_sessions.antigravity` holds the
     rule).
 
     * `raw_kind`: the record's own `type`, or empty where it has none.

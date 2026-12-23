@@ -9,7 +9,10 @@ index is then left as it is, and the answer is the same.
 flow, its lead (as data only: its own, else its project's, `leads.of`), the step it is
 at and its counts; or, when the ended ones are asked for, the
 rounds that are open no longer, each with how it ended and when, and for a dropped
-one by whom and on what pointer. A round whose
+one by whom and on what pointer. An open round also has the stages that have read
+ready with nobody on them for its project's `ready_notice_days`, from the record of
+the notice pass's last pass, less any its index summary knows to be on hold or to
+have a build open or finished. A round whose
 log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
@@ -62,7 +65,8 @@ from datetime import datetime
 from moxi import store, times
 
 from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
-               notices, open_builds, questions, steps, switches, waits)
+               notices, on_hold, open_builds, questions, small_fixes, steps, switches,
+               waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -179,8 +183,20 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
-    #: Each round obligation whose unchanged threshold was reached.
+    #: Each stall that was told and has not ended.
     stalls: tuple[Mapping, ...] = ()
+    #: Stages whose only open jobs have been held long enough to mark, each
+    #: `{"name", "scope", "since"}`.
+    held_jobs: tuple[Mapping, ...] = ()
+    #: Stages that have read ready with nobody on them for the set days, each
+    #: `{"name", "scope", "since"}`.
+    ready_stages: tuple[Mapping, ...] = ()
+    #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
+    #: them.
+    on_hold: tuple[Mapping, ...] = ()
+    #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
+    #: past the small fixes' list; None for any other.
+    broken: Mapping | None = None
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -193,6 +209,10 @@ class Round:
                 "counts": dict(self.counts),
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
+                "held_jobs": [dict(one) for one in self.held_jobs],
+                "ready_stages": [dict(one) for one in self.ready_stages],
+                "on_hold": [dict(one) for one in self.on_hold],
+                "broken": None if self.broken is None else dict(self.broken),
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -254,8 +274,18 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                 settings=found[0].settings if found else settings, now=now))
         return looked[0]
 
+    record: list[notices.Book] = []
+
+    def stall_record() -> notices.Book:
+        # Fold the stall record once for the whole list, the first time it is asked.
+        if not record:
+            record.append(notices.book())
+        return record[0]
+
     listed = []
     for one in found:
+        stalls_on = one.settings is None or bool(one.settings["notices.tell_stalls"])
+        own_log = index.read(one.home.project, one.home.rounds_dir)
         for summary in one.rounds:
             if summary.unreadable is not None:
                 listed.append(Round(summary.name, summary.project, str(summary.log_dir),
@@ -265,8 +295,19 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
-                    stalls=tuple(notices.stalled_rows(summary.name,
-                                                      settings=one.settings)),
+                    stalls=tuple(notices.stalled_rows(
+                        summary.name, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
+                    held_jobs=tuple(notices.held_job_rows(
+                        summary.name, now=now, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
+                    ready_stages=() if ended else _not_started(
+                        summary, own_log, notices.ready_stage_rows(
+                            summary.name, now=now, settings=one.settings,
+                            folded=stall_record() if stalls_on else None)),
+                    on_hold=() if ended else on_hold.listed(summary, own_log),
+                    broken=next((dict(item.body)
+                                 for item in summary.of(index.BROKEN)), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
@@ -278,6 +319,29 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unreadable=tuple(one.unreadable.reason for one in found
                                    if one.unreadable is not None),
                   unplaced=unplaced)
+
+
+def _not_started(summary, project, rows: list[dict]) -> tuple[dict, ...]:
+    """`rows`, the ready rows of the round whose index summary is `summary`, less each
+    stage the summary does not hold in its plan, or knows to be on hold (`project` the
+    summary of its project's log) or to have a build open or finished, so that one
+    commissioned since the last pass is not shown."""
+    if not rows:
+        return ()
+    planned = {item.id: item.body for item in summary.of(index.STAGE)}
+    building = {item.id for item in summary.of(index.BUILD)}
+    held = {one["stage"] for one in on_hold.listed(summary, project)}
+    return tuple(row for row in rows if row["scope"] in planned
+                 and not planned[row["scope"]].get("finished")
+                 and row["scope"] not in building and row["scope"] not in held)
+
+
+def _ready_said(row: Mapping, now: str) -> str:
+    """One ready stage as a round's line of the list says it; `now` is when the list
+    was computed, an event stamp."""
+    days = int(notices.elapsed(row["since"], notices._instant(now) or 0) // 86400)
+    waited = f"{days} {'day' if days == 1 else 'days'}"
+    return f"{row['scope']} ready since {times.moment(row['since'])} ({waited}), not started"
 
 
 def rounds_as_text(listing: Rounds) -> str:
@@ -300,7 +364,20 @@ def rounds_as_text(listing: Rounds) -> str:
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
+        held = ""
+        if one.held_jobs:
+            held = "   " + ", ".join(
+                f"{row['scope']} job held since {times.moment(row['since'])}"
+                for row in one.held_jobs)
+        if one.ready_stages:
+            held += "   " + ", ".join(_ready_said(row, listing.computed)
+                                      for row in one.ready_stages)
+        waits = ("" if not one.on_hold
+                 else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
+        broken = small_fixes.broken_line(one.broken)
+        waits += "" if broken is None else f"   {broken}"
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}"
+                     f"{waits}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"

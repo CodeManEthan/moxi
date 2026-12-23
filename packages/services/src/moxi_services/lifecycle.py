@@ -1,7 +1,9 @@
 """Install and uninstall: the announcement's `SETUP` and `TEARDOWN`.
 
 `setup()` runs on every `moxi install services`, the upgrade path: it migrates an
-existing store and makes none (the first add makes it). The install's own plan of
+existing store and makes none (the first add makes it), unless something runs without
+approval that the operator wasn't told of: then it records one message for all of it,
+making the store for that, so the same install writes the approval watch (`watch.land`). The install's own plan of
 services' units then re-reads the rows, so an upgrade rewrites the written units;
 a daemon's new unit takes effect at its next start, since an upgrade never restarts a
 user's daemon.
@@ -23,20 +25,23 @@ import sys
 import moxi.modules
 from moxi import units
 
-from . import acts, state, store
+from . import acts, state, store, watch
 from .errors import ServicesError
 
 
 def setup() -> int:
-    """Migrate an existing store to this code's schema. Returns the exit code, and
-    prints why on a failure."""
+    """Migrate an existing store to this code's schema, then tell of what runs without
+    approval (`watch.land`): one message for all of it, making the store only for that.
+    Returns the exit code, and prints why on a failure; the look itself never fails the
+    install."""
     try:
         store.migrate_existing()
     except ServicesError as exc:
         print(f"services: {exc.reason}", file=sys.stderr)
-        if exc.fix:
+        if exc.fix and exc.fix != exc.reason:
             print(f"  fix: {exc.fix}", file=sys.stderr)
         return exc.exit_code
+    watch.land(say=lambda line: print(line, file=sys.stderr))
     return 0
 
 

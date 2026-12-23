@@ -53,6 +53,11 @@ def test_the_cache_rows_are_offered_for_claude_only(readable, monkeypatch):
     assert "cache times only claude sessions" in why
 
 
+def test_the_cache_rows_are_offered_for_codex_once_cache_times_it(readable, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert {"keep_warm", "recycle_on_expiry"} <= set(catalog.offered("codex", everything))
+
+
 @pytest.mark.parametrize("windows", [False, True])
 def test_the_cache_rows_are_offered_on_every_system(monkeypatch, windows):
     """cache's timer reads no session's environment for the launcher's asks, so the
@@ -90,13 +95,18 @@ def test_resolve_refuses_a_typed_value_that_breaks_a_rule(tmp_path, readable):
 
 
 def test_presets_check_refuses_a_preset_with_the_rules_words(tmp_path, readable):
+    """Codex is a harness cache times, so its preset is taken; Pi isn't one."""
     path = tmp_path / "presets.toml"
     path.write_text('[seat.a]\nrecycle_at_limit = "relaunch"\n\n[seat.b]\n'
-                    'harness = "codex"\nkeep_warm = "on"\n', encoding="utf-8")
+                    'harness = "pi"\nkeep_warm = "on"\n\n[seat.c]\n'
+                    'harness = "codex"\ntarget = "headless"\nkeep_warm = "on"\n',
+                    encoding="utf-8")
     found = {(p.where, p.key): p for p in presets.check(path, available=everything)}
     assert found["seat.a", "recycle_at_limit"].problem.startswith("relaunch at limit")
-    assert "cache times only claude" in found["seat.b", "keep_warm"].problem
-    assert found["seat.b", "keep_warm"].code == "needs-module"
+    refused = found["seat.b", "keep_warm"]
+    assert "needs cache to time pi sessions, and cache times only claude" in refused.problem
+    assert refused.code == "needs-module"
+    assert ("seat.c", "keep_warm") not in found
 
 
 @pytest.mark.parametrize("spec", [

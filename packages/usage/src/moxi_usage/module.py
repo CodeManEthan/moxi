@@ -19,8 +19,27 @@
 #: passive job-observation protocol and launcher account contract: `begin_job`,
 #: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
 #: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
-#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. A caller that needs a name
-#: asks for the interface that adds it or a later one; one written against 1 still loads.
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. Interface 14 is 13 plus the usage
+#: points: `usage_points`, `job_usage_points`, `usage_point_jobs` and their result types.
+#: Interface 15 is 14 plus the read-only stored sign-in reads: `signin_state`,
+#: `signin_states` and `SigninResult`.
+#: This version doesn't offer interface 16.
+#: Interface 17 is 15 plus `observed_account`, the account a launch's own sessions root
+#: belongs to.
+#: Interface 18 is 15 plus `session_estimates` and its `SessionEstimate`: the models a
+#: session was told have estimated marks.
+#: Interface 19 is 15 with the usage points in their present shape, a point being one
+#: percent of one account's window and a job's cost its priced requests times the
+#: window's rate; what 14 added has that shape under 14 and 15 too.
+#: Interface 20 is 19 plus `is_mark`: a warning mark is a named mark or a percent mark
+#: `<n>%` of the context window.
+#: Interface 21 is 20 plus the safety limit on context: `SAFETY_AT_ENV`,
+#: `safety_limit_percent`, `session_safety` and `SessionSafety`.
+#: Interface 22 is 15 plus `fetch_unknown_prices` and its `PriceFetch`: the price table
+#: fetched, at most once a day per model, for models it lacks.
+#: A caller that needs a name asks for the interface that adds it: a later number
+#: doesn't promise it, as 18 to 22 don't promise 17's name. One written against
+#: 1 still loads.
 INTERFACES = frozenset({
     1,
     2,
@@ -35,6 +54,14 @@ INTERFACES = frozenset({
     11,
     12,
     13,
+    14,
+    15,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -64,6 +91,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
+    "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "
+                            "percent mark <n>%",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
                                  "after the stop mark",
@@ -81,6 +110,8 @@ SESSION_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
+    "MOXI_USAGE_SAFETY_AT": "launcher stamp: the machine's safety limit on context, a "
+                            "percent mark <n>%",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
                                  "after the stop mark",
@@ -111,7 +142,7 @@ SETUP = None
 SEGMENT = "moxi_usage.segment"
 #: usage's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_usage.page:PAGE"
-#: What usage offers the browser UI shell: its panel, two blocks for the modules view, and
+#: What usage offers the browser UI shell: its panel, two blocks for the Modules page, and
 #: its row on Home, which reads `/api/summary`.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Usage", "contract": 1, "place": "page",
@@ -140,10 +171,11 @@ ANNOUNCES = 1
 CONFIG_CHECK = "moxi_usage.settings:check"
 #: What usage keeps, for `moxi paths usage`, the doctor's checks and `moxi uninstall
 #: --purge`. Each is made by its first write. The index and the model snapshot can be
-#: made again (a rebuild, `moxi usage prices update`). Limits readings, fired marks, the
+#: made again (a rebuild, `moxi usage prices update`), and so can the price fetches'
+#: tries, which only hold a fetch back for a day. Limits readings, fired marks, the
 #: ceiling's markers, stop's latches and notice firings are history no harness file holds
 #: whole, so nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
-#: with the index. `restart_point` is the file the measure of past sessions wrote; nothing
+#: with the index, and the price fetches' lock beside their tries. `restart_point` is the file the measure of past sessions wrote; nothing
 #: writes it now, and it stays declared so `--purge` removes one an earlier usage left.
 STORES = {
     "index": {"root": "state", "path": "index.db", "kind": "sqlite", "private": True,
@@ -165,6 +197,12 @@ STORES = {
                       "lazy": True},
     "snapshot": {"root": "data", "path": "models-snapshot.json", "kind": "file",
                  "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
+    "price_fetches": {"root": "state", "path": "price-fetches.json", "kind": "file",
+                      "private": True, "retention": "8d", "rebuildable": True,
+                      "lazy": True},
+    "price_fetches_lock": {"root": "state", "path": "price-fetches.lock", "kind": "file",
+                           "private": True, "retention": "keep", "rebuildable": True,
+                           "lazy": True},
 }
 #: usage's own checks: the model table's age and gaps, the token index, Codex's imports,
 #: the sweep of fired marks, ceiling markers and stop latches, and what usage registers

@@ -44,6 +44,11 @@ repo = ["moxi-repo>=0.1.3,<0.2"]
 # system names its test machine in the commission block. rounds reaches it only through
 # moxi.modules.load("machines", interface=1).
 machines = ["moxi-machines>=0.1,<0.2"]
+# cloud: with it, a project's check may be sent to a Claude cloud session: rounds pushes
+# the tip and has cloud start the task cloud_check.start names. rounds reaches it only
+# through moxi.modules.load("cloud", interface=3), and refuses before it pushes where an
+# older cloud is installed.
+cloud = ["moxi-cloud>=0.1,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool
@@ -63,8 +68,12 @@ secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # reaches a chat; without it the startup section is off.
 sessions = ["moxi-sessions>=0.2.12,<0.3"]
 # launcher: with it, claims read the launcher's request-id stamp constant from launcher
-# interface 1 so a claim records which launch started the session; rounds never calls
-# the launcher.
+# interface 1 so a claim records which launch started the session, a check in a
+# queued command job tells the launcher's run queue through interface 8 when it waits
+# for the check lock and when it runs, and the notice pass reads `stage_jobs`
+# (interface 7) and `running` (interface 2). An older launcher is treated as
+# unreadable: the pass tells no stall and ends none. Without the launcher a waiting
+# check stays in the count, and the pass has no jobs to read.
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 
 [project.urls]

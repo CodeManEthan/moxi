@@ -46,9 +46,15 @@ pass on (`passthrough`) and the environment names taken out of the child's
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
 8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
-   no turns), then the control's names. `Composition.unset_env` holds the file's
-   `env_remove`, which `common.child_env` drops after the scrub.
+   no turns), then the control's names, then in a slot the catalog's `trust_env`, which
+   trusts the folder for that launch alone and goes in the launch record's `trust` with a
+   line for `preview`. `Composition.unset_env` holds the file's
+   `env_remove`, which `common.child_env` drops after the scrub, less the API key a run
+   keeps (`Context.own_key`): such a launch warns that it bills the key and records it.
 9. **Sizes.** `common.check_sizes`, as every composer.
+10. **Guards.** A launch whose context carries turns' answer on its Grok hook
+    (`Context.grok_points`) warns when no guard runs there, or when the hook misses a
+    guard that is on (`guard_warnings`). It is never refused for it.
 
     <command> [args] ["<first turn>"] [rows] [control] [extra flags]          prompt = argv
     <command> [args] [<prompt_flag> "<first turn>"] [rows] [control] [extra flags]
@@ -67,7 +73,8 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from .. import catalog
+from .. import brief_text, catalog
+from .. import own_key
 from . import common
 from .common import Composition, Context, NoBrief, PromptFile
 
@@ -139,19 +146,23 @@ def brief_path(runs_dir: str, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 
-def not_carried(harness: str, name: str) -> tuple[str, str] | None:
-    """Why a `harness` launch can't carry the launcher row `name`, as a refusal's problem
-    and hint; None when it can."""
+def not_carried(harness: str, name: str, target: object = None
+                ) -> tuple[str, str] | None:
+    """Why a `harness` launch on `target` (None when it is not known) can't carry the
+    launcher row `name`, as a refusal's problem and hint; None when it can. Every target
+    gets the same answer: the rows of `NOT_CARRIED`."""
     why = NOT_CARRIED.get(name)
     if why is None:
         return None
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
 
 
-def refuse_not_carried(harness: str, values: Mapping[str, object]) -> None:
-    """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set."""
+def refuse_not_carried(harness: str, values: Mapping[str, object],
+                       target: object = None) -> None:
+    """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set that a
+    `harness` launch on `target` can't carry (`not_carried`)."""
     for name in NOT_CARRIED:
-        why = not_carried(harness, name)
+        why = not_carried(harness, name, target)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
 
@@ -198,11 +209,12 @@ def refuse_compaction_keys(harness: str, cat: catalog.Catalog,
                 f"leave {key} out, or set compaction.enabled true")
 
 
-def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, object]:
-    """`values` over the shipped default of every row a `harness` launch takes: the
-    launcher's rows but those needing a module outside the harness's `links`, then the
-    harness's."""
-    links = catalog.linked(harness)
+def launch_values(harness: str, values: Mapping[str, object],
+                  target: object = None) -> dict[str, object]:
+    """`values` over the shipped default of every row a `harness` launch on `target`
+    takes: the launcher's rows but those needing a module outside the `links` of that
+    launch (`catalog.linked`; the file's when `target` is None), then the harness's."""
+    links = catalog.linked(harness, target)
     full = common.with_defaults(harness, values)
     if links is None:
         return full
@@ -264,12 +276,40 @@ def _git_permissions(cat: catalog.Catalog, ctx: Context, trust_row: str) -> dict
     return merged
 
 
+#: The warning of a Grok launch where no guard of Moxi's runs, `{reason}` turns' own.
+NO_GUARDS = "No Moxi guards run in this Grok launch: {reason}. Run moxi install turns."
+#: The warning for a guard that is on and that turns' Grok hook doesn't name.
+MISSED_GUARD = ("The {name} guard doesn't run in this Grok launch: turns' Grok hook doesn't "
+                "name its tools. Run moxi install turns.")
+
+
+def guard_warnings(points: Mapping[str, object] | None) -> tuple[str, ...]:
+    """The warnings for turns' answer on its Grok hook (`Context.grok_points`): none
+    without an answer; `NO_GUARDS` when `pre` is false; else one `MISSED_GUARD` per guard
+    id its `reason` lists, `", "` between them."""
+    if points is None:
+        return ()
+    reason = str(points.get("reason") or "").strip()
+    if not points.get("pre"):
+        return (NO_GUARDS.format(reason=reason.rstrip(".") or "turns gave no reason"),)
+    return tuple(MISSED_GUARD.format(name=name.strip())
+                 for name in reason.split(", ") if name.strip())
+
+
+def trust_env_line(cat: catalog.Catalog) -> str:
+    """The launch record's and `preview`'s line for a slot launch's `trust_env`."""
+    words = ", ".join(f"{name}={value}" for name, value in cat.trust_env.items())
+    return (f"{words} for this launch: {cat.command} trusts the folder without asking and "
+            f"nothing is written; any {cat.command} started from the session's shell "
+            "inherits it, and trusts its folder's project hooks and MCP servers too")
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch of a plain harness. Pure: reads only `values`, `ctx` and the
     harness's catalog."""
     harness = str(values.get("harness"))
     cat = catalog.load(harness)
-    values = launch_values(harness, values)
+    values = launch_values(harness, values, str(values.get("target") or "terminal"))
     target = str(values.get("target") or "terminal")
     mode = mode_of(harness, target)
     if ctx.mode is not None and ctx.mode != mode.name:
@@ -282,16 +322,19 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 name, f"{name} is fixed at {value!r} for {harness} {target} launches",
                 f"leave {name} out, or launch {harness} in another target")
     values = {**values, **fixed}
-    refuse_not_carried(harness, values)
+    refuse_not_carried(harness, values, target)
     if ctx.resume:
         raise catalog.PlainHarness(harness, "resume")
     if ctx.fork_of:
         raise catalog.PlainHarness(harness, "fork")
 
+    cwd = common.cwd_of(values)
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None)
+    text = brief_text.prepare(text, harness, cwd, passed_words=extra)
     if text is not None and mode.prompt is None:
         raise NoFirstTurn("brief", f"{mode.words} takes no first turn",
                           "leave the brief and the handoff out, or launch another target")
@@ -299,8 +342,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
                       "give it --brief, --brief-file or --handoff")
 
-    cwd = common.cwd_of(values)
-    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(harness, extra, mode.name,
                                off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
@@ -333,6 +374,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 reach_record = {"dirs": wanted, "line": line}
             else:
                 reach_record = {"dirs": [], "line": str(ctx.queue_dirs_line)}
+    applied = common.with_launch_scratch(harness, mode.name, applied, ctx)
     config = applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)
@@ -394,6 +436,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(harness, values, mode.name, fit.not_applied)
     if reach_record is not None:
         recorded["reach"] = reach_record
+    if ctx.own_key is not None:
+        recorded[own_key.RECORD] = own_key.record(ctx.own_key)
     if ctx.plain_trust is not None:
         trust_record = ctx.plain_trust.recorded()
         if ctx.git_line is not None:
@@ -401,18 +445,32 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                                    if ctx.git_dirs is not None
                                    else {"line": ctx.git_line})
         recorded["trust"] = trust_record
+    if target == "slot" and cat.trust_env:
+        env.update(cat.trust_env)
+        trust_record = dict(recorded.get("trust") or {})
+        line = trust_env_line(cat)
+        trust_record["env"] = dict(cat.trust_env)
+        trust_record["line"] = f"{trust_record['line']}; {line}" \
+            if trust_record.get("line") else line
+        recorded["trust"] = trust_record
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
                        brief_file=brief_file, not_applied=fit.not_applied,
-                       unset_env=cat.env_remove, compaction_controlled=control is not None)
+                       unset_env=tuple(name for name in cat.env_remove
+                                       if name != ctx.own_key),
+                       warnings=(*(() if ctx.own_key is None else (own_key.LINE,)),
+                                 *guard_warnings(ctx.grok_points)),
+                       compaction_controlled=control is not None)
 
 
 __all__ = [
     "BRIEF_SUFFIX",
     "CONFIG",
+    "MISSED_GUARD",
     "NOT_CARRIED",
+    "NO_GUARDS",
     "CompactionKey",
     "FixedTargetValue",
     "NoFirstTurn",
@@ -421,9 +479,11 @@ __all__ = [
     "brief_path",
     "compose",
     "config_items",
+    "guard_warnings",
     "launch_values",
     "mode_of",
     "not_carried",
     "refuse_compaction_keys",
     "refuse_not_carried",
+    "trust_env_line",
 ]

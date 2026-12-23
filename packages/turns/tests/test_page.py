@@ -1008,6 +1008,29 @@ def test_a_claude_session_carries_the_name_typed_for_it(odd, monkeypatch):
     run(go())
 
 
+def test_a_name_typed_while_the_session_is_idle_shows_at_the_next_scan(odd, monkeypatch):
+    names = {}
+    monkeypatch.setattr(pagereader, "_typed_name", lambda pid, session_id: names.get(session_id))
+    # No reads pass comes on its own: only the scan can bring the name.
+    monkeypatch.setattr(pagereader, "REREAD_S", 3600.0)
+    odd("claude-idle", info(),
+        answers={"watch": lambda p: {"facts": facts_wire()}, "facts": lambda p: facts_wire()})
+
+    async def go():
+        stream = Stream(served())
+        try:
+            data = await stream.until(
+                lambda d: (row_of(d, "claude-idle") or {}).get("facts") is not None, LIVE_S)
+            assert row_of(data, "claude-idle")["typed_name"] is None
+            names["s-odd"] = "orders"
+            await stream.until(
+                lambda d: (row_of(d, "claude-idle") or {}).get("typed_name") == "orders", LIVE_S)
+        finally:
+            await stream.close()
+
+    run(go())
+
+
 @pytest.mark.parametrize("harness", ["codex", "opencode", ""])
 def test_only_a_claude_session_is_asked_for_its_typed_name(odd, monkeypatch, harness):
     asked = []
@@ -1698,14 +1721,36 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert set(module.COMPONENTS) == {"page", "project-facts"}
+    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
     assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "page.js",
-                                                      "project-facts.js"]
+                                                      "project-facts.js", "session-facts.js"]
+
+
+def test_the_session_facts_component_is_homes_facts_about_sessions():
+    from moxi_turns import module
+
+    facts = module.COMPONENTS["session-facts"]
+    assert (facts["script"], facts["place"], facts["contract"]) == ("session-facts.js", "block", 1)
+    assert (facts["home"], facts["home_as"], facts["about"], facts["order"]) == (
+        True, "facts", "session", 20)
+    assert "attributes" not in facts and "band_unless" not in facts
+
+
+def test_the_shells_component_check_places_every_component_turns_declares():
+    from moxi_turns import module
+
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    assets = loopback().export(page.PAGE)["assets"]
+    placed, refused = snapshot.check_components("turns", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    seat = {item["name"]: item for item in placed}["session-facts"]
+    assert (seat["home_as"], seat["about"]) == ("facts", "session")
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():

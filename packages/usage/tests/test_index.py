@@ -14,8 +14,10 @@ import pytest
 from moxi_dev.testing import toml_string
 
 import moxi.files
+import moxi.store
 from moxi_sessions import api as sessions
-from moxi_usage import cli, index, store
+from moxi_usage import cli, index, keys, store
+from moxi_usage import readings as readings_store
 
 from conftest import stored, write_config
 
@@ -493,6 +495,387 @@ def test_an_archive_id_pointed_at_a_new_path_drops_the_old_paths_rows(readings, 
     result = run(readings)
     assert [row["session_id"] for row in files("archive:old")] == [SESSION_B]
     assert result.deleted == 1 and result.lanes["archive:old"]["other_root"] == 0
+
+
+# --- the antigravity lane ---------------------------------------------------------------
+
+def antigravity_conversation(root, name, children=(), *, step=1, entries=((100, 11),)):
+    session_dir = root / "brain" / name / ".system_generated"
+    path = session_dir / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z",
+              "step_index": 0, "content": "go"}]
+    for offset, (fresh, output) in enumerate(entries):
+        lines.append({"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+                      "step_index": step + offset, "model": "model-a",
+                      "input_tokens": fresh, "output_tokens": output,
+                      "status": "DONE", "source": "MODEL"})
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines),
+                    encoding="utf-8")
+    for child in children:
+        tracking = session_dir / "subagents" / f"{child}.json"
+        tracking.parent.mkdir(parents=True, exist_ok=True)
+        tracking.write_text("", encoding="utf-8")
+    return path
+
+
+def antigravity_request(path, *, step, fresh, output):
+    line = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:03:04Z",
+            "step_index": step, "model": "model-a", "input_tokens": fresh,
+            "output_tokens": output, "status": "DONE", "source": "MODEL"}
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def index_totals():
+    [total] = rows("SELECT COUNT(*) AS requests, COALESCE(SUM(input), 0) AS input, "
+                   "COALESCE(SUM(output), 0) AS output FROM requests WHERE won = 1")
+    return (total["requests"], total["input"], total["output"])
+
+
+def test_an_antigravity_child_is_filed_under_its_parent_from_the_listing(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "parent", ("child",), step=1, entries=((100, 11),))
+    antigravity_conversation(root, "child", step=11, entries=((200, 22),))
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.read == 2
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    assert by_session["parent"]["kind"] == "main"
+    assert by_session["parent"]["parent_session"] is None
+    child = by_session["child"]
+    assert child["kind"] == "subagent" and child["agent_id"] == "child"
+    assert child["parent_session"] == "parent"
+    assert index_totals() == (2, 300, 33)
+
+
+def test_a_listing_entry_without_a_parent_id_behaves_as_before():
+    class OldEntry:
+        pass
+
+    assert index._listed_parent(OldEntry()) is None
+
+
+def test_an_old_antigravity_child_row_takes_the_new_kind_without_a_reread(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "parent", ("done", "grows"), step=1,
+                             entries=((100, 11),))
+    antigravity_conversation(root, "done", step=11, entries=((200, 22),))
+    grows_path = antigravity_conversation(root, "grows", step=21, entries=((300, 33),))
+    run(readings, lanes=["antigravity"])
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE files SET kind = 'main', agent_id = NULL, "
+                     "parent_session = NULL WHERE session_id IN ('done', 'grows')")
+        conn.commit()
+    finally:
+        conn.close()
+    before = index_totals()
+    assert before == (3, 600, 66)
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.read == 0 and result.reused == 3
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    for name in ("done", "grows"):
+        assert by_session[name]["kind"] == "subagent"
+        assert by_session[name]["agent_id"] == name
+        assert by_session[name]["parent_session"] == "parent"
+    assert index_totals() == before
+
+    antigravity_request(grows_path, step=22, fresh=400, output=44)
+    antigravity_conversation(root, "new", step=31, entries=((500, 55),))
+    tracking = (root / "brain" / "parent" / ".system_generated" / "subagents"
+                / "new.json")
+    tracking.write_text("", encoding="utf-8")
+    result = run(readings, lanes=["antigravity"])
+
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    for name in ("done", "grows", "new"):
+        assert by_session[name]["kind"] == "subagent"
+        assert by_session[name]["agent_id"] == name
+        assert by_session[name]["parent_session"] == "parent"
+    assert index_totals() == (5, 1500, 165)
+
+
+def test_two_antigravity_conversations_at_one_step_and_line_both_count(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "one", step=3, entries=((100, 11),))
+    antigravity_conversation(root, "two", step=3, entries=((200, 22),))
+
+    run(readings, lanes=["antigravity"])
+
+    assert index_totals() == (2, 300, 33)
+
+
+def test_one_antigravity_conversation_in_two_lanes_counts_once(readings, tmp_path):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "same", step=3, entries=((100, 11),))
+    run(readings, lanes=["antigravity"])
+    other = tmp_path / "other-home"
+    antigravity_conversation(other, "same", step=3, entries=((100, 11),))
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+
+    run(readings, lanes=["account:antigravity"])
+
+    assert index_totals() == (1, 100, 11)
+    assert {row["lane"] for row in files()} == {"antigravity", "account:antigravity"}
+
+
+def antigravity_without_step(root, name, *, fresh, output):
+    """One conversation whose planner response names no step, so its request id uses
+    the line and the stored row's `turn_id` is NULL."""
+    path = root / "brain" / name / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "content": "go"},
+             {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+              "model": "model-a", "input_tokens": fresh, "output_tokens": output,
+              "status": "DONE", "source": "MODEL"}]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+def antigravity_responses(root, name, responses):
+    """One conversation whose planner responses are `responses`.
+
+    Each response has `input_tokens` and `output_tokens`. `step_index`, when the
+    response has one, is written as given, null and a boolean included. A response
+    with no `step_index` names none.
+    """
+    path = root / "brain" / name / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "content": "go"}]
+    for response in responses:
+        entry = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+                 "model": "model-a", "input_tokens": response["input_tokens"],
+                 "output_tokens": response["output_tokens"], "status": "DONE",
+                 "source": "MODEL"}
+        if "step_index" in response:
+            entry["step_index"] = response["step_index"]
+        lines.append(entry)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+def old_antigravity_key(turn_id, seq):
+    """The key a version 6 index stored: the request id alone, with no conversation."""
+    step = turn_id if turn_id is not None else seq
+    return keys.digest(f"antigravity:planner:{step}:{seq}")
+
+
+def rewind_antigravity_keys_to_version_6():
+    """Put the indexed Antigravity rows back on version 6's keys and version."""
+    import moxi.store as core_store
+
+    conn = store.connect()
+    try:
+        found = list(conn.execute(
+            "SELECT r.file_id, r.key, r.seq, r.turn_id FROM requests r "
+            "JOIN files f ON f.id = r.file_id WHERE f.harness = 'antigravity'"))
+        touched = set()
+        with core_store.transaction(conn):
+            for file_id, key, seq, turn_id in found:
+                old = old_antigravity_key(turn_id, seq)
+                touched.add(key)
+                touched.add(old)
+                if old != key:
+                    conn.execute("UPDATE requests SET key = ? WHERE file_id = ? AND key = ?",
+                                 (old, file_id, key))
+            store.claim(conn, touched)
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def request_snapshot(harness):
+    return rows(
+        "SELECT f.lane, f.path, r.key, r.seq, r.turn_id, r.input, r.output, r.won "
+        "FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.harness = ? ORDER BY f.lane, f.path, r.seq, r.key", harness)
+
+
+def counted(harness):
+    [row] = rows("SELECT count(*) AS n, COALESCE(sum(r.input), 0) AS input, "
+                 "COALESCE(sum(r.output), 0) AS output FROM requests r "
+                 "JOIN files f ON f.id = r.file_id WHERE r.won = 1 AND f.harness = ?",
+                 harness)
+    return (row["n"], row["input"], row["output"])
+
+
+def test_the_rekey_step_counts_stored_antigravity_rows(readings, tmp_path, monkeypatch):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "shared", step=3, entries=((100, 11),))
+    antigravity_conversation(root, "other", step=3, entries=((200, 22),))
+    antigravity_without_step(root, "plain", fresh=50, output=7)
+    run(readings, lanes=["antigravity"])
+    other = tmp_path / "other-home"
+    antigravity_conversation(other, "shared", step=3, entries=((100, 11),))
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+    run(readings, lanes=["account:antigravity"])
+    rewind_antigravity_keys_to_version_6()
+    assert counted("antigravity")[0] == 2
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE files SET held = ? WHERE lane = ?",
+                     ("kept", "account:antigravity"))
+        conn.commit()
+    finally:
+        conn.close()
+    write_config("")
+    calls = []
+    real = sessions.records_since
+
+    def spy(source, cursor, **kw):
+        calls.append((source, cursor))
+        return real(source, cursor, **kw)
+
+    monkeypatch.setattr(sessions, "records_since", spy)
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    assert calls == []
+    assert counted("antigravity") == (3, 350, 40)
+    shared = rows("SELECT r.key, r.won, f.lane, f.held FROM requests r "
+                  "JOIN files f ON f.id = r.file_id WHERE f.session_id = 'shared' "
+                  "ORDER BY f.lane")
+    assert [row["lane"] for row in shared] == ["account:antigravity", "antigravity"]
+    assert shared[0]["key"] == shared[1]["key"] and shared[0]["held"] == "kept"
+    assert sum(row["won"] for row in shared) == 1
+    [plain] = [row for row in files("antigravity") if row["session_id"] == "plain"]
+    [plain_request] = rows(
+        "SELECT r.key, r.seq, r.turn_id FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.path = ?", plain["path"])
+    assert plain_request["turn_id"] is None
+    assert plain_request["key"] == keys.request_key(
+        "antigravity", f"planner:{plain_request['seq']}:{plain_request['seq']}",
+        lane="antigravity", path=plain["path"], session="plain")
+    total = index_totals()
+    calls.clear()
+    again = run(readings, lanes=["antigravity"])
+    assert again.read == 0 and again.migrated is None and calls == []
+    assert index_totals() == total
+
+
+def test_the_rekey_step_gives_the_keys_a_read_gives(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "one", step=4, entries=((10, 1), (20, 2)))
+    antigravity_conversation(root, "two", step=4, entries=((30, 3),))
+    run(readings, lanes=["antigravity"])
+    rewind_antigravity_keys_to_version_6()
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    before = request_snapshot("antigravity")
+    rebuilt = run(readings, lanes=["antigravity"], rebuild=True)
+    assert rebuilt.read == 2
+    assert request_snapshot("antigravity") == before
+
+
+def test_the_rekey_step_keeps_a_null_or_boolean_step(readings, tmp_path):
+    """A null or boolean step is not stored in `turn_id`, but sessions' id spells it
+    `None`, `False` or `True`. The step keeps that spelling, so a second copy of the
+    conversation read afterwards shares the row's key."""
+    responses = (
+        {"step_index": None, "input_tokens": 10, "output_tokens": 1},
+        {"step_index": True, "input_tokens": 20, "output_tokens": 2},
+        {"step_index": False, "input_tokens": 30, "output_tokens": 3},
+        {"input_tokens": 40, "output_tokens": 4},
+        {"step_index": 8, "input_tokens": 50, "output_tokens": 5},
+    )
+    root = Path(sessions.root("antigravity"))
+    antigravity_responses(root, "odd", responses)
+    run(readings, lanes=["antigravity"])
+
+    stored_rows = rows(
+        "SELECT r.file_id, r.key, r.seq, r.turn_id, r.input, f.lane, f.path, "
+        "f.session_id FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ? ORDER BY r.seq", "odd")
+    assert [row["input"] for row in stored_rows] == [10, 20, 30, 40, 50]
+    assert [row["turn_id"] for row in stored_rows] == [None, None, None, None, "8"]
+    by_input = {response["input_tokens"]: response for response in responses}
+    fresh = {}
+    request_ids = {}
+    for row in stored_rows:
+        step = by_input[row["input"]].get("step_index", row["seq"])
+        request_id = f"planner:{step}:{row['seq']}"
+        request_ids[row["input"]] = request_id
+        fresh[row["input"]] = keys.request_key(
+            "antigravity", request_id, lane=row["lane"], path=row["path"],
+            session=row["session_id"])
+        assert row["key"] == fresh[row["input"]]
+
+    import moxi.store as core_store
+
+    conn = store.connect()
+    try:
+        touched = set()
+        with core_store.transaction(conn):
+            for row in stored_rows:
+                old = keys.digest(f"antigravity:{request_ids[row['input']]}")
+                touched.add(row["key"])
+                touched.add(old)
+                conn.execute("UPDATE requests SET key = ? WHERE file_id = ? AND key = ?",
+                             (old, row["file_id"], row["key"]))
+            store.claim(conn, touched)
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    moved = rows(
+        "SELECT r.key, r.turn_id, r.input FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ? ORDER BY r.seq", "odd")
+    assert [row["turn_id"] for row in moved] == [None, None, None, None, "8"]
+    assert [row["key"] for row in moved] == [fresh[row["input"]] for row in moved]
+    assert counted("antigravity") == (5, 150, 15)
+
+    other = tmp_path / "other-home"
+    antigravity_responses(other, "odd", responses)
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+    run(readings, lanes=["account:antigravity"])
+
+    assert counted("antigravity") == (5, 150, 15)
+    copies = rows(
+        "SELECT r.key, r.won FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ?", "odd")
+    assert len(copies) == 10
+    won_by_key = {}
+    for row in copies:
+        won_by_key[row["key"]] = won_by_key.get(row["key"], 0) + row["won"]
+    assert len(won_by_key) == 5
+    assert set(won_by_key.values()) == {1}
+
+
+def test_the_rekey_step_leaves_other_harnesses_alone(readings, roots):
+    transcript(roots["claude"], SESSION_A).write()
+    rollout(roots["codex"], THREAD_A)
+    antigravity_conversation(Path(sessions.root("antigravity")), "one", step=1,
+                             entries=((9, 1),))
+    run(readings)
+    rewind_antigravity_keys_to_version_6()
+    before = {name: request_snapshot(name) for name in ("claude", "codex")}
+    agy_before = request_snapshot("antigravity")
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION)
+    assert request_snapshot("claude") == before["claude"]
+    assert request_snapshot("codex") == before["codex"]
+    assert request_snapshot("antigravity") != agy_before
 
 
 # --- the codex lane ---------------------------------------------------------------------
@@ -1689,3 +2072,136 @@ def test_a_main_v4_store_still_migrates_to_6(readings, roots):
     assert SIX_COLUMNS <= columns("files") and "carried" in columns("requests")
     result = run(readings)
     assert result.deleted == 0 and sorted(r["output"] for r in won()) == [11, 22]
+
+
+# --- a file's account and the sign-in spans ----------------------------------------------
+
+SPAN = sessions.testing.claude.START + 1000
+SESSION_C = "0190b000-0000-7000-8000-0000000000c3"
+SESSION_D = "0190b000-0000-7000-8000-0000000000d4"
+
+
+def put_span(account, started_at, ended_at=None, *, harness="claude"):
+    """A sign-in span in the real readings store, as `signin` keeps one."""
+    conn = readings_store.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute("INSERT INTO signin_spans (usage_account_id, harness, started_at, "
+                         "ended_at) VALUES (?, ?, ?, ?)",
+                         (account, harness, started_at, ended_at))
+    finally:
+        conn.close()
+
+
+def begun(root, session, start, *, requests=2):
+    t = ClaudeTranscript(root, session_id=session, start=start)
+    t.user("go")
+    for n in range(requests):
+        t.assistant(f"step {n}", usage=usage(output=10 + n))
+    t.write()
+    return t
+
+
+def owners():
+    return {row["session_id"] or row["path"]: row["usage_account_id"] for row in files()}
+
+
+def test_a_file_is_filed_whole_by_its_first_request(readings, roots):
+    put_span("claude", SPAN)
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    before = begun(roots["claude"], SESSION_B, SPAN - 10)
+    begun(roots["claude"], SESSION_C, SPAN + 100, requests=0)
+    run(readings)
+    assert owners() == {SESSION_A: None, SESSION_B: "claude", SESSION_C: "claude"}
+
+    before.clock = SPAN + 500
+    before.user("more")
+    before.assistant("later", usage=usage(output=30))
+    before.flush()
+    grown = run(readings)
+    assert (grown.read, grown.reused) == (1, 2)
+    [row] = [row for row in files("claude") if row["session_id"] == SESSION_B]
+    assert row["first_ts"] < SPAN < row["last_ts"] and row["usage_account_id"] == "claude"
+
+    run(readings, rebuild=True)
+    assert owners() == {SESSION_A: None, SESSION_B: "claude", SESSION_C: "claude"}
+
+
+def test_a_file_indexed_before_the_change_was_seen_is_put_right_without_a_read(
+        readings, roots, monkeypatch):
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    run(readings)
+    assert owners() == {SESSION_A: "claude"}
+    read = index.read_source
+    calls = []
+    monkeypatch.setattr(index, "read_source", lambda task: calls.append(task) or read(task))
+
+    put_span("claude", SPAN)
+    again = run(readings)
+    assert (again.read, again.reused, calls) == (0, 1, [])
+    assert owners() == {SESSION_A: None}
+
+    conn = readings_store.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute("UPDATE signin_spans SET ended_at = ?", (SPAN + 50,))
+    finally:
+        conn.close()
+    after = run(readings)
+    assert (after.read, after.reused, calls) == (0, 1, [])
+    assert owners() == {SESSION_A: "claude"}
+
+
+def test_a_rebuild_files_every_file_as_the_pass_did_here_and_in_workers(readings, roots):
+    put_span("claude", SPAN, SPAN + 2000)
+    begun(roots["claude"], SESSION_A, SPAN - 500)          # before the span
+    begun(roots["claude"], SESSION_B, SPAN - 1)            # its first request at the start
+    begun(roots["claude"], SESSION_C, SPAN + 100)          # inside
+    begun(roots["claude"], SESSION_D, SPAN + 2000)         # its first request after the end
+    run(readings)
+    first = owners()
+    assert first == {SESSION_A: "claude", SESSION_B: "claude", SESSION_C: None,
+                     SESSION_D: "claude"}
+    run(readings, rebuild=True, workers=1)
+    assert owners() == first
+    pooled = run(readings, rebuild=True, workers=2)
+    assert pooled.workers == 2 and owners() == first
+
+
+def test_a_readings_store_that_cant_be_read_keeps_stored_accounts_and_gives_new_files_none(
+        readings, roots):
+    put_span("claude", SPAN)
+    begun(roots["claude"], SESSION_A, SPAN - 500)
+    begun(roots["claude"], SESSION_B, SPAN + 100)
+    run(readings)
+    assert owners() == {SESSION_A: "claude", SESSION_B: None}
+    conn = readings_store.open_store()
+    try:
+        conn.execute(f"PRAGMA user_version = {len(readings_store.STEPS) + 1}")
+    finally:
+        conn.close()
+
+    begun(roots["claude"], SESSION_C, SPAN - 500)
+    rollout(roots["codex"], THREAD_A)
+    result = run(readings)
+    assert result.readings_error is not None
+    assert result.readings_error.startswith("sign-in spans: ")
+    assert owners() == {SESSION_A: "claude", SESSION_B: None, SESSION_C: None,
+                        THREAD_A: "codex"}
+
+
+def test_a_pass_with_no_readings_store_creates_none_and_files_by_its_lane(readings, roots):
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    result = run(readings)
+    assert result.readings_error is None and owners() == {SESSION_A: "claude"}
+    assert not readings_store.path().exists()
+
+
+def test_a_span_of_a_harness_with_no_sign_in_command_changes_none_of_its_files(
+        readings, roots):
+    rollout(roots["codex"], THREAD_A)
+    put_span("codex", 0.0, harness="codex")
+    put_span("claude", 0.0)
+    begun(roots["claude"], SESSION_A, SPAN)
+    run(readings)
+    assert owners() == {THREAD_A: "codex", SESSION_A: None}

@@ -32,6 +32,7 @@ DEFAULTS = {
     "relaunch.pass_env": [],
     "relaunch.director_pass_env": [],
     "relaunch.notice_retry_s": 30,
+    "relaunch.after_update": True,
     "wake_guard.enabled": True,
     "keep_warm.subagent_cap": 3,
     "keep_warm.director_cap": 10,
@@ -43,18 +44,28 @@ DEFAULTS = {
     "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
+    "declare.names": [],
     "declare.new_name": "note",
     "declare_guard.enabled": False,
+    "allow.enabled": False,
+    "allow.agents": [],
+    "allow.door": "connector",
+    "allow.wait_hours": 24,
     "scope_guard.enabled": False,
     "queue.enabled": False,
     "queue.on_switch_off": "wrap",
     "queue.stall_notice_minutes": 60,
     "queue.keep_days": 90,
     "queue.commands_max": 4,
+    "queue.run_waits_max": 0,
+    "queue.watchers_max": 0,
     "queue.command_wall_clock_s": 14400,
     "queue.held_screen_end_s": 1800,
     "queue.wall_clock_cutoffs": 3,
     "queue.context_handoffs": 3,
+    "queue.marked_runs": 0,
+    "queue.stop_grace_minutes": 10,
+    "queue.no_notice_text": False,
     "queue.notify_default": "",
     "foreground_guard.enabled": True,
     "watch.enabled": False,
@@ -66,6 +77,11 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "scratch.enabled": True,
+    "scratch.keep_days": 3,
+    "scratch.done_keep_days": 0,
+    "scratch.quiet_hours": 1,
+    "muse.use_api_key": False,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -150,21 +166,29 @@ GROUPS = {
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
                  "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.stuck",
                  "relaunch.director_pass_env", "relaunch.notice_retry_s",
-                 "wake_guard.enabled"],
+                 "relaunch.after_update", "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts", "asks.quiet_lines"],
-    "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
+    "Declare": ["declare.rules", "declare.names", "declare.new_name",
+                "declare_guard.enabled", "allow.enabled", "allow.agents", "allow.door",
+                "allow.wait_hours"],
     "Memory cap": ["scope_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
-              "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
+              "queue.keep_days", "queue.commands_max", "queue.run_waits_max",
+              "queue.watchers_max", "queue.command_wall_clock_s",
               "queue.held_screen_end_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
+              "queue.marked_runs",
+              "queue.stop_grace_minutes", "queue.no_notice_text",
               "queue.notify_default", "foreground_guard.enabled", "watch.enabled",
               "watch.queue_stop_minutes", "watch.queue_failed_runs", "watch.cold_notice_minutes",
               "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Scratch": ["scratch.enabled", "scratch.keep_days", "scratch.done_keep_days",
+                "scratch.quiet_hours"],
+    "Muse": ["muse.use_api_key"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -229,6 +253,8 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "seconds", name
         elif name.endswith("_days"):
             assert key["unit"] == "days", name
+        elif name.endswith("_hours"):
+            assert key["unit"] == "hours", name
         elif name.endswith("_minutes"):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
@@ -239,14 +265,16 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_ten_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_twelve_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
                           "declare_guard.enabled", "scope_guard.enabled",
-                          "queue.enabled", "foreground_guard.enabled"}
+                          "queue.enabled", "foreground_guard.enabled",
+                          "muse.use_api_key", "allow.enabled"}
+    assert hurts["muse.use_api_key"]["when"] == "on"
     assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)
@@ -291,3 +319,27 @@ def test_a_file_still_setting_the_limit_wait_reads_with_it_left_out(tmp_path, mo
     assert "remove recycle.limit_wait_s" in read.left_out["recycle.limit_wait_s"]
     with pytest.raises(config.ConfigError, match="is retired"):
         config.set_value("launcher", "recycle.limit_wait_s", 60, by="test")
+
+
+def test_the_allow_list_keys_have_no_variable_and_read_wait_hours_in_bounds(tmp_path,
+                                                                           monkeypatch):
+    from moxi_launcher import allow
+
+    schema = settings.schema()
+    for key in ("allow.enabled", "allow.agents", "allow.door", "allow.wait_hours"):
+        assert schema.keys[key].env is None, key
+    for given, read in ((0, 1), (1, 1), (7, 7), (24, 24), (25, 24), (-3, 1)):
+        assert allow.wait_hours({"allow.wait_hours": given}) == read
+    assert allow.wait_hours(settings.current()) == 24
+
+
+def test_show_json_puts_the_allow_list_in_declare_and_warns_on_turning_it_on(capsys):
+    keys = show_json(capsys)
+    assert [keys[k]["group"] for k in ("allow.enabled", "allow.agents", "allow.door",
+                                       "allow.wait_hours")] == ["Declare"] * 4
+    assert keys["allow.wait_hours"]["unit"] == "hours"
+    hurt = keys["allow.enabled"]["hurts"]
+    assert hurt["when"] == "on" and "Set allow.agents and allow.door first." in \
+        hurt["confirm"]
+    names = list(keys)
+    assert names.index("allow.enabled") == names.index("declare_guard.enabled") + 1

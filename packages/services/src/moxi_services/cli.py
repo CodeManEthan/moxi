@@ -12,7 +12,9 @@
     moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
     moxi services start|stop|restart ID...
-    moxi services enable|disable ID...
+    moxi services enable ID... | enable ID --approved comms:<id>
+    moxi services disable ID...
+    moxi services approve|decline|revoke ID
     moxi services watch [ID...] [--every-s SECONDS] [--json]
     moxi services alerts [--dry-run] [--json]
 
@@ -38,9 +40,25 @@ row is stored on. `enable` and
 `disable` of that row are refused: turn off the unit whose run starts it. Off systemd it
 is refused.
 
-Turning a timer on (`enable` of a timer, `add --timer --enable`) is for the person at the
-keyboard: run inside an agent's session (`moxi.terminal.agent()` names its harness), it is
-refused with exit 3 and nothing written. Turning one off, and every act on a daemon, is not.
+Turning a timer or a daemon on (`enable`, `add --enable`) needs the operator's approval of
+exactly what it runs and when, unless the run is the operator's own: `moxi.terminal.
+person()` says so only with terminals on standard input and output, no agent harness
+above the run, and a process walk that places it with nothing of Moxi's above. That run's
+turn-on acts at once and records an approval of the row as it then stands. Any other run's
+turn-on goes through only on a standing approval of the row as it is now; without one it
+records a request, prints the block and a two-word code with the ways to approve that
+work here, and exits 3 (an `add` adds the row off first). Once the operator approved it,
+the same command goes through. `approve` and `decline` are for the operator alone, each
+after a typed answer; from any other run they exit 3 with nothing asked or written.
+`revoke` ends an approval or a waiting request and leaves the row as it is. `enable ID
+--approved comms:<id>` takes one ID and reads that comms message as the approval: it
+counts when comms verifies its author as the connector's identity, or as the operator with
+comms' person mark, it was sent after the request, and its text says `approve` and the
+request's code with no word of refusal. An approval ends when the row changes, the
+operator turns it off with `disable`, it is turned off outside `moxi services`, or it is
+revoked, declined or removed. A `disable` from any other run is a pause: the row may be
+turned on again on the same approval. `show` and `list --json` give each timer's and
+daemon's approval state.
 
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
@@ -66,7 +84,7 @@ from collections.abc import Sequence
 import moxi.exit as codes
 from moxi import times
 
-from . import acts, alerts, rows, state, store
+from . import acts, alerts, approvals, rows, state, store
 from .errors import Refused, ServicesError, Usage
 from .rows import ModuleRow, UserRow
 from .verdict import View, last_run, views
@@ -192,8 +210,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         return _PARSERS[prog]
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
-                               "remove, start, stop, restart, enable, disable and watch, "
-                               "and the alert pass.")
+                               "remove, note, start, stop, restart, enable, disable, "
+                               "approve, decline, revoke and watch, and the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -249,6 +267,21 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p = verb("remove", "remove a row you added or adopted")
     p.add_argument("id", metavar="ID")
 
+    p = verb("note", "put a pointer to a record of the operator's yes beside a row; it "
+                     "approves nothing")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("--approval", required=True, metavar="PTR",
+                   help="where the operator's yes is recorded")
+
+    for name, verb_help in (("approve", "approve a row to be turned on, at your own "
+                                        "terminal: it shows the block and asks"),
+                            ("decline", "decline a row's request to be turned on, at your "
+                                        "own terminal"),
+                            ("revoke", "end a row's approval or waiting request; the row "
+                                       "stays on or off as it is")):
+        p = verb(name, verb_help)
+        p.add_argument("id", metavar="ID")
+
     for name, verb_help in (("start", "start a daemon, or run a timer now"),
                        ("stop", "stop a daemon until the next login or start, or end a "
                                 "timer's run"),
@@ -258,6 +291,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                        ("disable", "turn rows off")):
         p = verb(name, verb_help)
         p.add_argument("ids", nargs="+", metavar="ID")
+        if name == "enable":
+            p.add_argument("--approved", metavar="comms:<id>",
+                           help="the comms message that approves it (one ID only)")
 
     p = verb("watch", "print a line whenever a row's verdict changes, until interrupted",
              reads=True)
@@ -286,72 +322,139 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     args.command = command
     args.prog = prog
+    changing = args.verb in CHANGING
+    if changing:
+        _around(before=True)
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
         _refusal(f"{prog} {args.verb}", exc.reason, exc.fix)
         return exc.exit_code
+    finally:
+        if changing:
+            _around(before=False)
+
+
+#: The verbs that change something: each finishes what is left of a changed row, and
+#: delivers what the operator is owed, before its own work and after it.
+CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "remove",
+                      "restart", "revoke", "start", "stop"})
+
+
+def _around(*, before: bool) -> None:
+    """`watch.after_command`, its lines on standard error. Never fails the command."""
+    from . import watch
+
+    for line in watch.after_command(before=before):
+        print(line, file=sys.stderr)
 
 
 def _refusal(where: str, reason: str, fix: str | None) -> None:
     print(f"{where}: {reason}", file=sys.stderr)
-    if fix:
+    if fix and fix != reason:
         print(f"  fix: {fix}", file=sys.stderr)
 
 
 # --- the acts ---------------------------------------------------------------------------
 
 def _say(outcome: acts.Outcome, out) -> None:
-    """An act's lines: on stdout when it was done, else on stderr with its fix."""
+    """An act's lines: on stdout when it was done, else on stderr with its fix.
+
+    A fix that repeats a line already printed, as a core refusal's does, is left off:
+    the person has the whole of it from the line."""
     stream = out if outcome.ok else sys.stderr
     for line in outcome.lines:
         print(line, file=stream)
-    if not outcome.ok and outcome.fix:
+    if not outcome.ok and outcome.fix and outcome.fix not in outcome.lines:
         print(f"  fix: {outcome.fix}", file=sys.stderr)
+
+
+def _caller(message: str | None = None) -> approvals.Caller:
+    """Who this command acts for, from one `moxi.terminal.person()` test: the person, or
+    another run named as comms or the agent test names it."""
+    if approvals.is_person():
+        return approvals.PERSON
+    name, kind = approvals.asker()
+    return approvals.other(name, message, kind)
 
 
 def _act(args, out) -> int:
     act = getattr(acts, args.verb)
-    if args.verb == "enable" and any(_is_timer(ident) for ident in args.ids):
-        _refuse_in_agent()
+    extra = {}
+    if args.verb in ("enable", "disable"):
+        message = None
+        if getattr(args, "approved", None) is not None:
+            if len(args.ids) != 1:
+                raise Usage("--approved takes exactly one ID", None)
+            message = approvals.message_id(args.approved)
+            if message is None:
+                raise Usage(f"--approved {args.approved!r}: give comms:<id>, the id of "
+                            "the comms message that approves it", None)
+        extra["caller"] = _caller(message)
     found = []
     for ident in args.ids:
-        outcome = act(ident)
+        outcome = act(ident, **extra)
         _say(outcome, out)
         found.append(outcome.code)
     return worst(found)
 
 
-def _is_timer(ident: str) -> bool:
-    """Whether `ident` names a timer row; an id that names nothing is left to the act."""
-    try:
-        return acts.resolve(ident).kind == "timer"
-    except ServicesError:
-        return False
+def _asking(out):
+    """The question `approve` and `decline` put: the block, then a y/N question read
+    from standard input. The end of the input is a no."""
+    def ask(block: Sequence[str], question: str) -> bool:
+        for line in block:
+            print(line, file=out)
+        print(question, end="", file=out)
+        out.flush()
+        answer = sys.stdin.readline()
+        if not answer:
+            print(file=out)
+            return False
+        return answer.strip().casefold() in ("y", "yes")
+    return ask
 
 
-def _refuse_in_agent() -> None:
-    """Refuse turning a timer on when an agent's session started this run."""
-    import moxi.terminal
-    import moxi.units
+def _approve(args, out) -> int:
+    if not approvals.is_person():
+        raise Refused(acts.PERSON_ONLY.format(verb=args.verb), None)
+    outcome = getattr(acts, args.verb)(args.id, caller=approvals.PERSON,
+                                       ask=_asking(out))
+    _say(outcome, out)
+    return outcome.code
 
-    harness = moxi.terminal.agent()
-    if harness is not None:
-        raise Refused(moxi.units.TIMER_ON_REFUSED.format(harness=harness))
 
-
-def _adds_a_timer(args) -> bool:
-    """Whether `moxi services add` makes a timer row: a written row with `--timer`, an
-    adopted one by the kind its unit takes (a systemd `.timer` is one without `--timer`)."""
-    if args.unit is None:
-        return bool(args.timer)
-    return acts.adopted_kind(args.unit, is_timer=args.timer) == "timer"
+def _revoke(args, out) -> int:
+    outcome = acts.revoke(args.id)
+    _say(outcome, out)
+    return outcome.code
 
 
 def _remove(args, out) -> int:
-    outcome = acts.remove(args.id)
+    outcome = acts.remove(args.id, caller=_caller())
     _say(outcome, out)
     return outcome.code
+
+
+def _note(args, out) -> int:
+    caller = _caller()
+    outcome = acts.note(args.id, args.approval, by=caller.name or approvals.BY_PERSON)
+    _say(outcome, out)
+    return outcome.code
+
+
+def _notes() -> dict[str, store.Note]:
+    try:
+        return {n.row: n for n in store.read_ledger().notes}
+    except ServicesError:
+        return {}
+
+
+def _note_json(note: store.Note | None) -> dict | None:
+    if note is None:
+        return None
+    return {"pointer": note.pointer, "by": note.noted_by, "noted": note.noted,
+            "approves": False}
 
 
 def _refuse_triggered(args) -> None:
@@ -374,8 +477,7 @@ def _refuse_triggered(args) -> None:
 def _add(args, out) -> int:
     if args.triggered:
         _refuse_triggered(args)
-    if args.enable and _adds_a_timer(args):
-        _refuse_in_agent()
+    caller = _caller() if args.enable else approvals.other()
     health = split_command(args.health) if args.health is not None else None
     if args.unit is not None:
         given = ["--cwd"] if args.cwd is not None else []
@@ -395,7 +497,7 @@ def _add(args, out) -> int:
                                        at=_commas(args.at), days=_commas(args.days),
                                        health=health, project=args.project,
                                        launches_session=args.launches_session,
-                                       doc=args.doc)
+                                       doc=args.doc, caller=caller)
     else:
         if not args.command:
             raise Usage("give the command to run after --, or --unit REF to adopt a unit",
@@ -412,7 +514,7 @@ def _add(args, out) -> int:
                                    days=_commas(args.days), cwd=cwd, health=health,
                                    project=args.project,
                                    launches_session=args.launches_session, doc=args.doc,
-                                   enable=args.enable)
+                                   enable=args.enable, caller=caller)
     _say(outcome, out)
     if outcome.ok and health is not None:
         print(f"health check: {json.dumps(health)}", file=out)
@@ -487,10 +589,29 @@ def _when_text(view: View) -> str:
     return f"last run {last.text}" + (f" at {times.moment(last.at)}" if last.at else "")
 
 
-def _view_json(view: View) -> dict:
+def _approval_states(seen: Sequence[View]) -> dict[str, approvals.State | None]:
+    """Each row's approval state, by id, worked out from one read of the ledger; a row's
+    digest is read only where a standing approval or a decline needs it. Never writes."""
+    try:
+        ledger = store.read_ledger()
+    except ServicesError:
+        ledger = store.Ledger()
+    out = {}
+    for view in seen:
+        row = view.row
+
+        def digest(row=row) -> approvals.Digest:
+            return approvals.read_digest(row)
+        out[row.id] = approvals.state_of(row, ledger, flag=view.flag, st=view.st,
+                                         digest=digest)
+    return out
+
+
+def _view_json(view: View, approval: approvals.State | None = None, *,
+               with_approval: bool = False) -> dict:
     row, st = view.row, view.st
     last = last_run(st)
-    return {
+    found = {
         "id": row.id, "module": row.module, "name": row.name, "form": row.form,
         "kind": row.kind,
         "project": row.project if isinstance(row, UserRow) else None,
@@ -506,13 +627,23 @@ def _view_json(view: View) -> dict:
         "health": (None if view.health is None
                    else {"state": view.health[0], "detail": view.health[1]}),
     }
+    if with_approval:
+        found["approval"] = approvals.state_json(approval)
+    return found
 
 
 def _list(args, out) -> int:
     found = _all_rows(args.project, args.kind)
     seen = views(found, check_health=args.health)
     if args.json:
-        print(json.dumps([_view_json(v) for v in seen], indent=2), file=out)
+        states = _approval_states(seen)
+        notes = _notes()
+        found = []
+        for v in seen:
+            one = _view_json(v, states[v.row.id], with_approval=True)
+            one["note"] = _note_json(notes.get(v.row.id))
+            found.append(one)
+        print(json.dumps(found, indent=2), file=out)
         return codes.OK
     if not seen:
         print("no services" + (f" of project {args.project}" if args.project else "")
@@ -596,8 +727,9 @@ def _show(args, out) -> int:
     process = _process(st.pid) if (row.kind == "daemon" and st is not None
                                    and st.state == "active") else None
     runs = state.last_runs(row, 5) if row.kind == "timer" else []
+    approval = _approval_states([view])[row.id]
     if args.json:
-        found = _view_json(view)
+        found = _view_json(view, approval, with_approval=True)
         found["row"] = row.as_dict()
         found["detail"] = None if st is None else st.detail
         found["log"] = None if st is None else st.log
@@ -606,6 +738,7 @@ def _show(args, out) -> int:
                              "name": st.wrapped.name})
         found["process"] = process
         found["runs"] = list(runs)
+        found["note"] = _note_json(_notes().get(row.id))
         print(json.dumps(found, indent=2), file=out)
         return codes.OK
     lines = [row.id]
@@ -672,6 +805,14 @@ def _show(args, out) -> int:
                 f"{last.text}" + (f" at {times.moment(last.at)}" if last.at else ""))
     if st is not None:
         put("log", st.log)
+    shown = approvals.state_lines(approval)
+    if shown:
+        put("approval", shown[0])
+        lines += [f"  {'':<16} {line}" for line in shown[1:]]
+    note = _notes().get(row.id)
+    if note is not None:
+        put("note", f"{note.pointer}, put there by {approvals.escape(note.noted_by)} at "
+                    f"{times.moment(note.noted)}; it approves nothing")
     print("\n".join(lines), file=out)
     return codes.OK
 
@@ -757,8 +898,9 @@ def _alerts(args, out) -> int:
                                 prog=f"{args.prog} alerts", out=out)
 
 
-_VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "start": _act,
-          "stop": _act, "restart": _act, "enable": _act, "disable": _act,
+_VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "note": _note,
+          "start": _act, "stop": _act, "restart": _act, "enable": _act, "disable": _act,
+          "approve": _approve, "decline": _approve, "revoke": _revoke,
           "watch": _watch, "alerts": _alerts}
 
 

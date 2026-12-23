@@ -50,6 +50,7 @@ work_dir = "/srv/tester/moxi-work"
 
 [sweep]
 age_hours = 24
+enabled = false
 roles = ["test"]
 ```
 
@@ -99,8 +100,16 @@ nothing, so it never starts a folder's first-seen clock. On Windows the test for
 folder is the rename that starts its removal, so a dry run there lists an old folder as
 `would remove` even when a process holds it.
 
-Nothing runs the sweep on a schedule yet. A stale folder stays until a sweep meets it
-past `sweep.age_hours`: at the next run on that machine, or a hand sweep.
+Set `sweep.enabled = true` to run one sweep here each hour. The timer reaches the same
+machines as a bare `moxi remote sweep`; it installs nothing on them. Each pass records
+its time and one line per machine in remote's state directory. `moxi doctor remote`
+warns when the switch has no target, the last pass is over two hours old, or a pass could
+not reach a machine. An unreachable machine does not fail the local timer run.
+
+With the timer off, a stale folder stays until a sweep meets it past
+`sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
+timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
+one hour.
 
 ### Folders marked by hand
 
@@ -121,11 +130,17 @@ removed.
 
 A folder's age comes only from its marker's `made` line, never from a file time. A
 `made` that is missing, unreadable or more than 10 minutes ahead of the far clock ages
-from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. A sweep writes
-that file through `moxi-sweep.seen.new` and renames it into place. Two sweeps at once
-share that name, so one can rename the other's half-written file into place. A sweep
-drops a line that is cut short or otherwise wrong when it next reads the file, and that
-folder's age starts again from then. A lost line only keeps a folder longer.
+from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. Each sweep
+writes that file through a name of its own, `moxi-sweep.seen.<pid>.<random>.new` with the
+process id of the far shell, and renames it into place, so two sweeps at once never write
+the same file; the later rename wins, and a line only the other sweep wrote is lost. A
+file that can't be written or renamed doesn't stop the run: the sweep says so on stderr
+and leaves no such file. One left by a sweep that was killed is never taken for a run's
+folder, and a later sweep removes it once the process its name holds has ended; a
+`moxi-sweep.seen.new` left by an earlier version is removed at the next sweep. A folder
+of either name is left alone. A sweep drops a line that is cut short or otherwise wrong
+when it next reads the file, and that folder's age starts again from then. A lost line
+only keeps a folder longer.
 
 ## Start line
 

@@ -14,8 +14,12 @@ cut to its first and last `OUTPUT_KEEP_CHARS` characters (put end to end),
 `output_cut_chars`, how many characters were cut from between them (0 for a whole output),
 and `withheld_why`, null, or why the output is not shown: its call's input names a secret
 path (`moxi_secrets.secret_path`), or its call is not among the records read, so the read
-can't tell. A withheld output's `output` is null. Without `outputs` no row carries output,
-which is how sessions' page and every other read have it.
+can't tell. Antigravity ties an output to its call by its place alone, and a call that left
+no output moves the ones after it. So one of its outputs is shown only when the nearest
+response before it made a call with its id, and no response before it that made a call with
+that id made one that names a secret path. A line that can't be read counts as a response,
+since it may have been one. A withheld output's `output` is null. Without `outputs` no row
+carries output, which is how sessions' page and every other read have it.
 
 **Redaction.** Given `redact`, a function from text to text, `view_row` passes each
 message's whole text, each tool call's name and whole argument, and each title through it
@@ -38,7 +42,8 @@ started at or before it, else the first), up to half the rest before it and the 
 after, with more before when the session ends first. `whole` is every record. Each gives a
 `Shown`, whose rows come from the source's one snapshot. A turn is a run of records of one
 turn id, as `window` counts it; records whose turn the harness did not say join the run
-they fall in.
+they fall in. An Antigravity turn runs from a user message to just before the next
+instead, its records' turn id being their step (`moxi_sessions.read.opens_turn`).
 
 `lines(row)` is the text a row prints as, the way sessions' page draws it: a message as
 its label and its text, a tool call as its summary line, a tool result as `Result:` with
@@ -55,7 +60,7 @@ from typing import Any
 
 from moxi import times
 
-from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
+from .shape import ANTIGRAVITY, CODEX, UNKNOWN, Record, squeezed_first, tool_summary
 
 #: The most of one message's text a row carries, in UTF-8 bytes.
 TEXT_MAX = 65536
@@ -73,6 +78,12 @@ SecretPath = Callable[[Any], "str | None"]
 OUTPUT_KEEP_CHARS = 4000
 #: Why an output is withheld: its call's input names a secret path.
 WITHHELD_SECRET = "output withheld: the call read a secret path"
+#: Why an Antigravity output is withheld: another call of its response names a secret path.
+WITHHELD_RESPONSE = ("output withheld: a call made beside this one read a secret path, and "
+                     "the record can't say which output is whose")
+#: Why an Antigravity output is withheld: the nearest response before it has no call for it.
+WITHHELD_NOT_NEAREST = ("output withheld: the response just before it made no call with its "
+                        "id, so it may be a secret path's")
 #: Why an output is withheld: its call is not among the records read.
 WITHHELD_UNSEEN = "output withheld: its call is not in this read, so it may read a secret path"
 
@@ -224,17 +235,38 @@ def cut_output(text: str) -> tuple[str, int]:
 class Outputs:
     """The tool output a read shows, for rows made in the session's order. `secret_path`
     is secrets' test of a call's input; `calls` holds, by call id, whether each tool call
-    seen so far names a secret path."""
+    seen so far names a secret path. For Antigravity, `response` is the place of the newest
+    response seen, `nearest` the ids of its calls and `names_secret` whether one of them
+    names a secret path; `beside_secret` holds the ids of the calls of every response that
+    made such a call."""
 
     secret_path: SecretPath
     calls: dict[str, bool] = field(default_factory=dict)
+    response: tuple[Any, Any] | None = None
+    nearest: set[str] = field(default_factory=set)
+    names_secret: bool = False
+    beside_secret: set[str] = field(default_factory=set)
 
     def note(self, record: Record) -> None:
-        """Remember a tool call's id and whether its input names a secret path."""
+        """Remember a tool call's id and whether its input names a secret path, and, for
+        Antigravity, which response the record came from."""
+        if record.harness == ANTIGRAVITY and _of_response(record):
+            place = (record.at.get("line"), record.at.get("offset"))
+            if place != self.response:
+                self.response, self.nearest, self.names_secret = place, set(), False
+        if record.kind != "tool_call":
+            return
+        secret = self.secret_path(record.input) is not None
         call_id = record.call_id
-        if isinstance(call_id, str) and call_id:
-            secret = self.secret_path(record.input) is not None
+        named = isinstance(call_id, str) and bool(call_id)
+        if named:
             self.calls[call_id] = self.calls.get(call_id, False) or secret
+        if record.harness == ANTIGRAVITY:
+            if named:
+                self.nearest.add(call_id)
+            self.names_secret = self.names_secret or secret
+            if self.names_secret:
+                self.beside_secret |= self.nearest
 
     def put(self, row: dict[str, Any], record: Record, redact: Redact | None) -> None:
         """Set a tool result row's `output`, `output_cut_chars` and `withheld_why`."""
@@ -244,17 +276,32 @@ class Outputs:
             row["output"], row["output_cut_chars"] = None, 0
             row["withheld_why"] = WITHHELD_UNSEEN if secret is None else WITHHELD_SECRET
             return
+        if record.harness == ANTIGRAVITY and (call_id in self.beside_secret
+                                              or call_id not in self.nearest):
+            row["output"], row["output_cut_chars"] = None, 0
+            row["withheld_why"] = (WITHHELD_RESPONSE if call_id in self.beside_secret
+                                   else WITHHELD_NOT_NEAREST)
+            return
         text = record.output if isinstance(record.output, str) else ""
         row["output"], row["output_cut_chars"] = cut_output(_redacted(text, redact))
         row["withheld_why"] = None
 
 
+def _of_response(record: Record) -> bool:
+    """Whether an Antigravity record came from a model's response, or from a line that
+    can't be read and so may have been one."""
+    return (record.kind in ("tool_call", "request", "malformed")
+            or record.kind == "message" and record.role == "assistant")
+
+
 def view_row(record: Record, *, redact: Redact | None = None,
              outputs: Outputs | None = None) -> dict[str, Any]:
     """One record as its view row, with its text redacted first when `redact` is given.
-    With `outputs`, a tool call is noted there and a tool result's row carries its
+    With `outputs`, the record is noted there and a tool result's row carries its
     output, as the module docstring says; rows must then be made in the session's
     order."""
+    if outputs is not None:
+        outputs.note(record)
     kind = record.kind
     row: dict[str, Any] = {"kind": kind, "raw_kind": record.raw_kind or "",
                            "at": _at(record.at)}
@@ -287,8 +334,6 @@ def view_row(record: Record, *, redact: Redact | None = None,
     elif kind == "unmapped":
         row["keys"] = list(record.keys)
         row["meta"] = dict(record.meta)
-    elif outputs is not None and kind == "tool_call":
-        outputs.note(record)
     elif outputs is not None and kind == "tool_result":
         outputs.put(row, record, redact)
     row["unknown"] = unknown
@@ -405,13 +450,21 @@ class _Group:
 def _groups(records: Iterator[Record]) -> Iterator[_Group]:
     """The records as turns, oldest first. A record of a turn already passed (a Claude
     request comes where it ended, after the next turn's first line) joins the run it falls
-    in, as `window` counts it. A group's `start` is the first time its records say, the
-    time its rows would carry."""
+    in, as `window` counts it. In an Antigravity session a turn starts at each user
+    message instead, and the records before the first are a turn of their own, as
+    `window` counts them too (`moxi_sessions.read.opens_turn`). A group's `start` is the
+    first time its records say, the time its rows would carry."""
+    from .read import opens_turn
+
     group = _Group([])
     seen: set[Any] = set()
     for record in records:
-        turn = _turn(record)
-        if turn is not None and turn not in seen:
+        opens = opens_turn(record)
+        if opens is not None:
+            if opens and group.records:
+                yield group
+                group = _Group([])
+        elif (turn := _turn(record)) is not None and turn not in seen:
             seen.add(turn)
             if group.turn is None:
                 group.turn = turn

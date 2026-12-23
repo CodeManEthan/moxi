@@ -3,8 +3,8 @@ the groups a list is cut into, the next rows of a group, the folders, and one se
 opened; and the names of sessions asked for by key. Plain functions that return plain
 data (dicts, lists, numbers, strings, None).
 
-`list_sessions`, `more_sessions`, `newest_sessions`, `list_work_dirs`, `open_session` and
-`name_sessions` take the catalog to read through; the page's handlers and `moxi sessions
+`list_sessions`, `more_sessions`, `newest_sessions`, `list_work_dirs`, `open_session`,
+`name_sessions` and `named_sessions` take the catalog to read through; the page's handlers and `moxi sessions
 list` call the first five. `sessions_list`, `sessions_more`, `sessions_newest`,
 `session_dirs`, `session_opened` and `session_facts` are the same reads for another
 module (`moxi_sessions.api`): they take no catalog and read through the calling
@@ -70,6 +70,15 @@ again and reads only the new lines of one that grew (`catalog`, "The prompt's re
 which also states the two changes to a file that read does not see). A Codex and an
 OpenCode row's `prompt` is None: their records carry no mark sessions reads.
 
+**Cloud copies.** A stored copy of a cloud Claude Code session (held in the cloud store)
+lists among the Claude Code sessions, placed by its newest line's time. Its row's
+`is_cloud` is true and its `link` is the session's claude.ai/code link (None where the
+cloud list doesn't name it); every other row has `is_cloud` false and `link` None. Its
+`gaps` are the turns no pull brought, each `{since, until, found_at}`, empty on every other
+row. Its
+stored lines carry no `cwd`, so its `folder` is None, and it is opened with no resume
+command.
+
 **Positions.** A `before` is a place in the list's order: an entry's last change in
 nanoseconds, its harness and its id, joined by colons. Asking for more after one answers
 the sessions strictly after that place. So a session that does not change between two
@@ -91,6 +100,10 @@ already holds, what names each one: its name, its folder and its start, by the c
 row's are read by, so a session is named the same wherever it is shown. It is not a
 list: it answers the pairs asked, in the order asked, and reads of each the head and one
 turn, the last (`Catalog.facts`).
+
+**The newest names.** `named_sessions` answers, with no key asked, the names typed for
+the Claude Code sessions that changed most recently, by claim, read by the same code: what
+Home shows over a running session's own name.
 """
 
 from __future__ import annotations
@@ -145,6 +158,9 @@ SUBAGENTS_MAX = 8
 
 #: The most pairs one call for names takes.
 FACTS_MAX = 200
+
+#: How many of the newest Claude Code sessions one call for the newest names reads.
+NAMED_MAX = 100
 
 #: The fewest characters a `find` has.
 FIND_MIN = 2
@@ -420,7 +436,8 @@ def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
         details = cat.details(entry)
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
-        "held_in": entry.held_in,
+        "held_in": entry.held_in, "is_cloud": entry.is_cloud, "link": entry.link,
+        "gaps": list(entry.gaps),
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
         "folder": details.work_dir, "started": details.started,
         "by_program": details.by_program, "name": details.name, "model": details.model,
@@ -964,8 +981,9 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       be, since how many there are is then not known.
     * `resume`: `{command, folder}`, the harness's command for picking the session up
       again and the folder to run it in; `folder` is None where the command runs
-      anywhere. None for a harness with no command, and for one whose command must be
-      run in the session's folder when that folder was not read.
+      anywhere. None for a harness with no command, for one whose command must be
+      run in the session's folder when that folder was not read, and for a session held
+      in any root but a live one (a stored copy of a cloud session among them).
     * `prompts`: how many messages of the whole session its record says a person wrote
       (`writer` gives `person`). It is read with the row's `prompt`, so it is None where
       `prompt` is not read: every Codex and OpenCode session, whose records carry no
@@ -1066,6 +1084,30 @@ def name_sessions(cat: Catalog | None, keys: Iterable[Sequence[Any]]) -> dict[st
                       for r in gathered.roots]}
 
 
+def named_sessions(cat: Catalog | None = None, *, limit: int = NAMED_MAX
+                   ) -> list[dict[str, str]]:
+    """The names typed for the newest sessions: `{claim, name}` for each of the `limit`
+    Claude Code main sessions in their live root that changed most recently and has a
+    name, newest change first. `claim` is the session's claim (`claim`) and `name` the
+    name a list's row carries, read by the same code (`Catalog.facts`), so a session is
+    named the same wherever it is shown.
+
+    Only Claude Code sessions are read, since a Codex or an OpenCode record holds no name
+    sessions reads; a session held elsewhere (an archive, an upload, Cowork) is not a
+    running one and is left out. Of each session it reads the head and one turn, the last,
+    and keeps the name while the file's size and mtime stand. It never raises for a session
+    that cannot be read: that session has no name."""
+    cat = _catalog(cat)
+    newest = [entry for entry in cat.gather().entries
+              if entry.harness == CLAUDE and entry.held_in == LIVE][:max(limit, 0)]
+    named = []
+    for entry in newest:
+        name = cat.facts(entry).name
+        if name:
+            named.append({"claim": claim(entry), "name": name})
+    return named
+
+
 # --- the reads other modules call -------------------------------------------------------------
 
 def _recent(recent_s: float | None) -> float:
@@ -1151,10 +1193,10 @@ def session_facts(keys: Iterable[Sequence[Any]]) -> dict[str, Any]:
 
 __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIONS",
            "NEWEST_ROWS", "DAYS", "WORK_DIRS_MAX", "WEEK_S", "LOOSE_DIRS_MAX",
-           "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
+           "SUBAGENTS_MAX", "FACTS_MAX", "NAMED_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
            "parse_position", "shown_day", "list_sessions", "newest_sessions",
            "more_sessions", "list_work_dirs", "list_projects", "projects_of",
-           "open_session", "name_sessions",
+           "open_session", "name_sessions", "named_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",
            "session_opened", "session_facts"]

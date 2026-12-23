@@ -8,6 +8,8 @@ from moxi import cli
 from moxi.config import COMMON_MAX, ConfigError, Schema, check_text
 from moxi_usage import settings
 
+from conftest import write_config
+
 #: Every key the schema declares, with its default.
 DEFAULTS = {
     "claude.archive_roots": [],
@@ -15,19 +17,26 @@ DEFAULTS = {
     "model": [],
     "prices.url": "https://raw.githubusercontent.com/BerriAI/litellm/main/"
                   "model_prices_and_context_window.json",
+    "prices.fetch_unknown": False,
     "prices.max_age_days": 120,
     "index.workers": 0,
     "index.wait_s": 30.0,
     "limits.codex_pull_after_s": 600,
+    "limits.grok_pull_after_s": 3600,
+    "limits.pull_grok": True,
+    "limits.muse_pull_after_s": 600,
+    "limits.pull_muse": True,
     "limits.max_age_s": 900,
     "limits.antigravity_pull_after_s": 600,
     "limits.pull_antigravity": True,
     "limits.history_days": 8,
     "points.history_days": 90,
+    "points.burn_hours": 24,
     "limits.projection_minutes": 60,
     "notices.enabled": False,
     "notice": [],
     "marks.max_age_days": 7,
+    "marks.safety_limit_percent": 0,
     "marks.handler_wait_ms": 200,
     "stop.allow_commands": [],
     "ceiling.enabled": False,
@@ -121,7 +130,9 @@ def test_the_default_mark_is_refused_saying_where_a_mark_is_set():
     ("[limits]\nprojection_minutes = 0\n", "limits.projection_minutes", "projection off"),
     ("[limits]\ncodex_pull_after_s = -1\n", "limits.codex_pull_after_s", "stale"),
     ("[limits]\nmax_age_s = -1\n", "limits.max_age_s", "below 0"),
+    ("[limits]\nmuse_pull_after_s = -1\n", "limits.muse_pull_after_s", "stale"),
     ("[limits]\nantigravity_pull_after_s = -1\n", "limits.antigravity_pull_after_s", "stale"),
+    ("[limits]\ngrok_pull_after_s = 899\n", "limits.grok_pull_after_s", "15 minutes"),
     ("[marks]\nmax_age_days = 0\n", "marks.max_age_days", "said again"),
     ("[marks]\nmax_age_days = -3\n", "marks.max_age_days", "said again"),
     ("[ceiling]\nmax_age_days = 0\n", "ceiling.max_age_days", "latched"),
@@ -194,13 +205,16 @@ COMMON = ["claude.archive_roots", "usage_account", "prices.max_age_days", "ceili
           "ceiling.warn_tokens", "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
-    "Prices": ["model", "prices.url"],
+    "Prices": ["model", "prices.url", "prices.fetch_unknown"],
     "Reading": ["index.workers", "index.wait_s"],
-    "Limits": ["limits.codex_pull_after_s", "limits.antigravity_pull_after_s",
-               "limits.pull_antigravity", "limits.max_age_s", "limits.history_days",
-               "limits.projection_minutes", "points.history_days", "notices.enabled",
-               "notice"],
-    "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text",
+    "Limits": ["limits.codex_pull_after_s", "limits.muse_pull_after_s", "limits.pull_muse",
+               "limits.antigravity_pull_after_s", "limits.pull_antigravity",
+               "limits.grok_pull_after_s", "limits.pull_grok",
+               "limits.max_age_s", "limits.history_days",
+               "limits.projection_minutes", "points.history_days", "points.burn_hours",
+               "notices.enabled", "notice"],
+    "Marks": ["marks.max_age_days", "marks.safety_limit_percent", "marks.handler_wait_ms",
+              "stop.deny_text",
               "stop.allow_commands"],
     "Worker ceiling": ["ceiling.scopes", "ceiling.return_tools", "ceiling.warning_text",
                        "ceiling.deny_text",
@@ -209,11 +223,13 @@ GROUPS = {
 }
 #: The unit each key with one carries.
 UNITS = {"prices.max_age_days": "days", "index.wait_s": "seconds",
-         "limits.codex_pull_after_s": "seconds",
-         "limits.antigravity_pull_after_s": "seconds", "limits.max_age_s": "seconds",
+         "limits.codex_pull_after_s": "seconds", "limits.muse_pull_after_s": "seconds",
+         "limits.antigravity_pull_after_s": "seconds",
+         "limits.grok_pull_after_s": "seconds", "limits.max_age_s": "seconds",
          "limits.history_days": "days", "points.history_days": "days",
+         "points.burn_hours": "hours",
          "limits.projection_minutes": "minutes", "marks.max_age_days": "days",
-         "marks.handler_wait_ms": "ms",
+         "marks.handler_wait_ms": "ms", "marks.safety_limit_percent": "percent",
          "ceiling.warn_tokens": "tokens", "ceiling.hard_tokens": "tokens",
          "ceiling.max_age_days": "days"}
 
@@ -261,3 +277,35 @@ def test_show_json_marks_turning_the_worker_ceiling_off_as_able_to_hurt(capsys):
     assert (hurt["when"], hurt["says"], hurt["stays"]) == (
         "off", "turns this guard off", False)
     assert hurt["confirm"]
+
+
+# --- the safety limit -------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", [0, 1, 60, 80])
+def test_a_safety_limit_from_0_to_80_is_taken_by_check_and_by_the_read(value):
+    from moxi_usage import api
+
+    text = f"[marks]\nsafety_limit_percent = {value}\n"
+    settings.check(text)
+    write_config(text)
+    assert api.safety_limit_percent() == value
+
+
+def test_the_safety_limit_ships_0():
+    from moxi_usage import api
+
+    assert api.safety_limit_percent() == 0
+
+
+@pytest.mark.parametrize("value", ["81", "-1", '"60"', "60.0", "true"])
+def test_a_safety_limit_outside_0_to_80_is_refused_by_check_and_by_the_read(value):
+    from moxi_usage import api
+
+    text = f"[marks]\nsafety_limit_percent = {value}\n"
+    with pytest.raises(ConfigError) as caught:
+        settings.check(text)
+    assert caught.value.key == "marks.safety_limit_percent" and caught.value.fix
+    write_config(text)
+    with pytest.raises(ConfigError) as caught:
+        api.safety_limit_percent()
+    assert caught.value.key == "marks.safety_limit_percent"

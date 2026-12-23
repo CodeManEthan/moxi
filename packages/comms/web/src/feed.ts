@@ -34,7 +34,7 @@ export interface RosterRow {
   /** Who holds a send-only name: `module`, `program` (a name a program registered), or
    * null (one an older comms kept, or not a send-only name). */
   holder: string | null;
-  /** comms' words for what a live row's binding is, when its kind says so (`A chat app,
+  /** comms' words for what a live row's binding is, when its kind says so (`Claude's apps,
    * through the connector`); null for every other row. */
   via: string | null;
 }

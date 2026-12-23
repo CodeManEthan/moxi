@@ -47,10 +47,10 @@ each module's page server on the first request for its page.
 `gateway.enabled` (off) and `gateway.port` (8461).
 A change to `port` takes effect once `moxi install ui` rewrites the unit.
 
-**Environment.** ui reads one variable of its own, `MOXI_UI_LOCKED_SETTINGS`, from the
-shell's environment: the settings its pages may not change for that run. Its value is a
-list of full keys, `<module>.<key>` (`ui.gateway.port`, `moxi.<key>` for the core's),
-separated by commas or spaces. An entry locks the key it names and every key under it, so
+**Environment.** ui owns two variables. `MOXI_UI_LOCKED_SETTINGS`, read from the shell's
+environment, names the settings its pages may not change for that run. Its value is a list
+of full keys, `<module>.<key>` (`ui.gateway.port`, `moxi.<key>` for the core's), separated
+by commas or spaces. An entry locks the key it names and every key under it, so
 `ui.gateway` locks both gateway keys and a module's name alone locks all of its settings.
 A key above a locked one is refused too, since writing a table would replace the entry it
 holds; the other entries of that table can still be changed.
@@ -58,6 +58,13 @@ The Settings page shows a locked field read-only with `Locked for this run of th
 and the shell answers a write to one with a 422 before any command runs. Unset or empty,
 it locks nothing. It guards the shell's pages only: `moxi config set` in a terminal and an
 edit of the file still change the key, and the variable holds no value for it.
+
+`MOXI_UI_PERSON` is an internal hand-off, not a setting. Settings removes any inherited
+value from an unmarked write child and sets it to `1` only on its own `moxi config set`,
+`unset` or `answer` child for a request from a person-marked session. Read children never
+receive a value added by Settings. Turning a module's timer or daemon on needs that mark:
+from a page not signed in with `moxi ui open` at the operator's own terminal, that change is
+refused and says why, and every other change of the same save is still made.
 
 ## The Settings page
 
@@ -102,6 +109,46 @@ A module's schema decides how its settings look on the page with page fields (`l
 the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
+
+## The Modules page
+
+Modules, in the band's setup group, opens `/m/ui/modules`: what is wrong, then every
+installed module, then what you could add. It reads the doctor run the shell keeps, the
+installed modules as `moxi modules --json` lists them, and the local catalogue.
+
+- **Health.** The line Home's Health row says, `checked <time>` and `Check again`. Under
+  it, each failing check and then each warning, in the doctor's order: its detail, its
+  module and name, and its fix to copy. Past five, the warnings fold into one line that
+  names their modules. A row a module marks with `needs` (a part that isn't installed) is
+  never shown or counted.
+- **Installed.** The core and every installed module, one row each: its summary, its
+  verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks pass`, `not
+  checked yet` for a module installed after the run) and its version. Failing rows come
+  first, then warnings, then the rest by name. `Open` shows, under the row, its checks with
+  `Check <name>`, which runs the doctor for that module alone and shows its answer in the
+  row; the checks not in use; on ui's row its page servers; the modules it requires and the
+  ones that use it; its page and `Settings › <name>`; and last its Components, whose `Show`
+  places the module's blocks.
+- **Could add.** Folded, and shown only when there is something: each module in the
+  catalogue that isn't installed, with its summary and what each installed module says it
+  brings, and each extra of an installed module that isn't installed, each with its
+  install line and `Copy`. No button installs anything.
+
+Each piece has an address: `modules/<name>` opens that module's row (`moxi` is the core),
+`modules/<name>/checks` with every check shown, `modules/<name>/components` with its blocks
+placed, `modules/ui/servers` with the page servers shown, and `modules/add` shows Could add.
+An address naming a module that isn't installed opens the page with
+`<name> isn't installed here.` at its foot.
+
+On the phone the page is read-only: each problem as one line, the module's checks as counts,
+and its Components; no fix, `Copy`, `Check again`, links or Could add.
+
+The page reads `GET /m/ui/api/modules` (the topic `ui.modules`), `GET /m/ui/api/checks`
+(the topic `ui.checks`) and `GET /m/ui/api/catalogue`, which the phone can't reach:
+`{at, error, modules: [{name, summary, install, state}]}`, each catalogue module with its
+state here (`present`, `broken` or `absent`). The shell reads the catalogue with `moxi
+modules --available --json` beside each read of the listing, never with `--refresh`, so it
+touches no network; a failed read keeps the last good rows with its reason in `error`.
 
 ## The band of pages
 
@@ -606,7 +653,7 @@ code. No domain, no key to type.
 | `devices` | lists the paired devices |
 | `revoke <id>` | deletes a device; its sessions end within 2 s |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
-| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry |
+| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
 | `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 Each verb works on files: none calls the shell, so none needs a browser session.
@@ -658,6 +705,12 @@ they agree; otherwise the line names each difference and the variables to set, w
 and refuses with the line. A page part that can't load ui at interface 2 refuses its write
 too, and names the step: install or update moxi-ui.
 
+Interface 4 adds the person mark. `found.api.person()` is true only during a request the
+shell proxied from a browser or phone session opened from the operator's own terminal.
+`PERSON_HEADER` is the shell's `X-Moxi-Person` header, and `PERSON_ENV` is Settings'
+`MOXI_UI_PERSON` child hand-off. A browser-supplied copy of the header is stripped before
+the shell adds its own.
+
 ## Page servers
 
 The shell starts each module's page server on the first request for its page, as
@@ -681,6 +734,11 @@ place), except a fetch started by another module's script already in the page, s
 a Home row reading its own module on a timer: the check tells those apart by the call
 stack that started each fetch. A fetch from an element of another module that the
 component placed itself still counts.
+
+`TestShell(kept=…)`, and the `kept` key of `ui_shell_options`, writes a doctor run to ui's
+`checks.json` before the shell starts, so Home's Health row and the Modules page read a run
+the test chose; `leave_out` names installed modules, and as `<module>[<extra>]` extras, the
+shell's snapshot leaves out, as if they weren't installed.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
@@ -757,6 +815,72 @@ A page module whose UI is optional:
 - imports neither from its announcement, API, CLI or console scripts;
 - gets the contract check in its suite through the plugin's fixtures, by name, and never
   imports `moxi_ui`.
+
+## A generic shot runner
+
+`moxi ui shots` takes the screenshots `moxi rounds render` asks for, for a project with no
+shot runner of its own, and writes the set and its `index.json` as the rounds README's
+"The render index" describes. It needs no code of the project's: everything it knows
+comes from its command line. Install the `testing` extra and a browser first:
+
+```sh
+pip install "moxi-ui[testing]"
+python -m playwright install chromium
+```
+
+Then copy this line into the project's config (`<key>` is the project's key), with
+`site` the folder of a static site under the checkout:
+
+```toml
+[projects.<key>.render]
+command = ["moxi", "ui", "shots", "--root", "{root}", "--round", "{round}",
+           "--stage", "{stage}", "--head", "{tip}", "--since", "{since}",
+           "--at", "{shot_at}", "--out", "{shots}", "--widths", "{widths}",
+           "--dark-widths", "{dark_widths}", "--pages", "{pages}",
+           "--max-pages", "{max_pages}", "--site", "site"]
+paths = ["site/**"]
+```
+
+A site with a server of its own takes `--serve-url URL`, `--routes LIST` and the words
+that start the server after `--` in place of `--site`:
+`"--serve-url", "http://127.0.0.1:5173/", "--routes", "/,/settings", "--", "npm", "run",
+"dev"`. The server's first word is looked up on `PATH` alone; a script of the project's
+own takes a path relative to `--root`, such as `./serve.sh` or `./serve.cmd`. On Windows
+a `.cmd` or `.bat` file runs through `cmd.exe`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--site DIR` | `.` | static mode: the folder under `--root` whose files are served |
+| `--serve-url URL` and `-- ARGV...` | none | served mode: the words after `--` start the project's server, which answers at `URL`, a loopback address |
+| `--routes LIST` | `/` | served mode: the routes, comma-joined, that are the site's pages |
+| `--serve-wait-s N` | `120` | served mode: how long the server has to answer |
+| `--name NAME` | `site` | the module part of every page name |
+| `--browser` | `chromium` | `chromium`, `firefox` or `webkit` |
+
+**Pages.** A page is a URL path, named `<name>:<path>` with the path percent-encoded as
+in a URL (`site:about.html`, `site:a%20b.html`), or `<name>` for `/`. In static mode the
+pages are the tracked `.html` and `.htm` files under `--site`, and the root `index.html`
+is the page `site`. A changed page file is shot whatever the cap. Any other changed file
+under `--site` (a stylesheet, a script, an image), or any changed file in served mode,
+calls for a sample of the other pages up to `{max_pages}`, those whose text names the
+changed file first. Files outside `--site` and deleted pages call for nothing. Name pages
+in `render.pages` or a stage's `render_pages` by the same names.
+
+**Serving.** Pages are served over HTTP on the loopback, never opened from disk. Static
+mode serves `--site` itself, and a folder with no `index.html` answers 404. Served mode
+starts the project's server in `--root` only when nothing answers at the URL yet, and
+ends it, with every process it started, when the run ends. Under `--at base` the server
+starts in a fresh checkout of the base with no dependencies installed, so such a run
+usually ends with exit 1; then set `projects.<key>.render.command` to one that can run
+there, or ask the operator for `skip:render:B<n>`.
+
+**Shots.** Each page is shot in a fresh headless browser context with no profile and
+service workers blocked, at each width and dark width, with the clock fixed at the run's
+start, and its clipped text is read at each shot. A page whose load fails is still shot
+and carries `error`; one that can't be pictured at all is listed under `missing`. The
+runner exits 0 whenever it wrote the index, 1 when it could take no set (no browser, a
+server that never answered, git that couldn't be read), and 2 for a command line it
+refuses.
 
 ## Dependencies
 

@@ -19,6 +19,9 @@ from moxi_sessions.source import Source, file_header, unpack
 from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb,
                                    write_imports)
 from moxi_sessions.testing.codex import spawn_meta
+from moxi_sessions.testing.claude import START
+from test_cut_read import cut as cut_at
+from test_cut_read import own_roots
 
 SESSION = "0190b000-0000-7000-8000-00000000c1a0"
 OTHER = "0190b000-0000-7000-8000-00000000c1a1"
@@ -490,6 +493,56 @@ def test_subagents_as_dict(projects):
     assert "reason" not in data
 
 
+def test_a_subagent_entry_says_whether_a_plugin_steers_it(projects):
+    t = transcript(projects)
+    steered = t.subagent("aaa1")
+    steered.sidecar["pluginSteered"] = True
+    steered.assistant()
+    own = t.subagent("bbb2")
+    own.sidecar["pluginSteered"] = False
+    own.assistant()
+    t.subagent("ccc3").assistant()
+    t.subagent("ddd4", sidecar=False).assistant()
+    flow = t.subagent("eee5", workflow="wf_run1")
+    flow.sidecar["pluginSteered"] = True
+    flow.assistant()
+    t.write()
+    listing = subagents(Source("claude", str(t.path), SESSION))
+    assert [(e.agent_id, e.plugin_steered) for e in listing] == [
+        ("aaa1", True), ("bbb2", False), ("ccc3", None), ("ddd4", None), ("eee5", True)]
+    assert listing.entries[-1].workflow_id == "wf_run1"
+    assert [entry["plugin_steered"] for entry in listing.as_dict()["entries"]] == [
+        True, False, None, None, True]
+
+
+def test_a_subagent_entry_through_a_cut_list_says_whether_a_plugin_steers_it(
+        tmp_path, monkeypatch, own_config):
+    roots = own_roots(tmp_path, monkeypatch, own_config)
+    t = ClaudeTranscript(roots["claude"], session_id=SESSION, start=START)
+    t.user("one")
+    steered = t.subagent("a0190b0000000001")
+    steered.clock = START
+    steered.sidecar["pluginSteered"] = True
+    steered.user("look")
+    own = t.subagent("a0190b0000000002")
+    own.clock = START
+    own.user("look")
+    t.write()
+    cut_at(roots)
+    listing = subagents(Source("claude", str(t.path), SESSION))
+    assert listing.state == LISTED
+    assert [(e.agent_id, e.plugin_steered) for e in listing] == [
+        ("a0190b0000000001", True), ("a0190b0000000002", None)]
+
+
+def test_another_harnesss_subagent_entry_leaves_the_plugin_mark_unsaid(rollouts):
+    r = rollout(rollouts)
+    spawned(r.spawn(CHILD, "explore", call_id="call_spawn_a", role="explorer"))
+    r.write()
+    (entry,) = subagents(Source("codex", str(r.path), THREAD))
+    assert entry.plugin_steered is None and entry.as_dict()["plugin_steered"] is None
+
+
 # --- subagents: Codex ---------------------------------------------------------------------
 
 CHILD = "0190c000-0000-7000-8000-0000000c0de3"
@@ -576,14 +629,15 @@ def test_through_a_cut_list_a_codex_child_is_found_among_its_entries_with_its_by
 
 
 def test_the_docs_say_how_deep_each_harness_listing_goes():
-    """Claude Code lists every agent of a session; Codex, like OpenCode, lists direct
-    children only, and the README and `subagents()` both say so, with how to reach a
+    """Claude Code lists every agent of a session; Codex, like OpenCode and
+    Antigravity, lists direct children only, and the README and `subagents()` both say so, with how to reach a
     nested spawn. Each harness's nested-spawn test pins the behaviour."""
     readme = (Path(__file__).parents[1] / "README.md").read_text()
     for text in (readme, subagents.__doc__):
         text = " ".join(text.split())
         assert "every agent of the session" in text
-        assert "A Codex listing, like OpenCode's, holds the direct children only" in text
+        assert ("A Codex listing, like OpenCode's and Antigravity's, holds the direct "
+                "children only") in text
         assert "a nested spawn is listed by calling `subagents()` on the child's entry" in text
 
 
@@ -801,3 +855,147 @@ def test_live_a_real_spawn_lists_its_one_child():
         header = file_header(entry.source, fh, entry.size)
     assert header.spawn.parent_thread_id == thread and header.parent == thread
     assert header.spawn.depth == 1 and header.spawn.agent_path == entry.description
+
+
+# --- Antigravity's subagents ------------------------------------------------------------------
+
+def conversation(root, name, *children, at=None):
+    """An Antigravity conversation under `root` whose tracking files name `children`."""
+    session_dir = root / "brain" / name / ".system_generated"
+    path = session_dir / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"type": "USER_INPUT", "created_at": "2026-12-13T16:48:10Z"}\n',
+                    encoding="utf-8")
+    if at is not None:
+        os.utime(path, (at, at))
+    for child in children:
+        tracking = session_dir / "subagents" / f"{child}.json"
+        tracking.parent.mkdir(exist_ok=True)
+        tracking.write_text("", encoding="utf-8")
+    return path
+
+
+def kinds(root, **kw):
+    return {e.source.session_id: (e.kind, e.parent_id, e.source.agent_id)
+            for e in sources("antigravity", root=root, **kw)}
+
+
+def test_an_antigravity_conversation_another_names_is_listed_as_its_subagent(tmp_path):
+    conversation(tmp_path, "parent", "child-a", "child-b")
+    conversation(tmp_path, "child-a", "grandchild")
+    for name in ("child-b", "grandchild", "alone"):
+        conversation(tmp_path, name)
+
+    assert kinds(tmp_path) == {
+        "parent": ("main", None, None), "alone": ("main", None, None),
+        "child-a": ("subagent", "parent", "child-a"),
+        "child-b": ("subagent", "parent", "child-b"),
+        "grandchild": ("subagent", "child-a", "grandchild")}
+
+
+def test_an_antigravity_child_stays_one_when_its_parent_is_older_than_asked(tmp_path):
+    conversation(tmp_path, "parent", "child", at=1_000)
+    conversation(tmp_path, "child", at=3_000)
+
+    assert kinds(tmp_path, modified_since=2_000) == {
+        "child": ("subagent", "parent", "child")}
+
+
+def test_an_antigravity_child_whose_parent_is_not_there_is_a_main_session(tmp_path):
+    conversation(tmp_path, "parent", "child").unlink()
+    conversation(tmp_path, "child")
+
+    assert kinds(tmp_path) == {"child": ("main", None, None)}
+
+
+def test_a_loop_of_antigravity_links_hides_no_conversation(tmp_path):
+    conversation(tmp_path, "itself", "itself")
+    conversation(tmp_path, "loop-a", "loop-b")
+    conversation(tmp_path, "loop-b", "loop-a")
+
+    assert kinds(tmp_path) == {
+        "itself": ("main", None, None), "loop-a": ("main", None, None),
+        "loop-b": ("subagent", "loop-a", "loop-b")}
+
+
+def test_antigravity_subagents_names_the_direct_children(tmp_path):
+    path = conversation(tmp_path, "parent", "child-a", "child-b")
+    child_a = conversation(tmp_path, "child-a", "grandchild")
+    child_b = conversation(tmp_path, "child-b")
+    conversation(tmp_path, "grandchild")
+
+    listing = subagents(Source("antigravity", str(path), "parent"))
+
+    assert listing.state == LISTED and listing.unreadable_parts == ()
+    assert [(e.agent_id, e.source, e.size) for e in listing] == [
+        (name, Source("antigravity", str(child), name, name), child.stat().st_size)
+        for name, child in (("child-a", child_a), ("child-b", child_b))]
+    assert listing.entries[0].agent_type is UNKNOWN
+    assert listing.entries[0].parent_agent_id is UNKNOWN
+    nested = subagents(listing.entries[0])
+    assert [(e.agent_id, e.parent_agent_id) for e in nested] == [("grandchild", "child-a")]
+    assert subagents(nested.entries[0]).state == NONE
+
+
+def test_antigravity_subagents_names_what_it_could_not_follow(tmp_path):
+    path = conversation(tmp_path, "parent", "parent", "ghost", "real")
+    tracking_dir = path.parents[1] / "subagents"
+    (tracking_dir / "late.json.tmp").write_text("", encoding="utf-8")
+    source = Source("antigravity", str(path), "parent")
+
+    missing = subagents(source)
+    assert missing.state == UNREADABLE and missing.entries == ()
+    assert [where for where, _ in missing.unreadable_parts] == [
+        ".system_generated/subagents/late.json.tmp", "ghost", "parent", "real"]
+
+    conversation(tmp_path, "real")
+    found = subagents(source)
+    assert found.state == LISTED and [e.agent_id for e in found] == ["real"]
+    assert [where for where, _ in found.unreadable_parts] == [
+        ".system_generated/subagents/late.json.tmp", "ghost", "parent"]
+
+
+def test_antigravity_subagents_of_a_transcript_that_is_not_there_is_unreadable(tmp_path):
+    path = conversation(tmp_path, "parent")
+    path.unlink()
+    assert subagents(Source("antigravity", str(path), "parent")).state == UNREADABLE
+    stray = tmp_path / "transcript.jsonl"
+    stray.write_text("{}\n", encoding="utf-8")
+    assert subagents(Source("antigravity", str(stray), "stray")).state == UNREADABLE
+
+
+@needs_permissions
+@pytest.mark.parametrize("mode", [0o444, 0])
+def test_an_antigravity_tracking_dir_that_cannot_be_searched_is_named(tmp_path, mode):
+    path = conversation(tmp_path, "parent", "child")
+    conversation(tmp_path, "child")
+    tracking_dir = path.parents[1] / "subagents"
+    tracking_dir.chmod(mode)
+    try:
+        listing = sources("antigravity", root=tmp_path)
+        found = subagents(Source("antigravity", str(path), "parent"))
+    finally:
+        tracking_dir.chmod(0o755)
+
+    assert [where for where, _ in listing.unreadable] == [
+        "brain/parent/.system_generated/subagents"]
+    assert {e.kind for e in listing} == {"main"}
+    assert found.state == UNREADABLE and "cannot be listed" in found.reason
+
+
+@needs_permissions
+def test_an_antigravity_tracking_dir_that_cannot_be_listed_is_named(tmp_path):
+    path = conversation(tmp_path, "parent", "child")
+    conversation(tmp_path, "child")
+    tracking_dir = path.parents[1] / "subagents"
+    tracking_dir.chmod(0)
+    try:
+        listing = sources("antigravity", root=tmp_path)
+        found = subagents(Source("antigravity", str(path), "parent"))
+    finally:
+        tracking_dir.chmod(0o755)
+
+    assert [where for where, _ in listing.unreadable] == [
+        "brain/parent/.system_generated/subagents"]
+    assert {e.kind for e in listing} == {"main"}
+    assert found.state == UNREADABLE and "cannot be listed" in found.reason

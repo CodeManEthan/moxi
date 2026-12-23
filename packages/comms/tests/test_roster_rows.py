@@ -191,8 +191,22 @@ def test_the_connectors_binding_carries_comms_words_for_it(monkeypatch):
                      LEAD: held(SID_LEAD)}).install(monkeypatch)
     app, lead = api.roster_rows()
     assert (app.qualified, app.adapter, app.via) == (
-        APP, "connector", "A chat app, through the connector")
+        APP, "connector", "Claude's apps, through the connector")
     assert (lead.adapter, lead.via) == ("claude-shim", None)
+
+
+def test_a_marked_binding_carries_its_seat_mark_and_no_other_row_does(monkeypatch):
+    from moxi_comms import name_holders
+
+    mark = name_holders.SeatMark("planner", name_holders.BY_HAND)
+    Daemon(bound=[dataclasses.replace(agent(PLAN), seat_mark=mark), agent(LEAD)],
+           standing=[standing("idle@proj-a")],
+           sessions={PLAN: held(SID_PLAN), LEAD: held(SID_LEAD)}).install(monkeypatch)
+    lead, plan, idle = api.roster_rows()
+    assert (plan.qualified, plan.seat_mark) == (PLAN, mark)
+    assert lead.seat_mark is None and idle.seat_mark is None
+    assert dataclasses.asdict(plan)["seat_mark"] == {"seat": "planner",
+                                                     "reason": name_holders.BY_HAND}
 
 
 def test_without_the_connector_module_its_kind_carries_no_words(monkeypatch):
@@ -411,7 +425,7 @@ def test_agents_json_prints_exactly_what_roster_rows_returns(monkeypatch):
                           directors=("boss",), session_id=SID_LEAD, bound_at=12.5,
                           awaiting=(PLAN,),
                           cache=api.CacheFact(kind="warm", until=1300.0),
-                          via="A chat app, through the connector"),
+                          via="Claude's apps, through the connector"),
             api.RosterRow(qualified="herald", name="herald", scope="global", live=False,
                           kind="agent", module=None, tier=None, adapter=None))
     asked = []
@@ -421,11 +435,12 @@ def test_agents_json_prints_exactly_what_roster_rows_returns(monkeypatch):
         "module": None, "tier": "chosen", "adapter": "connector", "directors": ["boss"],
         "session_id": SID_LEAD, "bound_at": 12.5, "awaiting": [PLAN],
         "cache": {"kind": "warm", "until": 1300.0}, "holder": None,
-        "via": "A chat app, through the connector", "policy_directors": []}, {
+        "via": "Claude's apps, through the connector", "policy_directors": [],
+        "seat_mark": None}, {
         "qualified": "herald", "name": "herald", "scope": "global", "live": False,
         "kind": "agent", "module": None, "tier": None, "adapter": None, "directors": [],
         "session_id": None, "bound_at": None, "awaiting": [], "cache": None,
-        "holder": None, "via": None, "policy_directors": []}]})
+        "holder": None, "via": None, "policy_directors": [], "seat_mark": None}]})
     assert asked == [{"timeout_s": api.READ_DEADLINE}]
     agents_json(deadline=3)
     assert asked[-1] == {"timeout_s": 3}

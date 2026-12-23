@@ -4,6 +4,7 @@ refusals of `presets check`."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 from pathlib import Path
@@ -27,6 +28,9 @@ from moxi_launcher.catalog import NeedsModule
 from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 # keep-sorted end
+
+#: The launcher's read of turns' reason, before conftest stands in for it.
+REAL_CODEX_HOST_REFUSAL = presets.codex_host_refusal
 
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
@@ -618,6 +622,27 @@ def test_unreadable_projects_refuse_with_reason_and_fix(projects):
     assert "corrupt" in caught.value.problem and caught.value.hint == "moxi projects doctor"
 
 
+def test_projects_refusal_of_an_upgrade_keeps_its_whole_text(projects):
+    # A stand-in for projects' own error for the core's refusal: a kind of its `TooNew`
+    # whose reason carries the refusal's words whole.
+    words = ("/s/projects.db is at schema version 3; this loose copy of Moxi knows "
+             "version 4, but the store has no store owner claim. Nothing was changed.")
+
+    class UpgradeRefused(TooNew):
+        def __init__(self):
+            super().__init__()
+            self.reason = words
+            self.fix = "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+    projects.fail = UpgradeRefused()
+    with pytest.raises(presets.ProjectsUnreadable) as caught:
+        resolve('[project.p]\nproject = "moxi"\n', available=WITH_PROJECTS,
+                project_preset="p")
+    assert caught.value.exit_code == codes.REFUSED
+    assert words in caught.value.problem and "newer" not in caught.value.problem
+    assert caught.value.hint == "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+
 def test_a_projects_store_too_new_to_read_refuses_like_an_unreadable_one(projects):
     projects.fail = TooNew()
     with pytest.raises(presets.ProjectsUnreadable) as caught:
@@ -995,6 +1020,89 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     assert "no steer reaches its turn" in warned[0]
 
 
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_turns_reason_refuses_a_named_codex_launch_before_anything_starts(monkeypatch,
+                                                                          target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        resolve(typed={"harness": "codex", "target": target, "identity": "x"},
+                available=only("comms", "turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem.endswith(
+        "runs under turns' Codex host, which can't start here: it doesn't run on Windows "
+        "yet")
+    assert "launch headless without an identity" in caught.value.hint
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkeypatch,
+                                                                         target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.mode_of("codex", target, available=only("turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem == ("a Codex launch in a window runs under turns' Codex "
+                                    "host, which can't start here: it doesn't run on "
+                                    "Windows yet")
+    assert caught.value.hint.endswith("or launch headless, which runs codex exec")
+    refusing(monkeypatch, extra=False)
+    mode, turns, warned = presets.mode_of("codex", target, available=only("turns"))
+    assert (mode, turns) == ("interactive", False) and "codex extra" in warned[0]
+
+
+def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeypatch):
+    refusing(monkeypatch)
+    assert presets.mode_of("codex", "headless", available=only("turns")) == (
+        "exec", False, ["turns' Codex host can't start here: it doesn't run on Windows "
+                        "yet. Launching codex exec without turns, so no steer reaches "
+                        "its turn"])
+    # Without turns the reason isn't asked, and the launch is plain as before.
+    assert presets.mode_of("codex", "terminal", available=only()) == (
+        "interactive", False, [])
+
+
+@pytest.mark.parametrize("api, reason", [
+    (None, None),
+    (SimpleNamespace(), None),
+    (SimpleNamespace(codex_host_refusal=lambda: None), None),
+    (SimpleNamespace(codex_host_refusal=lambda: WINDOWS), WINDOWS),
+], ids=["no-turns", "older-turns", "no-reason", "reason"])
+def test_the_launcher_reads_turns_reason_only_where_turns_gives_one(monkeypatch, api,
+                                                                    reason):
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert REAL_CODEX_HOST_REFUSAL() == reason
+
+
+@pytest.mark.parametrize("api, found", [
+    (SimpleNamespace(codex_extra_installed=lambda: True,
+                     codex_host_available=lambda: False), True),
+    (SimpleNamespace(codex_extra_installed=lambda: False), False),
+    (SimpleNamespace(codex_host_available=lambda: True), True),
+    (None, False),
+], ids=["extra", "no-extra", "older-turns", "no-turns"])
+def test_the_extra_counts_whether_or_not_the_host_can_start(monkeypatch, tmp_path, api,
+                                                            found):
+    from moxi import paths
+
+    from moxi_launcher import first
+
+    monkeypatch.setattr(paths, "script", lambda name: tmp_path / name)
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert presets._codex_extra_installed() is found
+
+
 def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
     """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
     app-server by, so a headless launch stays codex exec; a terminal one is left as it
@@ -1212,10 +1320,241 @@ def test_presets_check_takes_keep_warm_off_and_on_on_any_seat(warm_rows):
     assert not [p for p in errors(text, WARM) if p.key == "keep_warm"]
 
 
-def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(warm_rows):
+def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(
+        warm_rows, monkeypatch):
+    """A cache that names Codex in neither of its lists offers no row on Codex."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
     assert "keep_warm" not in resolve(typed={"harness": "codex"}, available=WARM).values
     assert "keep_warm" not in resolve(available=only("turns")).values
 
+
+@pytest.fixture
+def timed_hosts(warm_rows, monkeypatch):
+    """cache times Codex too, and turns' Codex and OpenCode hosts can start here."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear")])
+def test_a_cache_row_from_defaults_is_left_out_of_a_launch_with_a_window(
+        timed_hosts, harness, target, row, value):
+    """`[defaults]` serves every launch: a value there that the composer would refuse
+    goes back to off, with one warning, and the launch goes on."""
+    got = resolve(f'[defaults]\n{row} = "{value}"\n',
+                  typed={"harness": harness, "target": target}, available=WARM)
+    assert got.mode == "host"
+    assert got.values[row] == "off" and got.sources[row] == presets.LEFT_OUT
+    left = [w for w in got.warnings if w.startswith(f"{row} {value} is left out: ")]
+    assert len(left) == 1 and "with a window can't take" in left[0]
+    assert "half-typed prompt" in left[0]
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_cache_row_from_defaults_stays_on_a_headless_host_launch(timed_hosts, harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\nrecycle_on_expiry = "clear"\n',
+                  typed={"harness": harness, "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "host"
+    assert got.values["keep_warm"] == "on" and got.values["recycle_on_expiry"] == "clear"
+    assert not any("is left out" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("where", ["typed", "preset"])
+def test_a_cache_row_chosen_for_a_windowed_launch_is_kept_for_the_composer_to_refuse(
+        timed_hosts, harness, where):
+    text, request_ = {
+        "typed": ("", {"typed": {"harness": harness, "keep_warm": "on"}}),
+        "preset": (f'[seat.s]\nharness = "{harness}"\nkeep_warm = "on"\n',
+                   {"seat": "s"}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.values["keep_warm"] == "on"
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_outside_the_host(timed_hosts,
+                                                                      monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": "codex", "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "exec" and got.values["keep_warm"] == "off"
+    assert any(w.startswith("keep_warm on is left out: a Codex launch in exec mode")
+               for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_where_python_has_no_unix_sockets(
+        timed_hosts, monkeypatch):
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("claude", "codex"))
+    named = resolve('[defaults]\nkeep_warm = "on"\n',
+                    typed={"harness": "codex", "target": "headless", "identity": "x",
+                           "brief": "b"}, available=only("comms", "turns", "cache"))
+    assert named.mode == "host" and named.values["keep_warm"] == "off"
+    assert any("over Unix sockets, which Python has none of here" in w
+               for w in named.warnings)
+
+
+# -- the cache-timer rows on the acp target ------------------------------------------------
+
+ACP_HOST = "/env/bin/moxi-turns-acp-host"
+
+
+@pytest.fixture
+def acp_hosts(timed_hosts, monkeypatch):
+    """turns' ACP host and a profile for each harness but Claude and Antigravity, and
+    compaction on, so `recycle_on_expiry = "compact"` is offered."""
+    monkeypatch.setattr(presets, "acp_profile", lambda harness: None if harness in (
+        "claude", "antigravity") else SimpleNamespace(name=harness))
+    monkeypatch.setattr(presets, "acp_host", lambda: ACP_HOST)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
+
+
+def acp_problem(harness, row):
+    return (f"{harness}'s ACP launch can't take {row}: turns' ACP host doesn't tell cache "
+            "where the session is kept, so nothing would keep it warm or recycle it")
+
+
+def compose_acp(got):
+    from moxi_launcher import compose
+    from moxi_launcher.compose import Context
+
+    return compose.compose(dict(got.values), Context(
+        request_id="r1", actor="ann", runs_dir="/runs", acp_host=ACP_HOST, windows=False))
+
+
+ACP_ROWS = [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+            ("recycle_on_expiry", "compact")]
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("row, value", ACP_ROWS)
+@pytest.mark.parametrize("where", ["typed", "preset"])
+def test_a_cache_row_chosen_for_an_acp_launch_is_kept_for_the_composer_to_refuse(
+        acp_hosts, harness, row, value, where):
+    from moxi_launcher.compose import acp
+
+    text, request_ = {
+        "typed": ("", {"typed": {"harness": harness, "target": "acp", row: value}}),
+        "preset": (f'[seat.s]\nharness = "{harness}"\ntarget = "acp"\n{row} = "{value}"\n',
+                   {"seat": "s"}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.mode == "acp" and got.values[row] == value
+    assert not any(row in w for w in got.warnings)
+    with pytest.raises(acp.NotCarried) as caught:
+        compose_acp(got)
+    assert (caught.value.code, caught.value.row) == ("not-carried", row)
+    assert caught.value.problem == acp_problem(harness, row)
+    assert caught.value.hint == f"leave {row} out, or launch with another target"
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("row, value", ACP_ROWS)
+def test_a_cache_row_from_defaults_is_left_out_of_an_acp_launch(acp_hosts, harness, row,
+                                                               value):
+    got = resolve(f'[defaults]\n{row} = "{value}"\n',
+                  typed={"harness": harness, "target": "acp"}, available=WARM)
+    assert got.mode == "acp"
+    assert got.values[row] == "off" and got.sources[row] == presets.LEFT_OUT
+    assert [w for w in got.warnings if row in w] == [
+        f"{row} {value} is left out: {acp_problem(harness, row)}"]
+    composed = compose_acp(got)
+    assert "keep warm:" not in composed.instructions_file.text
+    assert common.KEEP_WARM_ENV not in composed.env
+    assert common.RECYCLE_ON_EXPIRY_ENV not in composed.env
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_both_cache_rows_from_defaults_give_an_acp_launch_two_warnings(acp_hosts, harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\nrecycle_on_expiry = "compact"\n',
+                  typed={"harness": harness, "target": "acp"}, available=WARM)
+    assert [w for w in got.warnings if " is left out: " in w] == [
+        f"keep_warm on is left out: {acp_problem(harness, 'keep_warm')}",
+        f"recycle_on_expiry compact is left out: "
+        f"{acp_problem(harness, 'recycle_on_expiry')}"]
+    assert got.values["keep_warm"] == got.values["recycle_on_expiry"] == "off"
+    assert "keep warm:" not in compose_acp(got).instructions_file.text
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_cache_row_typed_over_defaults_is_refused_on_acp_and_off_launches_quietly(
+        acp_hosts, harness):
+    from moxi_launcher.compose import acp
+
+    text = '[defaults]\nkeep_warm = "on"\n'
+    over = resolve(text, typed={"harness": harness, "target": "acp",
+                                "recycle_on_expiry": "clear"}, available=WARM)
+    assert over.values["keep_warm"] == "off"
+    with pytest.raises(acp.NotCarried) as caught:
+        compose_acp(over)
+    assert caught.value.row == "recycle_on_expiry"
+    typed_on = resolve('[defaults]\nkeep_warm = "off"\n',
+                       typed={"harness": harness, "target": "acp", "keep_warm": "on"},
+                       available=WARM)
+    with pytest.raises(acp.NotCarried):
+        compose_acp(typed_on)
+    off = resolve(text, typed={"harness": harness, "target": "acp", "keep_warm": "off"},
+                  available=WARM)
+    assert off.values["keep_warm"] == "off"
+    assert not any("keep_warm" in w for w in off.warnings)
+    assert "keep warm:" not in compose_acp(off).instructions_file.text
+
+
+def test_codex_on_acp_where_cache_does_not_time_it_offers_no_cache_row(acp_hosts,
+                                                                       monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    with pytest.raises(NeedsModule) as caught:
+        resolve(typed={"harness": "codex", "target": "acp", "keep_warm": "on"},
+                available=WARM)
+    assert caught.value.code == "needs-module"
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": "codex", "target": "acp"}, available=WARM)
+    assert "keep_warm" not in got.values
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["copilot", "muse", "grok", "antigravity"])
+def test_a_harness_that_offers_no_keep_warm_refuses_it_typed_on_acp(acp_hosts, harness):
+    with pytest.raises(NeedsModule) as caught:
+        resolve(typed={"harness": harness, "target": "acp", "keep_warm": "on"},
+                available=WARM)
+    assert caught.value.code == "needs-module"
+
+
+@pytest.mark.parametrize("harness", ["copilot", "muse", "grok"])
+def test_a_harness_that_offers_no_keep_warm_drops_it_from_defaults_on_acp(acp_hosts,
+                                                                         harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": harness, "target": "acp"}, available=WARM)
+    assert got.mode == "acp" and "keep_warm" not in got.values
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_claude_on_acp_without_a_profile_is_still_not_yet(acp_hosts):
+    with pytest.raises(presets.NotYet) as caught:
+        resolve(typed={"target": "acp", "keep_warm": "on"}, available=WARM)
+    assert caught.value.code == "not-yet"
+    assert "no ACP profile for claude" in caught.value.problem
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_keep_warm_typed_for_another_target_resolves_for_its_hosts_composer(acp_hosts,
+                                                                           harness):
+    """Headless under turns' host the row is taken; with a window it is kept for the
+    host composer, which refuses it with its own words."""
+    for typed in ({"target": "headless", "brief": "b"}, {"target": "terminal"}):
+        got = resolve(typed={"harness": harness, "keep_warm": "on", **typed},
+                      available=WARM)
+        assert got.mode == "host" and got.values["keep_warm"] == "on"
+        assert not any("keep_warm" in w for w in got.warnings)
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_a_codex_launch_with_an_identity_runs_under_the_host(monkeypatch, target):
@@ -2438,3 +2777,321 @@ def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
     for text in ('[defaults]\npermission_mode = "plan"\n',
                  '[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n'):
         assert _bare(text, only("turns", "usage", "slots")) == []
+
+
+# -- the rows a launch takes on its target ----------------------------------------------
+
+def _toy_acp(monkeypatch, links: str = '["slots", "projects", "comms"]'):
+    """The toy plain harness with an `acp` mode whose `links` are `links`, and turns'
+    ACP host and profile stood in for, so an `acp` launch of it resolves."""
+    import launcher_plain_kit as kit
+
+    meta = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+            f'links = {links}\n'
+            '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: "moxi-turns-acp-host")
+    return kit.install(monkeypatch, meta=meta)
+
+
+TOY_LINKS = only("comms", "projects", "slots", "turns")
+DIRECTOR_NOT_TAKEN = ("director is not taken by toy launches",
+                      "leave director out: a toy launch uses slots, projects")
+
+
+def toy_resolve(text: str = "", argv=(), **request):
+    """A toy launch of `argv` read by the parser, then resolved over `text`."""
+    parsed = catalog.parse(["--harness", "toy", *argv], "toy", available=TOY_LINKS)
+    return resolve(text, TOY_LINKS, typed=dict(parsed.values), **request)
+
+
+@pytest.mark.parametrize("argv", [["--director", "d"], ["--identity", "x"]])
+def test_an_acp_launch_takes_a_row_its_modes_links_take(monkeypatch, argv):
+    _toy_acp(monkeypatch)
+    got = toy_resolve("", ["--target", "acp", *argv])
+    assert got.target == "acp" and got.mode == "acp"
+    name = argv[0][2:]
+    assert got.values[name] == (["d"] if name == "director" else "x")
+
+
+def test_a_slot_launch_is_refused_a_row_only_acp_takes_in_todays_words(monkeypatch):
+    _toy_acp(monkeypatch)
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve("", ["--target", "slot", "--director", "d"])
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A comms name meets the plain composer, not the resolver.
+    assert toy_resolve("", ["--target", "slot", "--identity", "x"]).identity == "x"
+
+
+@pytest.mark.parametrize("table", ["[seat.s]\nharness = \"toy\"\ntarget = \"{target}\"\n",
+                                   "[defaults]\ntarget = \"{target}\"\n"])
+def test_the_target_a_preset_or_defaults_sets_decides_the_rows(monkeypatch, table):
+    _toy_acp(monkeypatch)
+    seat = {"seat": "s"} if table.startswith("[seat") else {}
+    got = toy_resolve(table.format(target="acp"), ["--director", "d"], **seat)
+    assert got.target == "acp" and got.values["director"] == ["d"]
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve(table.format(target="slot"), ["--director", "d"], **seat)
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A typed target wins over the layers' either way.
+    got = toy_resolve(table.format(target="slot"), ["--target", "acp", "--director", "d"],
+                      **seat)
+    assert got.target == "acp" and got.values["director"] == ["d"]
+    with pytest.raises(NeedsModule):
+        toy_resolve(table.format(target="acp"), ["--target", "slot", "--director", "d"],
+                    **seat)
+
+
+def test_with_no_target_anywhere_a_launch_is_a_terminal_one(monkeypatch):
+    _toy_acp(monkeypatch)
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve("", ["--director", "d"])
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A left-out target is taken out of the layers before the target is settled.
+    with pytest.raises(NeedsModule):
+        toy_resolve('[defaults]\ntarget = "acp"\n', ["--director", "d"],
+                    left_out=("target",))
+
+
+def test_a_presets_row_is_refused_on_a_target_that_doesnt_take_it(monkeypatch):
+    _toy_acp(monkeypatch)
+    text = '[seat.s]\nharness = "toy"\ntarget = "acp"\ndirector = ["d"]\n'
+    assert toy_resolve(text, seat="s").values["director"] == ["d"]
+    with pytest.raises(presets.BadPreset) as caught:
+        toy_resolve(text, ["--target", "slot"], seat="s")
+    assert (caught.value.problem, caught.value.hint) == (
+        f"seat.s: {DIRECTOR_NOT_TAKEN[0]}", DIRECTOR_NOT_TAKEN[1])
+
+
+def _check(text: str, name: str = "s") -> list[presets.Problem]:
+    found = presets.read(write(text))
+    return [p for p in presets.check_preset(found.get("seat", name),
+                                            defaults=found.defaults, available=TOY_LINKS)
+            if p.level == presets.ERROR]
+
+
+def test_presets_check_reads_a_row_on_the_target_the_preset_sets(monkeypatch):
+    _toy_acp(monkeypatch)
+    seat = '[seat.s]\nharness = "toy"\ndirector = ["d"]\n'
+    assert _check(seat + 'target = "acp"\n') == []
+    refused = _check(seat + 'target = "slot"\n')
+    assert [(p.key, p.problem, p.hint) for p in refused] == [
+        ("director", *DIRECTOR_NOT_TAKEN)]
+    # Set on no target: some target of toy takes it, and a terminal launch is refused.
+    assert _check(seat) == []
+    with pytest.raises(presets.BadPreset) as caught:
+        toy_resolve(seat, seat="s")
+    assert caught.value.problem == f"seat.s: {DIRECTOR_NOT_TAKEN[0]}"
+    # A bad target meets the refusal it meets today.
+    bad = _check(seat + 'target = "nowhere"\n')
+    assert [p.problem for p in bad if p.key == "target"] == [
+        "target cannot be 'nowhere'"]
+
+
+def test_a_save_checks_a_row_on_the_target_the_preset_sets(monkeypatch):
+    _toy_acp(monkeypatch)
+    write("")
+    presets.save("seat", "a", {"harness": "toy", "target": "acp", "director": ["d"]},
+                 available=TOY_LINKS)
+    presets.save("seat", "n", {"harness": "toy", "director": ["d"]}, available=TOY_LINKS)
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "b", {"harness": "toy", "target": "slot",
+                                   "director": ["d"]}, available=TOY_LINKS)
+    assert caught.value.problem == f"seat.b: {DIRECTOR_NOT_TAKEN[0]}"
+    assert set(presets.read().seats) == {"a", "n"}
+
+
+def test_layered_lays_the_rows_some_target_takes_for_a_reader_that_launches_nothing(
+        monkeypatch):
+    _toy_acp(monkeypatch)
+    found = presets.read(write('[seat.s]\nharness = "toy"\ndirector = ["d"]\n'))
+    laid = presets.layered(Request(seat="s"), presets=found, available=TOY_LINKS,
+                           some_target=True)
+    assert laid.values["director"] == ["d"] and laid.sources["director"] == presets.PRESET
+    assert "notes_dir" not in laid.values
+    with pytest.raises(presets.BadPreset):
+        presets.layered(Request(seat="s"), presets=found, available=TOY_LINKS)
+    # `target` lays for the one given, and the row keeps the layers' value.
+    laid = presets.layered(Request(seat="s"), target="acp", presets=found,
+                           available=TOY_LINKS)
+    assert laid.values["director"] == ["d"] and laid.values["target"] == "terminal"
+    assert presets.target_of(Request(seat="s"), presets=found) == "terminal"
+
+
+def test_a_bare_launch_of_defaults_is_checked_on_the_target_they_set(monkeypatch):
+    _toy_acp(monkeypatch, links='["slots", "projects", "comms", "turns", "usage"]')
+    monkeypatch.setattr(catalog, "HARNESSES", ("toy",))
+    avail = only("comms", "projects", "slots", "turns", "usage")
+
+    def relaunch_lines(table):
+        return [p for p in presets.defaults_problems(table, available=avail)
+                if p.key == "recycle_at_limit"]
+
+    # On acp toy takes recycle_at_limit, and its relaunch needs a slot launch.
+    on_acp = relaunch_lines({"target": "acp", "recycle_at_limit": "relaunch"})
+    assert [p.problem for p in on_acp] == [
+        "a launch with no preset is refused: relaunch at limit needs slots and a slot "
+        "launch"]
+    # On a terminal, and on a slot, a toy launch doesn't take it.
+    assert relaunch_lines({"recycle_at_limit": "relaunch"}) == []
+    assert relaunch_lines({"target": "slot", "recycle_at_limit": "relaunch"}) == []
+
+
+# -- the warn-at mark: a named mark, a percent of the context window, or none ------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+#: The hint of a `warn_at` that names no mark.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
+#: usage installed: the launch takes `warn_at`.
+WITH_USAGE = only("usage")
+
+
+def warn_mark_left_out(mark):
+    return f"warn_at is left out: warn_at cannot be {mark!r}; {WARN_MARK_HINT}"
+
+
+def refused_code(caught):
+    refused = caught.value
+    return refused.found.code if isinstance(refused, presets.BadPreset) else refused.code
+
+
+@pytest.mark.parametrize("text, asked, source", [
+    ("", {"typed": {"warn_at": "30%"}}, presets.TYPED),
+    ('[seat.s]\nwarn_at = "30%"\n', {"seat": "s"}, presets.PRESET),
+    ('[project.p]\nwarn_at = "30%"\n', {"project_preset": "p"}, presets.PRESET),
+    ('[defaults]\nwarn_at = "30%"\n', {}, presets.DEFAULTS),
+])
+def test_a_percent_warn_at_resolves_from_any_layer(text, asked, source):
+    got = resolve(text, WITH_USAGE, **asked)
+    assert got.values["warn_at"] == "30%" and got.sources["warn_at"] == source
+    assert got.warnings == () and "usage" in got.links
+
+
+def test_a_launch_that_relaunches_itself_at_a_percent_is_stamped_it_twice(recyclable):
+    from moxi_launcher import compose
+    from moxi_launcher.compose import Context
+
+    got = resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "warn_at": "30%"})
+    assert got.warnings == ()
+    ctx = Context(request_id="r1", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f",
+                  actor="ann", runs_dir="/runs", windows=False)
+    env = compose.compose({**got.values, "harness": got.harness}, ctx).env
+    assert env["MOXI_USAGE_WARN_AT"] == "30%"
+    assert common.option_stamps({**got.values, "harness": got.harness})[
+        "MOXI_USAGE_CROSSING_AT"] == "30%"
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_warn_at_that_names_no_mark_typed_or_in_a_preset_is_refused(mark):
+    with pytest.raises(catalog.Refused) as caught:
+        resolve("", WITH_USAGE, typed={"warn_at": mark})
+    assert refused_code(caught) == "warn-mark" and caught.value.row == "warn_at"
+    assert caught.value.hint == WARN_MARK_HINT
+    for text, asked in ((f'[seat.s]\nwarn_at = "{mark}"\n', {"seat": "s"}),
+                        (f'[project.p]\nwarn_at = "{mark}"\n', {"project_preset": "p"})):
+        with pytest.raises(catalog.Refused) as caught:
+            resolve(text, WITH_USAGE, **asked)
+        assert refused_code(caught) == "warn-mark" and caught.value.row == "warn_at"
+        found = errors(text, WITH_USAGE)
+        assert [(p.where, p.key, p.code) for p in found] == [
+            (text[1:text.index("]")], "warn_at", "warn-mark")]
+        assert found[0].problem == f"warn_at cannot be {mark!r}"
+        assert found[0].hint == WARN_MARK_HINT
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_preset_save_refuses_a_warn_at_that_names_no_mark(mark):
+    before = '[seat.s]\nmodel = "opus"\n'
+    write(before)
+    with pytest.raises(catalog.Refused) as caught:
+        presets.save("seat", "s", {"warn_at": mark}, available=WITH_USAGE)
+    assert caught.value.code == "warn-mark" and caught.value.row == "warn_at"
+    assert presets.path().read_text(encoding="utf-8") == before
+    presets.save("seat", "s", {"warn_at": "30%"}, available=WITH_USAGE)
+    assert 'warn_at = "30%"' in presets.path().read_text(encoding="utf-8")
+
+
+def test_a_bad_preset_mark_under_a_typed_one_launches():
+    text = '[seat.s]\nwarn_at = "95%"\n'
+    got = resolve(text, WITH_USAGE, seat="s", typed={"warn_at": "2x"})
+    assert got.values["warn_at"] == "2x" and got.sources["warn_at"] == presets.TYPED
+    # The check still names the preset's own value.
+    assert [(p.key, p.code) for p in errors(text, WITH_USAGE)] == [("warn_at", "warn-mark")]
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_defaults_warn_at_that_names_no_mark_is_left_out_with_a_warning(mark):
+    text = f'[defaults]\nwarn_at = "{mark}"\n'
+    got = resolve(text, WITH_USAGE)
+    assert got.values["warn_at"] == "2x" and got.sources["warn_at"] == presets.LEFT_OUT
+    assert got.warnings == (warn_mark_left_out(mark),)
+    seat = text + '[seat.s]\nmodel = "opus"\n'
+    for asked in ({"seat": "s"}, {"typed": {"harness": "codex"}}):
+        got = resolve(seat, WITH_USAGE, **asked)
+        assert got.values["warn_at"] == "" and got.sources["warn_at"] == presets.LEFT_OUT
+        assert got.warnings.count(warn_mark_left_out(mark)) == 1
+        assert "usage" not in got.links
+    # A seat's own mark wins, and the [defaults] line is still named.
+    got = resolve(text + '[seat.s]\nwarn_at = "30%"\n', WITH_USAGE, seat="s")
+    assert got.values["warn_at"] == "30%" and got.sources["warn_at"] == presets.PRESET
+    assert got.warnings == (warn_mark_left_out(mark),)
+    # The check warns at [defaults] and finds no error, for the presets either.
+    for checked in (text, seat, text + '[seat.s]\nwarn_at = "30%"\n'):
+        found = problems(checked, WITH_USAGE)
+        assert [(p.where, p.key, p.code, p.level) for p in found] == [
+            ("defaults", "warn_at", "warn-mark", presets.WARNING)]
+        assert (found[0].problem, found[0].hint) == (f"warn_at cannot be {mark!r}",
+                                                     WARN_MARK_HINT)
+
+
+#: A relaunch seat warned at a percent of the context window.
+PERCENT_SEAT = RELAUNCH_SEAT.replace('"2x"', '"30%"')
+#: The refusal of a stop after a percent warn_at.
+PERCENT_STOP = ("stop_at needs a warn_at multiple before it, and warn_at 30% is a percent "
+                "of the context window: which comes first isn't known before the session "
+                "runs")
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("", {"typed": {**TYPED_RELAUNCH, "warn_at": "30%", "stop_at": "2.5x"}}),
+    (PERCENT_SEAT + 'stop_at = "2.5x"\n', {"seat": "s"}),
+    ('[defaults]\nstop_at = "2.5x"\n' + PERCENT_SEAT, {"seat": "s"}),
+])
+def test_a_stop_after_a_percent_is_refused(recyclable, text, asked):
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve(text, SLOTTED, **asked)
+    assert caught.value.row == "stop_at" and caught.value.problem == PERCENT_STOP
+    assert caught.value.hint == catalog.STOP_WARN_HINT
+    if text:
+        found = errors(text, SLOTTED)
+        assert [(p.where, p.key, p.code) for p in found] == [
+            ("seat.s", "stop_at", "stop-mark")]
+        assert found[0].problem == PERCENT_STOP
+
+
+def test_a_defaults_stop_on_a_terminal_launch_at_a_percent_is_left_out(recyclable):
+    got = resolve('[defaults]\nstop_at = "2.5x"\n', SLOTTED,
+                  typed={"target": "terminal", "warn_at": "30%"})
+    assert got.values["warn_at"] == "30%" and got.target == "terminal"
+    assert got.values["stop_at"] == "" and got.sources["stop_at"] == presets.LEFT_OUT
+    assert got.warnings == ("stop_at is left out: a stop needs a launch that can relaunch "
+                            "itself, and this launch has recycle_at_limit off, so it can't "
+                            "relaunch itself",)
+
+
+@dataclasses.dataclass(frozen=True)
+class Queued(Request):
+    """A queued run's request: its own marks typed, and its hand-off file."""
+
+    queue_stop: str | None = None
+
+
+def test_a_queued_runs_marks_over_a_presets_percent_are_the_queues():
+    found = presets.read(write('[seat.s]\nwarn_at = "30%"\n'))
+    got = presets.resolve(Queued(seat="s", typed={"warn_at": "1x", "stop_at": "1.5x"},
+                                 cwd=WORK, queue_stop="/queue/j/1.md"),
+                          presets=found, available=SLOTTED)
+    assert (got.values["warn_at"], got.values["stop_at"]) == ("1x", "1.5x")
+    assert got.sources["warn_at"] == presets.TYPED

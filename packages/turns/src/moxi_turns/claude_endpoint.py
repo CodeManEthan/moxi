@@ -74,6 +74,13 @@ a `ready`'s start context. Each table handed over also writes the record of the 
 reads to refuse what those guards could refuse before a table comes; a record that can't
 be written costs one log line, never the line.
 
+Window: each `ready` carries Claude Code's `isInteractive` as the runner got it
+(`is_interactive`), and the `session` answer's `window` is that value when it is true or
+false; any other value, or none, leaves `window` out, and so does an endpoint that has had
+no `ready` yet. It is never taken from `--headless`. The answer's `guards` names the ids
+of the table last written to the runner (`held_guards`), never a table loaded for the
+answer.
+
 Headless: in a session nobody attends (Claude Code's `isInteractive` false), the runner
 runs the endpoint with `--headless`. It is the full endpoint, with its caller socket, its
 listeners, its Stop and a reporting child's check, whose guards run nobody watching
@@ -93,8 +100,9 @@ host's run starts in turn is not the host's child, so its endpoint is the full o
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
-at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
-ran, naming the rows the floors let through on the main loop (every row for an agent's
+at 0, and omits it once they are taken; while the old-code line is owed it names
+`OLD_CODE_FLOOR_ROW` at 0, and omits it once the line is given. The runner asks
+`/ask/after-tool` after a call ran, naming the rows the floors let through on the main loop (every row for an agent's
 call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
 `record_path` (below).
 The hello's `after_tool_io` names the tools some row names; for a call of one the ask
@@ -200,7 +208,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from moxi import paths
 
@@ -214,6 +222,9 @@ from .guards.run import GuardRunner, prompts_of
 from .harness import CommandRequest, Delivery, Harness, Live
 from .results import (Agent, Agents, BOX_STATES, COMMAND_REFUSALS, LOST_DENIED, LOST_GONE, LOST_UNTIED, OUTCOMES, SHELL_UNLISTED, Failed,
                       LeftShell, Passed, Ran, Refused, Shells, StopFacts)
+
+if TYPE_CHECKING:
+    from .endpoint import AnswerLoan
 
 log = logging.getLogger("moxi.turns.claude")
 
@@ -289,8 +300,9 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
-    #: Wake items the prompt answer took, until the runner accepts or abandons it.
-    loan: list[tuple[str, str, str]] | None = None
+    #: What the prompt answer took (wake items, the old-code line), until the runner
+    #: fetches it or abandons it.
+    loan: AnswerLoan | None = None
 
 
 class ClaudeHarness(Harness):
@@ -365,6 +377,12 @@ class ClaudeHarness(Harness):
         self._closing = threading.Event()
         #: Set once this process raised `load`.
         self._loaded = False
+        #: What the last `ready` said of a person at the prompt (`has_window`): its
+        #: `is_interactive` when that is true or false, else None.
+        self._interactive: bool | None = None
+        #: The ids of the table last handed to the runner (`held_guards`), from the first
+        #: line or a `guards` line, whichever went out later; None before any did.
+        self._handed: tuple[str, ...] | None = None
         self.server: leg.LegServer | None = None
 
     # -- the leg ------------------------------------------------------------------------
@@ -392,7 +410,7 @@ class ClaudeHarness(Harness):
     def first_line(self) -> bool:
         ep = self.endpoint
         table, health = load_table(self.guards)
-        return self._lines.write({
+        written = self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
@@ -402,8 +420,12 @@ class ClaudeHarness(Harness):
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
             "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
+        if written:
+            self._handed = table_ids(table)
+        return written
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
                 leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
@@ -455,6 +477,17 @@ class ClaudeHarness(Harness):
                 os.unlink(self.server.path)
 
     # -- the core calls these -----------------------------------------------------------
+
+    def has_window(self) -> bool | None:
+        """Whether a person is at the prompt, as Claude Code said at the session's start
+        and the runner passed on at the last `ready`: True or False, else None (no
+        `ready` yet, or one that carried no boolean). Never read from `--headless`."""
+        return self._interactive
+
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the table the runner holds: the one this endpoint last wrote to it.
+        Nothing is loaded or read for this."""
+        return self._handed
 
     def live(self) -> Live:
         answer = self._ask_runner(leg.LINE_LIVE, "the live facts")
@@ -916,6 +949,8 @@ class ClaudeHarness(Harness):
         event = body.get("event")
         session_id = _opt_str(body, "session_id")
         if event == "ready":
+            interactive = body.get("is_interactive")
+            self._interactive = interactive if isinstance(interactive, bool) else None
             source = _opt_str(body, "source")
             record_path = _opt_str(body, "transcript_path")
             if record_path is not None:
@@ -923,7 +958,8 @@ class ClaudeHarness(Harness):
             self._learn(session_id)
             # The new table reaches the runner before the session's first call can.
             table, health = load_table(self.guards)
-            self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health})
+            if self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health}):
+                self._handed = table_ids(table)
             if source == "clear":
                 self._clear_ran(session_id)
             context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
@@ -938,7 +974,8 @@ class ClaudeHarness(Harness):
             opens = body.get("opens")
             return self.endpoint.prompt(text if isinstance(text, str) else None, origin,
                                         delivery_id=self._prompt_delivery(origin),
-                                        opens=opens if isinstance(opens, bool) else None)
+                                        opens=opens if isinstance(opens, bool) else None,
+                                        answer_loan=True)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1026,6 +1063,7 @@ class ClaudeHarness(Harness):
         if task.error is not None:
             self.endpoint.restore_wake_loan(loan)
             raise task.error
+        self.endpoint.accept_wake_loan(loan)
         return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
@@ -1188,6 +1226,11 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
     table = guards.reload()
     guards.record_facts()
     return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
+
+
+def table_ids(table: list[dict[str, Any]]) -> tuple[str, ...]:
+    """The ids of a table in the leg's form, in its order."""
+    return tuple(entry["id"] for entry in table if isinstance(entry.get("id"), str))
 
 
 def run_limit_refused(body: dict[str, Any], *, session_id: str | None,
@@ -1625,7 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
     as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
-    by Pi's extension."""
+    by Pi's extension. `--plugin-file` names the runner or extension file the harness
+    loaded, which the held-code reading compares."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1635,11 +1679,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
+    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless)
+        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1667,7 +1712,7 @@ def main(argv: list[str] | None = None) -> int:
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=args.plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

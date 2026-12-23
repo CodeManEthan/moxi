@@ -84,6 +84,40 @@ group = "config"
 sub = "Roots"
 label = "Usage state root"
 
+[memory_snapshot]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+doc = "The memory snapshot the session runs on, a seat: memory, sessions and notes read what stood before its moment, in the run's clone of the repo."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot"
+
+[memory_snapshot_sandboxed]
+type = "bool"
+default = false
+requires = "memory"
+condition = "memory-snapshot-sandboxed"
+doc = "Run a memory snapshot seat's shell calls in its harness's own OS sandbox, on Linux and macOS, for Claude Code alone: they can't read or write anything live. Needs memory_snapshot, or a launch from inside a seat."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot sandboxed"
+
+[memory_snapshot_session]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+offered_with = "memory_snapshot"
+doc = "A session the memory snapshot's cut list holds, whose copy, cut where the snapshot cut it and made under a new id in the home the launch's harness runs with, the seat's main session resumes; empty starts it fresh."
+fork = "drop"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot session"
+
 [identity]
 type = "string"
 default = ""
@@ -244,6 +278,20 @@ group = "access"
 sub = "Tool limit"
 label = "Tool list"
 
+# No `requires`, and stamped on a plain harness's launch too (Grok, Muse in plain mode,
+# Antigravity), though those link no usage: the stamp is read by `moxi usage`, which runs
+# in the session's shell wherever usage is installed, not by the harness or its links.
+# Nothing is stamped where the installed usage lacks the stamp's name.
+[usage_cli]
+type = "enum"
+default = "off"
+values = ["off", "own", "all"]
+doc = "Which usage commands an agent of this launch may run: off (none), own (only those naming its own session) or all. A run outside a launch, such as your own terminal or an agent you opened by hand, is never limited."
+fork = "copy"
+group = "access"
+sub = "Usage commands"
+label = "Usage commands"
+
 [skills]
 type = "list"
 default = []
@@ -298,7 +346,7 @@ label = "Notes folder"
 type = "string"
 default = "2x"
 requires = "usage"
-doc = "The context mark at which usage warns the session, and a launch that relaunches itself is told it may: 1x, 1.5x, 2x or off; 2x unless set, none for a seat or Codex launch unless set."
+doc = "The context mark at which usage warns the session, and a launch that relaunches itself is told it may: 1x, 1.5x, 2x, a whole percent of the context window from 1% to 90% such as 30%, or off; 2x unless set, none for a seat or Codex launch unless set. A percent holds for the main session; its subagents are warned at 2x."
 fork = "drop"
 group = "lifecycle"
 sub = "Context"
@@ -359,6 +407,26 @@ fork = "drop"
 group = "lifecycle"
 sub = "Context"
 label = "Stop mark"
+
+[stop_at_commit]
+type = "bool"
+default = false
+requires = ["usage", "turns"]
+doc = "Hold the session to wrapping up from its first commit past warn_at, before its stop mark; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Stop at commit"
+
+[hand_in_root]
+type = "path"
+default = ""
+requires = ["usage", "turns"]
+doc = "An existing folder a stopped session may still write its .md notes in, besides its handoff folder; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Hand-in folder"
 
 [headless_exit]
 type = "list"

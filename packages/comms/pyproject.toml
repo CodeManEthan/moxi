@@ -35,14 +35,15 @@ codex = ["moxi-turns[codex]>=0.2.12,<0.3"]
 # Headless adapters record each turn's outcome through launcher's interface 4 so the
 # run queue can distinguish completed work from a harness error. A grant claimed for
 # a launcher run is revoked when that launch has ended; comms reaches the launch log
-# only through moxi.modules.load("launcher", interface=2).
+# only through moxi.modules.load("launcher", interface=2). Through interface 10 the
+# daemon asks whether a bound name is a seat's, and whose launch the bind is.
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The cold-send hold reads each agent's prompt cache through the cache module, an
 # optional Moxi module comms reaches only through moxi.modules.load("cache").
 cache = ["moxi-cache>=0.1.8,<0.2"]
 # The browser UI shell: with it, comms' panel and its roster of agents show there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# The public MCP host: with it, comms' four tools reach chat apps through the host,
+# The public MCP host: with it, comms' four tools reach the Claude apps through the host,
 # as its provider `moxi_comms.connector`, which only the host loads, and the mail waiting
 # for its name is a section of the host's `startup` tool (the host's interface 2, from
 # 0.1.1). That section's line goes through secrets' chat redaction, which this extra
@@ -72,6 +73,8 @@ moxi-comms-claude = "moxi_comms.adapters.session:main"
 moxi-comms-codex = "moxi_comms.adapters.codex:main"
 moxi-comms-opencode = "moxi_comms.adapters.opencode_wrapper:main"
 moxi-comms-pi = "moxi_comms.adapters.pi_wrapper:main"
+moxi-comms-acp = "moxi_comms.adapters.acp_wrapper:main"
+moxi-comms-terminal = "moxi_comms.adapters.acp_wrapper:terminal_main"
 moxi-comms-provision = "moxi_comms.provision:main"
 
 # The module's one announcement, read by moxi.modules.
@@ -105,10 +108,14 @@ claude-shim = "moxi_comms.kinds:CLAUDE_SHIM"
 codex = "moxi_comms.kinds:CODEX"
 opencode = "moxi_comms.kinds:OPENCODE"
 pi = "moxi_comms.kinds:PI"
+copilot = "moxi_comms.kinds:COPILOT"
+muse = "moxi_comms.kinds:MUSE"
+antigravity = "moxi_comms.kinds:ANTIGRAVITY"
+grok = "moxi_comms.kinds:GROK"
 connector = "moxi_comms.kinds:CONNECTOR"
 speech = "moxi_comms.kinds:SPEECH"
 
-# comms' tools in chat apps: the public MCP host loads this provider, and nothing in
+# comms' tools in the Claude apps: the public MCP host loads this provider, and nothing in
 # comms imports it.
 [project.entry-points."moxi.connector.providers"]
 comms = "moxi_comms.connector:PROVIDER"

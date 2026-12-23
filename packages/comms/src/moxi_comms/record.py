@@ -15,9 +15,10 @@ The interface, in full:
                  channel_name(channel_id) -> name | None
     principals   register_principal(name) -> principal_id
                  deny_send(principal, channel_id) / can_send(principal, channel_id)
-    posting      post_as_user(user_id, channel_id, content, *, token=None)
+    posting      post_as_user(user_id, channel_id, content, *, token=None, person=False)
                                                            -- operator lane; the local
                                                               backend checks the token
+                                                              and keeps the person mark
                  post_as_identity(qualified, channel_id, content)
                                                            -- daemon-stamped agent post
                  post_as_reserved(name, channel_id, content)
@@ -34,6 +35,9 @@ The interface, in full:
                                                            -- that invocation id, or
                                                               None when the message
                                                               has none
+                 person_of(message_id) -> bool
+                                                           -- whether the message
+                                                              carries the person mark
                  report_kind_of(message_id) -> str | None
                                                            -- `report` or `finding`, or
                                                               None when the message has

@@ -33,8 +33,8 @@
                         (`harness=&session=`, `agent=`): its 1x, 1.5x and 2x marks,
                         worked out live from its own calls in the index
     GET  /api/cost      today and the six days before it, by day and model
-    GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
-                        and today's cost; the one route the gateway reaches
+    GET  /api/summary   Home's Usage row: each harness's main plan windows, the one read
+                        last named, and today's cost; the one route the gateway reaches
     POST /api/pass      start a pass over the index, unless one is running
     POST /api/model-price  add one model's prices to usage's config
     GET  /api/events    the stream: topics `limits` and `index`
@@ -503,11 +503,16 @@ STATUS = {
 #: again. `opened` is when the window started, null when the readings cannot say.
 #: `usage_account_id` and `usage_account_name` name the usage account the reading
 #: belongs to, null when the reading names none; two accounts of one harness give
-#: rows of the same harness and limit, told apart by the account id.
+#: rows of the same harness and limit, told apart by the account id. `signin_state`
+#: is the account's latest stored sign-in state (`signed-in`, `signed-out`, `unknown`),
+#: null when none is stored. `unscheduled_reset` is the reset ahead of schedule of the
+#: row's period, null when there was none: when it was seen and at what percent, the
+#: reading before it and the reset it came ahead of.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
     "usage_account_id": _MAYBE,
     "usage_account_name": _MAYBE_SAYS,
+    "signin_state": _MAYBE,
     "limit_id": _TEXT,
     "window_minutes": _MAYBE_INT,
     "label": _TEXT,
@@ -528,6 +533,9 @@ WINDOW = lb.Out("table", items={
     "note": _MAYBE_SAYS,
     "dollars": _named(_FLOAT),
     "unknown": _WORDS,
+    "unscheduled_reset": lb.Out("table", nullable=True, items={
+        "observed_at": _TEXT, "used_percent": _FLOAT, "before_observed_at": _TEXT,
+        "before_percent": _FLOAT, "scheduled_reset_at": _TEXT}),
 })
 #: The windows, the page server's date in the shown zone, and what the last Codex pull did when one
 #: was wanted: always null on `/api/limits`, which makes none.
@@ -682,22 +690,28 @@ PERIODS = {
     "projected": _BOOL,
 }
 
-#: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
-#: reported last. `seen_at` is that report's time and `observed_at` is the first read of
-#: the winning window, and each such window that is `fresh`: `window` is `5h` or `7d`,
-#: from its duration; null when no harness has one.
+#: One harness's main 5-hour and 7-day windows, as Home's Usage row reads them: `seen_at`
+#: is when its newest window's figures were last reported and `observed_at` when they
+#: were first read; each window is `fresh`, `window` is `5h` or `7d` from its duration,
+#: and `opened` is when it started, null when the readings cannot say.
+SUMMARY_PLAN = {
+    "harness": _TEXT,
+    "observed_at": _TEXT,
+    "seen_at": _TEXT,
+    "windows": lb.Out("list", items=lb.Out("table", items={
+        "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
+        "full_at": _MAYBE, "opened": _MAYBE}))}
+
+#: Home's Usage row. `limits` is the plan of the harness reported last, null when no
+#: harness has a main window read; `plans` is every harness's plan, in the order the
+#: limits list harnesses.
 #: `cost` is today's dollars summed over its models, `complete` false when one of them
 #: is unpriced; null when there is no request today or no index. Times are ISO 8601 UTC,
 #: as a limits row's are, but `now`.
 SUMMARY = {
     "now": _FLOAT,
-    "limits": lb.Out("table", nullable=True, items={
-        "harness": _TEXT,
-        "observed_at": _TEXT,
-        "seen_at": _TEXT,
-        "windows": lb.Out("list", items=lb.Out("table", items={
-            "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
-            "full_at": _MAYBE}))}),
+    "limits": lb.Out("table", nullable=True, items=SUMMARY_PLAN),
+    "plans": lb.Out("list", items=lb.Out("table", items=SUMMARY_PLAN)),
     "cost": lb.Out("table", nullable=True, items={
         "day": _TEXT, "dollars": _FLOAT, "complete": _BOOL}),
 }
@@ -715,9 +729,10 @@ RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
                  "reason": _MAYBE_SAYS}
 
 #: The skill loads of the last 30 days (`reports.skills_answer`), and `running`, whether
-#: a pass this server started runs now. `dir` is the folder the harness loaded the skill
+#: a pass this server started runs now. `harnesses` are those whose skill loads it counts,
+#: which a lane in `/api/status` doesn't say. `dir` is the folder the harness loaded the skill
 #: from, `\` as `/`, no trailing `/`, lower-cased after a drive letter, and carries the
-#: mark `path`; names, counts, times, session ids and the `missing` codes carry none.
+#: mark `path`; names, harnesses, counts, times, session ids and the `missing` codes carry none.
 SKILL_LOAD_ROW = lb.Out("table", items={
     "harness": _TEXT,
     "name": _MAYBE,
@@ -734,6 +749,7 @@ SKILL_LOADS = {
     "rows": lb.Out("list", items=SKILL_LOAD_ROW),
     "sessions": lb.Out("list", items=lb.Out("table", items={
         "harness": _TEXT, "session": _TEXT})),
+    "harnesses": _WORDS,
     "complete": _BOOL,
     "missing": lb.Out("list", items=lb.Out("table", items={
         "code": _TEXT,
@@ -848,5 +864,5 @@ __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "RESUME", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS", "SKILL_LOADS", "SKILL_LOAD_ROW",
-           "SPLIT", "SUMMARY", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
+           "SPLIT", "SUMMARY", "SUMMARY_PLAN", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
            "USED_MAX", "WINDOW"]

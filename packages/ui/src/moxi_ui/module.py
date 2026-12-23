@@ -2,8 +2,9 @@
 
 #: 1 is the component contract this module's shell places, and its own components are
 #: written for. 2 is 1 plus the API: the check a page part makes before it writes. 3 is 2
-#: plus `api.loopback`, the page-server base every page module is built on.
-INTERFACES = frozenset({1, 2, 3})
+#: plus `api.loopback`, the page-server base every page module is built on. 4 adds the
+#: person mark of the current page request and Settings' child hand-off.
+INTERFACES = frozenset({1, 2, 3, 4})
 #: The announcement schema this file is written to: 2 lets a socket daemon's `start` follow
 #: a bool setting.
 ANNOUNCES = 2
@@ -24,9 +25,13 @@ STORES = {"gateway": {"root": "state", "path": "gateway", "kind": "dir", "privat
                       "retention": "keep", "rebuildable": False, "lazy": True},
           "checks": {"root": "state", "path": "checks.json", "kind": "file", "private": True,
                      "retention": "keep", "rebuildable": True, "lazy": True}}
-#: The one variable of ui's prefix it reads outside moxi.paths and moxi.config, and why.
-INTERNAL_ENV = {"MOXI_UI_LOCKED_SETTINGS": "set by whoever starts the shell, for one run: "
-                                           "the settings its pages may not change"}
+#: The variables of ui's prefix used outside moxi.paths and moxi.config, and why.
+INTERNAL_ENV = {
+    "MOXI_UI_LOCKED_SETTINGS": "set by whoever starts the shell, for one run: the settings "
+                               "its pages may not change",
+    "MOXI_UI_PERSON": "set by Settings on one moxi config write child when the request "
+                      "carries the person mark",
+}
 SETTINGS = "settings.toml"
 SETUP = None
 SEGMENT = None
@@ -45,11 +50,11 @@ HEALTH = {"shell": "moxi_ui.health:check"}
 DOCTOR = "moxi_ui.doctor:rows"
 #: The shell's own page, which it serves in process; no page server runs for it.
 PAGE = "moxi_ui.page:PAGE"
-#: The ui panel (Home, the modules view and the settings), the modules view's block, and
-#: Home's Health row, which the shell shows last among the rows that need nothing.
+#: The ui panel (Home, the Modules page and the settings), the page servers' block, shown
+#: under ui's Components on the Modules page, and Home's Health row, which the shell shows last among the rows that need nothing.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Modules",
-             "doc": "Every installed module, its page server and its settings",
+             "doc": "Every installed module, its checks, and the modules you could add",
              "contract": 1, "place": "page"},
     "servers": {"script": "servers.js", "title": "Page servers",
                 "doc": "Each module's page server and its state",

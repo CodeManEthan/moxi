@@ -26,12 +26,15 @@
 # pick's SCOPED_FIRST, in its order, then the rest in the workspace's order. No scoped
 # job waits for another. GitHub does not promise to start a matrix's jobs in its order,
 # so the list orders the queue and does not fix which job a runner takes first.
-# The web and browser jobs are ci.yml's, line for line, and the other, rounds-windows,
-# rounds-macos, every-os, browser-other and secrets-windows jobs are too but for their
-# needs line and their if line, so the lander compares a candidate's failure with the
-# job of the same name in its target's run; each per-package one runs what the pick
-# gives it and is skipped when that is nothing. The web job runs on all three systems;
-# it also checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
+# The web, browser and browser-every-part jobs are ci.yml's, line for line, and the
+# other, rounds-windows, rounds-macos, every-os, browser-other and secrets-windows jobs
+# are too but for their needs line and their if line, so the lander compares a
+# candidate's failure with the job of the same name in its target's run; each
+# per-package one runs what the pick gives it and is skipped when that is nothing. A
+# package the pick's table splits runs its browser tests in parts, each a job of its
+# own, and browser (every part) fails the run when a browser job the pick gave is
+# missing, listed twice or skipped. The web job runs on all three systems; it also
+# checks the build stamps. Those six Windows and macOS jobs gate nothing yet, so
 # here they wait for the jobs that decide a landing: they need pick, scoped-tree, scoped
 # and browser, start once those have ended, and are skipped when one of them failed or
 # was cancelled. A needed matrix the pick skipped does not hold them back (the
@@ -128,13 +131,30 @@ jobs:
           version: "0.12.19"
           python-version: "3.12"
       - run: uv sync --locked
+      # memory's really sandboxed test runs under bubblewrap, which the runner image does
+      # not list. The step installs it, lets it make a user namespace, which Ubuntu's
+      # AppArmor refuses an unprivileged process by default, and sets MOXI_TEST_BUBBLEWRAP,
+      # with which a bubblewrap that is missing or can't start fails the test, not skips it.
+      - name: bubblewrap for memory's sandboxed test
+        run: |
+          "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry-packages bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          echo MOXI_TEST_BUBBLEWRAP=1 >> "$GITHUB_ENV"
+      # rounds' tests take 9 to 15 minutes by how fast the runner is, so the check's
+      # default bound (900 s) would end a green run. The job's hour holds 1800 s of them
+      # after the whole check's first steps; every other package keeps the default.
       - name: check the package whole
+        env:
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
         if: needs.pick.outputs.whole == 'true'
         run: uv run --locked moxi-dev check --full --package ${{ matrix.package }}
       - name: check the package against main's head
         if: needs.pick.outputs.whole != 'true'
         env:
           BASE: ${{ needs.pick.outputs.base }}
+          MOXI_TEST_SUITE_BOUND_S: ${{ matrix.package == 'rounds' && '1800' || '' }}
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ matrix.package }}
       # comms' end-to-end run with fake harnesses, as ci.yml's linux job runs it: a real
       # daemon, two shims, send, inject, reply and the doctor, on Linux.
@@ -185,14 +205,17 @@ jobs:
     # Chromium and Firefox on Linux. moxi-dev check runs them only where Chromium is
     # installed, which the linux job's runner is not. Each runs from its package's
     # directory in the full workspace, every package with every extra, which is what
-    # moxi-dev check syncs.
+    # moxi-dev check syncs. The pick gives one row per package, engine and part: a
+    # package the pick's table splits runs in parts side by side, each part every nth of
+    # its browser tests (MOXI_TEST_PART), so each stays inside the limit.
     needs: pick
     if: ${{ !github.event.deleted && needs.pick.outputs.browser != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pick.outputs.browser) }}
-        engine: [chromium, firefox]
+        include: ${{ fromJSON(needs.pick.outputs.browser) }}
+    # Named by the row's name alone: GitHub otherwise adds every matrix value.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -217,17 +240,24 @@ jobs:
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" ensure-source
       # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
       # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
-      # failure ends the step at once.
+      # failure ends the step at once. A try that runs 5 minutes is ended with every
+      # process it started, sudo's apt-get and dpkg included, and counts as a fetch
+      # failure: two such tries and the pause between them take 5 + 0.5 + 5 = 10.5 of
+      # the 12 minutes, and a try that starts at the window's end ends by 12 + 5 = 17,
+      # inside the step's 18.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 18
         run: |
           "$GITHUB_WORKSPACE/tools/ci/apt-archive-source.sh" retry -- uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
       # The step takes no apt step when DejaVu Sans and fc-match are already there, and
-      # otherwise runs apt under the browser install's 12-minute window.
+      # otherwise runs apt under the browser install's 12-minute window, its 5-minute
+      # tries and its step limit of 18 minutes.
       - name: the fallback fonts
+        timeout-minutes: 18
         run: |
           if command -v fc-match >/dev/null && command -v fc-list >/dev/null && fc-list : family | grep -q "DejaVu Sans"; then
             echo "DejaVu Sans and fc-match are installed: no apt step"
@@ -242,16 +272,47 @@ jobs:
             "") echo "fc-match found no font for Adwaita Sans"; exit 1 ;;
             *Adwaita*) echo "this runner has Adwaita, so the layouts would not meet a fallback face"; exit 1 ;;
           esac
+      # A part that holds no test ends with pytest's exit code 5, which fails the job.
+      # The slowest tests are listed at the end of the log.
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
+        env:
+          MOXI_TEST_PART: ${{ matrix.part }}
+        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --durations=20 --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ui-traces-${{ matrix.package }}-${{ matrix.engine }}
+          name: ${{ matrix.traces }}
           path: packages/${{ matrix.package }}/ui-traces
           if-no-files-found: ignore
+
+  browser-every-part:
+    # Counts the run's browser jobs against the rows the pick gave, by
+    # tools/ci/every_part.py: it fails when a job is missing, listed twice or skipped, so
+    # a reader that matches the browser jobs by the pattern browser (*) reads that run as
+    # red. A browser job that failed is red by itself and this one passes. It runs
+    # whenever the pick gave browser rows and the run isn't cancelled, after a failed
+    # browser job too, and reads the run's latest jobs with the job's own token.
+    needs: [pick, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && needs.pick.outputs.browser != '[]' }}
+    name: browser (every part)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      - name: every browser job the pick gave, each once and none skipped
+        env:
+          ROWS: ${{ needs.pick.outputs.browser }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.12 python tools/ci/every_part.py
 
   other:
     needs: [pick, scoped-tree, scoped, browser]
@@ -483,8 +544,11 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
+      # Playwright's install runs once here; a hung one ends the step at 10 minutes,
+      # not the job at its limit.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
+        timeout-minutes: 10
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}

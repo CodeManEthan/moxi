@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from moxi_dev.testing import wait_for
@@ -25,10 +26,6 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import Ended, Lost, Refused, Started, StopFacts
 from conftest import bare, end_endpoint, write_config
 from fake_codex import LIMITS
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
-
 
 class FakeAppServer:
     def __init__(self, socket_path, **kwargs):
@@ -210,6 +207,17 @@ def test_a_submitted_delivery_is_tied_to_the_app_servers_turn(turns_env):
         app.complete()
         ended = delivery.wait_ended(PROC_WAIT_S)
         assert (ended.turn_id, ended.outcome) == ("turn-1", "answer")
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_the_session_answer_says_neither_window_nor_guards(turns_env):
+    endpoint, harness, app = _host(turns_env)
+    try:
+        answer = endpoint.session()
+        assert "window" not in answer and "guards" not in answer
+        session = Session(endpoint.address, answer, endpoint_dir=endpoint.dir)
+        assert (session.window, session.guards) == (None, None)
     finally:
         end_endpoint(endpoint)
 
@@ -582,7 +590,7 @@ def test_real_host_builds_stop_facts_through_its_hook_server(monkeypatch, turns_
         output = io.StringIO()
         monkeypatch.setattr(sys, "stdout", output)
         assert codex_hooks.main([
-            "--socket", str(harness.hook_server.socket_path), "Stop",
+            "--socket", harness.hook_address, "Stop",
         ]) == 0
         assert json.loads(output.getvalue()) == {"decision": "block", "reason": "wait"}
         assert harness.stop_facts({"turn_id": "turn-1", "task_types": ["x"]}) == \
@@ -974,7 +982,7 @@ def test_a_ready_asks_no_hooks_list(monkeypatch, turns_env):
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
             {"session_id": "thread-1", "source": "startup"})))
         monkeypatch.setattr(sys, "stdout", io.StringIO())
-        assert codex_hooks.main(["--socket", str(harness.hook_server.socket_path),
+        assert codex_hooks.main(["--socket", harness.hook_address,
                                  "SessionStart"]) == 0
         assert [m for m, _ in made[0].calls].count("hooks/list") == asked
     finally:
@@ -1252,7 +1260,7 @@ def _session_start(monkeypatch, harness, source):
         {"session_id": "thread-1", "source": source})))
     output = io.StringIO()
     monkeypatch.setattr(sys, "stdout", output)
-    assert codex_hooks.main(["--socket", str(harness.hook_server.socket_path),
+    assert codex_hooks.main(["--socket", harness.hook_address,
                              "SessionStart"]) == 0
     return json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"]
 
@@ -1383,7 +1391,7 @@ def _hook(monkeypatch, harness, event, turn_id):
     })))
     output = io.StringIO()
     monkeypatch.setattr(sys, "stdout", output)
-    assert codex_hooks.main(["--socket", str(harness.hook_server.socket_path), event]) == 0
+    assert codex_hooks.main(["--socket", harness.hook_address, event]) == 0
     return output.getvalue()
 
 
@@ -1898,6 +1906,9 @@ def test_a_turn_a_load_reports_before_turn_start_answers_does_not_count_as_its_s
 
 # -- the internal sockets' paths ------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: the host answers its hooks at a pipe, not a socket in "
+                           "the endpoint's directory")
 def test_the_codex_sockets_sit_in_the_endpoint_dir_when_their_paths_are_short(
         turns_env, short_runtime):
     endpoint, harness, app = _host(turns_env)
@@ -2022,3 +2033,16 @@ def test_a_load_that_fails_after_the_fork_resumes_the_fork_and_never_forks_again
 def test_a_fork_names_one_thread_and_never_beside_a_resume(turns_env, given, words):
     with pytest.raises(ValueError, match=words):
         CodexHarness(turns_env, window=False, **given)
+
+
+def test_the_session_reports_where_its_codex_home_keeps_sessions(turns_env, tmp_path):
+    mine = CodexHarness(turns_env, window=False, env={"CODEX_HOME": str(tmp_path / "mine")})
+    assert mine.cache_source == str(tmp_path / "mine" / "sessions")
+    default = CodexHarness(turns_env, window=False, env={"CODEX_HOME": ""})
+    assert Path(default.cache_source).parts[-2:] == (".codex", "sessions")
+    endpoint, harness, _app = _host(turns_env)
+    try:
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        assert session.cache_source == harness.cache_source is not None
+    finally:
+        end_endpoint(endpoint)

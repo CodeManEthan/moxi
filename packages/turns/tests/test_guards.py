@@ -566,6 +566,7 @@ def test_turns_settings_declare_the_keys_with_their_defaults():
               "acp.bundled_cli": ("list", [], "start"),
               "guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
+              "kill_guard.enabled": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),
               "guards.question_mode": ("bool", False, "use"),
               "guards.max_wait_ms": ("int", 3000, "use"),
@@ -591,9 +592,9 @@ def test_a_renamed_key_is_refused_naming_the_new_one(turns_env, text, old, new):
     assert caught.value.fix == f"renamed: set {new} instead"
 
 
-def test_questions_name_exactly_the_three_switches_each_a_switch_and_a_noun_phrase():
-    assert set(module.QUESTIONS) == {"guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"}
+def test_questions_name_exactly_the_four_switches_each_a_switch_and_a_noun_phrase():
+    assert set(module.QUESTIONS) == {"guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"}
     schema = config.schema()
     for key, text in module.QUESTIONS.items():
         assert switch_problem(schema, key) is None
@@ -611,10 +612,10 @@ def test_the_announcement_passes_the_core_check():
     assert found.state == modules.PRESENT, found
     assert dict(found.questions) == module.QUESTIONS
     # The installer asks them in this order, suggesting yes only for the removal guard:
-    # Enter at each turns the removal guard on and leaves the other two off (the core's
+    # Enter at each turns the removal guard on and leaves the other three off (the core's
     # own tests hold the asking).
-    assert list(found.questions) == ["guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"]
+    assert list(found.questions) == ["guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"]
     assert found.questions_yes == ("guards.removal",)
 
 
@@ -703,3 +704,35 @@ def test_a_module_whose_config_does_not_load_reads_off(fakemod):
     assert value is False and "does not load" in problem
     value, problem = guards.read_switch("notamodule", "good", env=env)
     assert value is False and "do not read" in problem
+
+
+# -- one tool with two names -------------------------------------------------------------
+
+def test_the_names_table_holds_opencodes_three_pairs_and_no_other_harness():
+    assert guards.TOOL_NAMES == {"opencode": (("bash", "shell"), ("task", "subagent"),
+                                              ("apply_patch", "patch"))}
+    assert guards.tool_names("opencode", "patch") == ("apply_patch", "patch")
+    assert guards.tool_names("codex", "apply_patch") == ("apply_patch",)
+    assert guards.tool_names("opencode", "shell") == ("bash", "shell")
+    assert guards.tool_names("opencode", "task") == ("task", "subagent")
+    assert guards.tool_names("opencode", "read") == ("read",)
+    # Claude's and Codex's tools keep their own names; Codex's aliases stay refused.
+    assert guards.tool_names("claude", "Bash") == ("Bash",)
+    assert guards.tool_names("codex", "Agent") == ("Agent",)
+
+
+def test_opencode_2s_path_of_an_edit_is_read_by_opencode_1s_name_too():
+    given = {"path": "a.txt", "content": "x"}
+    for tool in ("edit", "write"):
+        assert guards.opencode_input(tool, given) == {**given, "filePath": "a.txt"}
+    assert given == {"path": "a.txt", "content": "x"}
+    for tool, same in (("read", given), ("write", {"path": 1}), ("write", {}),
+                       ("edit", {"filePath": "b.txt", "path": "a.txt"})):
+        assert guards.opencode_input(tool, same) == same
+
+
+def test_the_shipped_guards_name_both_of_an_opencode_tools_names():
+    for g in guards.GUARDS:
+        named = set(g.patterns("opencode"))
+        for names in guards.TOOL_NAMES["opencode"]:
+            assert named.isdisjoint(names) or named.issuperset(names), (g.name, names)

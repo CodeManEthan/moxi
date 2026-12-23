@@ -1,9 +1,8 @@
-"""comms' provider's link to the daemon: one identity's one binding, as a client on the
+"""comms' provider's link to the daemon: the identity's one binding, as a client on the
 daemon's socket, like the CLI and every adapter.
 
-`Link` holds one binding of one of the provider's identities (the default one,
-`[connector] identity`, or one a sign-in names; each a global standing name), bound as
-the adapter kind `connector`, on a connection of its own:
+`Link` holds one binding of the provider's identity (`[connector] identity`, a global
+standing name), bound as the adapter kind `connector`, on a connection of its own:
 
 * **At start** it provisions the identity as a standing name when the directory has no
   row for it (the code behind `moxi-comms-provision --standing`), then binds. Standing,
@@ -14,6 +13,8 @@ the adapter kind `connector`, on a connection of its own:
   daemon's queue until a tool's digest is settled `handled` (`settle`). A daemon restart
   or a dropped connection puts every row the binding held back to waiting; the buffer
   is emptied and the next bind gets them again.
+* **Waiting unbound** (`wait_unbound`): a name the host can't act for yet is only
+  provisioned, and its status row says why; its mail waits in comms.
 * **Reconnects** follow comms' adapter backoff (`client.backoff_delays`). A name another
   binding holds is tried again every `HELD_RETRY` seconds, and the status row names the
   holder.
@@ -59,6 +60,11 @@ FIRST_WAIT = 5.0
 #: The link's states, as its status row says them.
 STARTING, BOUND, OFFLINE, HELD, REFUSED, STOPPED = (
     "starting", "bound", "offline", "held", "refused", "stopped")
+#: A name the host can't act for yet: provisioned and not bound (`wait_unbound`).
+WAITING = "waiting"
+#: A waiting link's row: what it waits for.
+WAITS_FOR = ("{name} is provisioned and not bound: comms' [connector] identities needs "
+             "the connector's provider interface 6; its mail waits in comms")
 
 
 class Link:
@@ -107,12 +113,13 @@ class Link:
         self._thread = threading.Thread(target=self._supervise, daemon=True,
                                         name="comms-connector-link")
         self._thread.start()
-        self.wait_first(wait)
+        self._first.wait(wait)
 
-    def wait_first(self, wait: float = FIRST_WAIT) -> bool:
-        """Wait up to `wait` seconds for the first bind's answer, whatever it is. True
-        once there is one."""
-        return self._first.wait(wait)
+    def wait_unbound(self) -> None:
+        """Provision the name and leave it unbound (`WAITING`), in place of `start`, on a
+        host that can't act for it yet."""
+        self._provision()
+        self._set(WAITING, WAITS_FOR.format(name=self.identity))
 
     def stop(self, wait: float = 5.0) -> None:
         """Close the binding and end the supervisor. The daemon puts every row the binding
@@ -181,7 +188,7 @@ class Link:
             self.holder = None
             self.generation += 1
             state = self._set(BOUND, f"bound as {self.identity}, adapter {KIND}")
-        log.info("comms' tools for the chat apps are bound as %s", self.identity)
+        log.info("comms' tools for the Claude apps are bound as %s", self.identity)
         self._wakeup()
         return state
 
@@ -288,14 +295,16 @@ class Link:
                 self.buffer.pop(str(mid), None)
         return answer
 
-    def unread(self, params: dict | None = None) -> dict:
+    def unread(self, params: dict | None = None, *, timeout: float | None = None) -> dict:
         """Read this binding's handed and owed mail without changing it.
 
         A daemon from before the binding-owned read raises the same method refusal it
         gives any unsupported call. Callers can use `has_unread` to keep the older
         connector behavior during an update whose daemon has not restarted yet.
+        `timeout` bounds the call in seconds (None: the connection's own); a call past
+        it raises `DaemonTimeout`, keeps the connection, and its late answer is dropped.
         """
-        return self._require().call("unread", params or {})
+        return self._require().call("unread", params or {}, timeout=timeout)
 
     @property
     def has_unread(self) -> bool:
@@ -356,7 +365,7 @@ class Link:
             state, detail = self.state, self.detail
             provisioned = self.provisioned
         level = {BOUND: "ok", STARTING: "warn", OFFLINE: "warn", HELD: "fail",
-                 REFUSED: "fail", STOPPED: "warn"}[state]
+                 REFUSED: "fail", STOPPED: "warn", WAITING: "warn"}[state]
         rows = [("identity", level, detail or f"{self.identity}: {state}")]
         if provisioned is False:
             rows.append(("standing name", "warn",
@@ -370,5 +379,5 @@ def _as_id(mid) -> tuple:
     return (0, int(text), "") if text.isdigit() else (1, 0, text)
 
 
-__all__ = ["BOUND", "FIRST_WAIT", "HELD", "HELD_RETRY", "KIND", "Link", "OFFLINE",
-           "REFUSED", "STARTING", "STOPPED"]
+__all__ = ["BOUND", "HELD", "HELD_RETRY", "KIND", "Link", "OFFLINE", "REFUSED", "STARTING",
+           "STOPPED", "WAITING", "WAITS_FOR"]

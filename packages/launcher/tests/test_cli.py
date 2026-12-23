@@ -24,7 +24,8 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from launcher_rooted import rooted
 from moxi_dev.testing import toml_string
-from moxi_launcher import api, catalog, cli, first, handoffs, presets, slots, store, targets
+from moxi_launcher import (api, catalog, cli, first, handoffs, presets, scratch, slots, store,
+                           targets)
 from moxi_launcher.compose import common
 
 BRIEF = "Read the design and start the build."
@@ -164,6 +165,8 @@ def test_each_verb_parses(argv, expected):
 def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {
         # keep-sorted start
+        "allow",
+        "answer",
         "catalog",
         "child",
         "clear-expired",
@@ -187,6 +190,7 @@ def test_every_verb_has_a_handler():
         "restore",
         "resume",
         "run",
+        "scratch",
         "serve",
         "sessions",
         "show",
@@ -250,7 +254,7 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
 
 def test_no_verb_says_it_is_not_built(capsys):
     """Every verb is wired: none prints the skeleton's placeholder any more."""
-    source = Path(cli.__file__).read_text()
+    source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "not built yet" not in source
 
 
@@ -475,7 +479,7 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
     assert (shown["harness"], shown["mode"], shown["target"]) == ("codex", "exec",
                                                                   "headless")
     assert shown["argv"][:2] == ["codex", "exec"]
-    assert set(shown["env"]) == {common.REQUEST_ENV}
+    assert set(shown["env"]) == {common.REQUEST_ENV, scratch.SCRATCH_ENV}
     assert shown["first_turn"] is None and shown["values"]["scratch"] is True
     assert rows() == [] and not common.scratch_dir(shown["values"]["name"]).exists()
 
@@ -483,8 +487,8 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
 def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkeypatch, capsys):
     monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
         harness="claude", mode="interactive", target="terminal", argv=("claude",),
-        env={common.REQUEST_ENV: "r-1"}, values={}, first="Brief from launcher\n\nGo.",
-        not_applied=("effort",), warnings=("a warning",)))
+        env={common.REQUEST_ENV: "r-1"}, values={"cwd": str(work)},
+        first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
     assert out.splitlines()[-5:] == ["not applied in this mode: effort",
@@ -1029,7 +1033,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     out = capsys.readouterr().out.splitlines()
     left = out[out.index("grok") + 1]
     assert left.startswith(
-        "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
+        "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
+        "memory_snapshot_sandboxed, memory_snapshot_session, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
@@ -1238,6 +1243,52 @@ def test_deliver_calls_the_sender_with_its_pid(monkeypatch, capsys):
 def test_deliver_of_an_unknown_launch_exits_3(capsys):
     code, out, _ = run(["deliver", "r-1", "--pid", "1"], capsys)
     assert code == codes.REFUSED and out == "no launch r-1 in the launch log\n"
+
+
+def refusal(path="launcher.db"):
+    """The core's refusal of a launch log that this code may not upgrade."""
+    return core_store.StoreUpgradeRefused(path, 11, 12, SimpleNamespace(kind="loose"), None)
+
+
+def test_a_launch_log_this_code_may_not_upgrade_is_refused_with_its_own_words(
+        monkeypatch, capsys):
+    def refused(*args, **kwargs):
+        raise refusal()
+    monkeypatch.setattr(store, "connect", refused)
+    code, _, err = run(["deliver", "r-1", "--pid", "1"], capsys)
+    line, hint = err.splitlines()
+    assert code == codes.REFUSED == 3
+    assert line == f"moxi launcher deliver: {refusal()} [store-upgrade-refused]"
+    assert "a newer" not in line and "Nothing was changed" in line
+    assert hint == ("hint: use or upgrade the installed Moxi, or set "
+                    "MOXI_CHECKOUT_STORE_UPGRADE=1 for this command")
+
+
+#: The launcher's entries, and comms' wrappers that start agents: each takes the core's
+#: upgrade answer out of its environment as it is imported, before its own code runs.
+ENTRIES = ("moxi-comms-claude", "moxi-comms-codex", "moxi-comms-opencode", "moxi-comms-pi",
+           "moxi-comms-shim", "moxi-launcher-job", "moxi-launcher-queue")
+
+
+@pytest.mark.parametrize("name", ENTRIES)
+def test_an_entrys_child_does_not_get_the_upgrade_answer(tmp_path, name):
+    child = "import os; print(os.environ.get('MOXI_CHECKOUT_STORE_UPGRADE', 'absent'))"
+    file = tmp_path / "entry.py"
+    file.write_text(
+        "import subprocess, sys\n"
+        "from importlib.metadata import entry_points\n"
+        f"found = [e for e in entry_points(group='console_scripts') if e.name == {name!r}]\n"
+        "if not found:\n    print('not installed')\n    raise SystemExit(0)\n"
+        "found[0].load()\n"
+        "sys.stdout.flush()\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n")
+    env = {**os.environ, "MOXI_CHECKOUT_STORE_UPGRADE": "1"}
+    done = subprocess.run([sys.executable, str(file)], env=env, text=True,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    if done.stdout.strip() == "not installed":
+        pytest.skip(f"{name} is not installed")
+    assert done.stdout.splitlines()[-1] == "absent"
 
 
 def test_deliver_into_a_newer_launch_log_is_refused(monkeypatch, capsys):

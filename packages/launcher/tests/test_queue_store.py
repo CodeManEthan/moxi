@@ -39,6 +39,33 @@ def test_a_job_is_added_waiting_with_its_event(conn):
     assert (event.kind, event.detail["by"]) == ("added", "ana")
 
 
+def test_an_add_decision_changes_jobs_atomically_and_rolls_back_on_refusal(conn):
+    old = add(conn, job_id="old")
+    waiter = add(conn, job_id="waiter", settings={"after": old.seq})
+
+    def change(new, open_jobs):
+        assert [job.job_id for job in open_jobs] == ["old", "waiter"]
+        return [
+            queue_store.AddChange(new.seq, {"chain": old.chain}),
+            queue_store.AddChange(old.seq, {"state": "removed", "reason": "replaced"},
+                                  (queue_store.NewEvent("removed", {"job": new.job_id}),)),
+            queue_store.AddChange(waiter.seq, {"settings": {"after": new.seq}}),
+        ]
+
+    new = add(conn, job_id="new", chain="new", decide=change)
+    assert (new.chain, queue_store.get(conn, old.seq).state,
+            queue_store.get(conn, waiter.seq).settings) == (
+                "old", "removed", {"after": new.seq})
+
+    def refuse(_new, _open_jobs):
+        raise ValueError("no")
+
+    with pytest.raises(ValueError, match="no"):
+        add(conn, job_id="rolled-back", decide=refuse)
+    assert queue_store.find(conn, "rolled-back") is None
+    assert queue_store.get(conn, old.seq).state == "removed"
+
+
 def test_an_id_held_by_a_job_not_yet_ended_is_refused_and_an_ended_ones_is_free(conn):
     first = add(conn)
     with pytest.raises(queue_store.IdInUse) as caught:
@@ -79,6 +106,29 @@ def test_a_notice_is_kept_once_and_marked_told(conn):
     assert queue_store.untold(conn) == []
     assert queue_store.get_event(conn, notice.id).told["state"] == "sent"
     assert queue_store.has_once(conn, "k1")
+
+
+def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
+    step = {"round_step": {"round": "site/fix", "stage": "B2", "step": "build",
+                           "role": "builder"}}
+    made = []
+    for state in (one for one in queue_store.STATES if one not in queue_store.ENDED):
+        job = add(conn, job_id=state, settings=step if state == "waiting" else {})
+        if state != "waiting":
+            job = queue_store.update(conn, job.seq, state=state)
+        made.append(job)
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="done", at=at(1))
+    recent = add(conn, job_id="recent", settings=step)
+    queue_store.update(conn, recent.seq, state="failed", at=at(3))
+
+    rows = queue_store.stage_jobs(conn, at(2))
+
+    assert [row["job_id"] for row in rows] == [job.job_id for job in made] + ["recent"]
+    assert rows[0] == {"job_id": "waiting", "state": "waiting",
+                       "work_dir": "/work/site", "round": "site/fix", "stage": "B2",
+                       "step": "build", "ended_at": None}
+    assert rows[-1]["ended_at"] == at(3)
 
 
 def test_the_sweep_deletes_old_ended_jobs_and_keeps_their_end_on_a_binding(conn):
@@ -271,8 +321,69 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [
         "c", "a", "b"]
+
+
+def _row_and_events(conn, seq: int) -> tuple[dict, list[dict]]:
+    return (queue_store.get(conn, seq).as_json(),
+            [event.as_json() for event in queue_store.events(conn, seq)])
+
+
+def test_a_replace_writes_brief_settings_columns_and_event_in_the_jobs_own_row(conn):
+    job = add(conn, job_id="j", settings={"one_per": "repo", "level": "high"})
+    other = add(conn, job_id="other")
+    queue_store.write_first_ranks(conn, ["j"])
+    was = queue_store.get(conn, job.seq)
+
+    def decide(row, open_jobs):
+        assert row.seq == job.seq
+        assert [one.job_id for one in open_jobs] == ["other"]
+
+    new = queue_store.replace(
+        conn, was, brief="Fix the other typo.",
+        settings={"one_per": "lane", "level": "high"},
+        columns={"work": "check", "notify": "lead", "cwd": "/work/other",
+                 "harness": "claude"},
+        event=queue_store.NewEvent("replaced", {"by": "ana"}), decide=decide, at=at(1))
+    assert (new.seq, new.job_id, new.chain, new.state, new.created_at, new.first_rank) == (
+        was.seq, "j", "j", "waiting", was.created_at, was.first_rank)
+    assert (new.brief, new.work, new.notify, new.cwd, new.harness) == (
+        "Fix the other typo.", "check", "lead", "/work/other", "claude")
+    assert new.settings == {"one_per": "lane", "level": "high",
+                            queue_store.FIRST_RANK: was.first_rank}
+    [event] = [e for e in queue_store.events(conn, job.seq) if e.kind == "replaced"]
+    assert (event.detail, event.at) == ({"by": "ana"}, at(1))
+    assert queue_store.get(conn, other.seq).brief == "Fix the typo."
+
+
+def test_a_replace_refused_inside_its_write_leaves_the_row_and_its_events(conn):
+    job = add(conn, job_id="j")
+    add(conn, job_id="other")
+    before = _row_and_events(conn, job.seq)
+
+    def refuse(row, open_jobs):
+        raise RuntimeError("refused")
+
+    with pytest.raises(RuntimeError, match="refused"):
+        queue_store.replace(conn, job, brief="New.", settings={"x": 1}, columns={},
+                            event=queue_store.NewEvent("replaced"), decide=refuse)
+    assert _row_and_events(conn, job.seq) == before
+    with pytest.raises(store.TooLarge):
+        queue_store.replace(conn, job, brief="x" * (store.CAP + 1), settings={},
+                            columns={}, event=queue_store.NewEvent("replaced"))
+    assert _row_and_events(conn, job.seq) == before
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
+
+
+def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
+    job = add(conn, job_id="j")
+    queue_store.update(conn, job.seq, state="held",
+                       settings={"held_from": "waiting"})
+    before = _row_and_events(conn, job.seq)
+    assert queue_store.replace(conn, job, brief="New.", settings={}, columns={},
+                               event=queue_store.NewEvent("replaced")) is None
+    assert _row_and_events(conn, job.seq) == before

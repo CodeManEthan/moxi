@@ -10,8 +10,8 @@
 import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
 
 import type {
-  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
-  Since, StartedIn, Unreadable, Worker,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, OnHold, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Since, StartedIn, Unreadable, Usual, Worker,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -321,6 +321,64 @@ export function lineAge(round: Round, line: Line, columns: readonly Column[], le
   if (line.kind !== "build") return { text: "", title: "" };
   const text = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
   return { text, title: text ? `${text} since ${line.stage ?? "its build"} was commissioned` : "" };
+}
+
+// --- how long building usually takes ----------------------------------------------------
+
+/** The words under an open build's line, with their hover title. */
+export interface UsualWords {
+  text: string;
+  title: string;
+}
+
+/** A repo's entry in `usual`, found by its key in any letter case. */
+export function usualOf(usual: Readonly<Record<string, Usual>>, repo: string | null | undefined): Usual | null {
+  if (!repo) return null;
+  const key = repo.toLowerCase();
+  const found = Object.entries(usual).find(([name]) => name.toLowerCase() === key);
+  return found ? found[1] : null;
+}
+
+/** A range in the shared form: `10m to 2h 30m`, or `15m` where its ends are equal. */
+export function rangeWord(lowS: number, highS: number, lengths: Lengths): string {
+  return lowS === highS ? lengths.duration(lowS) : `${lengths.duration(lowS)} to ${lengths.duration(highS)}`;
+}
+
+/** What an open build's line says of its time, and its title: while with its builder,
+ * when the builder started and how long building usually takes in its repo (`usually
+ * built in`), the guess for a small project with too few builds (`a guess: built in`), or
+ * `usual time not known yet`; once handed over, only when it started; with no start on
+ * record, when it was commissioned. Null for a line with no open build. A build past its
+ * range reads as before it passed. */
+export function usualWords(line: Line, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
+                           lengths: Lengths): UsualWords | null {
+  const building = line.building;
+  if (!building) return null;
+  const stage = line.stage ?? "The build";
+  if (building.started_at === null) {
+    const ago = ageWord(cellAt(line, columns, "commission")?.done_at, lengths);
+    return { text: `${stage} commissioned${ago ? ` ${ago} ago` : ""}, no start recorded`, title: "" };
+  }
+  const ago = ageWord(building.started_at, lengths);
+  const started = `${stage} started${ago ? ` ${ago} ago` : ""}`;
+  if (building.handed_over_at !== null) return { text: started, title: "" };
+  const repo = line.repo ?? "";
+  const entry = usualOf(usual, repo);
+  if (entry === null || entry.low_s === null || entry.high_s === null) {
+    return { text: `${started}, usual time not known yet`, title: entry ? tooFew(repo, entry) : "" };
+  }
+  const range = rangeWord(entry.low_s, entry.high_s, lengths);
+  if (entry.guess) {
+    return { text: `${started}, a guess: built in ${range}`,
+             title: `${tooFew(repo, entry)} Until then this is a guess for a project of its size, not from its own builds.` };
+  }
+  return { text: `${started}, usually built in ${range}`,
+           title: `Building usually takes ${range} in ${repo}, from the builder's start to the hand-over for review, `
+             + `by its last ${entry.builds} builds. Fixes, checks and landing come after.` };
+}
+
+function tooFew(repo: string, entry: Usual): string {
+  return `${repo} shows a usual time after ${entry.needed} builds; it has ${entry.builds}.`;
 }
 
 // --- phrases -------------------------------------------------------------------------------
@@ -958,6 +1016,14 @@ export function workerSections(record: RecordValue, ctx: Context): Section[] {
   return made;
 }
 
+/** A round's stages on hold in a line for each mark: the stages it holds, then whose
+ * mark it is and its pointer as the board says them (`said`). */
+export function holdLines(held: readonly OnHold[] | undefined): string[] {
+  const together = new Map<string, string[]>();
+  for (const one of held ?? []) together.set(one.said, [...(together.get(one.said) ?? []), one.stage]);
+  return [...together].map(([said, stages]) => `On hold: ${stages.join(", ")} (${said})`);
+}
+
 /** A step record's sections, in the record's order: build sessions, facts, the step's
  * times (from `cell`, its cell on the board), CI, checks run, verdicts, open findings,
  * drift, finish gates, decisions, the operator's items, settled questions, fixes owed,
@@ -1408,6 +1474,11 @@ export const KEY_HERE = "▼ marks where a line is: on a build's line, its stage
 export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, then ratify, retro and the close. "
   + "One line per build in flight; landed and unstarted stages are folded. The last column is how long since "
   + "the round's newest event, and on a build's line since its commission.";
+export const KEY_USUAL = "Under a build's line, while its builder has it: when the builder started and how long "
+  + "building usually takes in its project, from the builder's start to the hand-over for review, by its last 40 "
+  + "builds once it has 20. A small project with fewer shows a guess, called one; a large one says its usual time "
+  + "is not known yet. Once handed over only the start shows; with no start on record, when it was commissioned. "
+  + "No finish time is given.";
 export const KEY_TITLE = "Key";
 
 /** The where-it-is codes and their words, as the key lists them. A code's own words are
@@ -1560,6 +1631,21 @@ export const PHONE_PX = 720;
 export const AT_DESK = "Answer these at your desk.";
 /** How many builds in flight the phone's sheet draws. */
 export const SHEET_BUILDS = 3;
+
+/** The words of a round's open builds the phone's list shows under the round's phrase:
+ * up to `SHEET_BUILDS`, then how many more (`and 2 more builds`). */
+export function phoneUsual(round: Round, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
+                           lengths: Lengths): string[] {
+  const words = usualAll(round, usual, columns, lengths).map((one) => one.text);
+  const rest = words.length - SHEET_BUILDS;
+  return rest > 0 ? [...words.slice(0, SHEET_BUILDS), `and ${count(rest, "more build")}`] : words;
+}
+
+/** The words of every open build of a round, in the order of its lines. */
+export function usualAll(round: Round, usual: Readonly<Record<string, Usual>>, columns: readonly Column[],
+                         lengths: Lengths): UsualWords[] {
+  return round.lines.map((line) => usualWords(line, usual, columns, lengths)).filter((one) => one !== null);
+}
 
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
  * flight, each step a row named for the step and its state, with its times when `lengths`

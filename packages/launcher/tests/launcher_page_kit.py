@@ -535,6 +535,57 @@ def home_prompt(page: Any) -> Any:
 REVIEW = "/m/ui/api/settings/review"
 
 
+def without_cloud(where: Any) -> None:
+    """Answers the reads of `/api/targets` in `where`, a page or a browser context, with
+    `cloud_offered` and `cloud_notes_offered` false, so the button's menu lists the same
+    places whether cloud is installed and loads on this machine or not. The launcher's
+    `ui_contexts` does this to every context it opens; a test that wants the Cloud row
+    answers the read on its page, and a page's route is taken before its context's."""
+    def targets(route: Any) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False,
+                                             "cloud_notes_offered": False})
+    where.route("**/m/launcher/api/targets", targets)
+
+
+def unroute_context(context: Any) -> None:
+    """Drops every route on `context` and its open pages, ignoring errors from fetches
+    still in flight when the context closes so none raise into teardown or the next test."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    for page in list(context.pages):
+        if not page.is_closed():
+            try:
+                page.unroute_all(behavior="ignoreErrors")
+            except PlaywrightError:
+                pass
+    if not context.is_closed():
+        try:
+            context.unroute_all(behavior="ignoreErrors")
+        except PlaywrightError:
+            pass
+
+
+@contextmanager
+def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
+    """Wraps `open_context` so every context it opens answers `/api/targets` with
+    `cloud_offered` false (`without_cloud`), and unroutes each context and its open pages
+    before `open_context`'s teardown closes the context."""
+    opened: list[Any] = []
+
+    def open_wrapped(*args: Any, **kwargs: Any) -> Any:
+        context = open_context(*args, **kwargs)
+        without_cloud(context)
+        opened.append(context)
+        return context
+
+    try:
+        yield open_wrapped
+    finally:
+        for context in opened:
+            unroute_context(context)
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and
@@ -693,6 +744,107 @@ def left_out(root: Path, *modules_: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     names = sorted(f"moxi_{name}" for name in modules_)
     (root / "sitecustomize.py").write_text(_LEFT_OUT.format(names=set(names)))
+    return root
+
+
+#: What `toy_site` writes: the `toy` harness shipped beside the real ones at start.
+_TOY = '''"""The launcher's page kit wrote this: each process started with this directory and the
+launcher's tests folder on its path ships the test harness `toy` (`launcher_plain_kit`),
+its slot launches in a mode of their own, with a mode for the `acp` target; those two
+modes' `links` add comms, and its rows pass their flags in them as in its first mode. turns' ACP profile, command and checks for `toy` are stood in
+for, and the plain composer carries the comms rows on a `toy` target whose links name
+comms."""
+
+import launcher_plain_kit as kit
+from moxi_launcher import catalog, presets
+from moxi_launcher.compose import plain
+
+COMMS_ROWS = frozenset({{"director", "identity", "scope"}})
+
+
+class _Set:
+    """`kit.install`'s one use of pytest's monkeypatch, for the life of the process."""
+
+    def setattr(self, target, name, value):
+        setattr(target, name, value)
+
+
+def _not_carried(harness, name, target=None, _real=plain.not_carried):
+    if (harness == kit.NAME and target is not None and name in COMMS_ROWS
+            and "comms" in (catalog.linked(harness, target) or ())):
+        return None
+    return _real(harness, name, target)
+
+
+def _acp_profile(harness, _real=presets.acp_profile):
+    return object() if harness == kit.NAME else _real(harness)
+
+
+def _acp_host(_real=presets.acp_host):
+    return _real() or "acp-host"
+
+
+def _acp_command(harness, env=None, _real=presets.acp_command):
+    return ("acp-host",) if harness == kit.NAME else _real(harness, env)
+
+
+def _posture_files(harness, cwd, env, _real=presets.check_posture_files):
+    return None if harness == kit.NAME else _real(harness, cwd, env)
+
+
+def _acp_guards(harness, cwd, env, _real=presets.check_acp_guards):
+    return () if harness == kit.NAME else _real(harness, cwd, env)
+
+
+_set = _Set()
+_meta = kit.META
+for _old, _new in {split!r}:
+    _meta = _meta.replace(_old, _new, 1)
+_set.setattr(kit, "META", _meta)
+_set.setattr(kit, "ROWS", kit.ROWS.replace({modes!r}, {all_modes!r}))
+kit.install(_set, meta={meta!r})
+_set.setattr(presets, "acp_profile", _acp_profile)
+_set.setattr(presets, "acp_host", _acp_host)
+_set.setattr(presets, "acp_command", _acp_command)
+_set.setattr(presets, "check_posture_files", _posture_files)
+_set.setattr(presets, "check_acp_guards", _acp_guards)
+_set.setattr(plain, "not_carried", _not_carried)
+'''
+
+#: The toy harness's mode for the `acp` target, whose `links` add comms.
+TOY_ACP_MODE = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+                'links = ["slots", "projects", "comms"]\n'
+                '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+#: What `toy_site` changes in the toy catalog: its terminal and slot mode becomes a mode for
+#: the terminal and one for a slot whose `links` add comms, which its help covers too.
+_TOY_SPLIT = (
+    ('targets = ["terminal", "slot"]\nprompt = "argv"\n',
+     'targets = ["terminal"]\nprompt = "argv"\n\n[catalog.modes.slotted]\nwords = "toy"\n'
+     'args = []\ntargets = ["slot"]\nprompt = "argv"\nlinks = ["slots", "projects", "comms"]\n'),
+    ('modes = ["interactive", "single"]\nothers', 'modes = ["interactive", "single", "slotted"]\nothers'),
+)
+
+#: The modes the toy's rows name, and what `toy_site` names in their place: every mode but
+#: the headless one's own (`output_format` keeps naming it alone).
+_TOY_MODES = 'modes = ["interactive", "single"]'
+_TOY_ALL_MODES = 'modes = ["interactive", "single", "slotted", "acp"]'
+
+
+def toy_site(root: Path) -> Path:
+    """A directory that, put first on a test shell's `site` with the tests folder after it
+    (`FakeSlots.options`), ships the plain test harness `toy` in the shell and every page
+    server it starts: its `sitecustomize.py` installs it with a mode for the `acp` target
+    (`TOY_ACP_MODE`) and its slot launches in a mode of their own, those two modes'
+    `links` adding comms, so the comms rows are offered on `acp` and on a slot and not on
+    the terminal or headless. turns' ACP profile, command and checks for it are stood in
+    for, so the form names its `acp` mode and a preview there reads none of turns, and the
+    plain composer carries the comms rows on those targets.
+    Returns the directory."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "sitecustomize.py").write_text(
+        _TOY.format(meta=TOY_ACP_MODE, split=_TOY_SPLIT, modes=_TOY_MODES,
+                    all_modes=_TOY_ALL_MODES))
     return root
 
 

@@ -39,16 +39,41 @@ Ask = Callable[[], Mapping | None]
 
 
 def doctor_rows(env=None) -> list:
-    """The move of comms 0.2's files and what it left, the reserved names (which also
-    revokes a granted sender whose claim has ended), comms' tools, each session whose
-    adapter is gone, then one `told: <module>` row per module the teller has a record for
-    (`teller.doctor_rows`)."""
-    from . import reserved, teller
+    """The queue owner, the Claude account a ring runs as when one is named, the move of
+    comms 0.2's files and what it left, the reserved names (which also revokes a granted
+    sender whose claim has ended), comms' tools, each session whose adapter is gone, each
+    binding of a seat's name with no launch of that seat (`seat_mark_rows`), then
+    one `told: <module>` row per module the teller has a record for
+    (`teller.doctor_rows`), then a row for each message sent into a terminal that hasn't
+    shown it whose notice reached nobody (`unseen.doctor_rows`)."""
+    from . import reserved, teller, unseen
     from .store import upgrade_0_2
 
-    return (queue_owner_rows(env) + upgrade_0_2.doctor_rows(env) + reserved.doctor_rows(env)
-            + mcp_rows(env=env) + adapter_rows(env=env)
-            + teller.doctor_rows(env, restart=restart))
+    return (queue_owner_rows(env) + ring_account_rows(env) + upgrade_0_2.doctor_rows(env)
+            + reserved.doctor_rows(env) + mcp_rows(env=env) + adapter_rows(env=env)
+            + seat_mark_rows(env=env) + teller.doctor_rows(env, restart=restart) + unseen.doctor_rows(env))
+
+
+def ring_account_rows(env=None) -> list:
+    """`[connector] account`: no row when it is empty (the ring runs as the default Claude
+    account), `ok` when the core lists it as a Claude account, and `fail` when it names
+    none, since no ring runs then (`ring.ring_env`)."""
+    from moxi.doctor import Row
+
+    from . import config, ring
+
+    try:
+        account = config.load(env).connector.account
+    except config.ConfigError:
+        return []                          # the queue owner's row names the config's fault
+    if not account:
+        return []
+    _child, why = ring.ring_env(account, env)
+    if why is not None:
+        return [Row(MODULE, "ring account", "fail", f"{why}, so no ring runs",
+                    "moxi config set comms connector.account ID with a Claude account's "
+                    "id from moxi config moxi, or empty for the default")]
+    return [Row(MODULE, "ring account", "ok", f"{account}, a listed Claude account")]
 
 
 def queue_owner_rows(env=None) -> list:
@@ -96,6 +121,26 @@ def adapter_rows(*, env=None, proc=None) -> list:
                         f"mail has stopped: the comms adapter of session {session} is "
                         "gone while the session runs, so no message reaches it and its "
                         "sends are refused until a new adapter binds it", STOPPED_FIX))
+    return rows
+
+
+def seat_mark_rows(*, env=None, ask: Ask | None = None) -> list:
+    """A `seat name: <identity>` warn row for each binding of a seat's name whose bind
+    showed no launch of that seat (the `agents` answer's `seat_mark`), with its reason.
+    No row when the daemon doesn't answer; `ask` stands in for its `agents` answer."""
+    from moxi.doctor import Row
+
+    from . import name_holders
+
+    answer = ask() if ask is not None else ask_daemon("agents", env)
+    rows = []
+    for b in (answer or {}).get("bindings") or ():
+        mark = name_holders.mark_of(b.get("seat_mark")) if isinstance(b, Mapping) else None
+        if mark is None or not b.get("qualified"):
+            continue
+        rows.append(Row(MODULE, f"seat name: {b['qualified']}", "warn",
+                        f"bound, {mark.text}",
+                        f"once that session has ended: moxi launcher run --seat {mark.seat}"))
     return rows
 
 
@@ -301,6 +346,12 @@ def tokens_row(*, env=None, now: Callable[[], float] = time.time):
 
 def ask_endpoint(env=None) -> Mapping | None:
     """The running daemon's `mcp_endpoint` answer, or None when none answers."""
+    return ask_daemon("mcp_endpoint", env)
+
+
+def ask_daemon(verb: str, env=None) -> Mapping | None:
+    """The running daemon's answer to `verb`, asked with no arguments, or None when none
+    answers."""
     from .client import DaemonClient
     from .paths import daemon_socket
 
@@ -309,7 +360,7 @@ def ask_endpoint(env=None) -> Mapping | None:
     except Exception:                                            # noqa: BLE001
         return None
     try:
-        return client.call("mcp_endpoint", {})
+        return client.call(verb, {})
     except Exception:                                            # noqa: BLE001
         return None
     finally:
@@ -336,4 +387,5 @@ def _port_of(url) -> int | None:
 
 __all__ = ["ASK_WAIT", "MODULE", "RELAUNCH", "REVOKED_WINDOW", "STOPPED_FIX", "SUPERVISED",
            "adapter_rows", "doctor_rows", "endpoint_row", "health", "mcp_rows", "port_row",
-           "port_taken_fix", "queue_owner_rows", "revoked_rows", "tokens_row"]
+           "port_taken_fix", "queue_owner_rows", "revoked_rows", "ring_account_rows",
+           "tokens_row"]

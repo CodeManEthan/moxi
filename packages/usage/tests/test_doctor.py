@@ -1,6 +1,7 @@
-"""usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, turns, and which main windows the readings store has read. Every root is in the
-test's tmp; `now` is an argument."""
+"""usage's doctor rows: models, the index, usage points, turns, and plan windows.
+
+Every root is in the test's tmp; ``now`` is an argument.
+"""
 
 import calendar
 import datetime as dt
@@ -15,6 +16,7 @@ from moxi_dev.testing import toml_string
 
 import moxi.store
 from moxi import modules
+from moxi.paths import Layout
 from moxi_sessions import api as sessions
 from moxi_usage import doctor, index, models, notices, readings, store
 
@@ -70,8 +72,21 @@ def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["store", "accounts", "models.snapshot",
                                        "models.unpriced", "index", "codex.imports",
-                                       "marks", "turns", "notices", "windows"]
+                                       "points", "marks", "turns", "notices", "windows"]
     assert {r.module for r in found} == {"usage"}
+
+
+def test_the_points_row_says_what_evidence_there_is_without_a_bundle():
+    write_config('[[usage_account]]\nid = "work"\nname = "Work"\nharness = "codex"\n'
+                 'home = "default"\nplan = { tier = "Team", windows = ['
+                 '{ id = "codex", name = "5h", minutes = 300 }] }\n')
+    found = row("points")
+    assert found.state == "ok"
+    assert found.detail.startswith("1 of 7 accounts have complete plans, 2 have no usage "
+                                   "reader; 0 attributed requests and 0 attributed window "
+                                   "readings")
+    assert "5 complete intervals and 3 percentage points of movement" in found.detail
+    assert "bundle" not in found.detail
 
 
 def test_the_rows_write_nothing():
@@ -98,6 +113,7 @@ _UNREAD = ("no readings store yet. "
            "claude 7d: not read in the last 8 days; "
            "codex 5h: not read in the last 8 days; "
            "codex 7d: not read in the last 8 days; "
+           "muse 7d: not read in the last 8 days; "
            "grok 7d: not read in the last 8 days; "
            "antigravity 5h: not read in the last 8 days; "
            "antigravity 7d: not read in the last 8 days")
@@ -152,6 +168,7 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "claude 7d: not read in the last 8 days; "
         "codex 5h: not read in the last 8 days; "
         "codex 7d: not read in the last 8 days; "
+        "muse 7d: not read in the last 8 days; "
         "grok 7d: not read in the last 8 days; "
         "antigravity 5h: not read in the last 8 days; "
         "antigravity 7d: not read in the last 8 days")
@@ -162,13 +179,14 @@ def test_every_main_window_read_is_ok():
           _reading("claude", "plan", 10080, NOW - 60),
           _reading("codex", "codex", 300, NOW - 60),
           _reading("codex", "codex", 10080, NOW - 60),
+          _reading("muse", "allowance", 10080, NOW - 60),
           _reading("grok", "credits", 10080, NOW - 60),
           _reading("antigravity", "gemini", 300, NOW - 60),
           _reading("antigravity", "gemini", 10080, NOW - 60))
     found = row("windows")
     assert found.state == "ok"
     assert found.detail == ("claude 5h: read; claude 7d: read; "
-                            "codex 5h: read; codex 7d: read; grok 7d: read; "
+                            "codex 5h: read; codex 7d: read; muse 7d: read; grok 7d: read; "
                             "antigravity 5h: read; antigravity 7d: read")
 
 
@@ -332,7 +350,8 @@ def test_with_no_index_no_model_is_named():
 
 def test_models_seen_lately_with_no_price_or_no_window_are_named():
     write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n'
-                 '[[model]]\nid = "nowindow-1"\ninput = 1.0\noutput = 2.0\n')
+                 'cache_read = 0.1\n'
+                 '[[model]]\nid = "nowindow-1"\ninput = 1.0\noutput = 2.0\ncache_read = 0.1\n')
     put_requests(request("r1", "priced-1"), request("r2", "nowindow-1"),
                  request("r3", "mystery-1"), request("r4", "mystery-1"),
                  request("r5", "long-ago-1", ts=NOW - 40 * DAY),
@@ -340,16 +359,131 @@ def test_models_seen_lately_with_no_price_or_no_window_are_named():
     found = row("models.unpriced")
     assert found.state == "warn" and found.fix == "moxi usage prices update"
     assert "2 of the models seen in the last 30 days" in found.detail
-    assert "mystery-1 (no price, no window), nowindow-1 (no window)" in found.detail
+    assert ("mystery-1 (no price, no window; marks estimated from standing ratios), "
+            "nowindow-1 (no window)") in found.detail
     assert "priced-1" not in found.detail and "long-ago-1" not in found.detail
     assert "synthetic" not in found.detail
 
 
 def test_every_model_seen_known_is_ok():
-    write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n')
+    write_config('[[model]]\nid = "priced-1"\ninput = 1.0\noutput = 2.0\nwindow = 1000\n'
+                 'cache_read = 0.1\n')
     put_requests(request("r1", "priced-1"))
     found = row("models.unpriced")
-    assert found.state == "ok" and "(1) has a price and a window" in found.detail
+    assert found.state == "ok" and (
+        "(1) has a price, a cache-read price and a window") in found.detail
+
+
+# --- models.unpriced: estimated marks and what lacking a fact costs ------------------------
+
+#: The date of NOW, UTC, and three days before it.
+TODAY, OLD = "2026-10-30", "2026-10-27"
+FULL = {"input": 1.0, "output": 2.0, "cache_read": 0.1, "window": 1000}
+UPDATE = "For the real numbers run moxi usage prices update."
+
+
+@pytest.fixture()
+def own_table(monkeypatch):
+    """A shipped table of the test's own: acme-coder-1 priced in full, a row lacking its
+    cache-read price, one lacking its window, one with an input price of 0 and no window,
+    one priced only under the acme prefix, and one whose cache-read price is its
+    provider's default."""
+    monkeypatch.setattr(models, "_shipped", doc({
+        "acme-coder-1": FULL,
+        "acme-nocache-1": {"input": 1.0, "output": 2.0, "window": 1000},
+        "acme-nowindow-1": {"input": 1.0, "output": 2.0, "cache_read": 0.1},
+        "acme-free-1": {"input": 0.0, "output": 0.0},
+        "acme/acme-coder-3": FULL,
+        "beta-default-1": {"input": 1.0, "output": 2.0, "window": 1000, "provider": "beta"},
+    }, defaults={"beta": {"cache_read": 0.1}}))
+    monkeypatch.setattr(models, "_cached", None)
+
+
+def provided(rid, model, provider):
+    return sessions.Request(harness="claude", request_id=rid, time=NOW - DAY, model=model,
+                            provider=provider, input_tokens=10, output_tokens=5)
+
+
+def put_snapshot(date):
+    path = models.snapshot_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc({"other-model-1": FULL}, date=date)))
+
+
+def test_each_missing_fact_is_named_with_the_basis_its_marks_would_go_by(own_table):
+    put_requests(request("r1", "acme-coder-1"), request("r2", "acme-coder-2"),
+                 request("r3", "acme-nocache-1"), request("r4", "acme-nowindow-1"),
+                 request("r5", "acme-nobody-9"))
+    found = row("models.unpriced")
+    assert found.state == "warn" and found.fix == "moxi usage prices update"
+    assert found.detail == (
+        "4 of the models seen in the last 30 days lack a fact: "
+        "acme-coder-2 (no price, no window; marks estimated from acme-coder-1), "
+        "acme-nobody-9 (no price, no window; marks estimated from standing ratios), "
+        "acme-nocache-1 (no cache-read price; marks estimated from standing ratios), "
+        "acme-nowindow-1 (no window). "
+        "Those with no price have an unknown cost: their tokens are counted as unpriced. "
+        "Those with no cache-read price at all are counted as unpriced in any cost that "
+        f"holds their cache reads. {UPDATE}")
+
+
+def test_a_model_lacking_only_its_cache_read_price_or_window_is_not_said_unpriced(own_table):
+    put_requests(request("r1", "acme-nowindow-1"), request("r2", "beta-default-1"))
+    found = row("models.unpriced")
+    assert found.state == "warn"
+    assert found.detail == (
+        "2 of the models seen in the last 30 days lack a fact: "
+        "acme-nowindow-1 (no window), "
+        "beta-default-1 (no cache-read price; marks estimated from standing ratios). "
+        "Those whose cache-read price is their provider's default have their cache reads "
+        f"priced at it. {UPDATE}")
+    assert "counted as unpriced" not in found.detail
+
+
+def test_a_model_with_an_input_price_of_0_or_priced_under_its_provider_is_left_out(
+        own_table):
+    put_requests(request("r1", "acme-free-1"), provided("r2", "acme-coder-3", "acme"),
+                 request("r3", "acme-coder-1"))
+    found = row("models.unpriced")
+    assert found.state == "ok"
+    assert found.detail == ("every model seen in the last 30 days (3) has a price, a "
+                            "cache-read price and a window")
+
+
+def test_a_model_priced_only_under_another_provider_is_named(own_table):
+    put_requests(provided("r1", "acme-coder-3", "other"))
+    found = row("models.unpriced")
+    assert found.state == "warn" and "acme-coder-3 (no price, no window; marks estimated " \
+        "from acme-coder-1)" in found.detail
+
+
+@pytest.mark.parametrize("date,fresh", [(TODAY, True), (OLD, False)])
+def test_how_the_real_numbers_get_in_is_said_once_for_several_models(own_table, date,
+                                                                      fresh):
+    put_snapshot(date)
+    put_requests(request("r1", "acme-coder-2"), request("r2", "acme-nobody-9"))
+    found = row("models.unpriced")
+    config = Layout("usage").config_file()
+    if fresh:
+        said = (f"The price table of {date} lacks them too: add a [[model]] row for each to "
+                f"{config} with id, input, output, cache_read and window.")
+        assert found.fix == "moxi config usage"
+    else:
+        said = UPDATE
+        assert found.fix == "moxi usage prices update"
+    assert found.detail.endswith(said) and found.detail.count(said) == 1
+    assert found.detail.count("[[model]]") == (1 if fresh else 0)
+
+
+def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
+    put_snapshot(TODAY)
+    put_requests(request("r1", "acme-coder-2"))
+    found = row("models.unpriced")
+    config = Layout("usage").config_file()
+    assert found.detail.endswith(
+        f"The price table of {TODAY} lacks it too: add a [[model]] row to {config} with "
+        "id, input, output, cache_read and window.")
+    assert found.fix == "moxi config usage"
 
 
 # --- index -------------------------------------------------------------------------------
@@ -466,7 +600,8 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
-        "floor), prompt (the lines still waiting for the session), gone (forgetting a "
+        "floor), prompt (the lines still waiting for the session), turn (a turn's end, "
+        "for the crossing's reminder), gone (forgetting a "
         "session's fired marks), usage (Claude limits), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "
@@ -488,7 +623,7 @@ def test_the_marks_row_sweeps_old_files_and_counts():
         os.utime(marks_dir / name, (NOW - age * 86400, NOW - age * 86400))
     found = row("marks")
     assert found.state == "ok"
-    assert found.detail == ("1 session with fired marks kept; deleted 1 fired-mark file "
+    assert found.detail == ("1 session with marks files kept; deleted 1 marks file "
                             "and 0 stop latches older than 7 days and the ceiling markers "
                             "of 0 agents older than 7 days")
     assert sorted(p.name for p in marks_dir.iterdir()) == ["claude-new.json"]
@@ -507,8 +642,37 @@ def test_the_marks_row_sweeps_old_stop_latches_at_marks_max_age_days():
         os.utime(stop_dir / name, (NOW - age * 86400, NOW - age * 86400))
     found = row("marks")
     assert found.state == "ok"
-    assert "deleted 0 fired-mark files and 1 stop latch older than 7 days" in found.detail
+    assert "deleted 0 marks files and 1 stop latch older than 7 days" in found.detail
     assert sorted(p.name for p in stop_dir.iterdir()) == ["claude-new.json"]
+
+
+def test_the_marks_row_counts_safety_stamped_sessions_unread_and_on_an_assumed_window():
+    from moxi_usage import mark
+
+    usage = sessions.testing.usage
+    marks_dir = mark.state_dir()
+    marks_dir.mkdir(parents=True)
+    ids = {"gone": "0190b000-0000-7000-8000-0000000005a1",
+           "assumed": "0190b000-0000-7000-8000-0000000005a2",
+           "unstamped": "0190b000-0000-7000-8000-0000000005a3"}
+    for kind, session_id in ids.items():
+        stamps = {"notice": "1x", "crossing": "off"}
+        if kind != "unstamped":
+            stamps["safety"] = "60%"
+        mark.state_file("claude", session_id).write_text(json.dumps(
+            {"schema": 1, "harness": "claude", "session_id": session_id, "marks": stamps,
+             "readers": {}, "updated_at": NOW}))
+    t = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                          session_id=ids["assumed"])
+    t.user("go")
+    t.request(usage_block=usage(input_tokens=90_000, cache_read=1000, cache_write=0),
+              model="claude-nobody-9").text("ok")
+    t.flush()
+    found = row("marks")
+    assert found.state == "ok"
+    assert found.detail.endswith("; 2 sessions with a safety limit, 1 whose size can't be "
+                                 "read and 1 on an assumed window")
+    assert found.detail.startswith("3 sessions with marks files kept")
 
 
 def test_the_marks_row_with_nothing_kept_is_ok():
@@ -522,11 +686,13 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert found.ok, found.reason
     assert found.doctor == "moxi_usage.doctor:rows"
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
-                                 "stop", "restart_point", "snapshot", "notices"}
+                                 "stop", "restart_point", "snapshot", "notices",
+                                 "price_fetches", "price_fetches_lock"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {
         "MOXI_USAGE_ACCOUNT",
         "MOXI_USAGE_CROSSING_AT",
+        "MOXI_USAGE_SAFETY_AT",
         "MOXI_USAGE_STOP_AT",
         "MOXI_USAGE_STOP_AT_COMMIT",
         "MOXI_USAGE_STOP_HANDOFF",
@@ -573,7 +739,7 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert all(r["state"] != "fail" for r in out if r not in refused), out
     assert code == (1 if refused else 0), out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
-            "marks", "turns"} <= set(names)
+            "points", "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"
 
 

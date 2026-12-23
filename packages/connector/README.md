@@ -33,8 +33,9 @@ one-time code minted at your own terminal, and each key is minted there too.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
-`redirect_uris`, `refresh_days`, `tools.withheld`, `startup.instructions.enabled` and
-`startup.instructions.directory`; `moxi config connector` shows them.
+`redirect_uris`, `refresh_days`, `tools.withheld`, `facilitate.reminder`,
+`startup.instructions.enabled` and `startup.instructions.directory`; `moxi config
+connector` shows them.
 
 `tools.withheld` lists tools the door serves to no sign-in or key, whichever module gives
 them: the app doesn't see them in the tool list, and a call to one answers that no such
@@ -220,9 +221,11 @@ Moxi identifier: IDENTIFIER
 ```
 
 An identifier is 1 to 64 lowercase ASCII letters, digits or hyphens, beginning
-and ending with a letter or digit. It selects instructions and handoffs; it is not a
-secret or an authentication boundary. A signed-in client can request any valid
-identifier it knows.
+and ending with a letter or digit. It selects instructions and handoffs, and, where
+comms lists the identifier among its names (comms' `[connector] identities`), the comms
+name the chat reads and sends as; it is not a secret or an authentication boundary. A
+signed-in client can request any valid identifier it knows. Pass the same identifier to
+comms' tools as `identifier`.
 
 `moxi connector status` prints the line under the URL while `startup` is served.
 
@@ -240,7 +243,7 @@ never dropped for length. Each section comes from the module that gives it:
 | section | module | what it shows |
 |---|---|---|
 | questions | rounds | the questions and decisions waiting on your answer |
-| mail | comms | how many messages wait for the chat's identity, and from whom; it marks nothing read |
+| mail | comms | how many messages wait for the comms name the chat's identifier picks, and from whom; it marks nothing read |
 | work | launcher | the agent sessions running now, by project |
 
 The exact identifier's handoff has its own Handoff block before Start-up context, with a
@@ -262,21 +265,66 @@ Facilitate mode is for when the app only passes words between the user and the a
 The user turns it on and off by asking the app; the app then calls the connector's own
 tool `facilitate` with `on` true or false, and it answers `Facilitate mode is on.` or
 `Facilitate mode is off.` It is off by default. While it is on, every Moxi tool reply
-the app gets ends with this reminder, after one blank line, and a reply with a
-structured value also carries it as the value's `facilitate`:
+the app gets ends with a reminder, after one blank line, and a reply with a structured
+value also carries it as the value's `facilitate`. Unless you give words of your own, the
+reminder is:
 
 > Facilitate mode is on: you are only passing words between the user and the agents.
 > Give the user each agent's words as they are, and give the agents the user's words as
 > they are. Don't add your own opinions unless the user asks for them.
 
+The setting `facilitate.reminder` puts your own words in its place. In the config file,
+the same on every system:
+
+```toml
+[facilitate]
+reminder = "Pass every word on as it is."
+```
+
+Or with a command, quoted as your shell quotes:
+
+```sh
+moxi config set connector facilitate.reminder "Pass every word on as it is."
+```
+
+One text serves every sign-in. It may hold at most 800 characters, counted after the
+scrub every answer gets, and the reply carries the scrubbed text. It rides twice on each
+reply, after the text and in the structured value, so a reminder of 800 characters costs
+1,600 characters a reply. `moxi config set` refuses a longer one; one written into the
+file by hand is not used: replies carry the shipped words, the connector logs it once,
+and `moxi connector status` warns. Empty, or only white space, gives the shipped words.
+The connector reads the setting at each reply, so a change reaches the next reply with
+no restart; while the config file doesn't read, the last good words stay.
+
 The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
 that names the chat. Turned on, it stays on in every chat that uses that connector entry
-in the app, until the user turns it off or the sign-in is revoked; either chat can turn
-it off for all. An assistant given a connector entry of its own signs in as its own grant
-and has its own switch. A new sign-in starts off, and the switch outlives a restart of
-the connector. The connector keeps the grant ids that are on in
-`STATE/connector/facilitate/facilitate.json`, and `moxi connector status` names the
-sign-ins that are on.
+in the app, until the user turns it off; either chat can turn it off for all. An
+assistant given a connector entry of its own signs in as its own grant and has its own
+switch, and the switch outlives a restart of the connector.
+
+**The label keeps the switch.** A sign-in minted with `moxi connector code --label phone`
+is the same as an earlier one when it has the same label, comes through the same app (the
+callback list that let it in) and acts as the same identity; a key is the same as an
+earlier key with the same label and identity. A new sign-in that is the same as one that
+was on starts with facilitate mode on, also when the earlier one was revoked (by
+`revoke`, `revoke --all` or `disable`) or has expired. Labels are compared exactly. A
+sign-in with no label, or one made before grants recorded their app, is the same as no
+other: it starts off, and its switch ends with it. Two accounts of one app that sign in
+with one label share its switch, so give each account its own label.
+
+So that a switch is never lost without a word, `moxi connector code` refuses a code with
+no label while a label's switch is on or a live sign-in is on with no label of its own,
+and `moxi connector key` refuses a key with no label while a key's label is on. Both
+refuse a label that differs only in case from one that is on (`Phone` beside `phone`).
+Each refusal exits 3 and says how to go on. After the code, the verb says whether the new
+sign-in starts on and which live sign-in already has the label.
+
+The connector keeps the grant ids and the labels that are on in
+`STATE/connector/facilitate/facilitate.json`. A file from before labels were kept is
+brought over at the connector's first start: a labelled sign-in that was on, and is the
+last made with its label, gives its label the switch. `moxi connector status` names the
+sign-ins that are on, each label that is kept on with no live sign-in, and how many
+characters the reminder holds when it is your own.
 
 The connector can't check that the user asked for a call of `facilitate`: only the tool's
 description, which tells the app to call it when the user says so, holds the app to the
@@ -369,8 +417,12 @@ wake the chat, that the id was refused before, that the `claude` command that wo
 couldn't be found or started, or that the id isn't tested yet. `startup` sends nothing to
 find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
-the module's word in `session_word`, and never holds the id. `startup` stays marked
-read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
+the module's word in `session_word`, and never holds the id. Where sessions' copying of
+cloud sessions is on, sessions also records the id and copies that session's transcript
+to your machine, and the transcript of the chat before it when a new one starts
+(sessions' README, "Cloud sessions"). `startup` stays marked read-only: what it writes is
+the calling chat's own address, through the module that keeps it, and with sessions'
+copying on that chat's own transcript
 ([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of
@@ -473,14 +525,14 @@ A `Provider` holds:
   like an unkeyed one. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
 - `on_identified_session`, optional, interface 6: a plain function of two `str`, the
-  call's checked identifier and the chat's session id, returning a bool. When a provider
-  declares it, `startup` calls it in place of `on_chat_session`, under the same thread,
-  wait and logging rules. `False` says it didn't take the id for that identifier: the call
-  counts it as not taken, not as failed, and logs nothing. One that can't be called is
-  refused with a `warn` row, and the provider is handed no session id. A provider that
-  keys a section other than `last-handoff`, or takes the identifier with the session id,
-  loads interface 6, and with only interface 5 or older offered builds its `Provider`
-  without them.
+  call's checked identifier and the chat's session id, returning a bool. Where the
+  hand-off selects it, `startup` calls it and does not call `on_chat_session`, under the
+  same thread, wait and logging rules. `False` says it didn't take the id for that
+  identifier: the call counts it as not taken, not as failed, and logs nothing. One that
+  can't be called is refused with a `warn` row, and the provider is handed no session id
+  unless `on_chat_session_as` still takes it. A provider that keys a section other than
+  `last-handoff`, or takes the identifier with the session id, loads interface 6, and with
+  only interface 5 or older offered builds its `Provider` without them.
 - `Ctx.tracks()` and `Ctx.did(text, key=None)`, interface 7: a tool declares that it
   records its effects, then records each effect as it happens. A later `did` with the
   same key replaces the earlier line. If a connector stop cuts the call, its restart
@@ -500,12 +552,22 @@ A `Provider` holds:
   `on_identities`, called in a thread with the set of every live grant's identity (None
   for a grant that names none) after the provider starts, after each grant made or
   revoked and every 30 seconds, and `check_identity`, which the mint calls on a name and
-  which returns a refusal text or None. `"none"` acts as no identity: its tools, section
-  and session hand-off are the same whatever the grant. Left unset, as by every provider
+  which returns a refusal text or None. `"none"` acts as no identity: its tools and
+  section are the same whatever the grant, and so is its session hand-off unless it
+  declares `on_chat_session_as`. Left unset, as by every provider
   built for interfaces 1 to 7, the provider is served only to a sign-in that names no
-  identity. A `"caller"` provider's section may declare `read_as(identity)` and the
-  provider `on_chat_session_as(session, identity)`, called in place of `read` and of
-  `on_chat_session`. A provider sets these only when interface 8 is offered.
+  identity. A `"caller"` provider's section may declare `read_as(identity)`, called in
+  place of `read`. The provider may declare `on_chat_session_as(session, identity)`. A
+  provider sets these only when interface 8 is offered. Interface 11 hands a chat's
+  session id by the calling grant to a provider that declares `identity`. A grant that
+  names an identity goes to `on_chat_session_as(session, identity)` when the provider
+  declares one, and otherwise to `on_identified_session` or else `on_chat_session`. A
+  grant that names none goes to `on_identified_session(identifier, session)` when the
+  provider declares one, and otherwise to `on_chat_session_as(session, None)` or else
+  `on_chat_session`. A provider that does not declare `identity`, and one that declares
+  it but not `on_chat_session_as`, is handed the id as before: `on_identified_session`,
+  or else `on_chat_session`. `on_chat_session_as` may answer False. The call counts that
+  as not taken, not as failed, and logs nothing.
 - `reply_key` and `reply_line(identity)`, interface 9: one fixed structured-value key
   and a plain function that returns one line to add to every answer, or None. The
   connector asks all started providers together after the tool answers, waits 0.2

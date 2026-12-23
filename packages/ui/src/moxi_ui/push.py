@@ -181,7 +181,7 @@ def gateway_topics(mounts: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[st
 
 def own_shapes() -> dict[str, dict[str, Any]]:
     """The shapes of the shell's own topics (export data): `ui.servers`, its rows without
-    the volatile fields, `ui.modules`, the modules view, and `ui.checks`, the kept doctor
+    the volatile fields, `ui.modules`, the Modules page's value, and `ui.checks`, the kept doctor
     run."""
     from moxi_ui.loopback.api import Out
 
@@ -366,8 +366,11 @@ class _Upstream:
                     return
                 target = f"{route[0]}?topics={','.join(sorted(topics))}"
                 try:
+                    # One upstream serves every desktop and phone subscriber together, so
+                    # it never carries a single session's person mark.
                     response = await self.push.client.request(
-                        self.module, "GET", target, headers=_ACCEPT, streaming=True)
+                        self.module, "GET", target, headers=_ACCEPT, streaming=True,
+                        person=False)
                 except UpstreamError as exc:
                     if exc.status == 503 and exc.body.get("error") == "stopping":
                         self.set_state("down", "the shell is stopping")

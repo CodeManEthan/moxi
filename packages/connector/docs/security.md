@@ -321,6 +321,15 @@ the same grant can request any valid identifier it knows; Moxi keeps no app-to-i
 map and does not enumerate identifiers. A missing identifier returns no instructions,
 handoff or ordinary context.
 
+Where comms lists several names (`[connector] identities`), the identifier also picks
+the comms name a chat acts for: comms' tools read only the mail of the name the
+identifier picks and send as that name, and `startup` shows that name's mail line and
+records the chat's session as that name's chat address. That choice is the same selector,
+not an authorization boundary: the connector can't tell one chat under a grant from
+another, so any signed-in chat that passes a listed name's identifier reads that name's
+mail and sends as it. No door, route or sign-in is added for a name; each is reached
+through the existing one.
+
 Layered instructions are off by default and ship with no body. When enabled, the global
 file and selected identifier file, each where it exists, must be a stable, bounded UTF-8
 snapshot whose credentials, broad-secret and personal-data scan returns it unchanged. A
@@ -356,13 +365,16 @@ Alongside the identifier, `startup` may take the calling chat's Claude Code sess
 connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
 most 200 characters), stores nothing itself, and hands an id that passes to each module
 that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
-there. `startup` then says, in a fixed line, what comms' file already shows of that id:
+there. Where sessions' copying of cloud sessions is on (`cloud.enabled`), sessions also
+records the id and copies that session's transcript to your machine, and, when a newer
+chat's `startup` gives another id, copies the transcript of the chat before it at once.
+`startup` then says, in a fixed line, what comms' file already shows of that id:
 that it works, was refused before, can't be rung without the `claude` command or isn't
 tested yet. It starts no turn to find out. The
 id never reaches the call log, the answer or any page. The tool stays marked
 read-only: a tool the app asks about before every call can't start a session that runs
-unattended, and the write is the caller's own address, the same id writing the same
-address. "What a chat can write, and what reaches later chats unasked" below names the write and what
+unattended, and the writes are the caller's own address and, with sessions' copying on,
+its own transcript, the same id writing the same address. "What a chat can write, and what reaches later chats unasked" below names the write and what
 it sets off.
 
 ### handoff
@@ -435,24 +447,41 @@ session without that session asking, each with what bounds it:
   unless you set a remote.
 - **Call-log rows.** `startup` logs versions and counts, while `handoff` logs counts and
   the filed path. Neither logs instruction, handoff or provider text.
-- **The chat's address.** `startup` is marked read-only and records one thing, the calling
-  chat's own address (its session id), through comms, into one file in comms' state
-  folder. The newest call wins, and the id is never shown: the `comms chat address` row
-  of `moxi connector status` says only whether an address is recorded, when, when it last
-  changed and whether it is stale.
+- **The chat's address.** `startup` is marked read-only and records the calling chat's
+  own address (its session id), through comms, into one file in comms' state folder. The
+  newest call wins, and the id is never shown: the `comms chat address` row of `moxi
+  connector status` says only whether an address is recorded, when, when it last changed
+  and whether it is stale. Where sessions' copying of cloud sessions is on, sessions also
+  records the id in its list of cloud sessions and copies that session's transcript to
+  this machine, and when a later `startup` gives another id, it copies the transcript of
+  the session before at once. `moxi sessions cloud list` shows the list; `moxi sessions
+  cloud remove` takes a session and its copy away.
 - **A steered chat can move the address.** `startup` records whatever well-formed id a
   chat passes. A chat steered by text it read could pass another session's id from the
-  same account, and rings would then go there as that session's user turns. Bounds: only
-  sessions the machine's claude.ai sign-in can reach, the same framed and capped text,
-  and the next `startup` with the right id takes the address back. `moxi connector
-  status` shows when the address last changed.
+  same account, and rings would then go there as that session's user turns. With
+  sessions' copying on, that session is copied too, onto your own machine, like the
+  chat's own. Bounds: only sessions the machine's claude.ai sign-in can reach, the same
+  framed and capped text, and the next `startup` with the right id takes the address
+  back; a copy stays on your machine, never leaves it through `startup`, and `moxi
+  sessions cloud remove` removes it. `moxi connector status` shows when the address last
+  changed.
 - **Facilitate mode.** `facilitate` turns facilitate mode on or off for the calling
   sign-in, and it stays that way in every later chat under that sign-in until a chat
-  switches it back or the sign-in is revoked. While it is on, every tool reply under the
-  sign-in carries the fixed reminder. The app calls `facilitate` only when you ask, but
-  the connector can't tell an ask from a call a steered chat makes, so a steered chat can
-  turn it on or off. Bounds: the reminder is fixed text that no chat or agent writes;
-  its file, `STATE/connector/facilitate/facilitate.json`, holds grant ids only; `moxi
+  switches it back. A sign-in with a label also turns it on or off for its label, app,
+  identity and kind: a later sign-in that matches all four, which only a code you mint at
+  your terminal can make, starts with it as the label last had it, and a revoke leaves the
+  label's switch as it was. So a chat that holds a token can change the switch of every
+  sign-in that shares its label, and nothing else: not its label, not the reminder. While
+  it is on, every tool reply under the sign-in carries the reminder. The app calls
+  `facilitate` only when you ask, but the connector can't tell an ask from a call a steered
+  chat makes, so a steered chat can turn it on or off. Bounds: the reminder is the shipped
+  text, or the words of the setting `facilitate.reminder`, one text for every sign-in. No
+  connector tool writes that setting; it lives in your config file, so whoever can change
+  that file can change it, an agent on the machine as well as you. It holds at most 800
+  characters after the scrub and rides twice on each reply, in the text and in the
+  structured value, so at most 1,600 characters a reply; a change reaches the next reply
+  with no restart. The switch's file, `STATE/connector/facilitate/facilitate.json`, holds
+  grant ids and labels, no token, 0600 in a 0700 directory; `moxi
   connector status` names the sign-ins it is on for; and the call log marks each saved
   switch and each reminded answer. To take the write away, withhold `facilitate` with
   `tools.withheld`; while it is withheld, facilitate mode is off for every sign-in.
@@ -593,6 +622,9 @@ mail from other sessions, which memory doesn't store; a row memory stored before
 recorded writers is never returned until `moxi memory reindex` writes it again, and the
 rows of a Codex rollout that Codex compressed, which sessions can't read, are never
 returned at all.
+
+Sessions read from Claude Desktop's Cowork folders and sessions uploaded with `moxi
+sessions upload` are served like every session, by the same rules.
 
 No full local path leaves through the transcript tools' session fields: `list_sessions`
 and `read_session` give a session's folder as its last segment only. `read_session` also

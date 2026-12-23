@@ -1,8 +1,33 @@
-"""The declare guard (`launcher.declare`): an agent's shell call that runs `moxi launcher
-run` with no `--declaration` is refused, and the refusal
-names the step that gives one, `moxi launcher declare`.
+"""The declare check: an agent's `moxi launcher run` with no `--declaration` is refused,
+and the refusal names the step that gives one, `moxi launcher declare`. It is made in two
+places, each on only where the launcher's setting `declare_guard.enabled` is true, and
+each lets every launch through where comms is not installed (`identity.asks` reads it
+absent): there a launch takes no name but a seat's. `queue add` takes no declaration:
+the queue declares each queued run itself, for the name the entry that takes it gives
+(`declare.declare_queued`).
 
-**What it covers.** Claude Code's `Bash` and `PowerShell` tools and Codex's `Bash`, on the
+**In the verb** (`refuse_undeclared`). `run` (in the CLI, before it builds its request,
+and before `--machine` hands it on) refuses, writing nothing, when it carries no
+`--declaration` and the process was started by an agent: its start environment holds one
+of the harness table's tool marks (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest), read by
+the core's reader of them (`moxi.terminal.Run`). That covers a launch however the agent
+runs it: typed, through a variable or a substitution, or from a script file. A process
+with no mark (your own terminal, the queue's timer) is never refused. The check is made by
+that verb alone: a launch the launcher makes itself (the queue's tick, a relaunch,
+keep-warm, a recycle, a resume, a fork, a fired child, the page) calls `api.launch` and
+never meets it, and `--help` stops in the parser first.
+
+**With the allow list on** (`allow.enabled`), `run` refuses an agent's launch with no
+`--declaration` whatever this setting says and whether or not comms is installed, and the
+agent is read by the allow list's own test (`allow.whose`: the terminal walk's harness,
+or the queue's stamp on a command job's run) in place of the tool marks
+(`allow.before_run`). With the list off this check keeps its own test, the tool marks
+alone.
+
+**The turns guard** (`launcher.declare`) refuses the same launch earlier, before an
+agent's shell call runs, so the call that would be refused never starts.
+
+**What the guard covers.** Claude Code's `Bash` and `PowerShell` tools and Codex's `Bash`, on the
 main loop and in subagents, as the wake guard does. turns' case-blind pre-filter (`MATCH`)
 passes only a command holding the word `launcher`, so other calls never reach the judge.
 
@@ -16,14 +41,11 @@ the launcher's shortcut `launcher run`, the program's last path part read case-b
 without `.exe` or `.cmd`. A launch passes when a word before `--` is `--help` or `-h`,
 `--declaration` followed by a word, or `--declaration=` with a value. What the reader
 doesn't read (a value, `eval`, a script file, a program its tables don't name) goes
-through: the guard is a backstop, and `run` itself checks the declaration it is given.
+through to the verb, which checks it itself.
 
-**Where comms is not installed** (`identity.asks` reads it absent), every call goes
-through: there a launch takes no name but a seat's.
-
-**On** only where the launcher's setting `declare_guard.enabled` is true: turns reads it
-through the guard's `switch` at the endpoint's start and at each session's start. A judge
-that breaks or runs late lets the call through (`on_error = "allow"`).
+turns reads the setting through the guard's `switch` at the endpoint's start and at each
+session's start. A judge that breaks or runs late lets the call through
+(`on_error = "allow"`).
 
 Importing this module imports only the standard library and `moxi_launcher.wake`, which
 does too; turns, comms and the launcher's other modules load at the first call that needs
@@ -150,6 +172,44 @@ def _bare_launch(words: Sequence[Any]) -> bool:
     return True
 
 
+def refuse_undeclared(declaration: str | None, *, marks: Sequence[str] | None = None,
+                      enabled: bool | None = None, comms: Any = _LOOK) -> None:
+    """Raise `declare.Undeclared`, the verbs' refusal, when a launch carries no
+    `declaration`, the caller is an agent, the setting is on and comms is installed (module
+    doc). `marks` are the harness table's tool marks the caller's start environment holds,
+    `enabled` the setting's value and `comms` comms' API, or None for none; each is read
+    when left out, and only when the ones before it have not let the launch through."""
+    if declaration is not None:
+        return
+    marks = agent_marks() if marks is None else marks
+    if not marks:
+        return
+    if enabled is None:
+        from . import settings
+
+        enabled = settings.current()[SETTING] is True
+    if not enabled:
+        return
+    from . import identity
+
+    if comms is _LOOK:
+        from . import presets
+
+        comms = presets.comms_api()
+    if identity.asks(comms):
+        from . import declare
+
+        raise declare.Undeclared()
+
+
+def agent_marks() -> tuple[str, ...]:
+    """The harness table's tool marks this process's start environment holds (none: no
+    agent started it), as the core's terminal walk reads them."""
+    from moxi import terminal
+
+    return terminal.Run.here().tool_marks
+
+
 def _program(text: str) -> str:
     """A command word's program: its last path part across `/` and `\\`, in lower case,
     without `.exe` or `.cmd`."""
@@ -161,4 +221,5 @@ def _program(text: str) -> str:
 
 
 __all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",
-           "SETTING", "decide", "judge", "launch_without_declaration"]
+           "SETTING", "agent_marks", "decide", "judge", "launch_without_declaration",
+           "refuse_undeclared"]

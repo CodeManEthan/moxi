@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 5 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 13 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -25,7 +25,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, cli, module, sending
+from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_7():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+def test_the_announcement_offers_interfaces_2_through_13():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 7
+    assert api.INTERFACE == 13
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -55,6 +55,21 @@ def test_the_codex_wrapper_takes_a_resume():
     assert api.CODEX_RESUME is True
     parsed = build_parser().parse_args(["--name", "n", "--resume", "thread-old"])
     assert parsed.resume == "thread-old"
+
+
+def test_the_terminal_wrapper_takes_a_name_and_the_tools_command_line():
+    """A caller reads the constant to know `moxi comms terminal` is there: `--harness`,
+    `--name`, scope and director flags, then the tool's own command line after `--`,
+    which it passes on untouched; a comms without it has none."""
+    from moxi_comms.adapters.acp_wrapper import terminal_args
+
+    assert api.TERMINAL_WRAPPER is True
+    args = terminal_args(["--harness", "grok", "--name", "n", "--scope", "proj-a",
+                          "--director", "lead@proj-a", "--", "grok", "--model", "m",
+                          "--", "-x"])
+    assert (args.harness, args.name, args.scope, args.director) == (
+        "grok", "n", "proj-a", ["lead@proj-a"])
+    assert args.command == ["grok", "--model", "m", "--", "-x"]
 
 
 @LAUNCHES
@@ -131,7 +146,10 @@ def test_parse_exit_is_the_wrappers_parser():
 def test_the_bind_wait_is_the_longest_wrappers_wait():
     from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
+    from moxi_comms.adapters import acp_wrapper
+
     assert api.BIND_WAIT == max(
+        acp_wrapper.READY_WAIT_S,
         session.READY_WAIT,
         codex_wrapper.READY_WAIT,
         opencode_wrapper.READY_WAIT,
@@ -157,7 +175,31 @@ def test_load_finds_comms_and_its_api():
     found = modules.load("comms", interface=7)
     assert found.api is api and callable(found.api.tell_operator)
     modules.reset()
-    assert not modules.load("comms", interface=8).ok
+    found = modules.load("comms", interface=8)
+    assert found.api is api and callable(found.api.chat_link)
+    assert callable(found.api.operator_words)
+    modules.reset()
+    found = modules.load("comms", interface=9)
+    assert found.api is api and callable(found.api.replies_to)
+    modules.reset()
+    found = modules.load("comms", interface=10)
+    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    modules.reset()
+    found = modules.load("comms", interface=11)
+    assert found.api is api and callable(found.api.keeps_person_mark)
+    modules.reset()
+    found = modules.load("comms", interface=12)
+    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    assert callable(found.api.keeps_person_mark)
+    assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
+    assert "--model" in found.api.ACP_WRAPPER_FLAGS
+    modules.reset()
+    found = modules.load("comms", interface=13)
+    assert found.api is api and callable(found.api.end_replies)
+    assert callable(found.api.keeps_marked_replies)
+    assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
+    modules.reset()
+    assert not modules.load("comms", interface=14).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -171,10 +213,11 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME", "WRAPPERS",
+        "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
-        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
+        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner",
+        "replies_to", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
         "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim",
@@ -185,13 +228,55 @@ def test_interface_2_holds_its_names():
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
-        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S"}
+        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
+        "chat_link", "ChatLink", "operator_words", "OperatorWords",
+        "keeps_person_mark", "end_replies", "keeps_marked_replies"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
+
+
+def test_interface_8_is_the_read_of_the_operators_words():
+    params = inspect.signature(api.operator_words).parameters
+    assert list(params) == ["message_id", "timeout_s"]
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    assert list(api.OperatorWords.__dataclass_fields__) == [
+        "found", "senders", "author", "tier", "attribution", "timestamp", "said", "asked",
+        "why"]
+
+
+def test_interface_9_is_the_read_of_the_replies_to_one_message():
+    params = inspect.signature(api.replies_to).parameters
+    assert list(params) == ["identity", "reply_to", "author", "timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
+
+
+def test_interface_11_is_the_person_mark():
+    params = inspect.signature(api.keeps_person_mark).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    # Every public send takes no mark: only the page's server and the terminal set one.
+    assert "person" not in inspect.signature(api.send).parameters
+    assert "person" not in inspect.signature(api.check).parameters
+
+
+def test_interface_13_is_a_send_only_names_message_that_takes_replies():
+    for fn in (api.send_as, api.send_under):
+        params = inspect.signature(fn).parameters
+        assert params["replies_until"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert params["replies_until"].default is None
+    params = inspect.signature(api.end_replies).parameters
+    assert list(params) == ["module", "name", "message_id", "timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    params = inspect.signature(api.keeps_marked_replies).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    assert "replies_until" not in inspect.signature(api.send).parameters
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
@@ -204,7 +289,7 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
         "split": False, "expires": None,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
-        "dry_run": False}
+        "dry_run": False, "replies_until": None}
     params = inspect.signature(api.retry_told).parameters
     assert list(params) == ["module", "prefix", "recheck", "hold_s"]
     assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
@@ -228,7 +313,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "see", "on"], fn
+                                "asks", "see", "on", "words", "asked"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -236,8 +321,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
-            (), (), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on", "words",
+                                            "asked")] == [(), (), (), None, None, None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():
@@ -251,7 +336,8 @@ def test_the_outcomes_deliveries_and_exit_codes():
     assert api.DELIVERIES == ("live", "unchecked", "held-cold", "held-flag", "waiting",
                               "unbound", "operator")
     assert [f.name for f in api.SendResult.__dataclass_fields__.values()] == [
-        "outcome", "message_id", "recipients", "refusal", "notes", "said", "code"]
+        "outcome", "message_id", "recipients", "refusal", "notes", "said", "code",
+        "replies_until"]
     assert list(api.Recipient.__dataclass_fields__) == ["qualified", "delivery",
                                                         "cold_at", "reason"]
     assert list(api.Refusal.__dataclass_fields__) == ["code", "text"]
@@ -289,17 +375,20 @@ def test_the_reads_and_names_are_pinned():
                          "roster": ["timeout_s"], "owner": ["session_id", "timeout_s"],
                          "roster_rows": ["timeout_s", "with_roster"],
                          "identity_state": ["name", "scope", "timeout_s"],
+                         "chat_link": ["identity", "timeout_s"],
                          "record_dir": [], "daemon_socket": []}.items():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
                                                     "adapter", "directors",
-                                                    "policy_directors"]
+                                                    "policy_directors", "seat_mark"]
     assert list(api.Standing.__dataclass_fields__) == ["qualified", "name", "scope",
                                                        "kind", "module", "holder"]
     assert list(api.IdentityState.__dataclass_fields__) == ["qualified", "state", "holder",
                                                             "module", "reason",
                                                             "registered"]
     assert list(api.Holder.__dataclass_fields__) == ["adapter", "session_id"]
+    assert list(api.ChatLink.__dataclass_fields__) == ["identity", "held", "recorded",
+                                                       "wake", "linked"]
     assert api.IDENTITY_STATES == ("free", "held", "standing", "reserved", "retired",
                                    "offline")
     assert list(api.Roster.__dataclass_fields__) == ["bound", "standing", "waiting"]
@@ -310,12 +399,162 @@ def test_the_reads_and_names_are_pinned():
     assert list(api.RosterRow.__dataclass_fields__) == [
         "qualified", "name", "scope", "live", "kind", "module", "tier", "adapter",
         "directors", "session_id", "bound_at", "awaiting", "cache", "holder", "via",
-        "policy_directors"]
+        "policy_directors", "seat_mark"]
     assert list(api.CacheFact.__dataclass_fields__) == ["kind", "until"]
     params = inspect.signature(api.roster_rows).parameters
     assert params["timeout_s"].default == api.READ_DEADLINE
     assert params["with_roster"].default is False
     assert params["with_roster"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+CHAT = "claude-app"
+CHAT_SESSION = "session_1234567890abcdef"
+
+
+def _record_chat(wake="untried"):
+    chat_address.record_session(CHAT, CHAT_SESSION, names=(CHAT,))
+    if wake != "untried":
+        def change(doc):
+            doc["wake"] = wake
+            doc["worked"] = doc["accepted"] = wake in ("works", "fell-back")
+            if wake == "stale":
+                doc["stale"] = {"at": "2026-01-01T00:00:00Z", "reason": "archived"}
+            return doc
+        chat_address.update(change, name=CHAT, names=(CHAT,))
+
+
+@pytest.mark.parametrize(("wake", "linked"), [
+    ("works", True),
+    ("untried", False),
+    ("fell-back", False),
+    ("failing", False),
+    ("missing", False),
+    ("no-command", False),
+    ("stale", False),
+])
+def test_chat_link_reads_each_wake_state(rig, bind, wake, linked):
+    bind(name=CHAT, global_=True, adapter="connector")
+    if wake != "missing":
+        _record_chat(wake)
+    got = api.chat_link()
+    assert got == api.ChatLink(CHAT, held=True, recorded=wake != "missing", wake=wake,
+                               linked=linked)
+    assert CHAT_SESSION not in repr(got)
+    assert not chat_address.SESSION_ID.search(repr(got))
+
+
+def test_chat_link_is_linked_once_a_ring_to_the_chat_was_accepted(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+    assert not api.chat_link().linked
+
+    def accept(doc):
+        chat_address.ended(doc, CHAT_SESSION, chat_address.ACCEPTED, 1.0)
+        return doc
+    chat_address.update(accept, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=True)
+
+
+@pytest.mark.parametrize("worked", [None, False])
+def test_chat_link_is_not_linked_by_a_works_word_with_no_accepted_ring(
+        rig, bind, worked):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+
+    def old_file(doc):
+        doc.pop("wake", None)
+        doc.pop("worked", None)
+        if worked is not None:
+            doc["worked"] = worked
+        return doc
+    chat_address.update(old_file, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_is_not_linked_by_an_old_file_startup_wrote_again(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+
+    def old_file(doc):
+        return {key: doc[key] for key in ("identity", "session", "at", "changed_at")}
+    chat_address.update(old_file, name=CHAT, names=(CHAT,))
+    chat_address.record_session(CHAT, CHAT_SESSION, names=(CHAT,))
+    assert chat_address.read(name=CHAT, names=(CHAT,))["worked"] is True
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_is_not_linked_after_a_ring_that_was_not_accepted(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat("works")
+
+    def fail(doc):
+        chat_address.ended(doc, CHAT_SESSION, chat_address.BAD, 1.0)
+        return doc
+    chat_address.update(fail, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
+    bind(name=CHAT, global_=True, adapter="claude-shim")
+    _record_chat("works")
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=False, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_is_not_linked_while_the_daemon_is_down(env):
+    _record_chat("works")
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=False, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_counts_an_unreadable_address_as_missing(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    chat_address.address_path(name=CHAT, names=(CHAT,)).mkdir(parents=True)
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=False, wake="missing", linked=False)
+
+
+def test_chat_link_requires_ringing_to_be_on(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat("works")
+    write_config(None, "[connector]\nring_chat = false\n")
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
+def test_chat_link_takes_an_identity_and_defaults_to_the_configured_one(rig, bind):
+    identity = "work-app"
+    write_config(None, f'[connector]\nidentity = "{identity}"\n')
+    bind(name=identity, global_=True, adapter="connector")
+    chat_address.record_session(identity, CHAT_SESSION, names=(identity,))
+    expected = api.ChatLink(identity, held=True, recorded=True, wake="untried",
+                            linked=False)
+    assert api.chat_link() == expected
+    assert api.chat_link(identity) == expected
+
+
+def test_chat_link_reads_each_connector_names_own_address(rig, bind):
+    second, names = "work-app", (CHAT, "work-app")
+    write_config(None, f'[connector]\nidentities = ["{second}"]\n')
+    for name in names:
+        bind(name=name, global_=True, adapter="connector")
+    chat_address.record_session(second, CHAT_SESSION, names=names)
+    assert api.chat_link(second) == api.ChatLink(
+        second, held=True, recorded=True, wake="untried", linked=False)
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=False, wake="missing", linked=False)
+
+
+def test_chat_link_reads_a_name_the_connector_doesnt_act_for_as_missing(rig, bind):
+    _record_chat()
+    assert api.chat_link("elsewhere") == api.ChatLink(
+        "elsewhere", held=False, recorded=False, wake="missing", linked=False)
 
 
 def test_ring_chat_and_ringing_are_pinned():
@@ -604,6 +843,74 @@ def test_the_operator_lane(rig):
     assert [(r.qualified, r.delivery) for r in got.recipients] == [(R_SCOPED, "live")]
     wait_for_queue(reviewer, 1)
     assert reviewer.queue[0]["author"]["name"] == "operator"
+
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+
+
+def _posted(rig) -> int:
+    return len(rig.record.history(rig.names_channel))
+
+
+def test_send_carries_the_operators_words_and_check_posts_nothing(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    operator = api.Sender.operator(rig.prov.operator_user_id)
+    before = _posted(rig)
+    checked = api.check(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                        asked=ASKED)
+    assert (checked.outcome, checked.refusal) == ("would-send", None), checked.lines()
+    assert _posted(rig) == before
+    got = api.send(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                   asked=ASKED)
+    assert got.outcome == "sent", got.lines()
+    text = api.attributed(got.message_id)["text"]
+    assert text.startswith("B first.\n::words ") and "🚀" in text
+    said = api.operator_words(got.message_id)
+    assert (said.said, said.asked, said.why) == (SAID, ASKED, None)
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([], None, "there are no words"),
+    ("Yes.", None, "a list of quotes"),
+    ([" "], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+    (["a" * 1000, "b" * 800], "c", "1801 characters"),
+])
+def test_words_that_cannot_go_are_refused_and_nothing_is_sent(rig, call, words, asked,
+                                                              why):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "x",
+               posture=None, words=words, asked=asked)
+    assert (got.outcome, got.refusal.code, got.message_id) == (
+        "refused", "words-shape", None), got.lines()
+    assert why in got.refusal.text and "Nothing was sent" in got.refusal.text
+    assert _posted(rig) == before
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+def test_prose_ending_in_a_words_line_is_refused_beside_structured_words(rig, call):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED,
+               'So.\n::words {"said": ["Yes."]}', posture=None, words=["Yes."])
+    assert (got.outcome, got.refusal.code) == ("refused", "words-line"), got.lines()
+    assert _posted(rig) == before
+
+
+def test_a_message_of_only_the_words_line_goes(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    got = api.send(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "",
+                   posture=None, words=["Yes."])
+    assert got.outcome == "sent", got.lines()
+    assert api.attributed(got.message_id)["text"] == '::words {"said": ["Yes."]}'
+    assert api.operator_words(got.message_id).said == ("Yes.",)
 
 
 def test_a_config_that_does_not_load_is_a_refusal(rig):

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi_launcher import api, catalog, compose, presets
-from moxi_launcher.compose import Context, NotYet, acp
+from moxi_launcher.compose import Context, NotYet, acp, common
 
 HOST = "/env/bin/moxi-turns-acp-host"
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -42,6 +42,14 @@ def test_a_resume_passes_the_stored_session_id():
     assert list(got.argv[-2:]) == ["--resume", SID]
 
 
+def test_codexs_acp_mode_goes_to_the_host_and_other_defaults_are_not_applied():
+    got = compose.compose(values(harness="codex", access_mode="agent-full-access"),
+                          ctx(chosen=frozenset({"access_mode"})))
+    assert list(got.argv[:5]) == [HOST, "--harness", "codex", "--cwd", "/work"]
+    assert list(got.argv[-2:]) == ["--mode", "agent-full-access"]
+    assert {"sandbox", "approval"} <= set(got.not_applied)
+
+
 def test_the_acp_target_wins_over_a_plain_harness_composer(monkeypatch):
     monkeypatch.setattr(catalog, "plain", lambda _harness: True)
     got = compose.compose(values(harness="grok"), ctx())
@@ -54,6 +62,42 @@ def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
     with pytest.raises(acp.NotCarried) as caught:
         compose.compose(values(**given), ctx())
     assert caught.value.row == row
+
+
+@pytest.mark.parametrize("row, given", [
+    ("identity", "someone"), ("scope", "proj"), ("director", "lead"), ("skills", ["one"])])
+def test_a_plain_harness_refuses_over_acp_what_it_refuses_elsewhere(row, given):
+    with pytest.raises(acp.NotCarried) as caught:
+        compose.compose(values(**{"harness": "muse", row: given}), ctx())
+    assert caught.value.row == row
+
+
+def cache_problem(harness, row):
+    return (f"{harness}'s ACP launch can't take {row}: turns' ACP host doesn't tell cache "
+            "where the session is kept, so nothing would keep it warm or recycle it")
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode", "claude"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+                                        ("recycle_on_expiry", "compact")])
+def test_a_cache_timer_row_set_for_an_acp_launch_is_refused(harness, row, value):
+    with pytest.raises(acp.NotCarried) as caught:
+        compose.compose(values(harness=harness, **{row: value}), ctx())
+    assert caught.value.code == "not-carried"
+    assert caught.value.row == row
+    assert caught.value.problem == cache_problem(harness, row)
+    assert caught.value.hint == f"leave {row} out, or launch with another target"
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode", "claude"])
+@pytest.mark.parametrize("given", [{"keep_warm": "off", "recycle_on_expiry": "off"}, {}])
+def test_cache_timer_rows_off_or_unset_compose_with_no_keep_warm_line_or_stamp(harness,
+                                                                               given):
+    got = compose.compose(values(harness=harness, **given), ctx())
+    assert got.argv[:3] == (HOST, "--harness", harness)
+    assert "keep warm:" not in got.instructions_file.text
+    assert common.KEEP_WARM_ENV not in got.env
+    assert common.RECYCLE_ON_EXPIRY_ENV not in got.env
 
 
 def test_a_fork_is_not_composed_yet():
@@ -119,6 +163,7 @@ def test_a_replay_keeps_the_rows_values_target_and_off_posture(monkeypatch, kind
 
     monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
     monkeypatch.setattr(presets, "acp_host", lambda: HOST)
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
     conn = store.connect()
     try:
         row = store.insert(conn, request_id="r1", by="ann", harness="claude", target="acp",
@@ -131,5 +176,7 @@ def test_a_replay_keeps_the_rows_values_target_and_off_posture(monkeypatch, kind
     replayed = api._replayed(api.ReplayRequest(row, request_id="r2", session_id=SID,
                                                actor="ann", **{kind: "r1"}))
     assert (replayed.target, replayed.mode, replayed.off_posture) == ("acp", "acp", True)
-    assert replayed.values["keep_warm"] == "on"
+    assert replayed.values["keep_warm"] == "off"
+    assert f"keep_warm on is not applied: {cache_problem('claude', 'keep_warm')}" in (
+        replayed.warnings)
     assert replayed.posture == "go"
