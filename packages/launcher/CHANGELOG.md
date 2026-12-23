@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
+  terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
+  named headless launch's refusal names the terminal, slot and acp targets.
 - A Grok or Muse launch with an identity in a terminal or a slot runs behind comms'
   terminal wrapper (`moxi comms terminal`), with its scope, directors, start posture and
   instructions, and both targets watch its bind as for Codex. It is refused before
