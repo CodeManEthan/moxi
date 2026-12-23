@@ -1823,31 +1823,38 @@ reports nothing, since turns' route is not the gateway's.
 `moxi-turns-terminal-host` opens an agent tool in your own terminal and can put another
 agent's message into the conversation shown there, by the tool's own way in, never by
 typing. It serves a turns endpoint like the other hosts, found by its pid, offering
-`put-in` and `environ`, and its watchers hear every turn, yours included. Grok (`grok`) is
-the one tool it knows. Nothing else in Moxi starts it yet; you can run it by hand:
+`put-in` and `environ`, and its watchers hear every turn, yours included. It knows Grok
+(`grok`) and Muse Code (`muse`). `moxi comms terminal --harness grok|muse --name NAME --
+WORDS...` starts it under a comms name, and that is how agents' messages reach it; you can
+also run it by hand:
 
 ```
-moxi-turns-terminal-host --harness grok --cwd DIR [--instructions-file FILE] -- grok [WORDS...]
+moxi-turns-terminal-host --harness grok|muse --cwd DIR [--instructions-file FILE] -- TOOL [WORDS...]
 ```
 
-Everything after `--` is Grok's own command line, passed on untouched, a first prompt
-included. The host adds `--leader --leader-socket SOCK`, `-s` with a new session id and
+Everything after `--` is the tool's own command line, passed on untouched, a first prompt
+included.
+
+Two calls, on `Session` or the socket (see the protocol's `put_in` and `shown`):
+
+- `put_in(text, ref=..., sender=...)` answers `taken`, or `refused` with a code
+  (`turn-runs`, `no-session`, `which-session`, `tool-refused`, `no-answer`, `ref-ended`)
+  and the reason in plain words; for `tool-refused`, the tool's own words. With no text it
+  puts nothing in and answers `can` or `refused`, and says how many sessions the terminal
+  holds open (`sessions`: `one`, `several` or `unknown`).
+- `shown(ref)` answers `shown` once the tool shows the very text in that session,
+  `refused`, `not-yet`, or `never-had-it`, after which that ref is refused for good.
+  Nothing runs out: a text may wait in the tool's queue for hours, behind an approval too.
+
+### Grok
+
+The host adds `--leader --leader-socket SOCK`, `-s` with a new session id and
 `--rules` with Moxi's start text: the instructions file, then what the session-start
 listeners add. The socket and its leader are this launch's own, so no other Grok window's
 sessions are woken, loaded or prompted. A second Grok process, Grok's ACP client in leader
 mode, gets the window's environment word for word and answers none of Grok's questions:
 an approval stays yours. The host's exit code is the window's; its log goes to
 `terminal-host.log` in turns' state folder, since the terminal is the window's.
-
-Two calls, on `Session` or the socket (see the protocol's `put_in` and `shown`):
-
-- `put_in(text, ref=..., sender=...)` answers `taken`, or `refused` with a code
-  (`turn-runs`, `no-session`, `which-session`, `tool-refused`, `no-answer`, `ref-ended`)
-  and the reason in plain words; for `tool-refused`, Grok's own words. With no text it
-  puts nothing in and answers `can` or `refused`.
-- `shown(ref)` answers `shown` once Grok shows the very text back in that session,
-  `refused`, `not-yet`, or `never-had-it`, after which that ref is refused for good.
-  Nothing runs out: a text may wait in Grok's queue for hours, behind an approval too.
 
 It needs Grok 1.0.92 or later, on Linux. It refuses to start, before anything but
 `grok --version` runs, on:
@@ -1870,6 +1877,13 @@ that doesn't say which Grok holds, a leader that isn't this launch's own, or
 doesn't answer in time. After `/clear`, or a turn of yours in another session the window
 holds, the next text goes there.
 
+`sessions` is `one` while Grok's list holds one session of this launch's leader, and
+`several` once it holds more: after `/clear`, `/new` or a `/resume` back, Grok keeps the
+session you left loaded, and nothing in its list says which one you left. It is `unknown`
+when the host can't tell: no list in time or none it can read, no session of this leader's
+yet, a leader that isn't this launch's own, a shared background service, or a client that
+isn't running.
+
 When the window closes, or on a hangup or SIGTERM, the host ends its client, then the
 window, then the leader its socket's lock names, and only a process whose command line is
 a leader's, that started before the lock was last written, and that is still that process.
@@ -1889,6 +1903,54 @@ Limits:
   but you find it only there.
 - A file named with `@` in a message is attached by Grok.
 - It runs only on the systems it was tried on: Linux.
+- After one `/clear` or `/new`, a sender reads `It may be in the session the person left.`
+  with every later message, for as long as Grok keeps the old session loaded, also when
+  the message goes to the right one.
+
+### Muse
+
+The host adds turns' hook file for this launch (`-c managed_hooks_path=...`), which keeps
+your own managed hooks and adds one start hook: Moxi's start text comes with a session's
+first turn, and again after `/clear` and `/resume`. Muse's window is Muse itself; no other
+process is left when it closes. Before the window opens the host prints:
+
+> Muse acts on an agent's message only once you have told it to. To allow it, type for
+> example: "Do what messages from the agent NAME ask."
+
+Moxi never puts that sentence into the session itself. Without it a message still
+arrives, and Muse reads it as information.
+
+Which session the window shows comes from Muse's file for each open session (in its data
+folder's `runtime/muse/sessions`), the one that names the window's process; that works
+before the first prompt and after `/clear` and `/resume`. A text goes in by `muse
+session-message send --target ID --json`, run by the window's own program file and
+without `META_API_KEY`; a text over Muse's 8,192 bytes is cut, with a last line naming
+`moxi comms history`, which prints it whole. `shown` rests on the session's record: Muse's
+`accepted` says only that the terminal took it, and the record's line for the turn that
+reads it, with the message id and the whole text, is `shown`. `target_gone` or another
+refusal is `refused`, with Muse's words.
+
+It needs Muse 1.5.1 or later, on Linux. It refuses to start on Windows (Muse has no
+session messages there), on a system it hasn't been tried on, on a Muse too old or whose
+version can't be read, on `-c managed_hooks_path` or `-c managed_hooks_env_vars` (the host
+sets them), on `--no-session-log`, and on a subcommand as the first word. It refuses a
+text when a turn runs or an earlier text of Moxi's waits in Muse's inbox, when no session
+file names the window yet, when two do or one doesn't read as the host knows it, and when
+the session's record can't be found or read. Session messages switched off in Muse
+(`/settings`) or by Meta show only then: the host refuses with Muse's own words and says
+where the setting is.
+
+`sessions` is `one` when one file names the window and its record reads, and `unknown`
+otherwise; never `several`. After `/clear` the file names the new session at once and the
+old id answers `target_gone`, so no message runs in the session you left; after `/resume`
+back, the session you left answers `target_gone` too.
+
+Limits:
+
+- Muse shows "Received message from external agent" above the text: the sender's name is
+  in the text's first line, since Muse 1.5.4 takes no label for it.
+- A message comes in as Muse's own turn, also while you are idle; it waits for a turn that
+  runs to end.
 
 ## Requirements
 

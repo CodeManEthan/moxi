@@ -638,6 +638,7 @@ comms	packages/comms/src/moxi_comms/sender.py	-	name	OPERATOR_VAR	OPERATOR_ENV
 comms	packages/comms/src/moxi_comms/sender.py	_bounded	name	e	exc
 comms	packages/comms/src/moxi_comms/grants.py	POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"	keep	refused	refused
 comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation,	keep	fail	fail
+comms	packages/comms/src/moxi_comms/sending.py	"expired": list(self.expired),	keep	expired	expired
 comms	packages/comms/src/moxi_comms/sending.py	"sent", "would-send", "refused", "cache-unread")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/sending.py	"withdrawn": list(self.withdrawn), "delivered": list(self.delivered),	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	#: Each outcome's exit code. A `refused` send exits `REFUSED`, or `USAGE` when what was	keep	refused	refused
@@ -670,6 +671,7 @@ comms	packages/comms/src/moxi_comms/sending.py	answer = client.send(identity, to
 comms	packages/comms/src/moxi_comms/sending.py	answer = client.send(sender.qualified, bound.token, content)	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	answer = client.send(sender.qualified, token, content)	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	delivered = tuple(data.get("delivered") or ())	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/sending.py	expired = tuple(data.get("expired") or ())	keep	expired	expired
 comms	packages/comms/src/moxi_comms/sending.py	from, `delivered` those that had it already, `expired` those whose copy expired	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	from, `delivered` those that had it already, `expired` those whose copy expired	keep	expired	expired
 comms	packages/comms/src/moxi_comms/sending.py	if error.refused:	keep	refused	refused

@@ -71,6 +71,9 @@ SHOWN_STATES = ("shown", "refused", "not-yet", "never-had-it")
 #: ended.
 PUT_IN_CODES = ("turn-runs", "no-session", "which-session", "tool-refused", "no-answer",
                 "ref-ended")
+#: How many sessions a terminal host's terminal holds open (`PutIn.sessions`), said by
+#: `put_in` with no text: one, more than one, or the host can't tell.
+PUT_IN_SESSIONS = ("one", "several", "unknown")
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -648,15 +651,22 @@ class Passed(_Value):
 class PutIn(_Value):
     """A terminal host's answer to `put_in` (`PUT_IN_STATES`): `taken`, `can`, or
     `refused` with its `code` (`PUT_IN_CODES`) and `reason`, which are left off the wire
-    otherwise. A `tool-refused` reason is the tool's own words."""
+    otherwise. A `tool-refused` reason is the tool's own words. `sessions`
+    (`PUT_IN_SESSIONS`) is how many sessions the terminal holds open, given only by a
+    `put_in` with no text, and left off the wire when None; an older host never gives
+    it, and a reader takes a value it doesn't know as `unknown`."""
 
     KIND = "put-in"
     state: str
     code: str | None = None
     reason: str | None = None
+    sessions: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
-        return _with_refusal(self)
+        out = _with_refusal(self)
+        if self.sessions is not None:
+            out["sessions"] = self.sessions
+        return out
 
 
 @dataclass(frozen=True)
@@ -947,6 +957,7 @@ __all__ = [
     "OUTCOMES",
     "OpenTurn",
     "PUT_IN_CODES",
+    "PUT_IN_SESSIONS",
     "PUT_IN_STATES",
     "Passed",
     "PutIn",

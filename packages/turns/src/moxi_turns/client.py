@@ -607,7 +607,8 @@ class Session:
         """Put `text` into the conversation a terminal host's tool shows, by the tool's
         own way in, under the caller's `ref` (at most 256 bytes as UTF-8). `taken`, or
         `refused` with its code and reason. With no text (and no ref) nothing goes in:
-        `can`, or `refused` with the reason. `sender` names who the text is from, kept
+        `can`, or `refused` with the reason, and from interface 14 `sessions`, how many
+        sessions the terminal holds open (None from an older host). `sender` names who the text is from, kept
         with the ref. Nothing is held and nothing runs out; `shown(ref)` says what became
         of it. Raises `TurnsError`: the `capability` error on a session without
         `put-in`."""

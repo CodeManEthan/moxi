@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A send to a session in its own terminal whose terminal host says it holds more than one
+  session open (Grok after `/clear`, `/new` or a `/resume` back) adds `It may be in the
+  session the person left.` to its handed-over words, in `send`, `send --check`, a reply,
+  the message tools and `Recipient.reason`. The send asks each such recipient's host
+  once, all at once, with one 1.5 s deadline for them all, through turns' interface 14
+  (`sending.LEFT_SESSION`, `SESSIONS_WAIT_S`); with no answer, an error or an older turns
+  the words are as before. `moxi comms terminal` takes `--harness muse` once turns'
+  terminal host knows Muse.
 - `moxi comms terminal --harness grok --name NAME [options] -- grok [WORDS...]` (also
   `moxi-comms-terminal`) starts a tool in the person's own terminal under a comms name,
   through turns' terminal host, which needs turns' interface 12. Its adapter binds with
