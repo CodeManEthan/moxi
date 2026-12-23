@@ -284,15 +284,18 @@ def test_the_ring_too_soon_failed_off_then_accepted(clock, teller):
     assert len(teller.mails()) == 1
 
 
-def test_without_comms_the_message_stays_owed_and_the_doctor_fails(clock, comms):
+def test_without_comms_the_message_stays_owed_and_the_doctor_fails(fake, clock, comms):
     from moxi_services import doctor
 
     _owe()
     done = told.deliver()
     assert done.mailed == [] and len(owed()) == 1
-    rows = [r for r in doctor._told_rows()]
-    assert [r.state for r in rows] == ["fail"]
-    assert rows[0].detail == "the operator hasn't been told that services/x was turned off"
+    # The approval watch, needed for the owed message and not written here, has its own row.
+    rows = {r.name: r for r in doctor._told_rows()}
+    said = rows.pop(f"message:{owed()[0].id}")
+    assert said.state == "fail"
+    assert said.detail == "the operator hasn't been told that services/x was turned off"
+    assert [(name, r.state) for name, r in rows.items()] == [(doctor.WATCH_ROW, "fail")]
 
 
 def test_the_agent_that_asked_under_a_comms_name_gets_a_copy_under_its_own_key(
