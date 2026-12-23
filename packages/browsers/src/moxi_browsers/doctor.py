@@ -35,8 +35,8 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   folders in this version and refuses acts and opens until the variables are unset.
 
 Rows that name a person act say how to do it: the person runs the command at their own
-terminal, over SSH too. Where the person can't reach a terminal of their own on this
-computer, a shut profile stays shut until they can.
+terminal, over SSH too. Where the audit keeps a profile shut, its row also says that the
+profile stays shut while the person can't reach a terminal of their own on this computer.
 """
 
 from __future__ import annotations

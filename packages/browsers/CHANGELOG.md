@@ -34,7 +34,8 @@
   and gives the approval its audit line keeps. Any other caller is refused with exit 3,
   nothing changes, and the exact command for the person to run is printed, quoted for a
   POSIX shell or for PowerShell, which reads it alike in Windows PowerShell 5.1 and in
-  PowerShell 7. No command uses it yet.
+  PowerShell 7. `moxi browsers add`, `retire`, `clear` and `repair-audit` go through it,
+  and so does a `close` of a browser someone else opened.
 - browsers works out its config file, state and data folders from the OS account alone,
   never from the environment, and refuses to act while the environment places one of them
   elsewhere, naming the folder, both places and the folder variables that are set. A
