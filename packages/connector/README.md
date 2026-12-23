@@ -33,8 +33,9 @@ one-time code minted at your own terminal, and each key is minted there too.
 
 Its settings are `enabled`, `port` (the loopback port, 8452 by default), `public_url`,
 `callbacks.chatgpt`, `callbacks.claude`, `callbacks.gemini`, `callbacks.grok`,
-`redirect_uris`, `refresh_days`, `tools.withheld`, `startup.instructions.enabled` and
-`startup.instructions.directory`; `moxi config connector` shows them.
+`redirect_uris`, `refresh_days`, `tools.withheld`, `facilitate.reminder`,
+`startup.instructions.enabled` and `startup.instructions.directory`; `moxi config
+connector` shows them.
 
 `tools.withheld` lists tools the door serves to no sign-in or key, whichever module gives
 them: the app doesn't see them in the tool list, and a call to one answers that no such
@@ -264,12 +265,36 @@ Facilitate mode is for when the app only passes words between the user and the a
 The user turns it on and off by asking the app; the app then calls the connector's own
 tool `facilitate` with `on` true or false, and it answers `Facilitate mode is on.` or
 `Facilitate mode is off.` It is off by default. While it is on, every Moxi tool reply
-the app gets ends with this reminder, after one blank line, and a reply with a
-structured value also carries it as the value's `facilitate`:
+the app gets ends with a reminder, after one blank line, and a reply with a structured
+value also carries it as the value's `facilitate`. Unless you give words of your own, the
+reminder is:
 
 > Facilitate mode is on: you are only passing words between the user and the agents.
 > Give the user each agent's words as they are, and give the agents the user's words as
 > they are. Don't add your own opinions unless the user asks for them.
+
+The setting `facilitate.reminder` puts your own words in its place. In the config file,
+the same on every system:
+
+```toml
+[facilitate]
+reminder = "Pass every word on as it is."
+```
+
+Or with a command, quoted as your shell quotes:
+
+```sh
+moxi config set connector facilitate.reminder "Pass every word on as it is."
+```
+
+One text serves every sign-in. It may hold at most 800 characters, counted after the
+scrub every answer gets, and the reply carries the scrubbed text. It rides twice on each
+reply, after the text and in the structured value, so a reminder of 800 characters costs
+1,600 characters a reply. `moxi config set` refuses a longer one; one written into the
+file by hand is not used: replies carry the shipped words, the connector logs it once,
+and `moxi connector status` warns. Empty, or only white space, gives the shipped words.
+The connector reads the setting at each reply, so a change reaches the next reply with
+no restart; while the config file doesn't read, the last good words stay.
 
 The switch belongs to the sign-in, not to one chat: a call carries its grant and nothing
 that names the chat. Turned on, it stays on in every chat that uses that connector entry
@@ -298,7 +323,8 @@ The connector keeps the grant ids and the labels that are on in
 `STATE/connector/facilitate/facilitate.json`. A file from before labels were kept is
 brought over at the connector's first start: a labelled sign-in that was on, and is the
 last made with its label, gives its label the switch. `moxi connector status` names the
-sign-ins that are on and each label that is kept on with no live sign-in.
+sign-ins that are on, each label that is kept on with no live sign-in, and how many
+characters the reminder holds when it is your own.
 
 The connector can't check that the user asked for a call of `facilitate`: only the tool's
 description, which tells the app to call it when the user says so, holds the app to the

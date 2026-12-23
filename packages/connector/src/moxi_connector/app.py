@@ -24,8 +24,9 @@ both reach the tools. `tools/list` answers every tool of every started provider
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
 characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
 a call's grant is on, by its id or by its label, kind, app and identity
-(`moxi_connector.facilitate.entry_for`), its answer carries `moxi_connector.facilitate.REMINDER`
-(`Tools.call_tool`); while `tools.withheld` names `facilitate`, no answer does. A request body is at most
+(`moxi_connector.facilitate.entry_for`), its answer carries the facilitate reminder, its
+words read at that reply (`Host.reminder`, `Tools.call_tool`); while `tools.withheld` names
+`facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -121,8 +122,9 @@ CALL: contextvars.ContextVar[Call] = contextvars.ContextVar("moxi_connector_call
 @dataclass
 class Host:
     """What every app the process builds shares: the providers' tools, the sign-in, the
-    call log, the allowed redirect URIs (the page's `form-action`), and the nonces of
-    `moxi connector check`."""
+    call log, the allowed redirect URIs (the page's `form-action`), the nonces of
+    `moxi connector check`, and the facilitate reminder's words (the shipped ones unless
+    the process gives its reader of the setting)."""
 
     registry: Registry
     signin: SignIn = field(default_factory=Closed)
@@ -131,6 +133,7 @@ class Host:
     redirect_uris: tuple[str, ...] = ()
     name: str = "connector"
     version: str = ""
+    reminder: facilitate.Reminder = field(default_factory=facilitate.Reminder)
 
     def __post_init__(self) -> None:
         # The switch of facilitate mode finds its grant among the live ones and drops the
@@ -299,7 +302,7 @@ def to_mcp(result: Result, *, reminder: str | None = None,
     """A provider's `Result` as the SDK's answer, its text and every string of its
     structured value scrubbed (`moxi_connector.scrub`). A `reminder` follows the text after
     one blank line, and is the structured value's top-level `facilitate`, replacing a
-    provider's own value of that key."""
+    provider's own value of that key; both get the same scrubbed string."""
     structured = dict(result.structured) if result.structured is not None else None
     if result.is_error:
         structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
@@ -390,10 +393,10 @@ class Tools:
 
     async def call_tool(self, ctx, params) -> types.CallToolResult:
         """The answer to one tool call. Once the tool has answered, a call under a grant
-        whose facilitate switch is on gets the reminder (`to_mcp`) while `facilitate` is
-        served; a withheld `facilitate` reads as off, whatever the switch file holds. A
-        call refused for want of its context, or cut off by its caller's hang-up, gets
-        nothing."""
+        whose facilitate switch is on gets the reminder (`to_mcp`), its words read now
+        (`facilitate.Reminder.text`), while `facilitate` is served; a withheld
+        `facilitate` reads as off, whatever the switch file holds. A call refused for want
+        of its context, or cut off by its caller's hang-up, gets nothing."""
         call = CALL.get(None)
         if call is None:
             return await self._no_context(params.name)
@@ -415,7 +418,7 @@ class Tools:
         if (grant is not None and grant.kind != grants.KEY and registry.serves_startup()
                 and not startup_with_session):
             lines = await registry.reply_lines(grant.identity)
-        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None,
+        return to_mcp(result, reminder=self.host.reminder.text() if reminded else None,
                       reply_lines=lines)
 
     async def _no_context(self, name: str) -> types.CallToolResult:

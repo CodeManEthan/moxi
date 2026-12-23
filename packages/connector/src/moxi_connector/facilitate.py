@@ -1,5 +1,5 @@
 """Facilitate mode: a switch the user turns on and off by asking an assistant app, and the
-fixed reminder every Moxi tool reply carries while it is on.
+reminder every Moxi tool reply carries while it is on.
 
 The switch is kept per grant and per label, in one file of its own:
 
@@ -44,6 +44,13 @@ for the call; the tool's description is all that holds the app to the user's wor
 carries the reminder and the status row says off, and the file is kept as it is, so the
 switch comes back as it was when the tool is served again.
 
+The reminder's words are the setting `facilitate.reminder`, one text for every sign-in, read
+at each reply (`Reminder.text`): its value scrubbed as every answer is
+(`moxi_connector.scrub.scrub_text`), or the shipped `REMINDER` when that is empty or only
+white space. A scrubbed value of more than `REMINDER_MAX_CHARS` characters is refused by the
+config check (`moxi_connector.settings.check`); one written by hand gives the shipped text,
+logged once per value. A setting that can't be read leaves the last text read.
+
 **At the mint.** `label_refusal` is the check the process runs on a code or key's label
 after the mint gate has passed (`moxi_connector.codes`): a label left out while a switch
 could be lost, or one that differs only in case from a label that is on. `mint_lines` are
@@ -66,6 +73,7 @@ from . import grants
 from .callbacks import own_identity
 from .codes import clean_label
 from .provider import Result, Tool
+from .scrub import scrub_text
 
 log = logging.getLogger("moxi.connector.facilitate")
 
@@ -77,14 +85,21 @@ OWNER = "connector"
 FACILITATE_DIR = "facilitate"
 FACILITATE_FILE = "facilitate.json"
 
-#: What every reply of a call under a grant whose switch is on carries.
+#: What every reply of a call under a grant whose switch is on carries, while the setting
+#: `facilitate.reminder` gives no words of its own.
 REMINDER = ("Facilitate mode is on: you are only passing words between the user and the "
             "agents. Give the user each agent's words as they are, and give the agents the "
             "user's words as they are. Don't add your own opinions unless the user asks "
             "for them.")
+#: The setting whose words take the place of `REMINDER`, for every sign-in.
+REMINDER_KEY = "facilitate.reminder"
+#: The most characters the setting may hold, counted after the scrub. The text rides twice
+#: on a reply, after the text and in the structured value.
+REMINDER_MAX_CHARS = 800
 DESCRIPTION = ("Turn facilitate mode on or off. Call this only when the user tells you to "
-               "turn facilitate mode on or off. While it is on, every Moxi tool reply "
-               "reminds you to pass the agents' words and the user's words on as they are.")
+               "turn facilitate mode on or off. While it is on, you only carry words "
+               "between the user and the agents, and every Moxi tool reply carries a "
+               "reminder of how.")
 ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                "openWorldHint": False}
 INPUT_SCHEMA = {"type": "object", "properties": {"on": {"type": "boolean"}},
@@ -343,12 +358,79 @@ class Switches:
         return True
 
 
+def own_reminder(value: object) -> str | None:
+    """The setting `facilitate.reminder`'s value `value` as the scrubbed words a reply
+    carries, or None when it gives none of its own: empty, only white space, or not a
+    string."""
+    if not isinstance(value, str):
+        return None
+    text = scrub_text(value)
+    return text if text.strip() else None
+
+
+def reminder_problem(value: object) -> str | None:
+    """Why the setting's value `value` can't be used, or None when it can."""
+    text = own_reminder(value)
+    if text is None or len(text) <= REMINDER_MAX_CHARS:
+        return None
+    return (f"holds {len(text):,} characters after the scrub, more than "
+            f"{REMINDER_MAX_CHARS:,}")
+
+
+def reminder_text(value: object) -> str:
+    """The words a reply carries for the setting's value `value`: its own scrubbed words,
+    else `REMINDER`, which is also what a value too long gives."""
+    text = own_reminder(value)
+    if text is None or len(text) > REMINDER_MAX_CHARS:
+        return REMINDER
+    return text
+
+
+def _read_nothing() -> object:
+    return ""
+
+
+class Reminder:
+    """The reminder's words for the running process. `read` gives the setting's value now
+    (the process's live config reader); the default reads no setting, so the words are
+    `REMINDER`."""
+
+    def __init__(self, read: Callable[[], object] = _read_nothing):
+        self._read = read
+        self._last: object = ""
+        self._unread = False
+        self._logged: object = None
+
+    def text(self) -> str:
+        """The words for the next reply, read now. Never raises: a read that fails leaves
+        the last value read. A value too long gives `REMINDER`, logged once per value."""
+        try:
+            value = self._read()
+        except Exception as exc:  # noqa: BLE001 - a reply never fails for its reminder
+            if not self._unread:
+                log.error("facilitate.reminder can't be read, so the last words read stay: "
+                          "%s", exc)
+                self._unread = True
+            value = self._last
+        else:
+            self._unread = False
+            self._last = value
+        problem = reminder_problem(value)
+        if problem is None:
+            self._logged = None
+        elif value != self._logged:
+            self._logged = value
+            log.warning("facilitate.reminder %s, so replies carry the shipped reminder",
+                        problem)
+        return reminder_text(value)
+
+
 def _printable(text: Any) -> str:
     return "".join(ch for ch in str(text) if ch.isprintable())
 
 
 #: How the levels of the status row's parts rank; the row takes the worst.
-_RANK = {"ok": 0, "warn": 1, "fail": 2}
+_RANK = {"ok": 0, "off": 1, "warn": 2, "fail": 3}
 
 
 def joined(parts: Iterable[tuple[str, str]]) -> tuple[str, str]:
@@ -386,12 +468,34 @@ def switch_part(view: View, grant_rows: Iterable[Mapping[str, Any]], *,
     return "ok", text
 
 
+def _reminder_part(value: object) -> tuple[str, str] | None:
+    text = own_reminder(value)
+    if text is None:
+        return None
+    problem = reminder_problem(value)
+    if problem is not None:
+        return "warn", (f"facilitate.reminder {problem}, so replies carry the shipped "
+                        "reminder")
+    count = len(text)
+    return "ok", f"the reminder is your own ({count} character{'' if count == 1 else 's'})"
+
+
 def status_row(view: View, grant_rows: Iterable[Mapping[str, Any]], *,
-               withheld: bool = False) -> tuple[str, str]:
+               withheld: bool = False, reminder: object = "") -> tuple[str, str]:
     """The `facilitate` row of `moxi connector status`, as its level and text: its parts in
-    order (`switch_part`), at the worst of their levels (`joined`). `grant_rows` are the
-    grants file's rows (`moxi_connector.grants.listing`)."""
-    return joined([switch_part(view, grant_rows, withheld=withheld)])
+    order, at the worst of their levels (`joined`). `grant_rows` are the grants file's rows
+    (`moxi_connector.grants.listing`).
+
+    1. The switch (`switch_part`).
+    2. The reminder, while the setting's value `reminder` gives words of its own: `the
+       reminder is your own (<n> characters)`, or a `warn` when it is too long and replies
+       carry the shipped text. With no words of its own there is no second part.
+    """
+    parts = [switch_part(view, grant_rows, withheld=withheld)]
+    reminder_part = _reminder_part(reminder)
+    if reminder_part is not None:
+        parts.append(reminder_part)
+    return joined(parts)
 
 
 # -- the label at the mint ---------------------------------------------------------------------
@@ -583,7 +687,8 @@ class Facilitate:
 
 __all__ = ["ANNOTATIONS", "CASE_ONLY", "DESCRIPTION", "Entry", "FACILITATE_DIR",
            "FACILITATE_FILE", "Facilitate", "INPUT_SCHEMA", "NO_LABEL", "OWNER", "REMINDER",
-           "Stored", "Switches", "TOOL_NAME", "TURNED_OFF", "TURNED_ON", "UNSAVED",
-           "UNSAVED_TEXT", "View", "brought_over", "entry_for", "entry_of",
-           "facilitate_path", "joined", "label_refusal", "mint_lines", "parse",
-           "status_row", "switch_part"]
+           "REMINDER_KEY", "REMINDER_MAX_CHARS", "Reminder", "Stored", "Switches",
+           "TOOL_NAME", "TURNED_OFF", "TURNED_ON", "UNSAVED", "UNSAVED_TEXT", "View",
+           "brought_over", "entry_for", "entry_of", "facilitate_path", "joined",
+           "label_refusal", "mint_lines", "own_reminder", "parse", "reminder_problem",
+           "reminder_text", "status_row", "switch_part"]
