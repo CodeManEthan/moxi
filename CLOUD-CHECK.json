@@ -1,0 +1,19 @@
+{
+  "tip": "03878a6b84c667682bbaf3cdd223f50e3c08e20a",
+  "base": "0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "command": "uv run --locked moxi-dev check --base 0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "exit": 0,
+  "packages": {
+    "moxi-dev": "passed",
+    "connector": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "connector": 0
+  },
+  "duration_s": 375,
+  "notes": "All static steps and both suites passed (moxi-dev 2791 passed/16 skipped, connector 946 passed), browser tests included. Sandbox git is 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked as 1248."
+}
