@@ -336,7 +336,8 @@ def test_the_outcomes_deliveries_and_exit_codes():
     assert api.DELIVERIES == ("live", "unchecked", "held-cold", "held-flag", "waiting",
                               "unbound", "operator")
     assert [f.name for f in api.SendResult.__dataclass_fields__.values()] == [
-        "outcome", "message_id", "recipients", "refusal", "notes", "said", "code"]
+        "outcome", "message_id", "recipients", "refusal", "notes", "said", "code",
+        "replies_until"]
     assert list(api.Recipient.__dataclass_fields__) == ["qualified", "delivery",
                                                         "cold_at", "reason"]
     assert list(api.Refusal.__dataclass_fields__) == ["code", "text"]

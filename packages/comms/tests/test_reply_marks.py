@@ -4,6 +4,8 @@ rule both checks read (`reply_marks.takes`), `replies_to`'s read of what was kep
 
 from __future__ import annotations
 
+import sqlite3
+
 import moxi.terminal
 import pytest
 from conftest import wait_until
@@ -93,6 +95,29 @@ def test_the_operators_own_lane_is_kept_with_the_person_mark(console, to):
     assert wait_until(lambda: kept(console, mid, "operator"))
     (got,) = kept(console, mid, "operator")
     assert got["person"] is True and got["author"]["name"] == "operator"
+
+
+def test_the_results_say_until_when_a_message_takes_replies(console):
+    until = console.clock() + 600
+    result = api.send_as("launcher", "console", [ASKED], "on?", replies_until=until)
+    assert result.replies_until == until
+    assert api.send_as("launcher", "console", [ASKED], "failed").replies_until is None
+    told = api.tell("launcher", "console", ("ask", "2"), [ASKED], "on?", replies_until=until)
+    assert [s.replies_until for s in told.sends] == [until]
+
+
+def test_a_mark_that_could_not_be_kept_shows_on_the_results(console, monkeypatch):
+    def fails(*_a, **_k):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(reply_marks, "record", fails)
+    until = console.clock() + 600
+    result = api.send_as("launcher", "console", [ASKED], "on?", replies_until=until)
+    assert result.outcome == "sent" and result.replies_until is None
+    told = api.tell("launcher", "console", ("ask", "3"), [ASKED], "on?", replies_until=until)
+    assert [(s.state, s.replies_until) for s in told.sends] == [("sent", None)]
+    code, out = reply(console, result.message_id, **as_planner())
+    assert code != 0 and "receives no mail" in out, out
 
 
 def test_the_message_reads_in_the_chat_with_no_no_reply_mark(console):

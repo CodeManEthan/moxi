@@ -609,7 +609,8 @@ bad param. A client sets it only when true; a daemon whose hello doesn't list
 `person-mark` ignores it and keeps no mark.
 
 A send under a send-only name may carry `replies_until`, a Unix time: the message takes
-replies until then, and the answer says `replies_until` once the mark is kept. Its line
+replies until then, and the answer says `replies_until` once the mark is kept (left out,
+the message was posted and takes none; the send's result carries the same). Its line
 zero must carry a posture other than `[no reply]`; a value that is not a number, not
 after now, or beside any other sender is refused as a bad param before anything is
 posted. While the mark is on, a reply to exactly that message (its `re:`) from the

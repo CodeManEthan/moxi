@@ -19,7 +19,7 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 | `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody`; `heads_up` (the alert's subject) when the caller gave one; `heads_up_of` (the recipient it is about) on a heads-up's own key |
 | `resolved` | `sends`: a list of name lists, one per send; `owner_sends`: their owner-copy indexes |
 | `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them |
-| `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries` |
+| `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries`; `replies_until` when the message that posted takes replies |
 | `ended` | `send`, `state` (`unsent`), `why` |
 
 A key's lines from its newest `key` line on fold into one `Told`. A torn last line and a
@@ -197,7 +197,8 @@ class Try:
 class Send:
     """One send of a told key: its names, its state (one of `SEND_STATES`), its tries,
     the message id and deliveries (name to comms' delivery word) of the try that posted,
-    the last try's refusal code (kept when the send ends `unsent`), and why."""
+    the last try's refusal code (kept when the send ends `unsent`), why, and until when
+    the posted message takes replies (`SendResult.replies_until`; None for not at all)."""
 
     to: tuple[str, ...]
     state: str
@@ -206,6 +207,7 @@ class Send:
     deliveries: dict = field(default_factory=dict)
     code: str | None = None
     why: str = ""
+    replies_until: float | None = None
 
 
 @dataclass(frozen=True)
@@ -506,7 +508,8 @@ def _told(module: str, gen: list, now: float, *, already_told: bool = False,
                 tries=tuple(_try_record(each) for each in one.tries),
                 message_id=(posted or {}).get("message_id"),
                 deliveries=dict(deliveries) if isinstance(deliveries, dict) else {},
-                code=code, why=send_why))
+                code=code, why=send_why,
+                replies_until=(posted or {}).get("replies_until")))
         states = [one.state for one in sends]
         if not sends:
             state = "nobody"
@@ -1210,10 +1213,13 @@ def _send_outcome(key: tuple, index: int, n: int, result) -> dict:
     recipients = getattr(result, "recipients", ()) or ()
     deliveries = {getattr(r, "qualified", ""): getattr(r, "delivery", None)
                   for r in recipients} if result.outcome == "sent" else None
+    until = getattr(result, "replies_until", None)
+    marked = {} if until is None else {"replies_until": until}
     return _new_line("outcome", key, send=index, n=n, outcome=str(result.outcome),
                      code=getattr(refusal, "code", None),
                      why=str(getattr(refusal, "text", "") or ""),
-                     message_id=getattr(result, "message_id", None), deliveries=deliveries)
+                     message_id=getattr(result, "message_id", None), deliveries=deliveries,
+                     **marked)
 
 
 def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,

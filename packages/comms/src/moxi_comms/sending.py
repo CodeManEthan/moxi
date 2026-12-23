@@ -224,7 +224,9 @@ class SendResult:
     """What a send did, as data. `message_id` is set exactly when the message was posted;
     `refusal` exactly when the outcome is not `sent` or `would-send`. `recipients` holds
     one `Recipient` per resolved name on a send that posted or would post. `notes` are
-    the NOTE lines, in the order the verb says them. `lines()` is the verb's text."""
+    the NOTE lines, in the order the verb says them. `replies_until` is the Unix time
+    until which the posted message takes replies, None when it takes none, a mark that
+    was asked for and couldn't be kept included. `lines()` is the verb's text."""
 
     outcome: str
     message_id: str | None = None
@@ -234,6 +236,7 @@ class SendResult:
     said: tuple = ()
     #: The verb's `moxi.exit` code; None reads the outcome's (`EXIT_CODES`).
     code: int | None = None
+    replies_until: float | None = None
 
     @property
     def exit_code(self) -> int:
@@ -262,6 +265,8 @@ class _Capture:
     #: The send's exit code when it posted but something after the post failed (its
     #: questions weren't recorded); None reads the outcome's.
     code: int | None = None
+    #: Until when the posted message takes replies, as the daemon said it kept the mark.
+    replies_until: float | None = None
 
 
 # --------------------------------------------------------------------------- the sender
@@ -1268,6 +1273,7 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                 _refuse(ctx, _RESERVED_CODES[exc.code], f"{exc} — nothing was sent.")
                 return _REFUSED
             raise
+        _keep(ctx, replies_until=answer.get("replies_until"))
         return answer["message_id"]
     except DaemonNoAnswer:
         _refuse(ctx, "post-no-answer", _no_answer(ctx))
@@ -3078,7 +3084,8 @@ def _result(code: int, capture: _Capture, ctx, *, check: bool) -> SendResult:
                           said=said)
     message_id = None if capture.message_id is None else str(capture.message_id)
     return SendResult(outcome=OUTCOME_SENT, message_id=message_id, recipients=recipients,
-                      notes=notes, said=said, code=capture.code)
+                      notes=notes, said=said, code=capture.code,
+                      replies_until=capture.replies_until)
 
 
 def unchecked_line(state) -> str:

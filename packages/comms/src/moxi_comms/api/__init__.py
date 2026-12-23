@@ -522,7 +522,9 @@ def send_as(module: str, name: str, to, text: str, *, expires=None,
     until then: a reply to it from the operator's own lane, or from a name it was sent
     to, is kept with it, delivered to nobody and read by `replies_to`, until then or
     until `end_replies`; every other reply is refused. A daemon that keeps no such marks
-    refuses the send `protocol-mismatch` (`keeps_marked_replies`). A refusal is the
+    refuses the send `protocol-mismatch` (`keeps_marked_replies`). The result's
+    `replies_until` says the mark was kept; None on a send that posted means that it
+    couldn't be, and that the message takes no replies. A refusal is the
     result's `outcome` and `refusal` (`credential` when the token can't be read: run
     `moxi doctor`; `not-reserved` for a name a program registered), as for `send`; it
     raises only for arguments `send` would refuse."""
@@ -674,7 +676,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
     `replies_until` (interface 13) marks each send but the queue owner's as taking
-    replies until then (`send_as`); a try after it is refused, and nothing is sent.
+    replies until then (`send_as`); a try after it is refused, and nothing is sent. A
+    send's `replies_until` is None when its message takes none.
 
     `heads_up` (interface 6) is the alert's subject, one line with no counts or
     commands in it. With it, each name in `to` whose delivery reads `held-cold`,
