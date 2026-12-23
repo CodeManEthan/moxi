@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
+  Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
+  On Windows each is a copy of the new `moxi-browsers-shim` launcher.
+  Each shim judges its run by the profile-open guard's launch and driver rules, through
+  the new `guard.judge_program`, which reads the argv, the driver's store, endpoint and
+  config variables and its default config files, then runs the real program past the
+  shim folder. The doctor gains a `shim` row. In a call too long to check whole, the
+  guard now places the files `tee`, `truncate` and `sed -i` write as it does a removal's.
 - The profile-open guard, `browsers.profile-open`, which turns runs while
   `guard.profile_open` is on (it ships off): it refuses an agent's Claude Code, Codex,
   OpenCode or Pi tool call that would change browsers' config or state by hand, launch or

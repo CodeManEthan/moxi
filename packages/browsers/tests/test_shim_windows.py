@@ -1,0 +1,218 @@
+"""The Windows PATH shims, run for real: a shim is a copy of the launcher, a program gets
+the same words through it from cmd, Windows PowerShell and PowerShell 7 as it gets
+without it, whether it is an .exe or an npm-style .cmd with a .ps1 beside it, a
+registered store is refused, and the exit code and Ctrl+C pass through."""
+
+from __future__ import annotations
+
+import base64
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from moxi_browsers import shim
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows' shims")
+
+#: The words each shell types, as the program should get them.
+WORDS = ("https://x.test/?a=1&b=2&c=%41", "50%off", "%PATH%", "a b", 'say "hi"',
+         "C:\\dir\\", "x^y", "a|b", "<t>", "!bang!", "")
+#: How cmd types each of `WORDS` in a batch file.
+CMD_WORDS = ('"https://x.test/?a=1&b=2&c=%%41"', '"50%%off"', '"%%PATH%%"', '"a b"',
+             '"say \\"hi\\""', '"C:\\dir\\\\"', '"x^y"', '"a|b"', '"<t>"', '"!bang!"', '""')
+
+_ECHO = r"""
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+class Echo {
+    static int Main(string[] args) {
+        string outPath = Environment.GetEnvironmentVariable("SHIM_ECHO_OUT");
+        StringBuilder text = new StringBuilder();
+        foreach (string word in args) {
+            text.Append("w");
+            text.Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(word)));
+            text.Append(" ");
+        }
+        File.AppendAllText(outPath, text.ToString().TrimEnd() + "\n");
+        if (Environment.GetEnvironmentVariable("SHIM_ECHO_WAIT") != null) {
+            Console.CancelKeyPress += delegate { Environment.Exit(42); };
+            File.WriteAllText(outPath + ".ready", "");
+            Thread.Sleep(60000);
+            return 1;
+        }
+        string code = Environment.GetEnvironmentVariable("SHIM_ECHO_EXIT");
+        return code == null ? 0 : int.Parse(code);
+    }
+}
+"""
+
+_NPM_CMD = '@ECHO off\r\n"%~dp0\\echo.exe" %*\r\n'
+_NPM_PS1 = '& "$PSScriptRoot\\echo.exe" $args\r\nexit $LASTEXITCODE\r\n'
+
+_START = r"""
+import ctypes, subprocess, sys
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+hidden = subprocess.STARTUPINFO()
+hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+hidden.wShowWindow = 0
+child = subprocess.Popen(sys.argv[1:], creationflags=subprocess.CREATE_NEW_CONSOLE,
+                         startupinfo=hidden)
+print(child.pid, flush=True)
+sys.exit(child.wait())
+"""
+_CTRL_C = r"""
+import ctypes, sys
+kernel = ctypes.windll.kernel32
+kernel.FreeConsole()
+if not kernel.AttachConsole(int(sys.argv[1])):
+    sys.exit(f"AttachConsole failed: {ctypes.GetLastError()}")
+kernel.SetConsoleCtrlHandler(None, True)
+if not kernel.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(f"GenerateConsoleCtrlEvent failed: {ctypes.GetLastError()}")
+"""
+
+
+def _csc() -> Path | None:
+    found = Path(os.environ.get("WINDIR", "C:\\Windows"), "Microsoft.NET", "Framework64",
+                 "v4.0.30319", "csc.exe")
+    return found if found.is_file() else None
+
+
+@pytest.fixture
+def lab(guarded, shim_env, tmp_path):
+    """Real programs and the shims written for them, over `guarded`'s account: an argv
+    echo `chrome.exe`, an npm-style `playwright-cli.cmd` and `.ps1` that run it, and a
+    function that runs a shell script with the shims first on PATH or not."""
+    csc = _csc()
+    if csc is None:
+        pytest.skip("no C# compiler for the echo program")
+    source = tmp_path / "echo.cs"
+    source.write_text(_ECHO, encoding="utf-8")
+    exe_dir, npm_dir = tmp_path / "exe", tmp_path / "npm"
+    exe_dir.mkdir()
+    npm_dir.mkdir()
+    subprocess.run([str(csc), "/nologo", f"/out:{exe_dir / 'chrome.exe'}", str(source)],
+                   check=True, capture_output=True, timeout=120)
+    shutil.copy(exe_dir / "chrome.exe", npm_dir / "echo.exe")
+    (npm_dir / "playwright-cli.cmd").write_text(_NPM_CMD, encoding="utf-8", newline="")
+    (npm_dir / "playwright-cli.ps1").write_text(_NPM_PS1, encoding="utf-8", newline="")
+    shims = shim.shims_dir(guarded.places)
+    system = Path(os.environ.get("SystemRoot", "C:\\Windows"))
+    tail = [str(exe_dir), str(npm_dir), str(system / "System32"), str(system),
+            str(system / "System32" / "WindowsPowerShell" / "v1.0")]
+    pwsh = shutil.which("pwsh")
+    if pwsh:
+        tail.append(os.path.dirname(pwsh))
+    done = shim.install(guarded.places, path=os.pathsep.join([str(shims), *tail]))
+    assert {name for name, _ in done.written} == {"chrome", "playwright-cli"}
+    out = tmp_path / "words.txt"
+
+    def run(shell, lines, *, shimmed, extra=None):
+        script = tmp_path / ("run.bat" if shell == "cmd" else "run.ps1")
+        script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8" if shell != "cmd"
+                          else "ascii", newline="")
+        env = {**shim_env, "PATH": os.pathsep.join([str(shims)] * shimmed + tail),
+               "PATHEXT": ".COM;.EXE;.BAT;.CMD", "SHIM_ECHO_OUT": str(out), **(extra or {})}
+        command = (["cmd.exe", "/d", "/c", str(script)] if shell == "cmd" else
+                   [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)])
+        out.unlink(missing_ok=True)
+        ran = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True,
+                             timeout=120)
+        got = [[base64.b64decode(word[1:]).decode("utf-8") for word in line.split()]
+               for line in out.read_text(encoding="utf-8").splitlines()] \
+            if out.exists() else []
+        return ran, got
+
+    run.shims = shims
+    run.tail = tail
+    run.out = out
+    run.pwsh = pwsh
+    run.env = shim_env
+    return run
+
+
+def test_a_shim_is_a_copy_of_the_launcher(lab):
+    for name in ("chrome", "playwright-cli"):
+        assert (lab.shims / f"{name}.exe").read_bytes() == shim.launcher_bytes()
+        assert shim.current(lab.shims / f"{name}.exe")
+    assert not list(lab.shims.glob("*.cmd")) and not list(lab.shims.glob("*.ps1"))
+
+
+def test_cmd_gives_the_program_the_same_words_through_the_shim(lab):
+    for name in ("chrome", "playwright-cli"):
+        line = [f"{name} " + " ".join(CMD_WORDS)]
+        _, plain = lab("cmd", line, shimmed=False)
+        ran, through = lab("cmd", line, shimmed=True)
+        assert through == plain, (name, ran.stderr)
+    _, plain = lab("cmd", ["chrome " + " ".join(CMD_WORDS)], shimmed=False)
+    assert plain == [list(WORDS)]
+
+
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_powershell_gives_the_program_the_same_words_through_the_shim(lab, shell):
+    if shell == "pwsh" and not lab.pwsh:
+        pytest.skip("PowerShell 7 isn't on PATH")
+    typed = " ".join("'" + word.replace("'", "''") + "'" for word in WORDS)
+    for name in ("chrome", "playwright-cli"):
+        lines = [f"{name} {typed}"]
+        _, plain = lab(shell, lines, shimmed=False)
+        ran, through = lab(shell, lines, shimmed=True)
+        assert through == plain, (name, ran.stdout, ran.stderr)
+    found, _ = lab(shell, ["(Get-Command playwright-cli).Source"], shimmed=True)
+    assert Path(found.stdout.strip()) == lab.shims / "playwright-cli.exe"
+
+
+def test_a_registered_store_is_refused_from_each_shell(lab, guarded):
+    store = str(guarded.store)
+    ran, got = lab("cmd", [f'chrome "--user-data-dir={store}"', "exit /b %ERRORLEVEL%"],
+                   shimmed=True)
+    assert ran.returncode == 3 and got == [] and "moxi browsers open NAME URL" in ran.stderr
+    quoted = "'" + store.replace("'", "''") + "'"
+    ran, got = lab("powershell", [f"playwright-cli --user-data-dir={quoted}",
+                                  "exit $LASTEXITCODE"], shimmed=True)
+    assert ran.returncode == 3 and got == [] and "--person" in ran.stderr
+
+
+def test_the_exit_code_passes_through(lab):
+    for name in ("chrome", "playwright-cli"):
+        ran, got = lab("cmd", [f"{name} x", "exit /b %ERRORLEVEL%"], shimmed=True,
+                       extra={"SHIM_ECHO_EXIT": "7"})
+        assert ran.returncode == 7 and got == [["x"]], ran.stderr
+
+
+def test_ctrl_c_reaches_the_program_and_its_exit_code_comes_back(lab, tmp_path):
+    env = {**lab.env, "PATH": os.pathsep.join([str(lab.shims), *lab.tail]),
+           "SHIM_ECHO_OUT": str(lab.out), "SHIM_ECHO_WAIT": "1"}
+    starter, helper = tmp_path / "start.py", tmp_path / "ctrl_c.py"
+    starter.write_text(_START, encoding="utf-8")
+    helper.write_text(_CTRL_C, encoding="utf-8")
+    # The starter clears the Ctrl+C ignore a session may hand down, so the shim and its
+    # program get Ctrl+C in their own console as they would in a person's.
+    child = subprocess.Popen([sys.executable, str(starter), str(lab.shims / "chrome.exe"),
+                              "wait"], env=env, cwd=tmp_path, stdout=subprocess.PIPE,
+                             text=True)
+    try:
+        shim_pid = int(child.stdout.readline())
+        ready = Path(str(lab.out) + ".ready")
+        deadline = time.monotonic() + 60
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert ready.exists()
+        sent = subprocess.run([sys.executable, str(helper), str(shim_pid)],
+                              creationflags=subprocess.DETACHED_PROCESS, capture_output=True,
+                              text=True, timeout=60)
+        assert sent.returncode == 0, sent.stderr
+        assert child.wait(timeout=50) == 42
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=30)
+        child.stdout.close()

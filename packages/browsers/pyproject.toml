@@ -27,6 +27,10 @@ dependencies = ["moxi>=0.1.15,<0.2"]
 # through moxi.modules.load.
 turns = ["moxi-turns>=0.2.12,<0.3"]
 
+# A Windows PATH shim is a copy of this launcher, named for the program it stands in for.
+[project.scripts]
+moxi-browsers-shim = "moxi_browsers.shim:entry"
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"

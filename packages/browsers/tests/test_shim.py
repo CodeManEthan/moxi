@@ -1,0 +1,339 @@
+"""The PATH shims: which programs get one, the real program past the shim folder, the run
+judged by the guard's own rules on registered stores, and the person's verb that writes
+them."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from moxi_browsers import caller, cli, doctor, engines, guard, lock, settings, shim
+
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="a sh shim and exec")
+AGENT = caller.AgentSession(session="s-1", harness="claude")
+PERSON = caller.Unplaced(reason=caller.NO_SESSION, detail="no session")
+
+
+@pytest.fixture
+def judged(guarded):
+    """`guard.judge_program` over `guarded`'s account: a function of the program's name,
+    its words and keywords `env`, `cwd` and `session`."""
+    def judge(name, *args, env=None, cwd=None, session="s-1"):
+        return guard.judge_program(name, list(args), env=env or {},
+                                   cwd=str(cwd or guarded.home / "work"), session=session,
+                                   places=guarded.places)
+    judge.g = guarded
+    return judge
+
+
+def _program(program_dir, name, text="#!/bin/sh\nexit 0\n"):
+    program_dir.mkdir(parents=True, exist_ok=True)
+    path = program_dir / (f"{name}.cmd" if sys.platform == "win32" else name)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _live(g, *, session):
+    """An open record for `work` with a live endpoint at port 9333, held by `session`."""
+    from moxi.proc import ProcId
+
+    from moxi_browsers import records
+
+    record = records.OpenRecord(
+        profile="work", generation="g1", phase="live", command=ProcId(1, 1.0),
+        owner=records.Owner(kind="agent", session=session, harness="claude",
+                            session_proc=ProcId(2, 2.0)),
+        opened_at="2026-12-23T00:00:00Z", live_at="2026-12-23T00:00:01Z",
+        endpoint="ws://127.0.0.1:9333/devtools/browser/x")
+    lock.record_path(g.places, "work").parent.mkdir(parents=True, exist_ok=True)
+    lock.record_path(g.places, "work").write_text(json.dumps(record.to_dict()),
+                                                  encoding="utf-8")
+
+
+# --- the judge: G1 on an engine's argv ------------------------------------------------------
+
+def test_an_engine_run_on_a_registered_store_is_refused_and_a_throwaway_passes(judged):
+    store = judged.g.store
+    assert "moxi browsers open work" in judged("google-chrome", f"--user-data-dir={store}")
+    assert judged("chromium", f"--user-data-dir={store}/Default")
+    assert judged("google-chrome-stable", "--user-data-dir", str(store))
+    assert judged("google-chrome", "--user-data-dir=work", cwd=store.parent)
+    assert judged("google-chrome", "--user-data-dir=/tmp/throwaway") is None
+    assert judged("google-chrome", "https://example.com/?a=1&b=2") is None
+
+
+def test_an_engine_run_on_its_default_store_is_judged_by_the_account_and_the_env(
+        judged, make_store, tmp_path):
+    own = next(path for engine, path in engines.own_stores(judged.g.places)
+               if engine == "chrome")
+    assert judged("google-chrome") is None
+    judged.g.register("mine", make_store(own, {"Default": []}))
+    assert "default store" in judged("google-chrome")
+    assert judged("google-chrome", "--version") is None
+    assert judged("google-chrome", "--user-data-dir=/tmp/throwaway") is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux's config variables")
+def test_an_engine_s_default_store_follows_chrome_config_home_on_linux(judged, make_store,
+                                                                       tmp_path):
+    moved = make_store(tmp_path / "moved" / "google-chrome", {"Default": []})
+    judged.g.register("moved", moved)
+    env = {"CHROME_CONFIG_HOME": str(tmp_path / "moved")}
+    assert "profile moved" in judged("google-chrome", env=env)
+    assert "profile moved" in judged("google-chrome", env={"XDG_CONFIG_HOME":
+                                                           str(tmp_path / "moved")})
+    assert judged("google-chrome", env={"CHROME_CONFIG_HOME": str(tmp_path)}) is None
+
+
+def test_a_held_endpoint_s_port_on_an_engine_run_is_refused(judged):
+    _live(judged.g, session="s-other")
+    assert "session s-other" in judged("google-chrome", "--remote-debugging-port=9333",
+                                       "--user-data-dir=/tmp/x")
+
+
+# --- the judge: G2 on a driver's argv, environment and config files ---------------------------
+
+def test_a_driver_on_a_registered_store_by_word_env_or_config_is_refused(judged, tmp_path):
+    store = judged.g.store
+    assert judged("playwright-cli", "open", "--profile", str(store))
+    assert judged("playwright-cli", "open", "--profile=work", cwd=store.parent)
+    assert judged("playwright-cli", "open", env={"PLAYWRIGHT_MCP_USER_DATA_DIR": str(store)})
+    assert judged("playwright-cli", "open", env={"PLAYWRIGHT_MCP_USER_DATA_DIR": "work"},
+                  cwd=store.parent)
+    named = tmp_path / "named.json"
+    named.write_text(json.dumps({"browser": {"userDataDir": str(store)}}), encoding="utf-8")
+    assert judged("playwright-cli", "open", env={"PLAYWRIGHT_MCP_CONFIG": str(named)})
+    assert judged("playwright-cli", "open", "--config", str(named))
+    assert judged("playwright-cli", "open", "https://example.com") is None
+    assert judged("playwright-cli", "fill", "e1", "--user-data-dir") is None
+
+
+def test_a_driver_s_default_config_files_are_read(judged, tmp_path):
+    store = judged.g.store
+    project = tmp_path / "project"
+    (project / ".playwright").mkdir(parents=True)
+    (project / ".playwright" / "cli.config.json").write_text(
+        json.dumps({"browser": {"userDataDir": str(store)}}), encoding="utf-8")
+    assert "profile work" in judged("playwright-cli", "open", cwd=project)
+    home = tmp_path / "elsewhere"
+    (home / ".playwright").mkdir(parents=True)
+    (home / ".playwright" / "cli.config.json").write_text(
+        json.dumps({"browser": {"userDataDir": os.path.relpath(store, home / ".playwright")}}),
+        encoding="utf-8")
+    env = {"USERPROFILE" if sys.platform == "win32" else "HOME": str(home)}
+    assert "profile work" in judged("playwright-cli", "open", env=env, cwd=tmp_path)
+    assert judged("playwright-cli", "open", cwd=tmp_path) is None
+
+
+def test_a_driver_s_endpoint_variable_is_judged_as_its_cdp_word(judged):
+    _live(judged.g, session="s-other")
+    env = {"PLAYWRIGHT_MCP_CDP_ENDPOINT": "http://127.0.0.1:9333"}
+    assert "session s-other" in judged("playwright-cli", "attach", env=env)
+    assert "session s-other" in judged("playwright-cli", "attach", "--cdp",
+                                       "http://127.0.0.1:9333")
+    _live(judged.g, session="s-1")
+    assert judged("playwright-cli", "attach", env=env) is None
+    assert "session s-1" in judged("playwright-cli", "attach", env=env, session=None)
+
+
+def test_any_other_program_passes(judged):
+    assert judged("ls", str(judged.g.store)) is None
+
+
+# --- the real program past the shim folder ----------------------------------------------------
+
+def test_the_real_program_is_found_past_the_shims_by_their_real_path(tmp_path):
+    shims, real_dir = tmp_path / "shims", tmp_path / "bin"
+    _program(shims, "playwright-cli")
+    real = _program(real_dir, "playwright-cli")
+    link = tmp_path / "link"
+    link.symlink_to(shims, target_is_directory=True)
+    search = os.pathsep.join([str(link), str(shims), str(real_dir)])
+    found = shim.real_program("playwright-cli", shims, path=search)
+    assert found is not None and os.path.samefile(found, real)
+    assert shim.real_program("playwright-cli", shims, path=str(shims)) is None
+
+
+def test_moxi_s_own_open_finds_the_engine_without_path(account_places, tmp_path, monkeypatch):
+    shims = tmp_path / "shims"
+    _program(shims, "google-chrome")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), os.environ.get("PATH", "")]))
+    policy = settings.read_at(account_places)
+    for engine in engines.ENGINES:
+        usual = engines.usual_binaries(engine, account_places)
+        assert all(not str(path).startswith(str(shims)) for path in usual)
+        try:
+            found = engines.binary(engine, policy, account_places)
+        except engines.EngineError:
+            continue
+        assert not str(found).startswith(str(shims))
+
+
+# --- writing them ---------------------------------------------------------------------------
+
+@POSIX
+def test_install_writes_a_shim_only_for_a_program_on_path(account_places, tmp_path):
+    real_dir = tmp_path / "bin"
+    real = _program(real_dir, "playwright-cli")
+    shims = shim.shims_dir(account_places)
+    search = os.pathsep.join([str(shims), str(real_dir)])
+    done = shim.install(account_places, path=search, python="/opt/py/bin/python3")
+    assert done.written == (("playwright-cli", str(real)),)
+    assert "google-chrome" in done.left_out and "chrome" in done.left_out
+    text = (shims / "playwright-cli").read_text(encoding="utf-8")
+    assert text.startswith("#!/bin/sh\n") and shim.MARKER in text
+    assert f"exec '/opt/py/bin/python3' -P -m moxi_browsers.shim '{shims}'" in text
+    assert os.access(shims / "playwright-cli", os.X_OK)
+    (shims / "notes.txt").write_text("mine", encoding="utf-8")
+    real.unlink()
+    again = shim.install(account_places, path=search)
+    assert again.written == () and again.removed == ("playwright-cli",)
+    assert (shims / "notes.txt").is_file()
+
+
+def test_the_path_lines_name_each_shell_s_place():
+    (posix,) = shim.path_lines("/x/it's", windows=False)
+    assert posix[1] == "export PATH='/x/it'\\''s':\"$PATH\""
+    profile, user = shim.path_lines("C:\\Users\\a'b\\shims", windows=True)
+    assert profile[1] == "$env:PATH = 'C:\\Users\\a''b\\shims' + ';' + $env:PATH"
+    assert "'User'" in user[1] and "SetEnvironmentVariable" in user[1]
+
+
+def test_a_cmd_program_s_words_are_quoted_for_cmd_and_its_program():
+    assert shim.cmd_word("https://x.test/?a=1&b=2") == '"https://x.test/?a=1&b=2"'
+    assert shim.cmd_word("50%off") == '"50"^%"off"'
+    assert shim.cmd_word('say "hi"') == '"say ""hi"""'
+    assert shim.cmd_word("C:\\dir\\") == '"C:\\dir\\\\"'
+    assert shim.windows_command("C:\\npm\\playwright-cli.CMD", ["goto", "a b"]) == (
+        'cmd.exe /d /s /c ""C:\\npm\\playwright-cli.CMD" "goto" "a b""')
+    assert shim.windows_command("C:\\chrome.exe", ["a b"]) == ["C:\\chrome.exe", "a b"]
+
+
+# --- a run ----------------------------------------------------------------------------------
+
+@pytest.fixture
+def ran(guarded, tmp_path, monkeypatch, capsys):
+    """Runs the shim's `main` for a program `name` whose real one sits in `bin`, over
+    `guarded`'s account: returns its exit code, standard error and the exec it made."""
+    shims, real_dir = tmp_path / "shims", tmp_path / "bin"
+    _program(shims, "google-chrome")
+    real = _program(real_dir, "google-chrome")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(real_dir)]))
+    monkeypatch.setattr(shim, "account_places", lambda: guarded.places)
+    monkeypatch.setattr(caller, "find", lambda: AGENT)
+    execs = []
+    monkeypatch.setattr(os, "execv", lambda path, argv: execs.append((path, argv)) or 0)
+
+    def run(*args):
+        execs.clear()
+        code = shim.main([str(shims), "google-chrome", *args])
+        return code, capsys.readouterr().err, list(execs)
+    run.real = str(real)
+    run.shims = shims
+    return run
+
+
+@POSIX
+def test_a_run_on_a_registered_store_is_refused_and_names_the_open(ran, guarded):
+    code, err, execs = ran(f"--user-data-dir={guarded.store}")
+    assert code == 3 and execs == []
+    assert "moxi browsers open NAME URL" in err and "--person" in err
+
+
+@POSIX
+def test_a_run_that_passes_replaces_the_shim_with_the_real_program(ran):
+    code, err, execs = ran("--user-data-dir=/tmp/throwaway", "https://example.com/?a&b")
+    assert err == ""
+    assert execs == [(ran.real, [ran.real, "--user-data-dir=/tmp/throwaway",
+                                 "https://example.com/?a&b"])]
+
+
+@POSIX
+def test_a_run_that_can_t_be_checked_says_so_and_runs(ran, guarded):
+    guarded.places.config_file.write_text("[profiles.work\n", encoding="utf-8")
+    code, err, execs = ran("--user-data-dir=/tmp/throwaway")
+    assert "can't check this google-chrome run" in err and len(err.splitlines()) == 1
+    assert execs and execs[0][0] == ran.real
+
+
+def test_a_run_whose_program_has_gone_exits_127(ran, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(ran.shims))
+    code, err, execs = ran()
+    assert code == shim.NOT_FOUND and "moxi browsers shim" in err and execs == []
+
+
+# --- the person's verb ------------------------------------------------------------------------
+
+@pytest.fixture
+def verb(account_places, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli, "act_places", lambda: account_places)
+    real_dir = tmp_path / "bin"
+    _program(real_dir, "playwright-cli")
+    monkeypatch.setenv("PATH", str(real_dir))
+
+    def run(*, agent):
+        monkeypatch.setattr(cli, "_PERSON", lambda: not agent)
+        monkeypatch.setattr(cli, "_FIND", lambda: AGENT if agent else PERSON)
+        code = cli.main(["shim"])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+    return run
+
+
+def test_an_agent_s_shim_is_refused_and_changes_nothing(verb, account_places):
+    code, out, err = verb(agent=True)
+    assert code == 3 and "moxi browsers shim" in err and "Nothing has changed" in err
+    assert not shim.shims_dir(account_places).exists()
+
+
+def test_the_person_s_shim_writes_them_and_prints_the_path_line(verb, account_places):
+    from moxi_browsers import audit
+
+    code, out, err = verb(agent=False)
+    assert code == 0, err
+    assert "playwright-cli" in out and "needs `moxi browsers shim` again" in out
+    assert str(shim.shims_dir(account_places)) in out and "edits no shell profile" in out
+    lines = [one for one in audit.read_history(account_places).lines if one.act == "shim"]
+    assert lines and list(lines[-1].detail["written"]) == ["playwright-cli"]
+
+
+def test_the_doctor_row_says_whether_the_shims_are_first_on_path(verb, account_places,
+                                                                 monkeypatch):
+    policy = settings.read_at(account_places)
+    assert doctor.check_shim(account_places, policy).state == "off"
+    verb(agent=False)
+    row = doctor.check_shim(account_places, policy)
+    assert row.state == "warn" and "isn't first" in row.detail
+    shims = shim.shims_dir(account_places)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), os.environ["PATH"]]))
+    assert doctor.check_shim(account_places, policy).state == "ok"
+
+
+# --- a real shim file -------------------------------------------------------------------------
+
+@POSIX
+def test_a_real_sh_shim_becomes_its_program_and_refuses_a_registered_store(
+        guarded, shim_env, tmp_path):
+
+    real_dir = tmp_path / "bin"
+    out = tmp_path / "out.txt"
+    _program(real_dir, "google-chrome", f'#!/bin/sh\necho "$$ $*" > {out}\nexit 7\n')
+    shims = shim.shims_dir(guarded.places)
+    shim.install(guarded.places, path=os.pathsep.join([str(shims), str(real_dir)]))
+    env = {**shim_env, "PATH": os.pathsep.join([str(shims), str(real_dir), "/usr/bin",
+                                                "/bin"])}
+    child = subprocess.Popen(["google-chrome", "--user-data-dir=/tmp/throwaway", "a&b"],
+                             env=env, cwd=tmp_path, stderr=subprocess.PIPE, text=True)
+    _, err = child.communicate(timeout=60)
+    assert child.returncode == 7, err
+    assert out.read_text(encoding="utf-8") == f"{child.pid} --user-data-dir=/tmp/throwaway a&b\n"
+    out.unlink()
+    refused = subprocess.run(["google-chrome", f"--user-data-dir={guarded.store}"], env=env,
+                             cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert refused.returncode == 3 and "moxi browsers open NAME URL" in refused.stderr
+    assert not out.exists()

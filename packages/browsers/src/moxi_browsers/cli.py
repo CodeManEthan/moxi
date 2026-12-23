@@ -9,9 +9,10 @@
     moxi browsers clear NAME [--signed-in-by-hand]
     moxi browsers audit [NAME] [--since TIME] [--json]
     moxi browsers repair-audit
+    moxi browsers shim
 
-`add`, `retire`, `clear`, `repair-audit` and closing a browser another session or the
-person has open are person acts: each goes through `approval.gate`, so the person's own
+`add`, `retire`, `clear`, `repair-audit`, `shim` and closing a browser another session or
+the person has open are person acts: each goes through `approval.gate`, so the person's own
 command at their own terminal acts at once, and any other caller's changes nothing, exits
 3 and prints the command for the person to run. Each reads the account's places
 (`places.for_act`), which refuses a moved folder, and the config afresh
@@ -24,7 +25,10 @@ accounts live, records this computer's id (`machine.read`) in the profile's `mac
 then, under the profile's mutex, appends and flushes the `register` line before it
 writes the profile's table to the config file, so a stop between the two leaves an unused
 line, not a profile with no history. `repair-audit` passes every registered profile's
-name to `audit.repair`. Exit codes: 0 done or nothing to do, 1 an error, 2 a usage
+name to `audit.repair`. `shim` writes the PATH shims (`shim.install`), keeps an audit line
+of what it wrote, and prints the line that puts their folder first on PATH for each place
+this system's shells read one from; it edits no shell profile and no PATH itself. Exit
+codes: 0 done or nothing to do, 1 an error, 2 a usage
 error, 3 refused, 75 a profile's mutex was busy.
 """
 
@@ -103,6 +107,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="one JSON line per audit line")
     verbs.add_parser("repair-audit", help="keep a damaged audit and start a new one "
                                          "(the person's)")
+    verbs.add_parser("shim", help="write the PATH shims that check each browser run "
+                                 "(the person's)")
     return parser
 
 
@@ -557,6 +563,39 @@ def _repair(args) -> int:
     return codes.OK
 
 
+def _shim(args) -> int:
+    from . import shim
+
+    found = act_places()
+    who = audit.Who.person(_gate(["shim"]))
+    try:
+        done = shim.install(found)
+    except FileNotFoundError as exc:
+        print(f"moxi browsers shim: {exc}; nothing was written", file=sys.stderr)
+        return codes.ERROR
+    audit.append(found, audit.line("shim", "done", who, detail={
+        "folder": str(done.shims_dir), "written": [name for name, _ in done.written],
+        "left_out": list(done.left_out), "removed": list(done.removed)}))
+    if done.written:
+        print(f"wrote the PATH shims in {done.shims_dir}:")
+        for name, real in done.written:
+            print(f"  {name}, which runs {real}")
+    else:
+        print(f"wrote no PATH shim in {done.shims_dir}: none of their programs is on PATH")
+    if done.left_out:
+        print("left out, as their programs aren't on PATH past the shim folder: "
+              + ", ".join(done.left_out))
+    if done.removed:
+        print("removed, as their programs have gone: " + ", ".join(done.removed))
+    print("A browser installed later needs `moxi browsers shim` again.")
+    if done.written:
+        print("Moxi edits no shell profile or PATH. To put the shims first on PATH, add:")
+        for where, line in shim.path_lines(done.shims_dir):
+            print(f"  to {where}:\n    {line}")
+        print("A program run by its full path reaches no shim.")
+    return codes.OK
+
+
 def _repair_state(history, record, damaged, lost) -> str:
     parts = []
     if record is not None:
@@ -579,6 +618,7 @@ _VERBS = {
     "open": _open,
     "repair-audit": _repair,
     "retire": _retire,
+    "shim": _shim,
     "show": _show,
 }
 
