@@ -1,0 +1,26 @@
+{
+  "tip": "b13d4397cc5dbf16af075e3720892f63c0343280",
+  "base": "5b44145d3dd64733b3e2f88d9041d971ca00976f",
+  "command": "uv run --locked moxi-dev check --base 5b44145d3dd64733b3e2f88d9041d971ca00976f",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_endpoint.py::test_what_the_session_lacks_is_an_error_and_gone_is_refused",
+    "packages/launcher/tests/test_browser_home_sheet.py::test_edit_opens_the_sheet_and_save_writes_the_preset"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 22,
+    "launcher": 1
+  },
+  "duration_s": 1737,
+  "failure_text": {
+    "packages/turns/tests/test_endpoint.py::test_what_the_session_lacks_is_an_error_and_gone_is_refused": "        d = s.deliver(\"held\")                        # held to the turn's end\n        ep.stop(\"the session ended\")\n        assert isinstance(d.wait_ended(1), turns.Lost)      # the endpoint is gone with it\n>       assert idle_start(s) == turns.Refused(\"gone\")\nE       AssertionError: assert Lost(reason='unanswered', delivery=None, ref=None) == Refused(reason='gone', delivery=None, ref=None)\nE        +  where Lost(reason='unanswered', delivery=None, ref=None) = idle_start(Session(harness='fake', pid=1855, session_id='s-1'))\nE        +  and   Refused(reason='gone', delivery=None, ref=None) = <class 'moxi_turns.results.Refused'>('gone')\nE        +    where <class 'moxi_turns.results.Refused'> = turns.Refused\n\ntests/test_endpoint.py:495: AssertionError",
+    "packages/launcher/tests/test_browser_home_sheet.py::test_edit_opens_the_sheet_and_save_writes_the_preset": "        sheet.locator('[data-row=\"model\"]').get_by_role(\"button\", name=\"Clear Model\").click()\n        expect(sheet.locator('[data-row=\"model\"]').get_by_role(\"button\", name=\"Clear Model\")).to_have_count(0)\n        sheet.get_by_role(\"button\", name=\"Save preset\").click()\n>       expect(sheet).to_have_count(0)\nE       AssertionError: Locator expected to have count '0'\nE       Actual value: 1 \nE       Call log:\nE         - Expect \"to_have_count\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-sheet]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-sheet]\")\nE           43 × locator resolved to 1 element\nE              - unexpected value \"1\""
+  },
+  "notes": "All static steps passed; both suites ran to their end, each with one failure that passed its rerun alone (flaky). git 2.43.0 (PPA blocked), older than 2.54; Playwright chromium-1248 symlinked to preinstalled 1243."
+}
