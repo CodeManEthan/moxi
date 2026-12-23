@@ -969,8 +969,8 @@ def _asked(api, row: Row, request: store.Request, caller, *, by: str, lines: lis
                                    approvals.ways(row, request.code))
         lines += asking.unasked_line(found.why)
         return moxi.exit.REFUSED, None
-    kind = caller.asker if caller.name else approvals.asker()[1]
-    lines += asking.refusal(api, row, request, approval, asker_kind=kind)
+    name, kind = (caller.name, caller.asker) if caller.name else approvals.asker()
+    lines += asking.refusal(api, row, request, approval, asker_kind=kind, asker_name=name)
     return (moxi.exit.TEMPFAIL if approval.state == "asked" else moxi.exit.REFUSED), None
 
 

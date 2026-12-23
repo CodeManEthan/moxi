@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The sessions shown a request are known by their id and their comms name, never by the
+  OS user's name, which every session of that user shares: a yes typed in a session that
+  never showed the request doesn't count from another one's showing.
 - A module can ask the user with no agent behind the request (interface 14,
   `ask_approval(no_agent=True)`): the module's words go under the launcher's send-only name,
   marked as taking replies until the request ends, to the chat or the operator's lane, and a

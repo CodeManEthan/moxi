@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With the launcher at interface 14, an agent's turn-on that finds the ask open asks the
+  launcher again under the same id, so that a yes typed to that agent counts; its refusal
+  says nobody can tell it of the answer unless it is the agent the launcher tells.
 - The approval watch's message is the ask: with the launcher at interface 14 and a comms
   that keeps replies to it, the launcher sends it with no agent behind it, and a plain yes
   to it does at the next pass what it asked, for the version it showed: turn a changed

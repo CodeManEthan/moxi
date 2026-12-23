@@ -138,7 +138,8 @@ def message(text, when, *, writer="person", sent=...):
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
     """An agent's process (`claude`), the allow list as shipped (off), no comms unless a
-    test gives one, and the asker named by `ASKER` in the env given (else `ME`)."""
+    test gives one, and the asker named by `ASKER` in the env given (else `ME`), as its
+    comms name."""
     fake_turns.hide(monkeypatch)
     monkeypatch.setattr(allow, "_WHO", allow.Who("claude"))
     monkeypatch.setattr(allow, "person", lambda: False)
@@ -146,6 +147,8 @@ def isolated(monkeypatch):
     monkeypatch.setattr(allow, "comms_api", lambda: (None, "comms is not installed"))
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
     monkeypatch.setattr(first, "actor", lambda env=None: (env or {}).get("ASKER", ME))
+    monkeypatch.setattr(first, "comms_name",
+                        lambda env=None: (env or {}).get("ASKER", ME))
 
 
 @pytest.fixture

@@ -66,9 +66,9 @@ def test_the_launcher_offers_who_may_answer_on_interface_12(found):
     assert api.words_limit() == 14000
 
 
-def test_the_launcher_offers_queue_notices_on_interface_13_and_not_14(found):
+def test_the_launcher_offers_queue_notices_on_interface_13_and_not_15(found):
     assert modules.load("launcher", interface=13).api is api
-    assert not modules.load("launcher", interface=14).ok
+    assert not modules.load("launcher", interface=15).ok
     for name in ("NOTICE_NEEDS", "queue_notices"):
         assert name in api.__all__ and hasattr(api, name)
 

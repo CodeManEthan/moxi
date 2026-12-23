@@ -17,7 +17,9 @@ last act on the row ends both.
   sends nothing. The id is added under the core lock again, and only while that request is
   still the open one; else the launcher's request is ended.
 - **When it asks.** Where the request has no ask that can still be answered
-  (`ANSWERABLE`): none yet, an expired one, one the launcher doesn't know. Never for words
+  (`ANSWERABLE`): none yet, an expired one, one the launcher doesn't know; and, with a
+  launcher that keeps askers, for one that can, under the same id, so the launcher notes
+  that this agent was shown it. Never for words
   longer than the launcher's own `words_limit()`, and never with `--request`.
 - **Letting go** (`let_go`). An ended request's id stays on it until the launcher let
   it go: its answer is read once more, a no services hadn't seen is recorded as a decline
@@ -202,9 +204,11 @@ def _ask(api, row, request: store.Request, *,
     if waiting.rid:
         found = read(api, waiting.rid)
         if found is not None and found.state in ANSWERABLE and fits(waiting, found):
-            # One that reached no door, or one no agent asks, is asked again: the
-            # launcher sends it now, or takes this agent on as its asker, under one id.
-            if found.state != "untold" and getattr(found, "asker", "") is not None:
+            # A launcher that keeps askers (`Approval.asker`) is asked again under the
+            # same id: it sends one that reached no door, takes this agent on as the asker
+            # of one no agent asks, and notes that this agent's session was shown it, so
+            # that a yes typed here counts. An older one would make a second request.
+            if found.state != "untold" and not hasattr(found, "asker"):
                 return Asked(found)
     try:
         limit = int(api.words_limit())
@@ -550,11 +554,13 @@ def _unqualified(name: object) -> str:
     return str(name or "").split("@")[0]
 
 
-def refusal(api, row, request: store.Request, approval, *,
-            asker_kind: str | None) -> list[str]:
+def refusal(api, row, request: store.Request, approval, *, asker_kind: str | None,
+            asker_name: str | None = None) -> list[str]:
     """The refusal of an agent's turn-on that the launcher was asked about, line by line:
     the block, where the ask went, and each way that works here, a plain yes shutting out
-    the code for the same way."""
+    the code for the same way. It says nobody can tell the caller of the answer unless
+    the caller has a comms name and is the one the launcher tells (`Approval.asker`,
+    where the launcher keeps it)."""
     from . import prompt_approval
 
     name, rid, code_words = approvals.arg(row), approval.id, request.code
@@ -582,7 +588,10 @@ def refusal(api, row, request: store.Request, approval, *,
                    f"Then run: moxi services enable {name} --approved comms:ID")
     out.append(f"At their own terminal: moxi services approve {name}")
     out.append(f"After a yes, run: moxi services enable {name} --request {rid}")
-    if asker_kind != store.ASKER_COMMS:
+    told = asker_kind == store.ASKER_COMMS and (
+        not hasattr(approval, "asker")
+        or (bool(asker_name) and _unqualified(approval.asker) == _unqualified(asker_name)))
+    if not told:
         out.append("Nobody can tell you when they answer, so run that once they say they "
                    "have.")
     return out

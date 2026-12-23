@@ -358,7 +358,8 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     found, at = _settings(found, at)
     env = os.environ if env is None else env
     by = None if no_agent else first.actor(env)
-    keys = [] if by is None else allow.shown_keys(_session_id(env), by)
+    keys = ([] if no_agent else
+            allow.shown_keys(_session_id(env), first.comms_name(env)))
     conn = store.connect()
     try:
         waiting = store.requests_open(conn, module=module, digest=digest)

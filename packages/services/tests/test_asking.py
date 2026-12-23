@@ -115,6 +115,40 @@ class FakeLauncher:
                               at=at or store.now())
 
 
+class Askers(FakeLauncher):
+    """The launcher at interface 14 as agents' turn-ons meet it: one request for a digest
+    whoever asks, the first agent its asker (`Approval.asker`), each asking agent noted as
+    shown it, and a yes typed to an agent counted only once that agent was shown it
+    (`said`), as `moxi launcher answer RID yes --said` refuses "no agent asked this here".
+    Agents are known by `chat.identity`, their comms name."""
+
+    def __init__(self, chat):
+        super().__init__()
+        self.chat = chat
+        self.shown: set[tuple[str, str]] = set()
+
+    def ask_approval(self, module, words, digest, command):
+        found = super().ask_approval(module, words, digest, command)
+        self.rows[found.id].setdefault("asker", self.chat.identity)
+        self.shown.add((found.id, self.chat.identity))
+        return self._with(found)
+
+    def read_approval(self, module, rid):
+        return self._with(super().read_approval(module, rid))
+
+    def _with(self, found):
+        asker = self.rows.get(found.id, {}).get("asker")
+        return SimpleNamespace(**{**vars(found), "asker": asker})
+
+    def said(self, rid, who) -> bool:
+        """A plain yes the agent `who` read from the operator: counted only once `who`
+        was shown request `rid`."""
+        if (rid, who) not in self.shown:
+            return False
+        self.answer(rid, "yes")
+        return True
+
+
 @pytest.fixture
 def api(launcher):
     found = FakeLauncher()
@@ -176,6 +210,28 @@ def test_an_agents_enable_adds_one_ask_to_the_one_request(fake, capsys, api, age
     assert code == 75 and again == err
     assert len(api.asked) == 1 and len(ledger().requests) == 1
     assert waiting().code == request.code
+
+
+def test_two_agents_meet_one_request_and_a_yes_typed_to_the_second_counts_after_its_ask(
+        fake, capsys, launcher, chat, agent_run):
+    a_timer(fake)
+    api = launcher["api"] = Askers(chat)
+    chat.identity = "agent-a"
+    code, _out, first = run(capsys, "enable", "nightly")
+    assert code == 75, first
+    assert rid() == "r0001" and api.made == 1
+    assert "Nobody can tell you when they answer" not in first
+    assert not api.said("r0001", "agent-b")
+    chat.identity = "agent-b"
+    code, _out, second = run(capsys, "enable", "nightly")
+    assert code == 75, second
+    assert rid() == "r0001" and api.made == 1 and api.rows["r0001"]["asker"] == "agent-a"
+    assert "Nobody can tell you when they answer, so run that once they say they have." \
+        in second
+    assert api.said("r0001", "agent-b")
+    code, _out, err = run(capsys, "enable", "nightly", "--request", "r0001")
+    assert code == 0, err
+    assert on() and standing().pointer == "launcher:r0001" and api.made == 1
 
 
 def test_a_request_the_watch_made_keeps_its_code_and_gains_an_ask(fake, capsys, api, chat,

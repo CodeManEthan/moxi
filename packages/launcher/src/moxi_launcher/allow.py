@@ -846,10 +846,12 @@ def asker_of(row: store.Declaration) -> str | None:
     return row.allow_asker or None
 
 
-def shown_keys(session_id: str | None, by: str | None) -> list[str]:
-    """The keys of `allow_shown` an agent is known by: its session's id and its name."""
+def shown_keys(session_id: str | None, name: str | None) -> list[str]:
+    """The keys of `allow_shown` an agent is known by: its session's id and its comms
+    name (`first.comms_name`), never the OS user's name, which every session of that user
+    shares; none with neither."""
     keys = [f"session:{session_id}"] if session_id else []
-    return [*keys, f"by:{by}"] if by else keys
+    return [*keys, f"by:{name}"] if name else keys
 
 
 def with_shown(shown: Mapping[str, str] | None, keys: Sequence[str], at: datetime) -> str:
@@ -862,15 +864,15 @@ def with_shown(shown: Mapping[str, str] | None, keys: Sequence[str], at: datetim
 
 
 def shown_since(row: store.Declaration, session_id: str | None,
-                by: str | None) -> datetime | None:
-    """From when a yes typed to the agent in session `session_id`, named `by`, counts
-    for request `row`: when the request was asked, on a row recorded before the sessions
-    shown were kept; else when that session (or name) was first shown it; None when it
-    never was."""
+                name: str | None) -> datetime | None:
+    """From when a yes typed to the agent in session `session_id`, with comms name
+    `name`, counts for request `row`: when the request was asked, on a row recorded
+    before the sessions shown were kept; else when that session (or name) was first shown
+    it; None when it never was."""
     shown = shown_of(row)
     if shown is None:
         return store.parse_time(row.created_at)
-    times_ = [store.parse_time(shown[key]) for key in shown_keys(session_id, by)
+    times_ = [store.parse_time(shown[key]) for key in shown_keys(session_id, name)
               if key in shown]
     return min(times_) if times_ else None
 
@@ -1776,7 +1778,7 @@ def quote(row: store.Declaration, words: str, *, found: Mapping[str, Any] | None
     env = os.environ if env is None else env
     by = first.actor(env)
     session = session_here(env)
-    since = shown_since(row, session.session_id, by)
+    since = shown_since(row, session.session_id, first.comms_name(env))
     if since is None:
         raise NotCounted(NO_AGENT, own_command(row))
     if row.kind == store.REQUEST_KIND:

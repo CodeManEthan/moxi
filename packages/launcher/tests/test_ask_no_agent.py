@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import exit as exits
 
-from moxi_launcher import allow, approvals, store
+from moxi_launcher import allow, api, approvals, first, store
 from test_approvals import (CONNECTOR, DIGEST, ME, MODULE, OTHER, SID, WORDS, FakeComms,
                             FakeSessions, answer_cli, message, reply, row_of)
 from test_approvals import isolated  # noqa: F401 -- the autouse stand-ins
@@ -234,8 +234,8 @@ def test_a_typed_yes_counts_only_after_an_agent_was_shown_the_request(capsys, qu
     code, out, err = answer_cli(capsys, asked.id, "yes", "--said", "yes")
     out += err
     assert code == exits.REFUSED
-    assert ("Not counted: no agent asked this here: show it to them first with moxi "
-            "services enable nightly, then ask.") in out
+    assert ("Not counted: no agent asked this here: show it to them first with "
+            f"{api._shell_command(COMMAND)}, then ask.") in out
     assert row_of(asked.id).allow == allow.ASKED
     before = time.time() - 30
     taken = agent_ask()
@@ -248,6 +248,42 @@ def test_a_typed_yes_counts_only_after_an_agent_was_shown_the_request(capsys, qu
     code, out, err = answer_cli(capsys, asked.id, "yes", "--said", "yes")
     assert code == exits.OK, out + err
     assert approvals.read_approval(MODULE, asked.id).state == allow.ALLOWED
+
+
+def test_a_session_with_no_comms_name_is_known_by_its_id_not_the_user_s_name(
+        capsys, quoting, marks, monkeypatch):
+    """Two sessions of one OS user with no comms name: a yes typed in the one that never
+    showed the request doesn't count from the other's showing."""
+    here = {"id": "session-a"}
+    monkeypatch.setattr(first, "actor", lambda env=None: "the-os-user")
+    monkeypatch.setattr(first, "comms_name", lambda env=None: None)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", here["id"], window=True))
+    asked = unattended()
+    taken = agent_ask()
+    assert (taken.id, taken.outcome) == (asked.id, approvals.AGAIN)
+    assert set(allow.shown_of(row_of(asked.id))) == {"session:session-a"}
+    here["id"] = "session-b"
+    quoting.records = [message("yes", time.time() + 5)]
+    code, out, err = answer_cli(capsys, asked.id, "yes", "--said", "yes")
+    assert code == exits.REFUSED and "no agent asked this here" in out + err
+    assert row_of(asked.id).allow == allow.ASKED
+    here["id"] = "session-a"
+    code, out, err = answer_cli(capsys, asked.id, "yes", "--said", "yes")
+    assert code == exits.OK, out + err
+    assert approvals.read_approval(MODULE, asked.id).state == allow.ALLOWED
+
+
+def test_with_neither_a_session_id_nor_a_comms_name_nothing_is_noted(marks, monkeypatch):
+    monkeypatch.setattr(first, "actor", lambda env=None: "the-os-user")
+    monkeypatch.setattr(first, "comms_name", lambda env=None: None)
+    monkeypatch.setattr(allow, "session_here",
+                        lambda env=None: allow.Session("claude", None))
+    asked = unattended()
+    agent_ask()
+    row = row_of(asked.id)
+    assert (row.allow_asker, allow.shown_of(row)) == ("the-os-user", {})
+    assert allow.shown_since(row, None, None) is None
 
 
 def test_the_agent_that_takes_it_on_is_told_of_the_answer(marks):

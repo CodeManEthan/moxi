@@ -327,6 +327,6 @@ def test_the_launcher_offers_interface_1_with_the_kind_read(conn):
         own = modules.load("launcher", interface=9)
         assert own.state == modules.PRESENT, own.reason
         assert callable(own.api.own_sessions)
-        assert modules.load("launcher", interface=14).state == modules.BROKEN
+        assert modules.load("launcher", interface=15).state == modules.BROKEN
     finally:
         modules.reset()
