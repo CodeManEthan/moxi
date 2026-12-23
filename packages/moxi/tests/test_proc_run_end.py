@@ -199,6 +199,31 @@ def test_a_leftover_that_ignores_the_first_signal_is_killed_after_the_grace(tmp_
 
 
 @POSIX
+def test_a_leftover_whose_env_stops_reading_is_still_ended(tmp_path, monkeypatch):
+    """A process found by its tag stays in the set until it has ended. One being killed
+    reads an empty environment once it has let go of its memory, while it still runs;
+    here every read after the first reads so."""
+    marker = tmp_path / "left.pid"
+    reads: dict[int, int] = {}
+    real = proc.process_env
+
+    def env_once(pid):
+        reads[pid] = reads.get(pid, 0) + 1
+        return real(pid) if reads[pid] == 1 else {}
+
+    monkeypatch.setattr(proc, "process_env", env_once)
+    proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
+              script(tmp_path, "sleeper.py", SLEEPER), str(marker), "setsid", "ignore"],
+             timeout_s=60, tag=a_tag(), end_leftovers=True, grace_s=0.2)
+    left = read_pid(marker)
+    try:
+        assert reads.get(left), "the leftover's environment was never read"
+        assert ended(left), "the run returned while the leftover still ran"
+    finally:
+        kill(left)
+
+
+@POSIX
 def test_without_end_leftovers_a_normal_end_leaves_the_group_as_today(tmp_path):
     marker = tmp_path / "left.pid"
     proc.run([PY, script(tmp_path, "leaves.py", LEAVES_ONE),
