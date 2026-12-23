@@ -10,6 +10,12 @@
   and a `warn` on the `facilitate` row of `moxi connector status`. The row shows a
   reminder of your own as a second part, and the `facilitate` tool's description no
   longer says what the reminder's words are.
+- Facilitate mode belongs to a sign-in's label: a new sign-in with the label, app,
+  identity and kind of one that was on starts on, also after a revoke. The switch file
+  keeps the labels that are on, and a file from before is brought over at the first
+  start. `moxi connector code` refuses a code with no label while a switch could be lost
+  that way, and a label that differs only in case from one that is on (exit 3), and says
+  after the code what its label brings; `key` does the same for keys.
 - The README and `docs/security.md` say that where comms lists several names, the Moxi
   identifier also picks the comms name a chat reads and sends as, and that this is a
   selector, not an authorization boundary.

@@ -23,9 +23,10 @@ both reach the tools. `tools/list` answers every tool of every started provider
 (`moxi_connector.providers.Registry.tools`); `prompts/list` and `resources/list` answer
 empty lists. Every tool answer, a refusal included, is scrubbed of control and format
 characters before it goes out (`moxi_connector.scrub`). While the facilitate switch of
-a call's grant is on, its answer carries the facilitate reminder, its words read at that
-reply (`Host.reminder`, `Tools.call_tool`); while `tools.withheld` names `facilitate`, no
-answer does. A request body is at most
+a call's grant is on, by its id or by its label, kind, app and identity
+(`moxi_connector.facilitate.entry_for`), its answer carries the facilitate reminder, its
+words read at that reply (`Host.reminder`, `Tools.call_tool`); while `tools.withheld` names
+`facilitate`, no answer does. A request body is at most
 `MAX_BODY` bytes. The SDK's DNS-rebinding check is
 set from O too: O's host as the one allowed host and O as the one allowed `Origin`.
 
@@ -135,19 +136,28 @@ class Host:
     reminder: facilitate.Reminder = field(default_factory=facilitate.Reminder)
 
     def __post_init__(self) -> None:
-        # The switch of facilitate mode drops the ids of grants no longer live, read from
-        # the sign-in this host holds when the switch is called.
+        # The switch of facilitate mode finds its grant among the live ones and drops the
+        # ids of grants no longer live, read from the sign-in this host holds when the
+        # switch is called; the bring-over reads every grant the file keeps.
         self.registry.facilitate.live = self.live_grants
+        self.registry.facilitate.kept = self.kept_grants
 
-    def live_grants(self) -> frozenset[str] | None:
-        """The ids of the live grants of the sign-in's grants store, or None while the
-        sign-in keeps none (`OAuth` keeps one)."""
+    def kept_grants(self) -> dict[str, dict[str, Any]] | None:
+        """Every grant the sign-in's grants store keeps, live or not, by id, or None while
+        the sign-in keeps none (`OAuth` keeps one)."""
+        if not isinstance(self.signin, OAuth):
+            return None
+        return dict(self.signin.store.view()["grants"])
+
+    def live_grants(self) -> dict[str, dict[str, Any]] | None:
+        """The live grants of the sign-in's grants store, by id, or None while the sign-in
+        keeps none (`OAuth` keeps one)."""
         if not isinstance(self.signin, OAuth):
             return None
         store = self.signin.store
         now = store.clock()
-        return frozenset(gid for gid, grant in store.view()["grants"].items()
-                         if grants.is_live(grant, now, store.days))
+        return {gid: grant for gid, grant in store.view()["grants"].items()
+                if grants.is_live(grant, now, store.days)}
 
 
 @dataclass(eq=False)
@@ -395,7 +405,10 @@ class Tools:
             return to_mcp(result)
         registry = self.host.registry
         reminded = (call.grant is not None and registry.serves_facilitate()
-                    and registry.facilitate.switches.is_on(call.grant.id))
+                    and registry.facilitate.switches.is_on(
+                        call.grant.id, entry=facilitate.entry_for(
+                            call.grant.label, call.grant.kind, call.grant.app,
+                            call.grant.identity)))
         if reminded:
             call.fields["reminded"] = True
         grant = call.grant

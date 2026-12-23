@@ -19,7 +19,9 @@ and every row of the doctor that isn't ok. `check` is the one networked check: a
 the public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
 installed provider's gate checks this shell first, then the process checks the caller
-again before it mints; `--identity` names the identity the sign-in acts as. `key` mints a
+again before it mints; `--identity` names the identity the sign-in acts as, and `--label`
+names the sign-in, which decides whether it takes up the facilitate switch of an earlier
+one; after the code it says what the label brings. `key` mints a
 bearer key behind the same gate, for an app that takes a key in place of a sign-in; it
 names its identity and is printed once. `grants` lists the sign-ins and keys the grants
 file keeps, with each one's kind, app and identity; `revoke` revokes one, or every one
@@ -29,8 +31,9 @@ Both read and write the grants file itself, so they work with the process up or 
 Exit codes: 0 ok; 1 the check failed, or a step went wrong; 2 usage; 3 refused (the
 connector is off, has no address, or its process doesn't answer). `code` and `key` exit 77
 when the mint gate refuses or no gate is installed, naming the check that failed, or when
-the process refuses the identity or the address, and 75 when the connector is off or its
-process doesn't answer. With `--json` a refusal prints
+the process refuses the identity; 3 when the process refuses the address or the label (a
+label left out, or one that differs only in case, while a label's setting could be lost);
+and 75 when the connector is off or its process doesn't answer. With `--json` a refusal prints
 `{"error": ..., "fix": ...}`.
 
 Verbs are kept by name in `VERBS`, each `fn(args, out) -> int`, with their arguments added
@@ -409,6 +412,8 @@ def _mint(name: str, method: str, params: dict[str, Any], env: dict[str, str]
         if check == "address":
             print(f"  fix: moxi tunnel add {TARGET}", file=sys.stderr)
             return codes.REFUSED, None
+        if check == "label":
+            return codes.REFUSED, None
         if exc.code == mint.BAD_PARAMS:
             return codes.USAGE, None
         return (NOPERM if exc.code in (mint.REFUSED, mint.NO_GATE) else codes.ERROR), None
@@ -467,7 +472,24 @@ def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int
     identity = got.get("identity")
     print(f"This sign-in will act as {identity}." if isinstance(identity, str)
           else ACTS_AS_APP, file=out)
+    _print_label_lines(out, label=got.get("label"), kind="sign-in",
+                       identity=identity if isinstance(identity, str) else None)
     return codes.OK
+
+
+def _print_label_lines(out: TextIO, *, label: Any, kind: str, identity: str | None) -> None:
+    """Print what the new grant's label brings (`facilitate.mint_lines`), read from the
+    switch file and the grants file here. A file that can't be read prints nothing."""
+    try:
+        store = _store()
+        lines = facilitate.mint_lines(
+            facilitate.Switches().view(), store.view()["grants"],
+            label=label if isinstance(label, str) else None, kind=kind,
+            identity=identity, now=store.clock(), days=store.days)
+    except Exception:  # noqa: BLE001 - the code stands without these lines
+        return
+    for line in lines:
+        print(line, file=out)
 
 
 def _key(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
@@ -489,6 +511,8 @@ def _key(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
     print(got["key"], file=out)
     print(KEY_GIVE, file=out)
     print(f"This key will act as {got.get('identity') or args.identity}.", file=out)
+    _print_label_lines(out, label=got.get("label"), kind="key",
+                       identity=got.get("identity") or args.identity)
     return codes.OK
 
 
