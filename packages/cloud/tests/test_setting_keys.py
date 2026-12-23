@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import os
+import subprocess
 
 import pytest
 from moxi import modules
@@ -37,11 +38,11 @@ def body(brief: str, urls: list[str], env: str = ENV) -> dict:
         "session_context": {"sources": [{"git_repository": {"url": url}} for url in urls]}}}}
 
 
-def sample(tool: str, tool_input: dict, **switches):
+def sample(tool: str, tool_input: dict, *, cwd: str | None = None, **switches):
     def make(env):
         configured(**switches)
-        return ToolCall("claude", "s-1", None, tool, "t-1", tool_input, os.getcwd(), None,
-                        env)
+        return ToolCall("claude", "s-1", None, tool, "t-1", tool_input,
+                        cwd or os.getcwd(), None, env)
     return make
 
 
@@ -54,7 +55,18 @@ API = ["https://github.com/acme/api"]
 WITH_LOADOUT = [*API, "https://github.com/acme/loadout"]
 
 
-def test_each_guard_names_the_settings_it_reads():
+@pytest.fixture
+def repo_dir(tmp_path):
+    """A git work tree with a GitHub origin: a shell start is judged by the repo it is in."""
+    root = tmp_path / "api"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "git@github.com:acme/api.git"],
+                   cwd=root, check=True)
+    return str(root)
+
+
+def test_each_guard_names_the_settings_it_reads(repo_dir):
     check_setting_keys("cloud", guards, {
         "triggers": [
             # A read passes from the call's input alone.
@@ -76,9 +88,9 @@ def test_each_guard_names_the_settings_it_reads():
             # The shell: no cloud in it, and claude --cloud with each half.
             Sample("pass", sample("Bash", {"command": "ls"}, round_on=True)),
             Sample("pass", sample("Bash", {"command": "claude --cloud 'Fix it'"},
-                                  setup_on=True)),
+                                  cwd=repo_dir, setup_on=True)),
             Sample("refuse", sample("Bash", {"command": "claude --cloud 'Fix it'"},
-                                    round_on=True)),
+                                    cwd=repo_dir, round_on=True)),
         ],
     }, left_out={"triggers": dict.fromkeys(
         ("cli_wait_s", "env", "extras", "install_from", "modules", "session_guards.enabled",
