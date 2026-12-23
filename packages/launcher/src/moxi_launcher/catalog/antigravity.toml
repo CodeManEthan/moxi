@@ -120,6 +120,7 @@ prompt_flag = "--prompt-interactive"
 [catalog.modes.acp]
 words = "agy acp"
 targets = ["acp"]
+links = ["slots", "comms"]
 
 [catalog.help.agy]
 command = ["agy", "--help"]

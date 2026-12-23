@@ -52,12 +52,11 @@ def test_a_row_the_mode_does_not_take_is_refused_or_shown_as_not_applied(row, va
     assert row in got.not_applied and row in got.values["not_applied"]
 
 
-@pytest.mark.parametrize("row, value", [
-    ("identity", "ada"), ("scope", "team"), ("director", ["bob"])])
-def test_a_row_grok_carries_nowhere_is_refused_and_never_dropped(row, value):
-    with pytest.raises(acp.NotCarried) as caught:
-        over_acp(**{row: value})
-    assert caught.value.row == row
+def test_a_name_with_no_comms_wrapper_is_refused_and_never_dropped():
+    # Grok's comms rows go to comms' ACP wrapper; without it the name is refused.
+    with pytest.raises(acp.NotYet) as caught:
+        over_acp(identity="ada")
+    assert caught.value.row == "identity"
 
 
 def test_no_other_target_picks_the_acp_mode():

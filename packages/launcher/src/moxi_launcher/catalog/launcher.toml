@@ -121,7 +121,7 @@ label = "Memory snapshot session"
 [identity]
 type = "string"
 default = ""
-doc = "The comms name the session holds; ignored, with a warning, without comms."
+doc = "The comms name the session holds. Without comms it is ignored, with a warning, but a launch on the acp target is refused."
 fork = "drop"
 group = "seat"
 sub = "Comms"

@@ -135,8 +135,8 @@ from pathlib import Path
 from moxi import exit as exits
 from moxi import proc
 
-from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_lock,
-               folders, gitreads, landed, log, open_builds, places, questions,
+from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
+               finish_lock, folders, gitreads, landed, log, open_builds, places, questions,
                quiet, rebuilding, removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
@@ -293,7 +293,8 @@ def finish(name: str, stage: str, *, by: str, settings=None,
     clear and starts again fresh (`quiet.restart`: `exec` on POSIX, a child on
     Windows, whose code this raises as `quiet.Restarted`). A finish started
     nested under a live ticket (`quiet.TICKET_ENV`) writes no ticket and does
-    not wait."""
+    not wait. Once it is through, with its ticket gone, the lead is told of a check
+    that passed only after a cut run, where nobody was yet (`cut_notices`)."""
     start_stamp = quiet.record_stamp()
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
@@ -307,13 +308,15 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise quiet.Restarted(quiet.restart()) from None
     try:
         with quiet.passing(ticket):
-            return _finish_gated(name, stage, by=by, settings=settings,
-                                 wait_s=wait_s, at=at, env=env,
-                                 on_action=on_action, again=again,
-                                 source_prefix=source_prefix)
+            found = _finish_gated(name, stage, by=by, settings=settings,
+                                  wait_s=wait_s, at=at, env=env,
+                                  on_action=on_action, again=again,
+                                  source_prefix=source_prefix)
     finally:
         if ticket is not None:
             quiet.remove(ticket.path)
+    cut_notices.Notices(full_name, stage, settings=settings, wait_s=wait_s, env=env).send()
+    return found
 
 
 def _finish_gated(name: str, stage: str, *, by: str, settings=None,

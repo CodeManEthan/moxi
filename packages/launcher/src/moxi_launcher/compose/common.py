@@ -279,7 +279,9 @@ class Context:
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `comms_acp` is the
+    set of host options comms' ACP wrapper hands on (`presets.comms_acp_flags`), read for
+    an ACP launch with a comms name, else None. `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
     (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
     `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
@@ -358,6 +360,7 @@ class Context:
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
     windows: bool = os.name == "nt"

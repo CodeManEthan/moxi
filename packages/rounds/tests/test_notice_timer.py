@@ -499,7 +499,7 @@ def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatc
 
     assert written == [] and comms.calls == []
     assert done == ["installed", "lander", ("stall",), ("stalls",),
-                    ("lander-handover",), ("landed",), "started"]
+                    ("lander-handover",), ("landed",), ("check-cut",), "started"]
     assert not notices.record_file().exists()
 
 
