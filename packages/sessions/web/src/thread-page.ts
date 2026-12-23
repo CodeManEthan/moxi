@@ -23,9 +23,10 @@
 // questions (folded at first at 720 px and under), the agents turns says are busy and the
 // shells that read running (`shells.ts`), and comms' `send` block while the session holds
 // its name. The dock stands at the window's bottom and grows up as its blocks arrive, so a
-// press that goes down on one of the page's buttons or links and comes up off it still
-// counts, if the pointer stayed inside the box it went down on: the dock grew over it,
-// and the browser's click goes elsewhere. A press dragged off that box counts for nothing.
+// press that goes down on one of the page's buttons, links or switch segments (a level in
+// the `Levels` row) and comes up off it still counts, if the pointer stayed inside the box
+// it went down on: the dock grew over it, and the browser's click goes elsewhere. A press
+// dragged off that box counts for nothing.
 //
 // The page sits in the kit's frame, whose reading pane (540 px at the desk, the whole
 // screen at 720 px and under) holds one of three things. A Claude Code subagent, opened from
@@ -443,8 +444,8 @@ export class SessionThread extends SessionView {
   #listedShells = "";
   /** The 2 s reads while the pane is open on a running shell. */
   #shellTimer: ReturnType<typeof setInterval> | undefined;
-  /** A press down on one of the page's buttons or links that hasn't come up: the element,
-   * the pointer, and the box it went down on. */
+  /** A press down on one of the page's buttons, links or switch segments that hasn't come
+   * up: the element, the pointer, and the box it went down on. */
   #press: { element: HTMLElement; pointer: number; box: DOMRect } | null = null;
 
   connectedCallback(): void {
@@ -501,7 +502,7 @@ export class SessionThread extends SessionView {
     this.#endPress();
     if (event.button !== 0 || !event.isPrimary) return;
     const element = event.composedPath().find((one): one is HTMLElement =>
-      one instanceof HTMLElement && one.getRootNode() === this.renderRoot && one.matches("button, a[href]"));
+      one instanceof HTMLElement && one.getRootNode() === this.renderRoot && one.matches("button, a[href], moxi-ui-segment"));
     if (element === undefined || element.matches(":disabled")) return;
     this.#press = { element, pointer: event.pointerId, box: element.getBoundingClientRect() };
     addEventListener("pointerup", this.#up, { capture: true });
