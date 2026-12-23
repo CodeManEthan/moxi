@@ -1817,8 +1817,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
                                       "limit.plan=HARNESS, limit.marks='[...]', "
-                                      "limit.wrap_marks='[...]' and "
-                                      "limit.when_unknown=wait|go.")
+                                      "limit.wrap_marks='[...]', "
+                                      "limit.when_unknown=wait|go, "
+                                      "limit.min_usage_points_left=POINTS and "
+                                      "limit.when_usage_points_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
                               "seat|project|child|rotation NAME ROW=VALUE ..., or remove "

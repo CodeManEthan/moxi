@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A rotation entry's limit takes `min_usage_points_left` and `when_usage_points_unknown`
+  (`presets set rotation NAME limit.min_usage_points_left=5`). An entry with the floor
+  passes the job's work label to usage's room check, which decides it; the queue's room
+  JSON carries usage's deciding `floor_window`.
 - The run queue shares each lane's places between projects. A job counts as its round's
   project, else as the registered project of its folder (projects' `for_paths`), else as
   `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the

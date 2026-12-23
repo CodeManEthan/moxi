@@ -3025,6 +3025,13 @@ a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` w
 instead of refusing the entry. The room check selects the plan harness's compatible
 account; the launch still uses the entry's `usage_account`.
 
+The table may also set `min_usage_points_left`, the usage points of each window's 100
+that must be left after the job, and `when_usage_points_unknown = "wait" | "go"`. An
+entry with the floor passes the job's work label to usage, which predicts the job's share
+from that label's profile and decides; the queue does no point math. usage's README
+("A floor of usage points") says what makes such an entry wait and what clears it: among
+them, an idle Claude account waits over its stale reading until a session runs there.
+
 The settings, each a flag of `queue add`:
 
 | flag | default | what |

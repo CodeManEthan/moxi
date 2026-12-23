@@ -1556,6 +1556,8 @@ class _Tick:
             self.shown[item.name] = room.BILLS_OWN_KEY
             return room.BILLS_OWN_KEY
         key = f"{item.name}:{account_id}"
+        if room.has_floor(item.limit):
+            key += f":{job.work}"
         if key not in self.answers:
             if account_id == accounts.UNLISTED and not cross_plan:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
@@ -1567,7 +1569,7 @@ class _Tick:
                                account_id if account_id in configured_ids
                                else item.usage_account)
                 self.answers[key] = room.ask(
-                    item.harness, item.limit, usage_account=ask_account,
+                    item.harness, item.limit, usage_account=ask_account, work=job.work,
                     api=self.usage_api)
             self.shown[item.name] = self.answers[key]
         return self.answers[key]
