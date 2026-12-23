@@ -251,7 +251,18 @@ def test_every_tool_kind_is_refused_on_a_live_place_and_passes_in_the_work_dir(s
                                                     "chars": f"Get-Content '{p}'"}),
             ("muse", "write_file", lambda p: {"path": str(p), "content": "x"}),
             ("muse", "edit_file", lambda p: {"path": str(p), "find": "a",
-                                             "replace": "b"})):
+                                             "replace": "b"}),
+            ("grok", "read_file", lambda p: {"target_file": str(p)}),
+            ("grok", "grep", lambda p: {"pattern": "x", "path": str(p)}),
+            ("grok", "list_dir", lambda p: {"target_directory": str(p.parent)}),
+            ("grok", "run_terminal_command", lambda p: {"command": f"cat {word(p)}"}),
+            ("grok", "monitor", lambda p: {"command": f"tail -f {word(p)}"}),
+            ("antigravity", "read_file", lambda p: {"Path": str(p)}),
+            ("antigravity", "run_command", lambda p: {"CommandLine": f"cat {word(p)}",
+                                                      "command": f"cat {word(p)}"}),
+            ("antigravity", "write_file", lambda p: agy_write(p, Content="x")),
+            ("antigravity", "edit_file", lambda p: agy_write(p, Target="a",
+                                                             Replacement="b"))):
         assert seat.refused(tool, form(live), harness=harness), (harness, tool)
         assert seat.judge(tool, form(mine), harness=harness) is None, (harness, tool)
 
@@ -294,6 +305,70 @@ def test_a_copilot_or_muse_write_in_the_snapshots_notes_is_refused(seat):
             ("muse", "edit_file", {"path": str(frozen), "find": "the", "replace": "a"})):
         reason = seat.judge(tool, tool_input, harness=harness)
         assert reason is not None and "no agent changes" in reason, (harness, tool)
+
+
+def agy_write(path, **given):
+    """An Antigravity `write_file` or `edit_file` input as turns hands it to a guard: the
+    agent's own fields, with the `file_path` and `content` turns' profile adds."""
+    text = given.get("Content", given.get("Replacement", ""))
+    return {"Path": str(path), **given, "file_path": str(path), "content": text}
+
+
+def test_an_antigravity_write_in_the_snapshots_notes_is_refused(seat):
+    for tool, tool_input in (
+            ("write_file", agy_write(seat.notes / "n.md", Content="x")),
+            ("edit_file", agy_write(seat.frozen, Target="the", Replacement="a"))):
+        reason = seat.judge(tool, tool_input, harness="antigravity")
+        assert reason is not None and "no agent changes" in reason, tool
+
+
+def test_an_antigravity_read_with_no_path_cant_be_judged(seat):
+    for tool_input in ({}, {"Path": ""}, {"Path": 3}):
+        reason = seat.judge("read_file", tool_input, harness="antigravity")
+        assert reason is not None and "can't judge" in reason, tool_input
+
+
+def test_a_grok_or_antigravity_tool_nobody_named_is_read_by_its_input(seat):
+    live = str(live_notes() / "plan.md")
+    for harness in ("grok", "antigravity"):
+        reason = seat.judge("some_new_tool", {"target_file": live}, harness=harness)
+        assert reason is not None and "a live notes folder" in reason, harness
+        reason = seat.judge("some_new_tool", {"url": "http://localhost:8765/"},
+                            harness=harness)
+        assert reason is not None and "a loopback address" in reason, harness
+        assert seat.judge("some_new_tool", {"target_file": str(seat.work / "a.md")},
+                          harness=harness) is None, harness
+
+
+def test_a_grok_write_under_the_snapshot_is_not_refused_as_a_write(seat):
+    # Grok's write tools have no known names, so none is read as a write; a Grok call that
+    # names the frozen notes passes as a read of them would.
+    assert seat.judge("some_new_tool", {"target_file": str(seat.frozen),
+                                        "content": "x"}, harness="grok") is None
+
+
+def test_grok_and_antigravity_file_tools_are_not_read_for_loopback(seat):
+    work = seat.work
+    for harness, tool, tool_input in (
+            ("grok", "grep", {"pattern": "localhost", "path": str(work)}),
+            ("grok", "read_file", {"target_file": str(work / "localhost")}),
+            ("antigravity", "write_file", agy_write(work / "a.md",
+                                                    Content="serve on 127.0.0.1"))):
+        assert seat.judge(tool, tool_input, harness=harness) is None, (harness, tool)
+    for harness, tool, tool_input in (
+            ("grok", "run_terminal_command", {"command": "curl localhost:9000"}),
+            ("antigravity", "run_command", {"CommandLine": "curl localhost:9000",
+                                            "command": "curl localhost:9000"})):
+        reason = seat.judge(tool, tool_input, harness=harness)
+        assert reason is not None and "a loopback address" in reason, (harness, tool)
+
+
+def test_a_grok_search_from_above_a_protected_place_is_refused(seat):
+    home = Path.home()
+    assert seat.refused("grep", {"pattern": "x"}, harness="grok", cwd=home)
+    assert seat.refused("list_dir", {"target_directory": str(home)}, harness="grok")
+    assert seat.refused("run_terminal_command", {"command": "ls"}, harness="grok", cwd=home)
+    assert seat.judge("grep", {"pattern": "x"}, harness="grok") is None
 
 
 def test_a_copilot_write_with_no_new_text_cant_be_judged(seat):
