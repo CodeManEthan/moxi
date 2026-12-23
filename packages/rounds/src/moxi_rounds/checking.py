@@ -2098,15 +2098,22 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         cloud = cloud_place.CloudPlace(
             in_the_place(count=count, on_look=driver.poll, first=first),
             lock_path=lock_file(env), sends=wait_for_result or if_due, if_due=if_due,
-            standing=standing, goes_on=lambda done: goes_on(_cut_of(
-                done.ran, name=name, stage=stage, failed=done.failed)))
+            standing=standing, goes_on=lambda done: goes_on(
+                _cut_of(done.ran, name=name, stage=stage, failed=done.failed),
+                recorded=not done.already))
         driver.watch = cloud.watch
 
-    def goes_on(cut: Cut) -> None:
-        """The place that `cut` this check is let go and the cut on record: say it, and give
-        back all that the check still has, so that it asks its next place as a new check
-        does, the build's lock taken again and its place in the line at the end."""
+    #: The line of each cut this command has recorded, for a refusal that comes after it.
+    cuts_recorded: list[str] = []
+
+    def goes_on(cut: Cut, *, recorded: bool = True) -> None:
+        """The place that `cut` this check is let go and the cut on record, by this command
+        where `recorded`: say it, and give back all that the check still has, so that it asks
+        its next place as a new check does, the build's lock taken again and its place in the
+        line at the end."""
         nonlocal held
+        if recorded:
+            cuts_recorded.append(cut.line)
         if say is not None:
             say(cut.line)
             say(f"output: {cut.output}" if cut.output is not None
@@ -2154,6 +2161,10 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                 gated.clear()
     except _AlreadyChecked as exc:
         return exc.found
+    except Refused as exc:
+        if not cuts_recorded or exc.done:
+            raise
+        raise Refused(exc.unmet, done=cuts_recorded) from exc
     finally:
         if count is not None:
             count.end()
@@ -2876,7 +2887,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                       brought=found.brought)
                 except sending.Lost as exc:
                     if choice is not None:
-                        return _LostRun(lane, exc.reason, output)
+                        return _LostRun(lane, exc.cut, output)
                     raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
                 except RoundsError as exc:
                     reason = _not_started(lane, exc, choice)
@@ -2984,7 +2995,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                           brought=found.brought)
                     except sending.Lost as exc:
                         if choice is not None:
-                            return _LostRun(lane, exc.reason, output)
+                            return _LostRun(lane, exc.cut, output)
                         raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
                     except RoundsError as exc:
                         why.append(_not_started(lane, exc, choice))
@@ -3064,7 +3075,7 @@ def _on_lane(found: _Look, lane: str, *, settings, held: _Held, say) -> tuple:
     except sending.Lost as exc:
         if not _lists_places(found, settings):
             raise
-        return _LostRun(lane, exc.reason, output)
+        return _LostRun(lane, exc.cut, output)
     cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
     if ran.cap_end is not None:
         cap["cap_end"] = ran.cap_end

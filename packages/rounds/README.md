@@ -5004,7 +5004,8 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 with every place's reason. It is also refused while another check of the build runs or
 waits, or a run outlived its check. A check that waits exits 75, worth running again, when
 only the cloud is left and takes nothing for its `wait_s`, or when its line shows no
-progress for six hours. Nothing is recorded then. With no place left it ends as above.
+progress for six hours. Nothing is recorded then but the cuts that came before. A check
+refused after a place cut it names each cut it recorded. With no place left it ends as above.
 
 *On record.* The run names its `place`, and in `passed_over` each place that didn't fit,
 couldn't start it before, is used up or cut it once, with the reason in words; where you

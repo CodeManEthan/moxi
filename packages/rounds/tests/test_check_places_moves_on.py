@@ -165,7 +165,8 @@ def test_a_named_lane_lost_mid_run_is_recorded(ends):
     found = check(lane="first")
     [cut] = ends.cuts
     assert (cut["place"], cut["cause"]) == ("first", cloud_check.LOST)
-    assert "was lost mid-run" in cut["why"] and found.exit_code == 1
+    assert "was lost mid-run: " in cut["why"] and found.exit_code == 1
+    assert "nothing is recorded" not in cut["why"]
     assert ran(ends.path) == [] and nothing_held()
 
 
@@ -212,7 +213,7 @@ def test_with_no_list_a_cut_run_is_recorded_as_before(ends, act, code):
 def test_with_no_list_a_lost_lane_records_nothing(ends):
     ends.first.ssh = [PY, "-c", GONE]
     ends.set(None)
-    with pytest.raises(Refused, match="was lost mid-run"):
+    with pytest.raises(Refused, match="was lost mid-run, so nothing is recorded"):
         check(lane="first")
     assert ends.cuts == [] and ran(ends.path) == []
 
@@ -273,6 +274,25 @@ def test_a_cut_check_goes_on_at_the_next_place_in_the_same_command(
     [over] = found.event["passed_over"]
     assert over["place"] == cut_at and "used up at this tip: command (" in over["why"]
     assert any("no result (command)" in one for one in said) and nothing_held()
+
+
+def test_a_check_refused_after_a_cut_names_the_cut_it_recorded(ends, holder, monkeypatch):
+    give_back = check_driver.Driver.give_back
+
+    def another_check_comes(driver) -> None:
+        give_back(driver)
+        holder(build_lock())
+
+    monkeypatch.setattr(check_driver.Driver, "give_back", another_check_comes)
+    ends.set('["first", "here"]')
+    ends.plays(first="75")
+    with pytest.raises(Refused, match="another check of .* runs or waits") as caught:
+        check(wait=False)
+    [done] = caught.value.done
+    assert "lane first: no result (command)" in done
+    assert "nothing written" not in str(caught.value)
+    assert cut_by(ends) == [("first", "command")] and ends.runs == ["first"]
+    assert nothing_held()
 
 
 @pytest.mark.parametrize("code", [1, 74])
