@@ -1370,8 +1370,10 @@ def fenced(site, timed):
     return timed
 
 
-FENCED = ("Letting {the} name go is for the person at the keyboard, and this command runs "
-          "inside an agent session (claude). Ask them to run it.")
+#: The refusal where no launcher is installed to ask the operator, before the command.
+FENCED = ("Letting {the} name go is for the operator, and nothing can ask them from here "
+          "(no distribution in this environment declares the Moxi module 'launcher' "
+          "(moxi-launcher is not installed)). Ask them to run, at their own terminal:\n")
 
 
 @pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],
@@ -1383,11 +1385,14 @@ def test_an_agent_is_refused_what_the_modules_fence_names_and_the_person_is_not(
     assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0
     before = path.read_bytes()
 
+    from moxi import _operator_change
+
+    shown = _operator_change.shown(["moxi", "config", *argv])
     code, out, err = run(capsys, "config", *argv)
-    assert code == 3 and err.strip() == f"moxi: config {argv[0]} demo name: {FENCED}"
+    assert code == 3 and err.strip() == f"moxi: config {argv[0]} demo name: {FENCED}{shown}"
     code, out, err = run(capsys, "config", *argv, "--json")
-    assert code == 3 and json.loads(out) == {"changed": False, "problem": FENCED,
-                                             "fix": None, "units": []}
+    assert code == 3 and json.loads(out) == {"changed": False, "problem": FENCED + shown,
+                                             "fix": shown, "units": []}
     assert path.read_bytes() == before
     # Another key, and a timer turned on, read as before.
     assert run(capsys, "config", "set", "demo", "local.retain_days", "3")[0] == 0
@@ -1405,7 +1410,8 @@ def test_person_only_reads_and_writes_nothing(fenced):
     path.write_text('name = "kept"\n', encoding="utf-8")
     assert config.person_only("demo", "name", "set", "x") == "Letting {the} name go"
     assert config.person_only("demo", "name", "unset") == "Letting {the} name go"
-    assert config.person_only("demo", "name", "add", "x") is None
+    with pytest.raises(config.ConfigError, match="not a list"):
+        config.person_only("demo", "name", "add", "x")
     assert path.read_text(encoding="utf-8") == 'name = "kept"\n'
 
 
