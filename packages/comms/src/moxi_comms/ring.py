@@ -36,9 +36,11 @@ id gives way to the one kept before it, the refused ring costs its messages noth
 try, no backoff, no gap, so they ring the kept id at once. `tell_owed` posts the alert a
 state owes, once.
 
-**The clock.** At most one attempt every `RING_GAP_S`, counted from the start of the last
-one that may have run `claude`; after a refused one, `next_ring_at` is that start plus
-`RING_GAP_S x 2^fails`, at most `RING_BACKOFF_MAX_S`.
+**The clock.** At most one attempt every `RING_GAP_S` (ten seconds), counted from the
+start of the last one that may have run `claude`, and never while one is open: a ring
+still running when the gap is over holds the next until it ends. One attempt carries all
+the mail that waits. After a refused one, `next_ring_at` is that start plus
+`RING_BACKOFF_S x 2^fails` (a minute's base), at most `RING_BACKOFF_MAX_S`.
 
 **The text** is comms' frame (`framed_text`): an opening line of comms' own, then each
 message as its frame line, its body redacted and indented, and its end line, within
@@ -114,7 +116,11 @@ class Ringing:
 
 
 #: Seconds between the starts of two attempts that may have run `claude`.
-RING_GAP_S = 60
+RING_GAP_S = 10
+#: The backoff's base, in seconds: a refused attempt's next waits this x 2^fails. Also
+#: how long the ringer waits before it looks again after a look that raised, an alert
+#: still owed, or a `claude` that couldn't be started.
+RING_BACKOFF_S = 60
 #: The longest backoff after refused attempts, in seconds.
 RING_BACKOFF_MAX_S = 1800
 #: Refused attempts that may carry one message before it waits for check_messages only.
@@ -320,7 +326,7 @@ def outcome(doc: dict, seq: int, cls: str, *, session: str | None = None,
         doc["next_ring_at"] = None
     elif cls == REFUSED_CLASS:
         doc["fails"] = int(doc.get("fails") or 0) + 1
-        gap = min(RING_GAP_S * 2 ** doc["fails"], RING_BACKOFF_MAX_S)
+        gap = min(RING_BACKOFF_S * 2 ** doc["fails"], RING_BACKOFF_MAX_S)
         doc["next_ring_at"] = address_mod.stamp(start + gap)
     doc["last_at"] = at
     doc["attempt"] = None
@@ -983,9 +989,10 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
 
 
 __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFUSED",
-           "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BODY_CHARS", "RING_CHARS",
-           "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX", "RING_TIMEOUT_S",
-           "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE", "STOPPED", "UNKNOWN",
+           "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BACKOFF_S", "RING_BODY_CHARS",
+           "RING_CHARS", "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX",
+           "RING_TIMEOUT_S", "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE",
+           "STOPPED", "UNKNOWN",
            "Attempt", "Plan", "Ringing", "abort", "alert_text", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
            "notice_text", "outcome", "plan", "ring_chat", "ring_env", "ring_identity",

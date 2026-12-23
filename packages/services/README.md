@@ -115,6 +115,18 @@ tree is not caught.
   or `disapprove`. Then the approval is recorded and the row turned on in one command.
   The refusal names this way only when comms reads the connector's chat as linked. From
   the operator's own terminal `--approved` isn't needed, and the message isn't read.
+- A typed yes: in a Claude session, the operator may type `approve` and the request's two
+  words to the agent that asked, at its terminal or from the Claude apps through Remote
+  Control. services' prompt-approval guard (`services.prompt-approval`, a turns guard)
+  reads that turn's prompts before the agent's next `moxi services enable ID` or `add NAME
+  ... --enable`, records the approval when the words are there with no word of refusal and
+  the row is unchanged, and the command goes through. A prompt sent from the Sessions page,
+  another agent's message, the prompt the session was launched with and a subagent's call
+  approve nothing. The guard runs only while `prompt_approval.enabled` is on, and it ships
+  off. The refusal names this way only in a Claude session that has a window and runs the
+  guard now (turns' interface 13). Another program can type that yes into an agent's
+  session, and Moxi can't tell: to Claude Code, words a program types or pastes into the
+  terminal look the same as the operator's own.
 
 `approve` and `decline` work only at the operator's own terminal; from any other run they
 exit 3 with nothing asked or written. An approval holds while the row's digest is the one

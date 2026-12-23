@@ -301,7 +301,7 @@ def test_a_pointer_of_no_known_shape_is_refused_and_the_logs_are_untouched(
     assert out == "" and "refused, with nothing written" in err
     assert repr(pointer) in err and "comms:<digits>" in err
     standing = " --standing" if "--standing" in target else ""
-    assert f"run: moxi rounds rule {target[0]} --text TEXT --said SAID --record PTR{standing}" in err
+    assert f"run: moxi rounds rule {target[0]} --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR{standing}" in err
     assert logs(rounds) == before
 
 
@@ -353,7 +353,7 @@ def test_a_stage_the_round_does_not_have_is_refused(rounds, capsys):
 
     err = capsys.readouterr().err
     assert "B9 is not a stage of proj-a/a-round: its stages are B1, B2, B3" in err
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --said SAID --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR "
             "[--stages LIST]") in err
     assert logs(rounds) == before
 
@@ -422,9 +422,26 @@ def test_an_answer_needs_its_sentence_and_the_operators_pointer(staged, capsys):
     assert run("proj-a/a-round", "Q1", text=None) == 2
     assert "an answer needs its sentence" in capsys.readouterr().err
     assert run("proj-a/a-round", "Q1", text=ANSWER, record=None) == 3
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR"
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"
             in capsys.readouterr().err)
     assert run("proj-a/a-round", "Q1", text=ANSWER, record="the operator said so") == 3
+    assert logs(staged) == before
+
+
+@pytest.mark.parametrize("item, fix", [
+    (None, "say what was ruled with --text TEXT [--said SAID unless PTR is comms:<digits>], "
+           "where PTR is the pointer given to --record"),
+    ("Q1", "say what the operator answered with --text TEXT [--said SAID unless PTR is "
+           "comms:<digits>], where PTR is the pointer given to --record, or name the "
+           "option the operator chose with --chose K")])
+def test_a_ruling_with_no_sentence_says_what_ptr_is_in_its_fix(staged, item, fix):
+    ask()
+    before = logs(staged)
+
+    with pytest.raises(BadArgument) as raised:
+        ruling.rule("proj-a/a-round", item=item, record="comms:12", by="planner")
+
+    assert raised.value.fix == fix
     assert logs(staged) == before
 
 
@@ -449,7 +466,7 @@ def test_a_second_answer_is_refused_and_names_the_first(staged, capsys):
 
     out, err = capsys.readouterr()
     assert out == "" and "Q1 is already ruled, by C1" in err
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR "
             "--supersedes C1") in err
     assert logs(staged) == before
 
@@ -994,7 +1011,7 @@ def test_a_key_chosen_of_a_question_with_no_options_is_refused(staged, capsys):
 
     err = capsys.readouterr().err
     assert "Q1 has no options, so there is no 'a' to choose" in err
-    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR" in err
+    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR" in err
     assert logs(staged) == before
 
 

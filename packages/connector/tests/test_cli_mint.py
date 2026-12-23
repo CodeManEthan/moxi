@@ -146,3 +146,25 @@ def test_the_help_names_the_app_not_claude():
         text = out.getvalue()
         assert "the Claude apps" not in text and "page Claude" not in text
         assert "so Claude needs" not in text
+
+
+def test_a_label_refusal_exits_3_in_the_processs_words(asked, capsys):
+    asked.answer = refusing(codes.REFUSED, "Did you mean phone? Labels are compared exactly.",
+                            {"check": "label"})
+    assert cli.main(["code", "--label", "Phone"]) == 3
+    assert "Did you mean phone?" in capsys.readouterr().err
+    assert cli.main(["key", "--identity", "muse"]) == 3
+
+
+def test_the_mint_prints_what_the_label_brings(asked, capsys):
+    from moxi_connector import facilitate
+
+    asked.answer = minted
+    assert cli.main(["code"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == facilitate.NO_LABEL.format(
+        what="sign-in")
+    facilitate.Switches().turn("0a1b2c3d", on=True,
+                               entry=facilitate.Entry("phone", "sign-in", "claude", None))
+    assert cli.main(["code", "--label", "phone"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == facilitate.ON_FOR_SIGN_IN.format(
+        label="phone", app="claude")

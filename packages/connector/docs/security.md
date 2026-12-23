@@ -467,11 +467,21 @@ session without that session asking, each with what bounds it:
   changed.
 - **Facilitate mode.** `facilitate` turns facilitate mode on or off for the calling
   sign-in, and it stays that way in every later chat under that sign-in until a chat
-  switches it back or the sign-in is revoked. While it is on, every tool reply under the
-  sign-in carries the fixed reminder. The app calls `facilitate` only when you ask, but
-  the connector can't tell an ask from a call a steered chat makes, so a steered chat can
-  turn it on or off. Bounds: the reminder is fixed text that no chat or agent writes;
-  its file, `STATE/connector/facilitate/facilitate.json`, holds grant ids only; `moxi
+  switches it back. A sign-in with a label also turns it on or off for its label, app,
+  identity and kind: a later sign-in that matches all four, which only a code you mint at
+  your terminal can make, starts with it as the label last had it, and a revoke leaves the
+  label's switch as it was. So a chat that holds a token can change the switch of every
+  sign-in that shares its label, and nothing else: not its label, not the reminder. While
+  it is on, every tool reply under the sign-in carries the reminder. The app calls
+  `facilitate` only when you ask, but the connector can't tell an ask from a call a steered
+  chat makes, so a steered chat can turn it on or off. Bounds: the reminder is the shipped
+  text, or the words of the setting `facilitate.reminder`, one text for every sign-in. No
+  connector tool writes that setting; it lives in your config file, so whoever can change
+  that file can change it, an agent on the machine as well as you. It holds at most 800
+  characters after the scrub and rides twice on each reply, in the text and in the
+  structured value, so at most 1,600 characters a reply; a change reaches the next reply
+  with no restart. The switch's file, `STATE/connector/facilitate/facilitate.json`, holds
+  grant ids and labels, no token, 0600 in a 0700 directory; `moxi
   connector status` names the sign-ins it is on for; and the call log marks each saved
   switch and each reminded answer. To take the write away, withhold `facilitate` with
   `tools.withheld`; while it is withheld, facilitate mode is off for every sign-in.
