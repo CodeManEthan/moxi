@@ -10,6 +10,12 @@
   saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
   installed, the command a correction is kept with, and the one the page's tray shows,
   read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
+- The board's value says how long building usually takes: each line serves its open
+  build's `building`, when its builder first claimed it and when it was handed over, and
+  the board serves `usual`, each repo's range of its newest 40 build times, from 20 on,
+  worked out from the logs the index keeps, with no setting. `moxi rounds claim
+  --no-session` records the claim for a builder working where this machine can't see it,
+  run once by whoever starts it, so its build has a start.
 - A project can say which machines its checks run on, and in what order: `check_places`
   lists `"here"` and the names of its lanes. A check then goes to the first of them that
   fits the build and can start it, so a project can use its lanes before this machine. A
