@@ -109,7 +109,14 @@ def guarded(account_places, make_store):
                          input=tool_input, cwd=str(cwd or home / "work"))
         return guard.decide(call, places=account_places, associations=associations)
 
+    def register(name, store_dir, engine="chrome"):
+        """Registers one more profile, `name`, whose store is `store_dir`."""
+        with account_places.config_file.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n[profiles.{name}]\nengine = {json.dumps(engine)}\n"
+                     f"dir = {json.dumps(str(store_dir))}\nsites = [\"example.com\"]\n")
+
     decide.home = home
     decide.store = store
     decide.places = account_places
+    decide.register = register
     return decide

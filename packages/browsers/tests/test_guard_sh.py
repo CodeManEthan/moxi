@@ -42,6 +42,7 @@ def test_turns_loads_the_guard_without_a_problem():
     assert one.problems() == []
     assert set(guards.DECLARED_CALLS) <= set(turns.HARNESSES)
     assert guards.SETTING_KEYS["profile-open"][4] == guard.SWITCH
+    assert one.deadline() == 2000 and one.deadline_ms > guard.WALK_S * 1000
 
 
 def test_another_harness_s_calls_are_not_judged(guarded):
@@ -285,3 +286,129 @@ def test_a_codex_word_list_is_read_as_sh(guarded):
 def test_a_script_handed_to_a_shell_is_read(guarded):
     assert guarded(f"bash -c 'rm -rf {state(guarded)}'")
     assert guarded("X=~/.config; rm -rf $X")
+
+
+# --- removing finds, every protected place below them -------------------------------------------
+
+def _one_name_per_place(g):
+    """A file in each kind of protected place, each named as no other place names one:
+    `{name: the place's path}`."""
+    places = g.places
+    places.state_dir.mkdir(parents=True, exist_ok=True)
+    (places.state_dir / "audit.jsonl").write_text("{}\n", encoding="utf-8")
+    places.data_dir.mkdir(parents=True, exist_ok=True)
+    (places.data_dir / "history.db").write_text("x", encoding="utf-8")
+    return {places.config_file.name: places.config_file, "audit.jsonl": places.state_dir,
+            "history.db": places.data_dir, "Preferences": g.store, "Local State": g.store}
+
+
+def test_a_filtered_find_is_tested_against_every_protected_place_below_it(guarded):
+    home = guarded.home
+    for name, place in _one_name_per_place(guarded).items():
+        reason = guarded(f"find {shlex.quote(str(home))} -name {shlex.quote(name)} -delete")
+        assert reason and str(place) in reason, name
+        assert guarded(f"find {shlex.quote(str(home))} -type f -name {shlex.quote(name)} "
+                       "-exec rm {} +"), name
+    assert guarded(f"find {home} -name '*.jsonl' -delete")
+    assert guarded(f"find {home} -name '*.pyc' -delete") is None
+    assert guarded(f"find {home}/work -name audit.jsonl -delete") is None
+
+
+def test_a_removing_action_before_a_name_filter_removes_all_it_reaches(guarded):
+    home = guarded.home
+    assert guarded(f"find {home} -delete -name '*.pyc'")
+    assert guarded(f"find {home} -type f -exec rm {{}} \\; -name '*.pyc'")
+    assert guarded(f"find {home} -exec rm -f {{}} + -name '*.pyc'")
+    assert guarded(f"find {home} -name '*.pyc' -exec rm {{}} \\;") is None
+    assert guarded(f"find {home} -exec cat {{}} \\; -name '*.pyc' -delete") is None
+    assert guarded(f"find {home} -name '*.pyc' -delete -print") is None
+
+
+def test_a_store_of_many_files_is_walked_whole_within_the_call_s_limits(guarded,
+                                                                         monkeypatch):
+    home = guarded.home
+    cache = guarded.store / "Default" / "Cache"
+    cache.mkdir()
+    for k in range(2100):
+        (cache / f"f_{k:05d}").write_bytes(b"")
+    assert guarded(f"find {home} -name '*.pyc' -delete") is None
+    assert "registered browser store" in guarded(f"find {home} -name f_02050 -delete")
+    monkeypatch.setattr(guard, "WALK_ENTRIES", 500)
+    assert "too large to check" in guarded(f"find {home} -name '*.pyc' -delete")
+    monkeypatch.setattr(guard, "WALK_ENTRIES", 200_000)
+    monkeypatch.setattr(guard, "WALK_S", 0.0)
+    assert "too large to check" in guarded(f"find {home} -name '*.pyc' -delete")
+
+
+# --- a call too long for the path reader to resolve ----------------------------------------------
+
+def _past_the_limit(g):
+    """An `ls` of so many path words that turns' path reader stops resolving."""
+    import importlib
+
+    words = " ".join(shlex.quote(f"{g.home}/project/file{k}.txt") for k in range(300))
+    text = f"ls {words}"
+    paths = importlib.import_module("moxi_turns.guards.paths")
+    assert paths.shell_paths(text + "; rm a", cwd=str(g.home), home=str(g.home)).truncated
+    return text
+
+
+def test_a_call_past_the_reader_s_limit_refuses_what_it_can_t_place(guarded):
+    long = _past_the_limit(guarded)
+    config_dir = shlex.quote(str(guarded.places.config_file.parent))
+    name = guarded.places.config_file.name
+    assert "moxi config set browsers" in guarded(
+        f"{long}; moxi config set browsers guard.profile_open false")
+    assert "too long to check whole" in guarded(f"{long}; cd {config_dir} && rm {name}")
+    assert "too long to check whole" in guarded(f"{long}; X={config_dir}; rm $X/{name}")
+    assert "too long to check whole" in guarded(f"{long}; rm \"$(pwd)\"/{name}")
+    assert "too long to check whole" in guarded(f"{long} | xargs rm")
+    assert guarded(f"{long}; rm {shlex.quote(config(guarded))}")
+    assert guarded(f"{long}; rm {name}", cwd=guarded.places.config_file.parent)
+    assert guarded(f"{long}; rm -r *", cwd=guarded.places.config_file.parent)
+
+
+def test_a_call_past_the_reader_s_limit_passes_what_it_can_place(guarded):
+    long = _past_the_limit(guarded)
+    project = " ".join(f"file{k}.txt" for k in range(300))
+    assert guarded(f"rm {project}") is None
+    assert guarded(f"{long}; rm {project}") is None
+    assert guarded(f"{long}; rm notes.txt") is None
+    assert guarded(f"{long}; rm -r {guarded.home}/project") is None
+
+
+def test_an_unresolved_word_in_a_whole_call_stays_a_named_miss(guarded):
+    name = guarded.places.config_file.name
+    assert guarded(f"rm \"$SOMEDIR\"/{name}") is None
+
+
+# --- an engine launch with no path word ---------------------------------------------------------
+
+LAUNCHES = ("google-chrome", "google-chrome --new-window", "google-chrome --headless")
+INFO = ("google-chrome --version", "google-chrome --product-version", "google-chrome --help")
+
+
+def test_a_bare_launch_is_judged_on_the_engine_s_own_store(guarded, make_store):
+    from moxi_browsers import engines
+
+    own = next(path for engine, path in engines.own_stores(guarded.places)
+               if engine == "chrome")
+    for command in (*LAUNCHES, *INFO):
+        assert guarded(command) is None, command
+    guarded.register("mine", make_store(own, {"Default": []}))
+    for command in LAUNCHES:
+        assert "default store" in (guarded(command) or ""), command
+    for command in INFO:
+        assert guarded(command) is None, command
+
+
+# --- xargs and the pipeline before it -----------------------------------------------------------
+
+def test_xargs_removal_is_judged_by_the_nearest_find_before_it(guarded, tmp_path):
+    home, listing = guarded.home, tmp_path / "list"
+    assert guarded(f"find {home} -type f | tee {listing} | xargs rm")
+    assert guarded(f"find {home} -type f | sort | xargs rm -f")
+    assert guarded(f"find {home} -print -name '*.pyc' | xargs rm")
+    assert guarded(f"find {home} -name '*.pyc' | tee {listing} | xargs rm") is None
+    assert guarded(f"echo {config(guarded)} | tee {listing} | xargs rm")
+    assert guarded(f"xargs -a {listing} rm") is None, "names from a file are a named miss"

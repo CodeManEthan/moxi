@@ -8,7 +8,9 @@
   attach to a registered profile's browser outside `moxi browsers`, copy a signed-in store,
   or send a profile's browser to a denied page or outside its sites. `moxi browsers`
   itself passes, so its own gate decides a person act. `guard.ready` says whether an
-  agent's open in a session is covered, and the doctor gains a `guard` row.
+  agent's open in a session is covered, and the doctor gains a `guard` row. A removal
+  in a call too long to check whole is refused when only running it can say where it
+  points; run such a call in parts.
 - `moxi browsers`, the module's command: `add` registers a Google Chrome or Chromium store
   as a profile once it passes the copy checks (one `Default` user folder, no account also
   signed in to your own stores or another profile's) and records this computer's id;

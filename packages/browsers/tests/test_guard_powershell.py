@@ -18,6 +18,7 @@ def ps(guarded):
     decide.home = guarded.home
     decide.store = guarded.store
     decide.places = guarded.places
+    decide.register = guarded.register
     decide.config = f"'{guarded.places.config_file}'"
     decide.state = f"'{guarded.places.state_dir}'"
     return decide
@@ -97,3 +98,14 @@ def test_codex_and_claude_on_windows_are_read_as_powershell(guarded):
     assert guarded(f"Remove-Item {config}", harness="codex")
     assert guarded(f"Remove-Item {config}", harness="claude")
     assert guarded(f"Get-Content {config}", harness="codex") is None
+
+
+def test_a_bare_launch_is_judged_on_the_engine_s_own_store(ps, make_store):
+    from moxi_browsers import engines
+
+    own = next(path for engine, path in engines.own_stores(ps.places) if engine == "chrome")
+    assert ps("Start-Process chrome") is None
+    ps.register("mine", make_store(own, {"Default": []}))
+    assert "default store" in (ps("Start-Process chrome") or "")
+    assert "default store" in (ps("& chrome --new-window") or "")
+    assert ps("& chrome --version") is None

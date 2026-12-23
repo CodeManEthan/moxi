@@ -204,9 +204,17 @@ What it refuses, saying why:
   whose destination reaches those folders from a folder above them. A copy whose source
   gives no name (`src/`, `src/.`, a glob) reaches the whole destination. `find ... -delete`,
   `find ... -exec rm` and `find ... | xargs rm` are refused unless their name filters can't
-  match a protected file.
+  match a protected file in any protected folder below the search. `find` reads from left
+  to right, so a filter after `-delete` or `-exec rm` filters nothing. The guard reads up
+  to 200,000 names of those folders in one call, for up to a second; a store too large for
+  that is refused, and the search should leave it out. `find ... | tee list | xargs rm`
+  is judged by its `find`.
+- in a call too long to check whole, a removal, move, copy or write redirect whose word
+  only running it can place (a variable, a substitution, a relative path after `cd`),
+  and an `xargs` removal. Run such a call in parts.
 - a browser started on a registered profile's store, or on an engine's own store when a
-  profile registers it, and a driver (`playwright-cli`, `npx playwright`) whose arguments
+  profile registers it (a plain `google-chrome` too; `--version` and `--help` pass), and a
+  driver (`playwright-cli`, `npx playwright`) whose arguments
   or config file name one; an attach to a registered browser's debugging port that
   another session or you hold.
 - a copy or archive of a registered store, your own store of each browser, or a
@@ -222,7 +230,8 @@ message, work in your home folder, and programs that only name a folder above.
 What it misses: a value set by an earlier shell call; a substitution's output; `eval`,
 `iex`, aliases and functions; scripts on disk and native programs; a link made and used
 in one command; unknown programs given only a folder above; archives unpacked above the
-state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; an MCP navigation
+state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; the names `xargs`
+reads from a file (`xargs -a list rm`, `xargs rm < list`); an MCP navigation
 whose server no profile is associated with (nothing records that association yet); text
 typed into a program a Codex shell let open; calls that bypass turns; and any call it
 can't check, which turns lets run with a line saying so. Code loaded before

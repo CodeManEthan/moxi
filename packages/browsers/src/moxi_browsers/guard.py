@@ -33,16 +33,27 @@ its command word before any option value is read:
   (`src/` to rsync, `src/.`, `.`, a glob, any source of `robocopy` and `xcopy`) and a
   copy or move `xargs` runs reach the whole destination. `find ROOT ... -delete` (or
   `-exec` of a command that isn't read-only, or `find ... | xargs rm`) is refused when
-  its name filters can match a protected file: any `!`, `-not`, `-o`, `-or`, `-prune`,
-  `-path`, `-ipath`, `-wholename`, `-iwholename`, `-regex` or `-iregex` can, and so can no
-  `-name` or `-iname` at all. An `xargs` removal fed by anything but `find` takes the
-  producer's paths as its operands. Unknown programs given only a folder above pass.
+  its name filters can match a protected path at or under ROOT, each one tested: any
+  `!`, `-not`, `-o`, `-or`, `-prune`, `-path`, `-ipath`, `-wholename`, `-iwholename`,
+  `-regex` or `-iregex` can, and so can no `-name` or `-iname` before the first removing
+  (for `xargs`, printing) action, since `find` reads from left to right. The names inside
+  the protected folders are walked, up to `WALK_ENTRIES` and `WALK_S` in one call; a walk
+  cut short is refused. An `xargs` removal is judged by the nearest `find` before it in
+  its pipeline, whatever stands between, and with no `find` takes the paths of the
+  pipeline's commands before it as its operands. Unknown programs given only a folder
+  above pass.
+- In a call too long for the path reader to resolve whole (`truncated`), a removal,
+  move, copy or write redirect with a word the judge can't place itself (a variable, a
+  substitution, a relative word after a `cd`) is refused, as is an `xargs` removal, copy
+  or move; a relative word with no `cd` before it is placed in the call's folder.
 - Inline code (`python -c`, `node -e`, `perl -e`, `ruby -e`) whose text names a protected
   path is refused.
 - An engine launch (`ENGINE_NAMES`, an engine's usual binary or its configured path,
   `open -a`, `Start-Process`, `cmd start`) naming a registered store, or giving a known
   endpoint's port, is refused, as is one with no `--user-data-dir` whose engine's own store
-  is registered.
+  is registered, unless it only asks `--version`, `--product-version` or `--help`.
+  `moxi config` and engine launches are read from every command of the call, whatever
+  paths it names.
 - A driver launch or attach (`playwright-cli`, `playwright`, `npx playwright`) whose words,
   or the JSON `--config` file it selects, name a registered store, or that names a known
   endpoint another session or the person holds, is refused. A holder's attach to its own
@@ -60,7 +71,8 @@ A write tool (`touched_files`) whose file is protected is refused.
 **What it misses.** A value set by an earlier shell call; substitution output; `eval`,
 `iex` and aliases; scripts on disk and native programs; a link made and used in one
 command; unknown programs given a folder above; archives unpacked above state (`tar xf
-b.tar -C ~`); an entirely unresolved word; MCP navigation for a server no association
+b.tar -C ~`); an entirely unresolved word in a call read whole; names `xargs` reads from
+a file (`xargs -a FILE`, `xargs rm < FILE`); MCP navigation for a server no association
 names; text typed into a program a Codex shell let open; code a loader variable or a
 namespace wrapper loads before the verb's checks run; calls that bypass turns; and any
 call the judge can't check, which turns lets through (`on_error = "allow"`).
@@ -83,6 +95,7 @@ import posixpath
 import re
 import shlex
 import sys
+import time
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -115,9 +128,10 @@ SHELLS = {"claude": ("Bash",), "codex": ("Bash",), "opencode": ("bash", "shell")
           "pi": ("bash", "powershell")}
 #: The ends of an MCP tool's name that navigate a browser.
 NAVIGATE_TOOLS = ("browser_navigate", "browser_tabs")
-#: How many entries of a protected folder a `find` filter test looks at; a walk cut
-#: short counts as a match.
-WALK_ENTRIES = 2000
+#: How many entries of the protected folders a removing `find`'s name filters are tested
+#: against in one call, and for how many seconds; a walk cut by either is refused.
+WALK_ENTRIES = 200_000
+WALK_S = 1.0
 #: How many scripts deep the loader-variable search reads.
 SCRIPT_DEPTH = 3
 #: The largest driver config file read, in bytes.
@@ -170,6 +184,15 @@ FIND_CAN_MATCH = frozenset({"!", "-iregex", "-ipath", "-iwholename", "-not", "-o
                             "-path", "-prune", "-regex", "-wholename"})
 FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 FIND_WRITES = frozenset({"-fls", "-fprint", "-fprint0", "-fprintf"})
+#: `find` actions that print the names they reach, for an `xargs` after it.
+FIND_PRINTS = frozenset({"-ls", "-print", "-print0", "-printf"})
+#: Engine switches that print and leave, opening no store.
+ENGINE_INFO = frozenset({"--help", "--product-version", "--version"})
+#: Commands that change the folder the commands after them run in.
+CD_COMMANDS = frozenset({"cd", "chdir", "push-location", "pushd", "set-location", "sl"})
+#: `xargs`'s switches that take a value.
+XARGS_VALUED = frozenset({"--arg-file", "--delimiter", "--max-args", "--max-procs", "-E", "-I",
+                          "-L", "-P", "-a", "-d", "-n", "-s"})
 #: `moxi config` verbs that change a module's config.
 CONFIG_CHANGES = frozenset({"edit", "reset", "set", "unset"})
 
@@ -199,6 +222,11 @@ LOADED = (PREFIX + "`moxi browsers` here runs behind {how}, which can load code 
           "verb's own checks. Run `moxi browsers` plainly.")
 CONFIG = (PREFIX + "`moxi config {verb} browsers` changes browsers' config, which the "
           "person changes; an agent asks the person and runs it only once they approve.")
+UNPLACED = (PREFIX + "this call is too long to check whole, and its `{name}` {what} "
+            "{word}, which the guard can't place without reading all of it. Run it in "
+            "parts.")
+TOO_LARGE = (PREFIX + "this {name} can remove under {root}, {kind}, which is too large "
+             "to check against its name filters. Search a folder that leaves it out.")
 
 _said: set[str] = set()
 _lock = _thread.allocate_lock()
@@ -319,6 +347,9 @@ class Guarded:
     def __init__(self, places: Places, policy):
         self.places = places
         self.policy = policy
+        #: The entries a `find` filter test has walked in this call, and when it stops.
+        self.walked = 0
+        self.walk_ends: float | None = None
 
     @cached_property
     def roots(self) -> tuple[Root, ...]:
@@ -467,23 +498,71 @@ def _shell(command: object, dialect: str, cwd: str | None, home: str, guarded: G
            session: str | None) -> str | None:
     shell_paths = _turns(SHELL_INTERFACE).shell_paths
     read = shell_paths(command, dialect=dialect, cwd=cwd, home=home, windows=_WINDOWS)
-    commands = _commands(read)
-    loader = _sets_loader_anywhere(command, dialect)
+    seen = _read_all(command, dialect)
+    loader = any(_sets_loader(one.command) for one in seen)
     try:
+        for one in seen:
+            _judge_whole(one, guarded, truncated=read.truncated, cwd=cwd, home=home)
+        commands = _commands(read, seen)
         for position, one in enumerate(commands):
-            _judge_command(one, commands[position - 1] if position else None, guarded,
-                           session, home, loader=loader)
+            _judge_command(one, commands[:position], guarded, session, home, loader=loader)
     except _Refused as exc:
         return exc.reason
     return None
 
 
-def _commands(read) -> list[_Command]:
-    """The commands `read` names paths for, in text order, each with its paths: globbed
-    words by their pattern alone, bare words only for operands."""
-    turns_shell = _turns_shell()
+@dataclass(frozen=True)
+class _Seen:
+    """One command of the call as `read_shell` reads it, whatever paths it names, and
+    whether a command that changes folder runs before it in the call."""
+
+    command: _Command
+    after_cd: bool
+
+
+def _simple(command, dialect: str, *, windows: bool) -> _Command:
+    """`command` (a `ShellCommand`) as the judge reads it, with no paths yet."""
+    words = [w.text for w in command.words]
+    index = _turns_shell().command_word_index(command, dialect=dialect)
+    name = _base(words[index]) if index is not None and index < len(words) else ""
+    if index is None and dialect == "cmd" and words and words[0].lower() == "start":
+        name = "start"
+    return _Command(command, dialect, windows, index, name, words)
+
+
+def _read_all(command: object, dialect: str) -> list[_Seen]:
+    """Every command of the call and of the scripts it hands a shell (`SCRIPT_DEPTH`
+    deep), in the order they run, a script's after the command that hands it over. No
+    limit of the path reader's reaches this."""
+    if isinstance(command, (list, tuple)):
+        command, dialect = shlex.join(str(word) for word in command), "sh"
+    shell = _turns_shell()
+    out: list[_Seen] = []
+
+    def read(text: object, at: str, depth: int) -> None:
+        shell_text = shell.read_shell(text, dialect=at)
+        scripts: dict[int, list] = {}
+        if depth < SCRIPT_DEPTH:
+            for script in shell.shell_scripts(shell_text, dialect=at):
+                scripts.setdefault(script.command_index, []).append(script)
+        for k, one in enumerate(shell_text.commands):
+            simple = _simple(one, at, windows=_WINDOWS)
+            out.append(_Seen(simple, any(s.command.name in CD_COMMANDS for s in out)))
+            for script in scripts.get(k, ()):
+                read(script.text, script.dialect, depth + 1)
+
+    read(command, dialect, 0)
+    return out
+
+
+def _commands(read, seen: list[_Seen]) -> list[_Command]:
+    """The commands `read` names paths for, each with its paths (globbed words by their
+    pattern alone, bare words only for operands), in the order `seen` runs them."""
     out: dict[int, _Command] = {}
     patterned: set[tuple[int, int]] = set()
+    runs: dict[object, int] = {}
+    for at, one in enumerate(seen):
+        runs.setdefault(one.command.command, at)
     for path in read.resolved:
         if path.pattern is not None:
             patterned.add((id(path.command), path.word.position))
@@ -491,13 +570,7 @@ def _commands(read) -> list[_Command]:
         key = id(path.command)
         one = out.get(key)
         if one is None:
-            words = [w.text for w in path.command.words]
-            index = turns_shell.command_word_index(path.command, dialect=path.dialect)
-            name = _base(words[index]) if index is not None and index < len(words) else ""
-            if index is None and path.dialect == "cmd" and words and words[0].lower() == "start":
-                name = "start"
-            one = out[key] = _Command(path.command, path.dialect, path.windows, index, name,
-                                      words)
+            one = out[key] = _simple(path.command, path.dialect, windows=path.windows)
         if path.pattern is None and not path.complete \
                 and (key, path.word.position) in patterned:
             continue
@@ -507,10 +580,25 @@ def _commands(read) -> list[_Command]:
             continue
         one.paths.append(path)
         one.by_position.setdefault(path.word.position, []).append(path)
-    return list(out.values())
+    return sorted(out.values(), key=lambda one: runs.get(one.command, len(seen)))
 
 
-def _judge_command(one: _Command, before: _Command | None, guarded: Guarded,
+def _judge_whole(seen: _Seen, guarded: Guarded, *, truncated: bool, cwd: str | None,
+                 home: str) -> None:
+    """The rules that read a command whatever paths the path reader gave it: `moxi
+    config`, an engine launch, and, in a call the reader cut short, a removal, move, copy
+    or write redirect."""
+    one = seen.command
+    if one.name == "moxi":
+        _moxi_config(one)
+    engine = _engine(one, guarded)
+    if engine is not None:
+        _launch(one, engine, guarded)
+    if truncated:
+        _placed(seen, guarded, cwd, home)
+
+
+def _judge_command(one: _Command, earlier: list[_Command], guarded: Guarded,
                    session: str | None, home: str, *, loader: bool) -> None:
     name = one.name
     for path in one.redirects:
@@ -535,29 +623,99 @@ def _judge_command(one: _Command, before: _Command | None, guarded: Guarded,
         if path.bare and not _operand(one, path):
             continue
         _refuse_inside(path, guarded.roots, what)
-    _ancestors(one, before, guarded)
+    _ancestors(one, earlier, guarded)
 
 
-def _sets_loader_anywhere(command: object, dialect: str) -> bool:
-    """Whether any command of the call, or of a script it hands a shell, sets a loader
-    variable: `VAR=...` before a command or after `export`, `env` or cmd's `set`, or
-    PowerShell's `$env:VAR = ...`. Commands with no path words count too."""
-    if isinstance(command, (list, tuple)):
-        command, dialect = shlex.join(str(word) for word in command), "sh"
-    shell = _turns_shell()
-    pending = [(shell.read_shell(command, dialect=dialect), dialect, 0)]
-    while pending:
-        read, at, depth = pending.pop()
-        for one in read.commands:
-            words = [word.text for word in one.words]
-            if any(_loader_assignment(word, words[k + 1:k + 2]) for k, word in
-                   enumerate(words)):
-                return True
-        if depth < SCRIPT_DEPTH:
-            for script in shell.shell_scripts(read, dialect=at):
-                pending.append((shell.read_shell(script.text, dialect=script.dialect),
-                                script.dialect, depth + 1))
-    return False
+def _sets_loader(one: _Command) -> bool:
+    """Whether `one` sets a loader variable: `VAR=...` before a command or after `export`,
+    `env` or cmd's `set`, or PowerShell's `$env:VAR = ...`."""
+    words = one.words
+    return any(_loader_assignment(word, words[k + 1:k + 2]) for k, word in enumerate(words))
+
+
+# --- a call the path reader cut short -------------------------------------------------------
+
+def _placed(seen: _Seen, guarded: Guarded, cwd: str | None, home: str) -> None:
+    """In a call the path reader cut short, whose bare words and settled values it
+    dropped: refuses a recognized removal, move, copy or write redirect with a word the
+    judge can't place itself (a variable, a substitution, or a relative word after a
+    folder change), and judges a relative word with no folder change before it in the
+    call's own folder. Absolute words are in the reader's `written`, judged as always."""
+    one = seen.command
+    for redirect in one.command.redirects:
+        if ">" in redirect.operator and redirect.target is not None:
+            _place(one, redirect.target, guarded, cwd, home, "writes",
+                   after_cd=seen.after_cd, recursive=False)
+    name = one.name
+    if name == "xargs":
+        inner = _xargs_inner(one.args)
+        if inner in REMOVERS | COPIERS | MOVERS:
+            raise _Refused(UNPLACED.format(name=f"xargs {inner}", what="takes",
+                                           word="the names its input gives"))
+        return
+    if name == "find":
+        if not _find_removes(one.args):
+            return
+        words, recursive = _find_top_words(one), True
+    elif name in REMOVERS | PS_REMOVERS | CMD_REMOVERS | MOVERS | COPIERS:
+        words = [w for w in one.arg_words() if not _is_option(w.text, one)]
+        recursive = name in MOVERS or _recursive_rm(one) or (
+            one.dialect == "powershell" and _ps_recurse(one.args)) or (
+            one.dialect == "cmd" and any(a.lower() == "/s" for a in one.args))
+    else:
+        return
+    for word in words:
+        _place(one, word, guarded, cwd, home, "names", after_cd=seen.after_cd,
+               recursive=recursive)
+
+
+def _place(one: _Command, word, guarded: Guarded, cwd: str | None, home: str, what: str,
+           *, after_cd: bool, recursive: bool) -> None:
+    text = word.text
+    rooted = _rooted(text, one.dialect)
+    if _unknown(word, one.dialect) or (after_cd and not rooted):
+        shown = text.replace("\0", "$(...)")
+        raise _Refused(UNPLACED.format(name=one.name or "?", what=what, word=f"`{shown}`"))
+    if rooted:
+        return
+    wild = re.search(r"[*?\[]", text)
+    if wild:
+        head = text[:wild.start()]
+        cut = max(head.rfind("/"), head.rfind("\\"))
+        text = head[:cut + 1] if cut >= 0 else "."
+    path = _joined(text, cwd, home)
+    if path is None:
+        return
+    hit = _inside(path, guarded.roots)
+    if hit is None and (recursive or wild):
+        hit = _above(path, guarded.roots)
+    if hit is not None:
+        raise _Refused(_protected_reason(f"this {one.name} {what}", path, hit))
+
+
+def _rooted(text: str, dialect: str) -> bool:
+    if text == "~" or text.startswith(("~/", "~\\", "$HOME", "${HOME}")):
+        return True
+    if dialect != "sh" or _WINDOWS:
+        return ntpath.isabs(text) or posixpath.isabs(text)
+    return posixpath.isabs(text)
+
+
+def _unknown(word, dialect: str) -> bool:
+    """Whether `word`'s text holds a substitution or a variable other than a leading
+    home folder, so that only running it says where it points."""
+    text = word.text
+    if word.subs or word.is_sub or "\0" in text:
+        return True
+    for prefix in ("${HOME}", "$HOME"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if dialect == "cmd":
+        return "%" in text or "!" in text
+    if dialect == "sh" and word.quote == "single":
+        return False
+    return "$" in text
 
 
 def _loader_assignment(word: str, after: list[str]) -> bool:
@@ -580,11 +738,15 @@ def _runs_browsers(words: list[str]) -> bool:
     return False
 
 
-def _moxi(one: _Command, *, loader: bool) -> None:
+def _moxi_config(one: _Command) -> None:
     args = [a for a in one.args if not a.startswith("-")]
     if args[:1] == ["config"] and len(args) >= 3 and args[1] in CONFIG_CHANGES \
             and args[2] == "browsers":
         raise _Refused(CONFIG.format(verb=args[1]))
+
+
+def _moxi(one: _Command, *, loader: bool) -> None:
+    args = [a for a in one.args if not a.startswith("-")]
     if args[:1] != ["browsers"]:
         return
     before = one.words[:one.index or 0]
@@ -710,7 +872,7 @@ def _launch(one: _Command, engine: tuple[str, int], guarded: Guarded) -> None:
     text = " ".join(one.words[start:])
     for found in _PORT_SWITCH.finditer(text):
         _endpoint(int(found.group(1)), guarded, None, f"this launch of {name} serves")
-    if "--user-data-dir" not in text:
+    if "--user-data-dir" not in text and not any(w in ENGINE_INFO for w in one.words[start:]):
         for engine_name, own in engines.own_stores(guarded.places):
             if engine_name != name:
                 continue
@@ -1016,7 +1178,7 @@ def _nameless(one: _Command, path) -> bool:
     return one.name == "rsync" and text.endswith(("/", "\\"))
 
 
-def _ancestors(one: _Command, before: _Command | None, guarded: Guarded) -> None:
+def _ancestors(one: _Command, earlier: list[_Command], guarded: Guarded) -> None:
     name, args = one.name, one.args
     roots = guarded.roots
     if name in REMOVERS and _recursive_rm(one) or (
@@ -1048,10 +1210,10 @@ def _ancestors(one: _Command, before: _Command | None, guarded: Guarded) -> None
         _refuse_reach(one, sources, dest, roots, f"this {name} writes")
         return
     if name == "find":
-        _find(one, roots)
+        _find(one, guarded)
         return
     if name == "xargs":
-        _xargs(one, before, guarded)
+        _xargs(one, earlier, guarded)
 
 
 def _refuse_reach(one: _Command, sources, dest, roots, what: str) -> None:
@@ -1079,20 +1241,24 @@ def _ps_recurse(args: list[str]) -> bool:
                for a in args if len(a) >= 2)
 
 
-def _find(one: _Command, roots, *, removes: bool | None = None) -> None:
-    """Refuses a removing `find` whose name filters can match a protected path below one
-    of its roots."""
-    args = one.args
-    if removes is None:
-        removes = _find_removes(args)
-    if not removes:
+def _find(one: _Command, guarded: Guarded, *, producer: bool = False) -> None:
+    """Refuses a removing `find`, or one whose names an `xargs` removal takes (`producer`),
+    when its expression can match a protected path at or under one of its roots: every
+    protected path below a root is tested."""
+    if not producer and not _find_removes(one.args):
         return
+    roots = guarded.roots
     tops, expression = _find_split(one)
+    filters = _find_filters(expression, producer=producer)
     for path in tops:
         _refuse_inside(path, roots, f"this {one.name} removes under")
-        hit = _above_path(path, roots)
-        if hit is not None and _find_can_match(expression, path.path, hit):
-            raise _Refused(_protected_reason(f"this {one.name} can remove", hit.path, hit))
+        for root in roots:
+            if _above_path(path, (root,)) is None:
+                continue
+            if filters is None or _filters_can_match(filters, path.path, root, guarded,
+                                                     one.name):
+                raise _Refused(_protected_reason(f"this {one.name} can remove", root.path,
+                                                 root))
 
 
 def _find_removes(args: list[str]) -> bool:
@@ -1118,27 +1284,75 @@ def _find_split(one: _Command):
     return tops, [w.text for w in words[k:]]
 
 
-def _find_can_match(expression: list[str], top: str, root: Root) -> bool:
+def _find_top_words(one: _Command) -> list:
+    """`find`'s root words."""
+    words = one.arg_words()
+    k = 0
+    while k < len(words) and words[k].text in ("-H", "-L", "-P"):
+        k += 1
+    out = []
+    while k < len(words) and not words[k].text.startswith(("-", "(", "!", ")")):
+        out.append(words[k])
+        k += 1
+    return out
+
+
+def _find_filters(expression: list[str], *, producer: bool):
+    """The `-name` and `-iname` filters that stand before `find`'s first removing action
+    (`-delete`, or `-exec`, `-execdir`, `-ok` or `-okdir` of a command that isn't
+    read-only), or for an `xargs` `producer` its first printing one, as `(pattern,
+    folds)` pairs. `find` reads its expression from left to right, so an action before
+    a filter runs on every entry. None when any name can match: a word of
+    `FIND_CAN_MATCH` anywhere, or no filter before that action."""
     if any(word in FIND_CAN_MATCH for word in expression):
-        return True
+        return None
     filters = []
-    for k, word in enumerate(expression[:-1]):
-        if word in ("-name", "-iname"):
+    k = 0
+    while k < len(expression):
+        word = expression[k]
+        if word in ("-name", "-iname") and k + 1 < len(expression):
             filters.append((expression[k + 1], word == "-iname"))
-    if not filters:
-        return True
-    names = _names_between(top, root.path)
-    for name in names:
-        if _all_match(name, filters):
+            k += 2
+            continue
+        if word == "-delete" or (producer and word in FIND_PRINTS):
+            break
+        if word in FIND_RUNS:
+            if k + 1 < len(expression) and _base(expression[k + 1]) not in READ_ONLY:
+                break
+            k = next((j for j in range(k + 1, len(expression))
+                      if expression[j] in (";", "+")), len(expression)) + 1
+            continue
+        k += 1
+    return filters or None
+
+
+def _filters_can_match(filters, top: str, root: Root, guarded: Guarded, name: str) -> bool:
+    """Whether a name from `top` down to `root`, or one inside `root`, meets every filter.
+    The walk inside is bounded for the whole call (`WALK_ENTRIES`, `WALK_S`); one cut
+    short is refused."""
+    for part in _names_between(top, root.path):
+        if _all_match(part, filters):
             return True
-    count = 0
-    if os.path.isdir(root.path):
-        for _walked_dir, sub_dirs, files in os.walk(root.path):
-            for name in (*sub_dirs, *files):
-                count += 1
-                if count > WALK_ENTRIES or _all_match(name, filters):
-                    return True
+    if not os.path.isdir(root.path):
+        return False
+    if guarded.walk_ends is None:
+        guarded.walk_ends = time.monotonic() + WALK_S
+    for _walked_dir, sub_dirs, files in os.walk(root.path):
+        if time.monotonic() >= guarded.walk_ends:
+            _too_large(root, name)
+        for entry in (*sub_dirs, *files):
+            guarded.walked += 1
+            if guarded.walked > WALK_ENTRIES:
+                _too_large(root, name)
+            if _all_match(entry, filters):
+                return True
     return False
+
+
+def _too_large(root: Root, name: str) -> None:
+    kind = (f"profile {root.profile}'s registered browser store" if root.kind == "store"
+            else f"browsers' {root.kind}")
+    raise _Refused(TOO_LARGE.format(name=name, root=root.path, kind=kind))
 
 
 def _names_between(top: str, path: str) -> list[str]:
@@ -1157,16 +1371,27 @@ def _all_match(name: str, filters) -> bool:
     return True
 
 
-def _xargs(one: _Command, before: _Command | None, guarded: Guarded) -> None:
-    args = one.args
+def _xargs_inner(args: list[str]) -> str:
+    """The base name of the command `xargs` runs, or ""."""
     k = 0
-    valued = {"-n", "-I", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--delimiter",
-              "--max-procs", "--arg-file"}
     while k < len(args) and args[k].startswith("-"):
-        k += 2 if args[k] in valued else 1
-    if k >= len(args):
-        return
-    inner, rest = _base(args[k]), args[k + 1:]
+        k += 2 if args[k] in XARGS_VALUED else 1
+    return _base(args[k]) if k < len(args) else ""
+
+
+def _xargs_rest(args: list[str]) -> list[str]:
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in XARGS_VALUED else 1
+    return args[k + 1:]
+
+
+def _xargs(one: _Command, earlier: list[_Command], guarded: Guarded) -> None:
+    """Judges `xargs`: a copy or move by its destination, a removal by the nearest `find`
+    before it in its pipeline, through whatever stands between (which only narrows the
+    names), or by the paths of every command of the pipeline before it when there is no
+    `find`. Names it reads from a file (`-a`, `<`) are a named miss."""
+    inner, rest = _xargs_inner(one.args), _xargs_rest(one.args)
     roots = guarded.roots
     if inner in COPIERS | MOVERS:
         dest = next((rest[j + 1] for j, a in enumerate(rest[:-1])
@@ -1180,19 +1405,23 @@ def _xargs(one: _Command, before: _Command | None, guarded: Guarded) -> None:
         return
     if inner not in REMOVERS:
         return
-    if before is None or not before.command.ended_by == "|":
-        return
+    feeding = []
+    for before in reversed(earlier):
+        if before.command.ended_by != "|":
+            break
+        if before.name == "find":
+            _find(before, guarded, producer=True)
+            return
+        feeding.append(before)
     recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--")
                                            and ("r" in a or "R" in a)) for a in rest)
-    if before.name == "find":
-        _find(before, roots, removes=True)
-        return
-    for path in before.paths:
-        if path.bare:
-            continue
-        _refuse_inside(path, roots, f"this xargs {inner} removes")
-        if recursive:
-            _refuse_above(path, roots, f"this xargs {inner} removes")
+    for before in feeding:
+        for path in before.paths:
+            if path.bare:
+                continue
+            _refuse_inside(path, roots, f"this xargs {inner} removes")
+            if recursive:
+                _refuse_above(path, roots, f"this xargs {inner} removes")
 
 
 # --- reaching a protected path -------------------------------------------------------------

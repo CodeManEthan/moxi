@@ -38,10 +38,14 @@ _TURNS_HARNESSES = importlib.import_module("moxi_turns.guards").HARNESSES
 DECLARED_CALLS = {harness: tools for harness, tools in CALLS.items()
                   if harness in _TURNS_HARNESSES}
 
+#: The judge's bound: a removing `find` walks the protected folders below it for up to
+#: `guard.WALK_S`, and a judge that overruns its bound lets the call run.
+DEADLINE_MS = 2000
+
 GUARDS = (
     _turns.api.Guard(
         name=GUARD_NAME, calls=DECLARED_CALLS, who="any", judge="moxi_browsers.guard:judge",
-        on_error="allow", switch=SWITCH,
+        on_error="allow", switch=SWITCH, deadline_ms=DEADLINE_MS,
         doc="Refuse an agent's tool call that would start, attach to, copy or change a "
             "registered browser profile's store, copy a signed-in store, open a denied "
             "page in a profile's browser, or change browsers' config or state by hand."),
