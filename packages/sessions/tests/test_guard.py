@@ -98,13 +98,17 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "transcript-read", "any", "moxi_sessions.readguard:judge",
         "guard.transcript_read", "allow")
-    assert g.calls == {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+    assert g.calls == {"antigravity": ("read_file", "run_command"),
+                       "claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
                        "copilot": ("Bash", "Glob", "Grep", "Read"),
+                       "grok": ("grep", "list_dir", "monitor", "read_file",
+                                "run_terminal_command"),
                        "muse": ("bash", "bash_input", "monitor", "powershell",
                                 "powershell_input", "read_file", "search"),
                        "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
     assert g.problems() == []
     assert readguard.CALLS["pi"] == g.calls["pi"]
+    assert set(readguard.SHELLS) <= set(readguard.CALLS)
     for harness, shells in readguard.SHELLS.items():
         assert set(shells) <= set(readguard.CALLS[harness]), harness
 
