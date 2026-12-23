@@ -169,19 +169,42 @@ def brief_path(runs_dir: str, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 
+#: The rows of `NOT_CARRIED` a launch on the `acp` target carries: comms' ACP wrapper
+#: takes the comms rows, and turns' ACP host's instructions file the rest.
+ACP_CARRIES = ("director", "identity", "instructions", "instructions_file", "posture",
+               "scope")
+
+
 def not_carried(harness: str, name: str, target: object = None
                 ) -> tuple[str, str] | None:
     """Why a `harness` launch on `target` (None when it is not known) can't carry the
-    launcher row `name`, as a refusal's problem and hint; None when it can. The rows of
-    `NOT_CARRIED`, but on a target of `named_terminal.TARGETS` for a harness of
-    `named_terminal.HARNESSES`, which carries `identity` and, with it, the rows of
-    `NAMED_ROWS` (`refuse_not_carried` refuses those without one)."""
+    launcher row `name`, as a refusal's problem and hint; None when it can: the rows of
+    `NOT_CARRIED`, but those of `ACP_CARRIES` on the `acp` target, and, on a target of
+    `named_terminal.TARGETS` for a harness of `named_terminal.HARNESSES`, `identity` and,
+    with it, the rows of `NAMED_ROWS` (`refuse_not_carried` refuses those without one).
+    Where the harness has an `acp` mode whose links take comms, the refusal of such a row
+    says to launch there, and for a harness of `named_terminal.HARNESSES` in a terminal
+    or a slot too."""
     why = NOT_CARRIED.get(name)
-    if why is None:
+    if why is None or (target == "acp" and name in ACP_CARRIES):
         return None
-    if (harness in named_terminal.HARNESSES and target in named_terminal.TARGETS
-            and (name == "identity" or name in NAMED_ROWS)):
+    named_row = harness in named_terminal.HARNESSES and (
+        name == "identity" or name in NAMED_ROWS)
+    if named_row and target in named_terminal.TARGETS:
         return None
+    if (name in ACP_CARRIES and "acp" in catalog.launch_targets(harness)
+            and "comms" in (catalog.linked(harness, "acp") or ())):
+        what = why.split(':')[0]
+        if not named_row:
+            return (f"{harness} launches take {what} here: only a session on Moxi's own "
+                    "screen (--target acp) takes it",
+                    f"leave {name} out, or launch with --target acp")
+        return (f"{harness} launches take {what} here: only a named session in a "
+                "terminal, a slot or Moxi's own screen (--target acp) takes it",
+                f"leave {name} out, or launch with --target terminal, slot or acp"
+                if name == "identity" else
+                f"leave {name} out, or name the launch (--identity) on --target "
+                "terminal, slot or acp")
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
 
 

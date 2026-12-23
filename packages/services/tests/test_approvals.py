@@ -1290,11 +1290,16 @@ def test_a_message_of_their_own_is_not_named_without_the_mark(fake, capsys, chat
     assert len(found) == 2
 
 
-def test_no_text_names_a_way_that_is_not_built(fake, capsys, chat, agent_run):
+def test_no_text_names_a_way_that_is_not_built(fake, capsys, monkeypatch, chat, agent_run):
+    # The refusal quotes the request's code, two words of the list, and "planet" holds
+    # "lane": the words are looked for in Moxi's own text, the code taken out.
+    monkeypatch.setattr(approvals, "code", lambda request_id, digest: "planet castle")
     a_timer(fake)
     chat.mark = True
     code, _out, err = run(capsys, "enable", "nightly")
     text = err.casefold()
+    assert "approve planet castle" in text
+    text = text.replace("planet castle", "")
     for word in ("page", "settings", "browser", "will be told", "notif", "type ", "lane"):
         assert word not in text
 

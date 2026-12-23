@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi_sessions import api as sessions
+from snapshot_format_one import make_format_one
 
 from moxi_memory import (cli, index, links, snapshot, snapshot_check, snapshot_guard,
                          snapshot_sandbox, snapshot_seat)
@@ -98,16 +99,20 @@ class Run:
     live repo the snapshot froze (`repo`); `work` is its working folder in the run's
     clone."""
 
-    def __init__(self, tmp_path, *, sandboxed=False, version="2.1.314"):
+    def __init__(self, tmp_path, *, sandboxed=False, version="2.1.314", before_cut=None):
         self.tmp = tmp_path
         notes_root()
         plant()
+        if before_cut is not None:
+            before_cut()
         markers = tmp_path / "markers.txt"
         markers.write_text(MARKER + "\n")
         self.markers = markers
         self.repo = project_repo(tmp_path)
         self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),),
                                                repo_dirs=(str(self.repo),)))
+        if before_cut is not None:
+            make_format_one(self.added.path)
         self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.repo,
                                                     sandboxed=sandboxed)
         self.work = self.seat.plan.seat_dir
@@ -185,6 +190,25 @@ def test_a_session_id_the_snapshot_doesnt_hold_is_flagged(run):
 def test_the_runs_own_and_the_held_sessions_ids_are_not_flagged(run):
     run.t.user(f"You are session {RUN}; the snapshot holds {HELD}.")
     assert run.check().flags == []
+
+
+def test_a_session_held_only_by_a_format_1_snapshots_list_is_not_flagged(tmp_path):
+    listed = "0190b000-0000-7000-8000-00000000c00a"
+
+    def unread_session():
+        """A session before the moment that the index never read: only the list holds it."""
+        t = T.ClaudeTranscript(sessions.root("claude"), session_id=listed, start=START)
+        t.user("a session the index never read")
+        t.write()
+
+    made = Run(tmp_path, before_cut=unread_session)
+    try:
+        assert "cut-list.jsonl" in os.listdir(made.added.path)
+        made.t.user("Look into it.")
+        made.call("Bash", {"command": "moxi sessions list"}, f"claude {listed} 2026-01-01")
+        assert made.check().flags == []
+    finally:
+        made.close()
 
 
 # -- flag 2: a protected path or a loopback address that brought something back --------

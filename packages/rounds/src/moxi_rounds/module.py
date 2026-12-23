@@ -1,18 +1,18 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 12, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 13, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
 interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
 build's `worktree` and `scratch` to `stage_build`, interface 8 adds
 `make_step_scratch`, interface 9 adds `reading`, interface 10 adds `launch_results`,
 interface 11 `levels` and `build_levels`, interface 12 adds `check_due`'s
-`check-waits-verdict` and `early`), the verb `moxi rounds`, with
+`check-waits-verdict` and `early`, interface 13 `next_line`), the verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -58,8 +58,10 @@ OPTIONAL = {
     "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
                 "records the launch that started its session, and tells the launcher's "
                 "run queue when a check in a queued command job waits for the check "
-                "lock and when it runs. Without it claims record no launch id, and a "
-                "waiting check stays in the queue's command count.",
+                "lock and when it runs; moxi rounds next and the notice pass read its "
+                "queue's jobs. Without it claims record no launch id, a waiting check "
+                "stays in the queue's command count, and moxi rounds next says the "
+                "queue was not read.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.

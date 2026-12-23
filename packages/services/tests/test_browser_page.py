@@ -604,6 +604,48 @@ def test_open_close_and_add_rewrite_the_address_and_back_leaves_the_page(seeded,
     expect_path(ui_page, "/m/ui/")
 
 
+def test_a_press_the_opened_rows_answer_moves_still_opens_its_row(seeded, ui_page):
+    """An opened row draws its Log, Unit and foot once its own read answers, and the rows
+    under it move down. A press that goes down on `Open` of a row below before the answer
+    and comes up after it opens that row; a press dragged off the button opens nothing."""
+    held: list = []
+    ui_page.route(re.compile(r".*/m/services/api/row\?id=services%2Fweb$"), lambda route: held.append(route))
+    panel = panel_of(ui_page)
+    web = row(panel, "services/web")
+    web.get_by_role("button", name="Open web", exact=True).click()
+    expect(web.locator('[data-part="opened"] [data-line="State"]')).to_be_visible()
+    for _ in range(HELD_MS // 50):
+        if held:
+            break
+        ui_page.wait_for_timeout(50)
+    assert held, "web's own read was not held"
+    spare = row(panel, "services/spare")
+    button = spare.get_by_role("button", name="Open spare", exact=True)
+    button.scroll_into_view_if_needed()
+    before = button.bounding_box()
+    assert before is not None
+    x, y = before["x"] + before["width"] / 2, before["y"] + before["height"] / 2
+
+    ui_page.mouse.move(x, y)
+    ui_page.mouse.down()
+    ui_page.mouse.move(x, y - 40)
+    ui_page.mouse.up()
+    expect(web.locator("moxi-ui-row")).to_have_attribute("open", "")
+    expect(spare.locator("moxi-ui-row")).not_to_have_attribute("open", "")
+
+    ui_page.mouse.move(x, y)
+    ui_page.mouse.down()
+    for route in held:
+        route.continue_()
+    expect(web.locator('[data-part="foot"]')).to_be_visible()
+    after = button.bounding_box()
+    assert after is not None and after["y"] > y, (before, after)
+    ui_page.mouse.up()
+    expect(spare.locator("moxi-ui-row")).to_have_attribute("open", "")
+    expect(panel.locator("moxi-ui-row[open]")).to_have_count(1)
+    expect_path(ui_page, "/m/services/row/spare")
+
+
 # --- the list's states ----------------------------------------------------------------------
 
 def test_the_first_read_shows_reading_until_it_answers(seeded, ui_page):

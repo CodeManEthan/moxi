@@ -51,12 +51,19 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 
 _ACTIVE_TIMES: Any = None
 _TIME_TARGETS: list[Any] = []
+#: How near a midnight in the shell's zone a test waits out before it starts. The module's
+#: timeout counts the fixtures' setup too, so the wait and the test both fit in it.
+MIDNIGHT_MARGIN_S = 60.0
 
 
 @pytest.fixture(autouse=True)
-def _shown_times(ui_times, ui_contexts):
-    """Run every page drawing in both shown-time arrangements and reject raw times."""
+def _shown_times(ui_times, ui_contexts, ui_days):
+    """Run every page drawing in both shown-time arrangements and reject raw times. A
+    midnight near in the shell's zone is waited out first, by ui's own kit (the `ui_days`
+    fixture's class): the page groups mail by its day there, and mail a test sends just
+    before midnight reads `Before today` on a page drawn just after it."""
     global _ACTIVE_TIMES, _TIME_TARGETS
+    type(ui_days)(zone=ui_times.zone, margin_s=MIDNIGHT_MARGIN_S).wait_out_midnight()
     _ACTIVE_TIMES = ui_times
     _TIME_TARGETS = []
     yield

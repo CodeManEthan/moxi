@@ -1458,7 +1458,7 @@ def _asleep(ctx, targets) -> dict:
     """The Claude apps' chats among `targets` while ringing is on and no ring can wake
     them, each by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else
     empty. Only the connector's own bindings of the names it acts for
-    (`ConnectorConfig.names`) are those chats."""
+    (`ConnectorConfig.name_set`) are those chats."""
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
@@ -1466,10 +1466,10 @@ def _asleep(ctx, targets) -> dict:
     if not connector.ring_chat:
         return {}
     asleep = {}
-    for name in connector.names:
+    for name in connector.name_set:
         if name not in bound:
             continue
-        doc = chat_address.read(name=name, names=connector.names, env=ctx.env)
+        doc = chat_address.read(name=name, names=connector.name_set, env=ctx.env)
         if chat_address.wake_state(doc, name) in chat_address.CANT_WAKE:
             asleep[name] = CHAT_ASLEEP
     return asleep
@@ -1920,9 +1920,9 @@ def _refs(args) -> list:
 
 
 def _chat_names(ctx) -> set:
-    """The chat's names: every name comms' connector acts for, `[connector] identity`
-    and each of `[connector] identities`."""
-    return set(config.load(env=ctx.env).connector.names)
+    """The chat's names: every name comms' connector acts for (`ConnectorConfig.name_set`),
+    `[connector] identity`, each of `[connector] identities` and each app name."""
+    return set(config.load(env=ctx.env).connector.name_set)
 
 
 def _is_chat(qualified, answer, chat) -> bool:

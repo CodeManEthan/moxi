@@ -3614,7 +3614,8 @@ class Daemon:
         """What the shim needs to settle its ledger at a Stop.
 
             -> {"op": "query", "kind": "owed", "identity": "reviewer@proj-a",
-                "authors": {"lead": "4611…600"}, "referents": ["4611…580"]}
+                "authors": {"lead": "4611…600"}, "referents": ["4611…580"],
+                "through": "4611…610"}
             <- {"ok": true, "sent": {"lead": [{"id", "posture"}]},
                 "referents": {"4611…580": {"own": true, "posture": "open"} | null},
                 "awaiting": ["worker@proj-a"], "undelivered": false, "floor": 1759…}
@@ -3627,9 +3628,12 @@ class Daemon:
         has a verified part-1 `[reply-once]` ask to, within `ASK_TTL`, that have not yet
         answered it (a message threaded to the ask, or the first message after it not
         marked `[no reply]`). `undelivered`: whether a message was claimed for
-        `identity`'s binding above its `injected_through`, counting only claims since it
-        registered. `awaiting` and `undelivered` are read under one lock. The query names
-        no standing; the shim decides everything else.
+        `identity`'s binding above its `injected_through`, or above `through` when that
+        is higher, counting only claims since it registered. `through` is the highest id
+        the asking adapter has reported `injected` on its binding: the query comes on a
+        connection of its own and may be read before that `injected` is.
+        `awaiting` and `undelivered` are read under one lock. The query names no
+        standing; the shim decides everything else.
         """
         identity = str(frame.get("identity") or "")
         raw = frame.get("authors") or {}
@@ -3637,6 +3641,7 @@ class Daemon:
             raise Refusal("owed: `authors` must map each author to its oldest unpaid id")
         authors = {str(a): str(i) for a, i in raw.items()}
         referents = [str(r) for r in (frame.get("referents") or ())]
+        told = str(frame.get("through") or "0")
         now = self.clock()
         with self._db() as db:
             operator_names = directory.operator_names(db)
@@ -3657,7 +3662,7 @@ class Daemon:
                                                      "posture": e.posture}
             awaiting = self._awaiting(identity, mine, now)
             b = self.bindings.get(identity)
-            through = self.injected_through.get(identity) or "0"
+            through = max(self.injected_through.get(identity) or "0", told, key=_as_id)
             undelivered = b is not None and _as_id(b.handed_max) > _as_id(through)
             floor = self.sent_floor
         return {"sent": sent, "referents": refs, "awaiting": awaiting,

@@ -3,11 +3,14 @@ detached, always waited on for ready, its first turn sent once ready."""
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import catalog, first, presets, store, targets
+from moxi import exit as exits
+from moxi_launcher import catalog, first, presets, store, targets, waiter
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
@@ -91,7 +94,7 @@ def _launch(conn, *, brief=None):
                  cwd="/work", values={"mode": "acp"}, argv=["moxi-turns-acp-host"], env={},
                  posture="go", brief=brief)
     composition = SimpleNamespace(first="go" if brief else None, harness="claude",
-                                  target="acp")
+                                  target="acp", argv=("moxi-turns-acp-host",), values={})
     return targets.Launch(conn=conn, request_id="r-1", composition=composition,
                           argv=("moxi-turns-acp-host",), command="moxi-turns-acp-host",
                           env={}, cwd="/work")
@@ -148,3 +151,93 @@ def test_without_turns_the_host_is_ended(monkeypatch, conn, started):
     monkeypatch.setattr(first, "turns_api", lambda **_kw: None)
     got = targets.get("acp").start(_launch(conn))
     assert (got.state, got.reason) == ("failed", first.NO_TURNS) and started == [4242]
+
+
+# -- a launch with a comms name ------------------------------------------------------------
+
+WRAPPER = ("moxi", "comms", "acp", "--harness", "antigravity", "--name", "agy-probe",
+           "--cwd", "/work")
+
+
+def _ended_pid() -> int:
+    """The pid of a process that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _named_launch(conn):
+    store.insert(conn, request_id="r-1", by="ada", harness="antigravity", target="acp",
+                 cwd="/work", values={"mode": "acp", "identity": "agy-probe"},
+                 argv=list(WRAPPER), env={}, posture="go", brief="go",
+                 identity="agy-probe", scope=None)
+    composition = SimpleNamespace(first="go", harness="antigravity", target="acp",
+                                  argv=WRAPPER, values={"identity": "agy-probe"})
+    return targets.Launch(conn=conn, request_id="r-1", composition=composition,
+                          argv=WRAPPER, command="moxi", env={}, cwd="/work")
+
+
+def _name_state(name):
+    return SimpleNamespace(qualified="agy-probe", state=name, holder=None, module=None,
+                           reason=None, registered=False)
+
+
+@pytest.mark.parametrize("status, reason, code", [
+    (75, targets.COMMS_NO_ANSWER, exits.TEMPFAIL),
+    (3, targets.IDENTITY_TAKEN, exits.REFUSED)])
+def test_a_wrapper_that_ends_before_the_bind_ends_the_row_and_sends_no_first_turn(
+        monkeypatch, conn, status, reason, code):
+    pid = _ended_pid()
+
+    def under_waiter(launch, _argv, _output):
+        store.set_state(launch.conn, launch.request_id, "started", pid=pid)
+        store.add_event(launch.conn, waiter.ENDED, waiter.ended_detail(status),
+                        request_id=launch.request_id)
+        return pid
+
+    sent = []
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_end_process", lambda _pid: None)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    # comms lists no harness: on this target a 75 is "not bound" for every one.
+    monkeypatch.setattr(targets, "_comms", lambda: SimpleNamespace(
+        identity_state=lambda name, scope=None: _name_state("free"),
+        ENDS_ON_BIND_TIMEOUT=frozenset(), BIND_WAIT=15.0))
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: object())
+    monkeypatch.setattr(first, "send", lambda *a, **kw: sent.append(a))
+    monkeypatch.setattr(first, "wait_ready", lambda *a, **kw: sent.append(a))
+    got = targets.get("acp").start(_named_launch(conn))
+    assert (got.state, got.reason, got.exit_code, got.pid) == ("failed", reason, code, pid)
+    assert f"(exit {status})" in got.line and "in its run log" in got.line
+    assert sent == [] and store.get(conn, "r-1").reason == reason
+
+
+def test_a_bound_name_goes_on_to_the_first_turn(monkeypatch, conn):
+    def under_waiter(launch, _argv, _output):
+        store.set_state(launch.conn, launch.request_id, "started", pid=4242)
+        return 4242
+
+    sent = []
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    monkeypatch.setattr(targets, "settle_bind", lambda *a, **kw: None)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: object())
+
+    def send(conn_, rid, **_kw):
+        sent.append(rid)
+        return SimpleNamespace(outcome="sent", exit_code=exits.OK, reason=None,
+                               line=lambda: "first turn sent")
+
+    monkeypatch.setattr(first, "send", send)
+    got = targets.get("acp").start(_named_launch(conn))
+    assert sent == ["r-1"] and got.exit_code == exits.OK
+
+
+def test_the_acp_wrapper_is_known_by_its_own_words():
+    named = SimpleNamespace(harness="antigravity", target="acp", argv=WRAPPER,
+                            values={"identity": "agy-probe"})
+    assert targets._wrapped(named)
+    plain_host = SimpleNamespace(harness="antigravity", target="acp",
+                                 argv=("moxi-turns-acp-host", "--harness", "antigravity"),
+                                 values={})
+    assert not targets._wrapped(plain_host)

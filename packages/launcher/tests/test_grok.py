@@ -529,13 +529,13 @@ def test_each_grok_refusal_comes_in_its_own_words():
     assert refused("grok") is None
     assert words_of(lambda: refused("grok", platform="darwin")) == (
         "A named Grok session in its own terminal hasn't been tried on macOS, so Moxi "
-        "doesn't start one there. Leave the name out.")
+        "doesn't start one there. Leave the name out, or start it with --target acp.")
     assert words_of(lambda: refused("grok", {"sandbox_profile": "strict"})) == (
         "Grok takes no messages in its terminal with a sandbox profile on. Leave "
-        "sandbox_profile out, or leave the name out.")
+        "sandbox_profile out, or leave the name out, or start it with --target acp.")
     assert words_of(lambda: refused("grok", run=lambda argv, env: (0, "grok 1.0.91"))) == (
         "Grok 1.0.91 can't take agents' messages in its terminal: 1.0.92 or newer is "
-        "needed. Update Grok, or leave the name out.")
+        "needed. Update Grok, or leave the name out, or start it with --target acp.")
     assert "version can't be read" in words_of(
         lambda: refused("grok", run=lambda argv, env: (1, "")))
 

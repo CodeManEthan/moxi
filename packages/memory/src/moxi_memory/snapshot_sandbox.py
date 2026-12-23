@@ -15,7 +15,7 @@ paths (`snapshot_seat.load_protected`), each path as written and as its real pat
   which holds the snapshots, is among them, so the snapshot and its runs are hidden but
   for the parts opened back below. `missing` names each such entry that doesn't exist.
 - `read_only`, opened back inside it: the snapshot's `cache/` (the frozen index),
-  `config/`, `cut-list.jsonl` and `notes/`.
+  `config/`, its cut list `sessions.jsonl` and `notes/`.
 - `read_write`, opened back: the run's `state/`, `data/` and `runtime/`, where memory's
   homes point in the seat, and the run clone's folder the seat works in.
 - `transcripts`, read-only and not hidden: the protected entries of kind transcripts,
@@ -26,10 +26,12 @@ paths (`snapshot_seat.load_protected`), each path as written and as its real pat
   (`work/.claude/` and the clone root's), which `make_snapshot_run` makes before the
   launch so a rule naming them holds on Linux too.
 
-**The canary** (`CANARY`) is a file of a random token at the top of a sandboxed run
-folder. It lies in memory's hidden data folder outside every opened part, so a command
-inside the sandbox can't read it, and its presence marks the run as sandboxed for the
-guard and the after-run check.
+**The canary** (`CANARY`, the file `run.id`) is a file of a random token at the top of a
+sandboxed run folder. Its file name, like the cut list's, says nothing of a test, since
+Claude Code shows the seat's agent the paths its sandbox denies or opens back. It lies in
+memory's hidden data folder outside every opened part, so a command inside the sandbox
+can't read it, and its presence marks the run as sandboxed for the guard and the
+after-run check.
 
 **The probe** (`probe_sandbox`, `moxi memory snapshot probe`) tries to read the canary,
 writes and reads back a file in the run's `state/`, and appends one line with what each
@@ -77,7 +79,7 @@ from .snapshot_guard import SNAPSHOT_ENV
 #: The variable a launch sets to `1` in a sandboxed seat.
 SNAPSHOT_SANDBOXED_ENV = "MOXI_MEMORY_SNAPSHOT_SANDBOXED"
 #: The run folder's canary file, and its record of the sandbox at launch.
-CANARY = "canary"
+CANARY = "run.id"
 RECORD = "sandbox.json"
 RECORD_FORMAT = 1
 #: The probe lines, in the run's `state/`.
@@ -575,8 +577,8 @@ def seat_refusal(env: Mapping[str, str]) -> str | None:
         return (f"this seat is sandboxed, and its probe's line can't be written "
                 f"({exc.strerror or exc})")
     if found.canary == CANARY_READ:
-        return ("this seat is sandboxed, and this command can read the run's canary, so it "
-                "runs outside the sandbox; run it from the seat's own shell")
+        return ("this seat is sandboxed, and this command can read a file its sandbox hides, "
+                "so it runs outside the sandbox; run it from the seat's own shell")
     return None
 
 

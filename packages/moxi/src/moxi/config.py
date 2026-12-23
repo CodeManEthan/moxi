@@ -133,9 +133,13 @@ at}`, to the core's settings history (`history()` reads it); the line never hold
 value. Each refusal raises `ConfigError` with the problem and its fix.
 
 `person_only(module, key, op, value)` says what a change would do that only the person at
-the keyboard may, by the module's own `CONFIG_FENCE`; `moxi config set` and `unset` ask
-it, and refuse such a change inside an agent's session, as they refuse one that turns a
-timer on.
+the keyboard may, by the module's own `CONFIG_FENCE`, or by a table hook's `person_only`
+for a row; `judged(module, key, op, value)` gives those words with the key's value before
+and after, whether each was set, and the stamp of the file they were worked out from,
+which the change takes back as `base` so that what was judged is what is written. A
+fence that can't be loaded or raises is `FenceBroken`. `moxi config set` (`--add` and
+`--remove` included), `unset` and `answer` judge every change by them and ask the
+operator's approval of one an agent makes (`moxi._operator_change`).
 
 `set_many(module, changes, by=, base=)` sets several keys in one write: each change is
 coerced and checked as `set_value` checks it, all are applied in order, and the checks run once
@@ -186,13 +190,27 @@ in that module, is imported only by `moxi config`, and is an object with:
              (one line each: the module's words for a value some or all of its uses
              refuse) and `clear_only` (true on a row that can only be removed). Raises
              `ConfigError` when the file can't be read.
-    change(row, op, value, *, by, env) -> (changed, warnings)
+    change(row, op, value, *, by, env[, base]) -> (changed, warnings)
              `op` is "set" (`value` as the command line spells it) or "unset"; returns
              whether the file changed and the module's warning lines for what it holds
              now. Raises `ConfigError` for a refusal, keyed by the row; a held lock
              (`moxi.files.LockTimeout`) and a file that is not TOML (a `ValueError` from
              `moxi.files.edit_toml`) pass through, and `change_table` answers them as a
-             config file's.
+             config file's. `base`, when the hook takes it and it is given, is the stamp
+             `preview` gave: under the lock it writes with, the hook refuses a file whose
+             stamp is no longer that with `ConfigChanged`, writing nothing.
+
+A hook that keeps some rows for the person at the keyboard adds two more:
+
+    preview(row, op, value, env) -> RowPreview
+             the row's value before and after the change, whether each was set, and a
+             stamp of the file as it was read (`RowPreview`, or a tuple in its order).
+             Writes nothing, and raises what `change` would for a refusal.
+    person_only(row, before, after) -> str | None
+             what the change does that only the person may, in words, or None.
+
+A hook with `person_only` and no `preview`, or whose `change` takes no `base`, counts as a
+fence that can't be loaded (`FenceBroken`). One with neither keeps nothing for the person.
 
 `table_hooks(found)` imports a module's hooks, `table_of(module, key)` names the table a
 key is a row of, and `change_table(module, key, op, value, by=)` makes one change.
@@ -274,6 +292,14 @@ class ConfigChanged(ConfigError):
     exit_code = 75
 
 
+class FenceBroken(ConfigError):
+    """A module's fence on its settings that can't be loaded or raises (its
+    `CONFIG_FENCE`, or a table hook's `person_only` with its `preview`), or a table hook
+    whose fence is incomplete: Moxi can't say what a change does. Exit 3."""
+
+    exit_code = 3
+
+
 class _Frozen:
     """A record whose attributes are set once, at construction."""
 
@@ -312,6 +338,37 @@ def _rebuilt(cls, fields):
     for name, value in zip(cls.__slots__, fields):
         object.__setattr__(record, name, value)
     return record
+
+
+class RowPreview(_Frozen):
+    """A table hook's `preview` of one change of a row: its value before and after, whether
+    each was set, and the stamp of the file it read. It unpacks in that order, as the
+    tuple a hook may give in its place does."""
+
+    __slots__ = ("before", "after", "was_set", "is_set", "stamp")
+    __hash__ = None
+
+    def __init__(self, before, after, was_set, is_set, stamp):
+        for field, value in zip(self.__slots__, (before, after, was_set, is_set, stamp)):
+            object.__setattr__(self, field, value)
+
+    def __iter__(self):
+        return iter(self._fields())
+
+
+class Judged(_Frozen):
+    """One change judged by its module's fence (`judged`): the fence's words, None when
+    nothing in it is the person's; the value before and after (None where unset) and
+    whether each was set; the stamp of the file it was worked out from (`base`); and
+    whether it is a table's row."""
+
+    __slots__ = ("words", "before", "after", "was_set", "is_set", "base", "table")
+    __hash__ = None
+
+    def __init__(self, *, words, before, after, was_set, is_set, base, table=False):
+        for field, value in zip(self.__slots__, (words, before, after, was_set, is_set,
+                                                 base, table)):
+            object.__setattr__(self, field, value)
 
 
 class Key(_Frozen):
@@ -1212,18 +1269,33 @@ def draft_text(module: str, changes, *, base: str | None = None) -> tuple:
 
 def person_only(module: str, key: str, op: str, value=None, *,
                 text: bool = True) -> str | None:
-    """What `moxi config set MODULE KEY VALUE` (`op` "set", `value` as typed when `text`)
-    or `unset` (`op` "unset") would do that only the person at the keyboard may, in the
-    words of the module's `CONFIG_FENCE`, given its settings as they stand and as the
-    change would leave them; None when it does nothing of the kind, for any other `op`
-    and for a module that names no fence. Reads only, and runs no `CONFIG_CHECK`: a
-    value that check refuses is refused by the change itself. Raises `ConfigError` for
-    a key or a value the schema refuses, a file that can't be read as TOML and a fence
-    that can't be loaded."""
+    """What `moxi config set MODULE KEY VALUE` (`op` "set", `value` as typed when `text`),
+    `--add` or `--remove` (`op` "add" or "remove", one item) or `unset` (`op` "unset")
+    would do that only the person at the keyboard may, in the words of the module's
+    `CONFIG_FENCE` (for a table's row, its hook's `person_only`), given its settings as
+    they stand and as the change would leave them; None when it does nothing of the kind,
+    and for a module that names no fence. Reads only (`judged`)."""
+    found = judged(module, key, op, value, text=text)
+    return None if found is None else found.words
+
+
+def judged(module: str, key: str, op: str, value=None, *, text: bool = True,
+           env=None) -> Judged | None:
+    """The change `person_only` judges, worked out once from the file as it is now: the
+    fence's words with the value before and after, whether each was set, and the file's
+    stamp (`Judged`), which `set_value`'s path takes back as `base`. None for a module, a
+    table or an `op` that names no fence. Reads only, and runs no `CONFIG_CHECK`: a value
+    that check refuses is refused by the change itself. Raises `ConfigError` for a key or a
+    value the schema (or a table's `preview`) refuses and a file that can't be read as
+    TOML; `FenceBroken` for a fence that can't be loaded or raises."""
     from . import modules, names
     from ._vendor import tomlkit
 
-    if module == names.HARNESS or op not in ("set", "unset"):
+    if module == names.HARNESS or not names.is_module_name(module):
+        return None
+    if table_of(module, key) is not None:
+        return _judged_row(module, key, op, value, env)
+    if op not in ("set", "unset", "add", "remove"):
         return None
     found = modules.load(module)
     if found.state != modules.PRESENT or found.config_fence is None:
@@ -1235,15 +1307,103 @@ def person_only(module: str, key: str, op: str, value=None, *,
         doc = tomlkit.document() if raw is None else tomlkit.parse(_decoded(raw))
         if op == "set":
             target, entry, new = _prepared(schema, module, key, value, path, text=text)
-            _put(doc, target, entry, new, path)
         else:
-            target, entry = _resolve(schema, module, key, path, unset=True)
-            _drop(doc, [*target.name.split("."), *([] if entry is None else [entry])])
+            target, entry = _resolve(schema, module, key, path, unset=(op == "unset"))
+        parts = [*target.name.split("."), *([] if entry is None else [entry])]
+        was_set, before = _held_at(doc, parts)
+        if op == "set":
+            _put(doc, target, entry, new, path)
+        elif op == "unset":
+            _drop(doc, parts)
+        else:
+            if entry is not None:
+                raise ConfigError(path, key, "is a switch, not a list",
+                                  "set it to true or false")
+            item = _coerce_item(target, key, value, path, text)
+            try:
+                _edit_list(doc, parts, target, op, item, path, module, key)
+            except _Unchanged:
+                pass
+        is_set, after = _held_at(doc, parts)
         changed = tomlkit.dumps(doc)
     except ValueError as exc:
         raise _edit_refused(exc, path, key) from None
-    fence = _imported_hook(module, found.config_fence, key, name="CONFIG_FENCE")
-    return fence(load(module, schema), check_text(module, schema, changed))
+    now = load(module, schema)
+    later = check_text(module, schema, changed)
+    try:
+        fence = _imported_hook(module, found.config_fence, key, name="CONFIG_FENCE")
+    except ConfigError as exc:
+        raise FenceBroken(exc.file, key, exc.problem, exc.fix) from None
+    words = _fence_words(module, found.config_fence, key, path,
+                         lambda: fence(now, later))
+    return Judged(words=words, before=before, after=after, was_set=was_set,
+                  is_set=is_set, base=_stamp_of(raw))
+
+
+def _judged_row(module: str, key: str, op: str, value, env) -> Judged | None:
+    """`judged` for a row of a table the module declares, by its hook (module doc)."""
+    import inspect
+
+    from . import modules
+
+    env = os.environ if env is None else env
+    table, _, row = key.partition(".")
+    found = modules.load(module)
+    if found.state != modules.PRESENT or op not in ("set", "unset") or not row:
+        return None
+    hook = table_hooks(found)[table]
+    asks = getattr(hook, "person_only", None)
+    if asks is None:
+        return None
+    target = found.config_tables[table]
+    path = hook.file(env)
+    preview = getattr(hook, "preview", None)
+    try:
+        takes_base = "base" in inspect.signature(hook.change).parameters
+    except (TypeError, ValueError):
+        takes_base = False
+    if preview is None or not takes_base:
+        lacks = "preview" if preview is None else "change that takes base"
+        raise FenceBroken(path, key, f"{module}'s table hook {target} keeps rows for the "
+                          f"person and has no {lacks}", "reinstall or repair the module")
+    try:
+        seen = RowPreview(*preview(row, op, value, env))
+    except ConfigError as exc:
+        raise _keyed(exc, row, key) from None
+    except TypeError as exc:
+        raise FenceBroken(path, key, f"{module}'s table hook {target} gave no preview "
+                          f"({_first_line(exc)})", "reinstall or repair the module") from None
+    words = _fence_words(module, target, key, path,
+                         lambda: asks(row, seen.before, seen.after))
+    return Judged(words=words, before=seen.before, after=seen.after,
+                  was_set=bool(seen.was_set), is_set=bool(seen.is_set),
+                  base=str(seen.stamp), table=True)
+
+
+def _fence_words(module, target, key, path, ask) -> str | None:
+    """What the fence `ask` says, or None; `FenceBroken` for one that raises or answers
+    neither words nor None."""
+    try:
+        words = ask()
+    except Exception as exc:
+        raise FenceBroken(path, key, f"{module}'s fence {target} raised "
+                          f"({_first_line(exc)})", "reinstall or repair the module") from None
+    if words is None:
+        return None
+    if not isinstance(words, str) or not words.strip():
+        raise FenceBroken(path, key, f"{module}'s fence {target} answered {words!r}, "
+                          "neither words nor None", "reinstall or repair the module")
+    return words.strip()
+
+
+def _held_at(doc, parts) -> tuple[bool, object]:
+    """Whether `doc` holds the dotted key `parts`, and its plain value (None where not)."""
+    node = doc
+    for part in parts:
+        if not isinstance(node, dict) or part not in node:
+            return False, None
+        node = node[part]
+    return True, _copied(_plain(node))
 
 
 def history(module: str, key: str | None = None, *, tail: int | None = 200) -> list:
@@ -2131,14 +2291,15 @@ def table_of(module: str, key: str) -> str | None:
 
 
 def change_table(module: str, key: str, op: str, value=None, *, by: str,
-                 env=None) -> tuple[bool, list[str]]:
+                 env=None, base: str | None = None) -> tuple[bool, list[str]]:
     """Make one change of the row `key` names, `<table>.<row>`, through its table's hook:
     `op` "set" with `value`, or "unset". Returns whether the file changed and the
     hook's warning lines. A change appends the same history line as a config key's, key
-    `<table>.<row>`, and reads no config file. Raises `ConfigError` with the exit code a
-    config key's change would take: 2 for a refusal (an `add` or `remove`, a key that
-    names no row), 3 for a module that is absent or a hook that can't run, 75 for a held
-    lock."""
+    `<table>.<row>`, and reads no config file. `base`, given, is the stamp the hook's
+    `preview` gave, passed on to its `change` (module doc). Raises `ConfigError` with the
+    exit code a config key's change would take: 2 for a refusal (an `add` or `remove`, a
+    key that names no row), 3 for a module that is absent or a hook that can't run, 75 for
+    a held lock or a file changed since `base`."""
     _need_by(by, key)
     from . import files, modules
 
@@ -2159,7 +2320,8 @@ def change_table(module: str, key: str, op: str, value=None, *, by: str,
         raise ConfigError(path, key, f"names {module}'s {table} table, not one of its "
                           "rows", f"name one row: {table}.<row>")
     try:
-        changed, warnings = hook.change(row, op, value, by=by, env=env)
+        extra = {} if base is None else {"base": base}
+        changed, warnings = hook.change(row, op, value, by=by, env=env, **extra)
     except ConfigError as exc:
         raise _keyed(exc, row, key) from None
     except (files.LockTimeout, ValueError) as exc:
@@ -2182,4 +2344,5 @@ __all__ = ["TYPES", "READS", "FIELDS", "PAGE_FIELDS", "COMMON_MAX", "ITEMS", "DE
            "FILE", "ENV", "HISTORY", "ConfigError", "SchemaError", "Key", "Schema", "Settings",
            "is_switch_table", "is_entry_name", "schema_for", "check_text", "load", "Config",
            "set_value", "unset", "add_item", "remove_item", "history", "set_many", "draft_text",
-           "ConfigChanged", "table_hooks", "table_of", "change_table", "person_only"]
+           "ConfigChanged", "table_hooks", "table_of", "change_table", "person_only",
+           "FenceBroken", "Judged", "RowPreview", "judged"]

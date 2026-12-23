@@ -305,16 +305,23 @@ def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     assert got["director"]["needs_absent"] is True
     assert got["director"]["note"] == f"director is not taken by {harness} launches"
     assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
-    assert catalog.describe(catalog.launcher()["posture"], everything,
-                            harness)["unoffered"] == got["posture"]["note"]
+    described = catalog.describe(catalog.launcher()["posture"], everything, harness)
+    if harness == "toy":
+        assert described["unoffered"] == got["posture"]["note"]
+        return
+    # Grok's acp mode links comms: a launch there carries the posture, as the catalog
+    # command and the form's answer for that target both say.
+    assert described["offered"] is True and described["targets"] == ["acp"]
+    assert got["posture"]["targets"]["acp"]["needs_absent"] is False
 
 
 @pytest.mark.parametrize("harness", ["grok", "muse"])
 def test_a_named_grok_or_muse_form_shows_comms_rows_on_terminal_and_slot(harness):
-    # A named launch in the tool's own terminal or a slot runs behind comms' wrapper.
+    # A named launch in the tool's own terminal or a slot runs behind comms' wrapper, and
+    # one on acp behind comms' ACP wrapper.
     got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
     for name in ("identity", "scope", "posture", "instructions", "director"):
-        assert set(got[name]["targets"]) == {"slot", "terminal"}, name
+        assert set(got[name]["targets"]) == {"acp", "slot", "terminal"}, name
         assert got[name]["targets"]["terminal"]["shown"] is True, name
     assert got["skills"]["needs_absent"] is True
 

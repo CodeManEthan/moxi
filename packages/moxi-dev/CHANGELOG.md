@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
+  would stand under a version already released on the branch it lands on: it merges each
+  CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines
+  included), and the problem names the line, the version and the fix, to move the line
+  under that branch's `## Unreleased`. Correcting or removing a line of a released version
+  passes, and so does a line that could be either. A release commit, a package new there,
+  a merge with a conflict and a check that reads no changed paths (`--full`, `--static`)
+  pass as before.
+- `moxi-dev check` and `moxi-dev precheck show` and `run` take `--target REV`, the branch
+  the change lands on, for a `--base` that names the merge base, where no later release
+  shows. Without it the tip of `--base` is the target. A name that can't be read here, or
+  is an older copy than the base, is said, and the base is used.
+- `--basetemp` refuses the folder of a pytest run still in progress, a numbered
+  `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
+  pytest empties the folder it is given. A test run that a test of that same run starts
+  inside the run's own folder is let through.
+- The renames step lets each reading of the tree go before it builds the next, so a
+  tree with a rename left to apply holds one reading at a time instead of two or three.
+- `moxi-dev timed show` names the error and the location of the same exception, the
+  last of a chain (`raise ... from ...`, or an error raised while handling another),
+  where it used to pair the first exception's error with the last one's line.
+- `moxi-dev precheck settings` holds the Python the project asks for, `3.12`, where it
+  held the version the check's environment had: unknown until lint made that
+  environment, and the patch version after, so each part that passed before lint was
+  owed again. The settings change once with this update: each branch's pre-check owes
+  its parts once more.
 - `moxi_dev.setting_keys.check_setting_keys` runs a module's guards on sample calls, each
   in a new empty home, and fails a guard that reads a setting its `SETTING_KEYS` entry
   doesn't name.

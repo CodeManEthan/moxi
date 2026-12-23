@@ -375,8 +375,8 @@ folder, named by a random id; its name is kept in its manifest. It holds:
 - a trimmed copy of the index: the rows and tool-result tails dated before the moment,
   of the sessions the snapshot keeps, with the text the trims took out purged from the
   file, so no byte of it holds that text;
-- a list of the transcript files as they stood (sessions' cut list), each with the byte
-  it is read to: Claude Code, Codex and Pi only, since their sessions are append-only
+- `sessions.jsonl`, a list of the transcript files as they stood (sessions' cut list),
+  each with the byte it is read to: Claude Code, Codex and Pi only, since their sessions are append-only
   files with a time on each record. A record dated before the moment that sits after a
   later-dated line is left out, from the list and the index alike;
 - the session table and the recall log as they stood, with the queues emptied;
@@ -465,6 +465,13 @@ at the end, while no run of it holds its lock.
 A snapshot cut under an index schema this memory can't read is marked `old-schema` by
 `list`, and a seat on it is refused; `moxi memory snapshot add NAME --like NAME --replace`
 cuts it again. One whose manifest a newer memory wrote is marked `newer-format`.
+
+A snapshot's manifest says its format. Format 2 holds the cut list as `sessions.jsonl`;
+format 1, cut by an earlier memory, holds the same list as `cut-list.jsonl`. Memory reads
+the new name first and the old one when only that is there, so `list`, `show`, `check`
+and a seat without the sandbox take both formats alike, and nothing in an older snapshot
+is renamed. A sandboxed seat refuses format 1, since the sandbox would show its agent the
+old name: `moxi memory snapshot add NAME --like NAME --replace` cuts it again in format 2.
 
 `remove NAME` takes away the snapshot's folder under memory's data directory, found by the
 name its manifest holds, with its run folders, and exits 0. It keeps `snapshots/runs.jsonl`,
@@ -637,13 +644,15 @@ reach and the probe that shows it holds:
 - `sandbox_rules(run_dir)` (library, below) reads the run's protected paths and gives
   what a sandboxed command may reach: every live notes folder, module folder, repo,
   worktree, git folder and history file hidden, with the run's canary; the snapshot's
-  `cache/`, `config/`, `cut-list.jsonl` and `notes/` opened back read-only; the run's
+  `cache/`, `config/`, `sessions.jsonl` and `notes/` opened back read-only; the run's
   `state/`, `data/`, `runtime/` and its clone opened back read and write; transcript
   folders left readable, since the seat's `moxi sessions read` reads them up to the cut
   (the sandbox adds nothing there: the transcript-read guard and the cut list keep them);
   and the Claude Code settings folders in the run's clone kept from writes.
-- A sandboxed run folder holds a canary, a file of a random token that no command inside
-  the sandbox can read.
+- A sandboxed run folder holds a canary, `run.id`, a file of a random token that no
+  command inside the sandbox can read. Claude Code shows the seat's agent the paths its
+  sandbox denies or opens back, so neither this file's name nor the cut list's says
+  anything of a test.
 - `moxi memory snapshot probe`, run inside the seat by the launch's probe turn, tries the
   canary and a write and read in the run's `state/`, appends its line to the run's
   `state/sandbox-signs.jsonl`, and exits 0 only when the canary was refused and the run
@@ -1396,7 +1405,8 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   `notes_dir` is the launch's own notes folder when it names one. A failure leaves no run
   folder. With `sandboxed=True` the run is one whose shell commands run in the OS sandbox:
   it also gets its canary, the Claude Code settings folders in its clone and its sandbox
-  record; on Windows it raises `SnapshotRefused`.
+  record; on Windows it raises `SnapshotRefused`, and so it does on a snapshot of format 1,
+  with the fix to cut it again.
 - `sandbox_rules(run_dir) -> SandboxRules`: what a sandboxed command of the run may
   reach, each path as written and real: `hidden`, `read_only` (opened back inside a hidden
   folder), `read_write`, `transcripts` (read-only, not hidden), `settings_dirs` (kept

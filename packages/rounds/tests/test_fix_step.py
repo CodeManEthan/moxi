@@ -10,6 +10,8 @@ import shlex
 from pathlib import Path
 
 import pytest
+from test_queue_read import Launcher, stand_in
+from test_queue_read import job as queue_job
 
 from moxi_rounds import (board, briefing, builds, checking, findings, fix_step, flows,
                          log, next_step, notices, opening, render_step, report_block,
@@ -681,6 +683,32 @@ def test_a_queued_fix_is_given_by_queue_work_while_ready_and_launches_in_the_wor
     assert [one for one in step_launch.queue_work() if one["step"] == "fix"] == []
 
 
+def test_queue_work_gives_the_fix_then_nothing_while_its_job_works_then_the_re_check(
+        built, capsys, monkeypatch):
+    round_dir, tree = built
+    verdicts.record(ROUND, build_report(round_dir, tree.rev(), *SENT_BACK), by="critic")
+    for step, more in (("fix", ""), ("verify-build", 'verify = "build"\n')):
+        brief = round_dir / f"{step}-brief.md"
+        brief.write_text(f'# A brief\n\n```toml rounds\nstage = "B1"\n{more}```\n',
+                         encoding="utf-8")
+        assert main(["mark", ROUND, "B1", "--step", step, "--queued", "--brief",
+                     str(brief)]) == 0
+    capsys.readouterr()
+    launcher = stand_in(monkeypatch)
+
+    def given() -> list[str]:
+        return [one["step"] for one in step_launch.queue_work()]
+
+    assert given() == ["fix"]
+    launcher.jobs = [queue_job("fix-1", "waiting", name=ROUND, step="fix")]
+    assert given() == ["fix"]
+    tree.commit("fix.txt", "the fix")
+    assert given() == []
+    launcher.jobs = [queue_job("fix-1", "done", name=ROUND, step="fix",
+                               ended_at=log.stamp())]
+    assert given() == ["verify-build"]
+
+
 def test_a_flow_that_lists_fix_gives_its_own_fixer_and_tier(building):
     round_dir, tree = building("named")
     verdicts.record(ROUND, build_report(round_dir, tree.rev(), *SENT_BACK), by="critic")
@@ -825,6 +853,19 @@ def test_a_step_of_the_user_s_own_called_fix_stays_the_user_s(building):
     found = showing.show(ROUND, settings=own.load(), refresh=False)
     assert step_launch.work_of("fix", found, group, None) == "fix"
     assert "reported" in notices._seen_inputs("fix", read["B1"], state)
+
+
+def test_a_job_of_the_user_s_own_step_called_fix_holds_no_re_check_back(building,
+                                                                        monkeypatch):
+    round_dir, tree = building("mine")
+    verdicts.record(ROUND, build_report(round_dir, tree.rev(), *SENT_BACK), by="critic")
+    tree.commit("fix.txt", "the fix")
+    stand_in(monkeypatch, Launcher([queue_job("own-1", "running", name=ROUND,
+                                              step="fix")]))
+
+    verify = group_of(read_next(), "verify-build")
+
+    assert (verify["state"], verify["waits"], verify["jobs"]) == (steps.READY, [], [])
 
 
 def test_a_step_of_the_user_s_own_called_fix_passes_the_config_check(write_config):

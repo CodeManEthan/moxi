@@ -13,6 +13,8 @@ import design_kit
 import pytest
 from moxi import modules
 from test_check_slots import refuse_holder_reads
+from test_queue_read import Launcher, stand_in
+from test_queue_read import job as queue_job
 
 from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
                          leads, log, opening, paths, places, ruling, step_launch,
@@ -98,7 +100,15 @@ def test_rounds_announces_interface_12_with_check_due_beside_4_10_and_11():
     assert found.api.check_due is api.check_due
     for iface in (4, 10, 11):
         assert modules.load("rounds", interface=iface).ok
-    assert not modules.load("rounds", interface=13).ok
+
+
+def test_rounds_announces_interface_13_with_next_line_beside_10_and_12():
+    found = modules.load("rounds", interface=13)
+    assert found.ok
+    assert found.api.next_line is api.next_line
+    for iface in (10, 12):
+        assert modules.load("rounds", interface=iface).ok
+    assert not modules.load("rounds", interface=14).ok
 
 
 # -- queue_work() ------------------------------------------------------------------------
@@ -182,6 +192,85 @@ def test_queue_work_gates_round_own_steps_on_next_readiness(project_env, capsys)
     # Dropped round produces no work.
     dropping.drop(ROUND, by="lead", record="comms:1234567", run_by="planner")
     assert api.queue_work() == []
+
+
+def test_queue_work_reads_the_queue_once_for_every_round_and_not_at_all_with_none_queued(
+        project_env, capsys, monkeypatch):
+    _git_repo, notes_dir = project_env
+    launcher = stand_in(monkeypatch)
+    for slug in ("one", "two", "three"):
+        opening.open_round(f"proj-a/{slug}", description="a full round", by="planner",
+                           flow="full")
+    capsys.readouterr()
+
+    assert api.queue_work() == []
+    assert launcher.asked == []
+
+    for slug in ("one", "two", "three"):
+        brief = write_brief(notes_dir / "rounds" / slug, name="design-brief.md")
+        step_workers.mark(f"proj-a/{slug}", "design", queued=True, brief=brief,
+                          by="planner")
+    capsys.readouterr()
+
+    assert [row["round"] for row in api.queue_work()] == [
+        "proj-a/one", "proj-a/three", "proj-a/two"]
+    assert len(launcher.asked) == 1
+
+
+def test_queue_work_still_gives_a_step_whose_own_job_is_open(project_env, capsys,
+                                                             monkeypatch):
+    _git_repo, notes_dir = project_env
+    opening.open_round(ROUND, description="a full round", by="planner", flow="full")
+    brief = write_brief(notes_dir / "rounds" / "a-round", name="design-brief.md")
+    step_workers.mark(ROUND, "design", queued=True, brief=brief, by="planner")
+    capsys.readouterr()
+    stand_in(monkeypatch, Launcher([queue_job("d-1", "waiting", name=ROUND, stage=None,
+                                              step="design")]))
+
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [("design", None)]
+
+
+def test_a_queued_re_check_is_given_after_a_fix_commit_and_not_while_a_fix_job_is_open(
+        checked_build, git_repo, project_env, capsys, monkeypatch):
+    path, worktree, tip = checked_build
+    _git_repo, notes_dir = project_env
+    brief = write_brief(notes_dir / "rounds" / "a-round", 'stage = "B1"',
+                        'verify = "build"', name="vb1.md")
+    step_workers.mark(ROUND, "verify-build", stage="B1", queued=True, brief=brief,
+                      harness="claude", by="planner")
+    verdict_at(path, tip, git_repo.rev("main"), "fold-first", [
+        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault"}])
+    work = type(git_repo)(worktree)
+    work.commit("work.txt", "fixed work")
+    capsys.readouterr()
+    launcher = stand_in(monkeypatch)
+
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [
+        ("verify-build", "B1")]
+
+    launcher.jobs = [queue_job("fix-1", "running", name=ROUND, step="fix")]
+    assert api.queue_work() == []
+
+    launcher.jobs = [queue_job("fix-1", "failed", name=ROUND, step="fix",
+                               ended_at="2026-01-01T00:00:00Z")]
+    assert [(row["step"], row["stage"]) for row in api.queue_work()] == [
+        ("verify-build", "B1")]
+
+
+def test_queue_work_with_a_queue_that_can_t_be_read_answers_as_without_one(
+        checked_build, git_repo, project_env, capsys, monkeypatch):
+    path, worktree, tip = checked_build
+    _git_repo, notes_dir = project_env
+    brief = write_brief(notes_dir / "rounds" / "a-round", 'stage = "B1"', name="c1.md")
+    step_workers.mark(ROUND, "check", stage="B1", queued=True, brief=brief, by="planner")
+    capsys.readouterr()
+
+    stand_in(monkeypatch, installed=False)
+    absent = api.queue_work()
+    stand_in(monkeypatch, Launcher(fails=OSError("busy")))
+
+    assert api.queue_work() == absent
+    assert [(row["step"], row["stage"]) for row in absent] == [("check", "B1")]
 
 
 # -- step_launch() -----------------------------------------------------------------------

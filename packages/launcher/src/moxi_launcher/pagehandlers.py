@@ -2293,7 +2293,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     left out. Each value is read as typed, as the command line reads it: its words go
     through `catalog.parse` for the launch's harness (`values["harness"]`, else the
     layers'), and a row its target (`values["target"]`, else the layers',
-    `presets.target_of`) doesn't take is refused. Then each row is compared with what
+    `presets.target_of`) doesn't take is refused, but for a value equal to the row's
+    default, such as a switch whose default is on sent on, which is dropped. Then each row is compared with what
     `presets.layered` gives it for the same preset, harness and target: a value equal to
     it is dropped, and the rest are typed. A
     leave-out is kept when `[defaults]` or the preset names the row itself, the place and
@@ -3003,7 +3004,10 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     `/api/preview` resolves a body, with no ticket. `shows` is what that resolution
     runs; `request.off_posture` is true exactly when a posture row of it is off its
     default, each named in `shows.off_posture`. A launch that is no recent of this user
-    (`made_again`), and a request the launcher refuses now, is answered `refused`."""
+    (`made_again`), and a request the launcher refuses now, is answered `refused`. A launch
+    that ran on the `acp` target and is refused on the query's is resolved on `acp`, where
+    it ran, since the page's default never names that target; its request's `target` then
+    says so."""
     request_id = query["request"]
     with _store() as conn:
         row = None if conn is None else store.get(conn, request_id)
@@ -3012,23 +3016,16 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
     available = _available()
     handed = request_of(row, available)
-    values = {**handed["values"], "target": query["target"]}
-    leave_out = list(handed["leave_out"])
-    if query.get("slot"):
-        values["slot"] = query["slot"]
-    else:
-        leave_out.append("slot")
-    asked = {**handed, "values": values, "leave_out": leave_out}
-    try:
-        # Resolved with the posture allowed, to name the rows off it.
-        request, _, resolved, composition, checked, _ = _previewing(
-            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
-        defaults = presets.layered(request, available=available).defaults
-    except REFUSALS as exc:
-        return _not_again(_refusal(exc))
-    refused = _refusals(checked, composition)
-    if refused:
-        return _not_again(refused[0])
+    found = _again_on(handed, query["target"], query.get("slot"), available)
+    if isinstance(found, dict) and row.target == "acp" and query["target"] != "acp":
+        # The page's default never places a launch on the Sessions page, and a launch
+        # there may hold what no other target takes, such as a plain harness's name.
+        again = _again_on(handed, "acp", None, available)
+        if not isinstance(again, dict):
+            found = again
+    if isinstance(found, dict):
+        return _not_again(found)
+    values, leave_out, resolved, composition, defaults = found
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
                                    defaults, given=resolved.settings)
     return _up(
@@ -3042,6 +3039,31 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                "danger": danger(resolved.harness, resolved.values),
                "not_offered": handed["not_offered"]},
         refused=None)
+
+
+def _again_on(handed: Mapping[str, Any], target: str, slot: object,
+              available: Callable[[str], bool]) -> dict[str, Any] | tuple:
+    """`handed` (`request_of`) resolved as a launch on `target`, in `slot` when one is
+    given, as `/api/preview` resolves it, with the posture allowed so as to name the rows
+    off it: its values, its leave_out, the resolution, the composition and the
+    `[defaults]`; or the refusal, as `_refusal` words it."""
+    values = {**handed["values"], "target": target}
+    leave_out = list(handed["leave_out"])
+    if slot:
+        values["slot"] = slot
+    else:
+        leave_out.append("slot")
+    asked = {**handed, "values": values, "leave_out": leave_out}
+    try:
+        request, _, resolved, composition, checked, _ = _previewing(
+            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
+        defaults = presets.layered(request, available=available).defaults
+    except REFUSALS as exc:
+        return _refusal(exc)
+    refused = _refusals(checked, composition)
+    if refused:
+        return refused[0]
+    return values, leave_out, resolved, composition, defaults
 
 
 def read_recent(call: Any) -> dict[str, Any]:

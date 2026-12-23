@@ -214,6 +214,7 @@ compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c",
 words = "muse acp"
 args = ["acp"]
 targets = ["acp"]
+links = ["slots", "projects", "comms"]
 compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
 [catalog.help.muse]

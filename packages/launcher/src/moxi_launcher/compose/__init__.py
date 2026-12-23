@@ -326,6 +326,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
+                   comms_acp=(presets.comms_acp_flags(comms_api)
+                              if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
                    pi_leg=pi_leg, grok_points=grok_guards, seat=seat,
                    **dict(replay or {}))

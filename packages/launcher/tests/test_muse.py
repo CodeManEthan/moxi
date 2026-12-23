@@ -538,11 +538,11 @@ def test_each_muse_refusal_comes_in_its_own_words():
     assert refused("muse") is None
     assert words_of(lambda: refused("muse", platform="win32")) == (
         "Muse has no session messages on Windows, so a named Muse session can't run in "
-        "its own terminal there. Leave the name out.")
+        "its own terminal there. Leave the name out, or start it with --target acp.")
     assert words_of(lambda: refused("muse", platform="darwin")) == (
         "A named Muse session in its own terminal hasn't been tried on macOS, so Moxi "
-        "doesn't start one there. Leave the name out.")
+        "doesn't start one there. Leave the name out, or start it with --target acp.")
     assert words_of(lambda: refused("muse", run=lambda argv, env: (0, "muse 1.5.0"))) == (
         "Muse 1.5.0 can't take agents' messages in its terminal: 1.5.1 or newer is "
-        "needed. Update Muse, or leave the name out.")
+        "needed. Update Muse, or leave the name out, or start it with --target acp.")
     assert refused("muse", {"sandbox_profile": "x"}) is None

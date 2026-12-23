@@ -10,7 +10,7 @@ from test_notice_timer import FakeComms, settings
 from test_stall_scan import NAME, World, check, commissioned, event, fold, job, opened, stage
 
 from moxi_rounds import (listing, log, module, notice_timer, notices, opening, places,
-                         starting)
+                         queue_read, starting)
 from moxi_rounds import state as states
 from moxi_rounds.errors import RoundsError
 
@@ -740,7 +740,7 @@ def real(tmp_path, add_project, monkeypatch):
                    by="planner")
     log.append(path, "hold.marked", {"stage": "B3", "state": states.HELD, "record": PTR},
                by="planner")
-    monkeypatch.setattr(notice_timer.modules, "available", lambda _name: False)
+    monkeypatch.setattr(queue_read.modules, "available", lambda _name: False)
     return rounds_dir
 
 

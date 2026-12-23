@@ -4251,20 +4251,18 @@ def offered_on(row_: Row, available: Callable[[str], bool] | None = None,
     (`Row.taken_on`), and why it is not offered, or None when it is. A row no target
     takes is not offered, for the reason `Row.untaken` gives. A row only some targets
     take is offered on those: a launch on another is refused it once its target is
-    settled. A row every target takes is described as a launch on them meets it: for a
-    launcher row of a plain harness, the reason a plain launch can't carry it
-    (`not_offered`), or the targets that carry it when only some do."""
+    settled. For a launcher row of a plain harness, a target whose launch can't carry it
+    (`not_offered`) doesn't take it either, and a row no target carries is described by
+    the first target that takes it."""
     avail = _available(available)
-    taken = row_.taken_on(avail, harness)
-    if not taken:
+    linked_on = row_.taken_on(avail, harness)
+    if not linked_on:
         return (), row_.untaken(avail, harness)
-    if len(taken) < len(launch_targets(harness)):
-        return taken, None
-    carried = tuple(target for target in taken
-                    if not_offered(row_, avail, harness, target) is None)
-    if carried and len(carried) < len(taken):
-        return carried, None
-    return taken, not_offered(row_, avail, harness, taken[0])
+    taken = tuple(target for target in linked_on
+                  if not_offered(row_, avail, harness, target) is None)
+    if not taken:
+        return (), not_offered(row_, avail, harness, linked_on[0])
+    return taken, None
 
 
 def describe(row_: Row, available: Callable[[str], bool] | None = None,

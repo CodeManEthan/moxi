@@ -3015,7 +3015,8 @@ def resolve(request, *, presets: Presets | None = None,
     identity = values.get("identity") or None
     scope = values.get("scope") or None
     target = str(values.get("target") or "terminal")
-    if identity and not avail("comms"):
+    # An ACP launch is refused its name without comms (`mode_of`), never run without it.
+    if identity and not avail("comms") and target != "acp":
         warnings.append(f"identity {identity} is ignored: comms is not installed")
         identity = scope = None
         values["identity"], values["scope"] = "", ""
@@ -3418,7 +3419,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     `host` and refused where comms offers no such wrapper or the host can't start. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
-    not plain raises `ValueError`, as `compose.compose` does."""
+    not plain raises `ValueError`, as `compose.compose` does. On the `acp` target, a launch
+    with an identity runs comms' ACP wrapper, and is refused (`NotYet`) where comms is not
+    installed or offers no such wrapper with the host's options (`comms_acp_flags`)."""
     if target == "acp":
         avail = _avail(available)
         if not avail("turns"):
@@ -3431,6 +3434,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
         if acp_host() is None:
             raise NotYet("target", f"turns' ACP host ({ACP_HOST}) is not installed",
                          f"install {needed('turns')}, or launch with another target")
+        if identity and comms_acp_flags(comms_api() if avail("comms") else None) is None:
+            raise NotYet("identity", "an ACP launch with a comms name needs comms' ACP "
+                         "wrapper (moxi comms acp) with the host's options, which "
+                         + ("this comms does not offer" if avail("comms")
+                            else "is not installed"),
+                         ("upgrade moxi-comms" if avail("comms")
+                          else f"install {needed('comms')}") + ", or leave the identity out")
         return "acp", True, []
     if catalog.plain(harness):
         from .compose import plain
@@ -3564,6 +3574,20 @@ def comms_bind_wait(api: object | None) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         return None
     return float(value)
+
+
+def comms_acp_flags(api: object | None) -> frozenset[str] | None:
+    """The host options comms' ACP wrapper (`moxi comms acp`) hands on to turns' ACP host,
+    so an ACP launch with a comms name runs under it: `ACP_WRAPPER_FLAGS` in comms' API.
+    None with no comms, and from a comms older than that name, whose wrapper takes fewer
+    of the host's options than a launch may need."""
+    value = getattr(api, "ACP_WRAPPER_FLAGS", None) if api is not None else None
+    if value is None or isinstance(value, str):
+        return None
+    try:
+        return frozenset(str(flag) for flag in value)
+    except TypeError:
+        return None
 
 
 def comms_ends_on_bind_timeout(api: object | None) -> frozenset[str]:
@@ -4191,6 +4215,7 @@ __all__ = [
     "check_preset",
     "check_resume_brief",
     "codex_host_refusal",
+    "comms_acp_flags",
     "comms_api",
     "comms_bind_wait",
     "comms_codex",

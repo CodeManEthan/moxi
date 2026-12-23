@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `moxi browsers`, the module's command: `add` registers a Google Chrome or Chromium store
+  as a profile once it passes the copy checks (one `Default` user folder, no account also
+  signed in to your own stores or another profile's) and records this computer's id;
+  `list`, `show` and `audit` read; `retire`, `clear` (with `--signed-in-by-hand` to accept
+  an account you signed in to by hand), `close` and `repair-audit` complete the set. `add`,
+  `retire`, `clear` and `repair-audit` are the person's: run at their own terminal they act
+  at once, and from anywhere else they change nothing, exit 3 and print the command to run.
+  `open` says it isn't built yet. The doctor gains rows for the registered profiles,
+  unregistered signed-in stores and moved folders.
+- browsers makes the separate display an agent's browser runs on, headed and never on the
+  person's screen: on Linux an Xvfb of the open's own, found at its usual places and never
+  on the PATH, that only a program holding its private key may use; on Windows a desktop
+  of the open's own that is never switched to; on macOS none, so an agent's open there is
+  refused, saying why. A display and the programs started on it end when the process that
+  made it ends, a start that fails leaves nothing, and a display left behind is ended by
+  its recorded process. Its doctor row says whether a display can be made here and which
+  are in use. Nothing opens a browser yet.
 - browsers keeps each profile's state: a mutex taken before the audit's, a whole open
   record, and the recovery of an open left behind, which ends its recorded processes,
   refuses a store in use or a browser lock it can't explain, and removes a crashed
@@ -16,7 +33,9 @@
   own terminal, by Moxi's terminal test with no agent session found above it, acts at once
   and gives the approval its audit line keeps. Any other caller is refused with exit 3,
   nothing changes, and the exact command for the person to run is printed, quoted for a
-  POSIX shell or for PowerShell. No command uses it yet.
+  POSIX shell or for PowerShell, which reads it alike in Windows PowerShell 5.1 and in
+  PowerShell 7. `moxi browsers add`, `retire`, `clear` and `repair-audit` go through it,
+  and so does a `close` of a browser someone else opened.
 - browsers works out its config file, state and data folders from the OS account alone,
   never from the environment, and refuses to act while the environment places one of them
   elsewhere, naming the folder, both places and the folder variables that are set. A

@@ -236,9 +236,9 @@ from the internet through the connector, behind its sign-in.
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector module is installed, only the connector binds its names: a session
-  that asks for one is refused, and mail for it waits in comms until the connector binds
-  it. The connector's status still names whoever holds a name.
+- While the connector module is installed, only the connector binds its names, the four
+  app names among them before their apps sign in: a session that asks for one is refused,
+  and mail for it waits in comms until the connector binds it. The connector's status still names whoever holds a name.
 - With the launcher installed, a seat preset's name is bound by the session the launcher
   started under that name. A session it started as another name, or with no comms name,
   is refused. A session started outside the launcher binds the name while no session
@@ -257,6 +257,17 @@ from the internet through the connector, behind its sign-in.
   nothing. Nothing new is reachable from outside: each listed name is reached through
   the same connector and its sign-in, and every listed name's mail is open to every
   signed-in chat.
+- A sign-in or key that names an identity, as every other app's sign-in does
+  (`chatgpt-app`, `gemini-app`, `grok-app`, `other-app`, or the code's `--identity`), is
+  held to that name by its grant: it reads only that name's mail and sends only as that
+  name, whatever identifier it passes, so it can't reach `claude-app`'s mail or any
+  listed name's. comms acts only for its configured names and the four app names, each
+  checked as a listed name is (never the operator's name or an `agent-N` name); a grant
+  that names any other name is refused `identity-refused` on every tool, is never bound
+  or rung, and the mint of a code or key naming it is refused. Two sign-ins that name one
+  name share that name's mail. A connector older than interface 11 doesn't hand comms the
+  grant's identity, so comms there declares none, and the connector keeps comms' tools
+  from every grant that names one.
 - The connector's `startup` tool, which a new chat calls first, carries up to two lines
   from comms: the name the chat's identifier picks, how many of its unread messages wait,
   how old the oldest is and who sent them, and, while late replies or urgent mail wait

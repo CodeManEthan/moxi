@@ -229,6 +229,56 @@ def test_a_press_the_growing_dock_covers_still_opens_the_subagent(full_shell, ui
     expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}/{AGENT}$"))
 
 
+@pytest.mark.skipif(not has("comms"), reason="comms is not installed")
+def test_a_press_the_growing_dock_covers_still_picks_a_level(full_shell, ui_contexts, ui_times):
+    """A level in the `Levels` row is a segment of a switch, not a button. A press that goes
+    down on Background's `Shown` just above the dock before comms' message box comes, and
+    up after the box grew the dock over it, still draws Background shown. A press dragged
+    off the segment picks nothing."""
+    page = ui_times.context(full_shell).pages[0]
+    stubs = Around(page)
+    bound(stubs)
+    held: list[Any] = []
+    script = re.compile(r".*/m/comms/send\.js(\?.*)?$")
+    page.route(script, lambda route: held.append(route))
+    panel = opened(page, {"width": 1280, "height": 720})
+    dock = panel.locator('[data-part="dock"]')
+    expect(panel.locator("moxi-rounds-answers section.answers")).to_have_count(2)
+    expect(panel.locator("moxi-rounds-round section.round")).to_have_count(1)
+    for _ in range(HELD_MS // 50):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "the message box's script was not held"
+    background = panel.locator('ol.thread li[data-kind="bg"]')
+    expect(background.first).to_have_attribute("data-level", "minimal")
+    shown = panel.locator('[data-part="levels"] .lvrow[data-kind="bg"] moxi-ui-segment[value="shown"]')
+    shown.evaluate("""(element) => {
+        const dock = element.getRootNode().querySelector('[data-part="dock"]');
+        scrollBy(0, element.getBoundingClientRect().bottom - dock.getBoundingClientRect().top + 4);
+    }""")
+    before = box(shown)
+    assert before["y"] + before["height"] <= box(dock)["y"], (before, box(dock))
+    x, y = before["x"] + before["width"] / 2, before["y"] + before["height"] / 2
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y - 60)
+    page.mouse.up()
+    expect(shown).to_have_attribute("aria-checked", "false")
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for route in held:
+        route.continue_()
+    page.unroute(script)
+    expect(panel.locator("moxi-comms-send textarea")).to_be_visible()
+    assert box(dock)["y"] < y, (box(dock), y)
+    page.mouse.up()
+    expect(shown).to_have_attribute("aria-checked", "true")
+    expect(background.first.locator(".card-head")).to_be_visible()
+
+
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds")),
                     reason="launcher, comms and rounds are not all installed")
 def test_questions_opens_the_one_answer_place_grouped_by_session(full_shell, ui_contexts, ui_times, ui_width_check):

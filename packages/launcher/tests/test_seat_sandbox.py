@@ -4,7 +4,9 @@ the probe turn, run after memory makes the run and before the seat starts."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,7 +46,8 @@ def seat(tmp_path):
                                    json.dumps({"model": "x"}))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    binary = bin_dir / "claude"
+    # Windows finds a program on PATH only by an extension it knows.
+    binary = bin_dir / ("claude.exe" if sys.platform == "win32" else "claude")
     binary.write_text("#!/bin/sh\n")
     binary.chmod(0o755)
     env = {"PATH": str(bin_dir), "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"),
@@ -105,7 +108,8 @@ def test_a_seat_that_passes_gets_its_block_its_version_noted_and_one_probe(
     assert str(seat.work / ".claude") in block["filesystem"]["denyWrite"]
     assert (seat.work / ".claude").is_dir()
     probe_argv, kwargs = fake.calls[1]
-    assert probe_argv[:3] == [seat.binary, "-p", seat_sandbox.PROBE_PROMPT]
+    assert os.path.normcase(probe_argv[0]) == os.path.normcase(seat.binary)
+    assert probe_argv[1:3] == ["-p", seat_sandbox.PROBE_PROMPT]
     assert probe_argv[probe_argv.index("--settings") + 1] == seat.settings.path
     assert probe_argv[probe_argv.index("--allowedTools") + 1] == (
         "Bash(moxi memory snapshot probe)")

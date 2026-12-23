@@ -886,6 +886,48 @@ a standing name; its mail waits for it. Each listed name's sends count as a pers
 the asks gate, as `identity`'s do. The identifier picks a name; it is not a lock:
 `docs/security.md` says what that means.
 
+### Other chat apps' names
+
+With a connector that offers provider interface 11, comms acts for four more names, one
+per chat app the connector's sign-in admits: `chatgpt-app`, `gemini-app`, `grok-app` and
+`other-app`. A sign-in through an app's own callback list acts as that app's name, and a
+code or key minted with `--identity NAME` acts as NAME. So ChatGPT, Gemini or Grok signed
+in to the connector reads and sends as its own name, with its own mailbox, `Mail for you`
+line, chat address (`chat-addresses/<name>.json`) and ring, and never reads the Claude
+chat's mail. A Claude sign-in whose code names no identity picks its name by identifier,
+as above; the app names are not in that choice.
+
+comms acts only for the names of one set: `[connector] identity`, the names in
+`[connector] identities`, then the four app names. An app name you list in `identities`
+is that one name, bound from the start. An app name that fails the checks a listed name
+passes (say, it is the operator's own name) is left out, and `moxi connector status` says
+why.
+
+- A sign-in that names a name in the set acts as it on every call, whatever identifier
+  the chat passes. An identifier that isn't a Moxi identifier is still refused
+  `bad-input`.
+- A sign-in that names a name outside the set is refused `identity-refused` on every
+  comms tool, and a row of `moxi connector status` names it. `moxi connector code
+  --identity NAME` and `key --identity NAME` refuse such a name at the mint: list it in
+  `[connector] identities` first, as `grok-bot` for Grok Bot:
+
+  ```sh
+  moxi config set comms connector.identities '["grok-bot"]'
+  ```
+
+- An app name is bound, as a standing global name of adapter kind `connector`, while a
+  live sign-in names it, from its first sign-in or call; it is unbound when the last such
+  sign-in is revoked or lapses, and its mail waits for it. Its address file stays. While
+  the connector module is installed no other session can take an app name, signed in or
+  not.
+- Two sign-ins that name one name share its mailbox, as two Claude devices share
+  `claude-app`: whichever checks first takes the mail.
+- `moxi comms status` adds a line for each app name bound, with its unread count
+  (`app_identities` in `--json`).
+
+With a connector older than interface 11, comms acts only for sign-ins that name no
+identity, as before, and a row of `moxi connector status` says to upgrade the connector.
+
 ### Rings
 
 Once a chat has passed its session id, comms rings it: when an agent's mail reaches that
@@ -893,8 +935,8 @@ name, comms starts a turn in the chat with the mail, instead of leaving it for t
 next `check_messages`. A ring is one run of the `claude` command on this machine,
 `claude -p --cloud <session>`, which posts comms' text into that session as a turn.
 
-Each name comms' connector acts for (`[connector] identity`, and each name in
-`[connector] identities`) rings on its own: the chat that last passed its session id
+Each name comms' connector acts for (`[connector] identity`, each name in
+`[connector] identities`, and each app name while a sign-in names it) rings on its own: the chat that last passed its session id
 under that name, under the one `ring_chat` switch. Each name keeps its own address and
 ring state: the default name's in `chat-address.json` in comms' state folder, every
 other name's in `chat-addresses/<name>.json` there, each with its own lock, its own

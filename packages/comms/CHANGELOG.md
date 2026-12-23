@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- With a connector that offers provider interface 11, each other chat app signed in to
+  the connector acts as a comms name of its own: `chatgpt-app`, `gemini-app`,
+  `grok-app` or `other-app`, or the name its code or key gives with `--identity`. Such a
+  sign-in reads, sends, is rung and gets its `Mail for you` line as that name only,
+  whatever identifier it passes; its address is `chat-addresses/<name>.json`. comms acts
+  only for its configured names and the four app names: a sign-in naming another is
+  refused `identity-refused`, and its mint is refused. An app name is bound while a live
+  sign-in names it, and while the connector module is installed no other kind of binding
+  can take one. A sign-in that names no identity, as every Claude sign-in and every
+  one made before does, acts as it did, and `chat-address.json` is kept as it is.
+  `moxi connector status` has rows for each bound app name, each app name left out and
+  each refused sign-in identity; `moxi comms status` a line for each bound app name
+  (`app_identities` in `--json`). With an older connector, comms acts only for sign-ins
+  that name no identity, and a status row says to upgrade it.
 - A module or program may mark one message it sends under a send-only name as taking
   replies until a time (`api.send_as`, `send_under` and `tell` take `replies_until`; API
   interface 13). A reply to it from the operator's own lane, or from a name it was sent
@@ -11,6 +25,12 @@
   `SendResult.replies_until` and a told send's `replies_until` say that the mark was
   kept; None on a message that posted means it takes no replies. Every
   other reply to a send-only name is refused as before. The store moves to schema 12.
+- A Stop holds the turn for a debt the session was just handed even when the daemon reads
+  the Stop's `owed` query before the `injected` that put the message in. The query went
+  on a connection of its own and could be read first; the daemon then counted the message
+  undelivered and let the turn end with no reminder and nothing recorded. The query now
+  names the highest id the adapter put in (`through`), and the daemon counts nothing at
+  or below it undelivered.
 - `moxi comms acp` takes `--model`, `--effort`, `--add-dir` (repeatable) and
   `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
   Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that

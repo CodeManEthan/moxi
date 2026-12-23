@@ -201,12 +201,15 @@ TYPES = _types(
     # holds the operator's words, and the ask they answered; `said_from` says where
     # they came from, `message` (copied from the comms message of `record`) or `typed`
     # (by whoever recorded it), and is absent from a line written before it was kept.
-    # `tags` are the ruling's index words, written only when it has some.
+    # `tags` are the ruling's index words, written only when it has some. `widens`
+    # lists the entries of `widening_words` the sentence holds and neither the
+    # operator's words nor the ask hold (`widening`), or that the ruling an answer by
+    # `answered_by` copies held; written only when there is one.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "said_from", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags", "widens"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries
@@ -358,13 +361,19 @@ TYPES = _types(
                "session", "why", "retry"),
               required=("stage", "commit", "merge_base", "branch", "push_commit",
                         "outcome")),
-    # The result of a check in a cloud session was read and says the check didn't run to
-    # its end: the request's fields, the commit the result was read from
-    # (`result_commit`), the result's own exit code (`result_exit`, None when it gave
-    # none) and why in a line (`why`). It ends the request, and is no run of the check.
+    # A place started the whole check and gave no result: the tip (`commit`) and its
+    # merge-base, the `place` as `check.ran` names it, the `cause` in a word
+    # (`cloud_check`'s `MEMORY` and those beside it) and why in a line (`why`). It is no
+    # run of the check. One of a cloud session carries its request's `branch`, the commit
+    # its result was read from (`result_commit`) and the result's own exit code
+    # (`result_exit`), the last two None where there was none, and ends the request; one
+    # without `place` and `cause` is a session whose result said that the check didn't run
+    # to its end. For a machine those three are None: it ends no request, and names the
+    # run's `output` file, and `full` as `check.ran` does. `pick` and `pick_folder` are as
+    # in `check.ran`, on a cut of a check that had read its pick.
     EventType("check.unfinished",
               ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
-               "why"),
+               "why", "place", "cause", "output", "full", "pick", "pick_folder"),
               required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",

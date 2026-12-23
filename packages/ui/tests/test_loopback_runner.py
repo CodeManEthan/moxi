@@ -573,7 +573,7 @@ def test_a_loop_blocked_past_the_exit_deadline_meets_the_watchdog(served, spawn)
     runner.signal(signal.SIGTERM)  # A second trigger leaves the clock where it was.
     code, t = runner.exit(EXIT_DEADLINE + 2)
     assert code == 1 and t - t0 <= EXIT_DEADLINE + SLACK
-    assert "passed its exit deadline" in runner.stderr()
+    assert "passed its exit deadline" in runner.stderr(), f"ended {t - t0:.3f} s after"
     # Its files are a crash's, and the next start recovers them.
     assert runtime_path(MODULE).exists()
     successor = spawn()

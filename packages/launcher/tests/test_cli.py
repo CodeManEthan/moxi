@@ -491,7 +491,8 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
     assert (shown["harness"], shown["mode"], shown["target"]) == ("codex", "exec",
                                                                   "headless")
     assert shown["argv"][:2] == ["codex", "exec"]
-    assert set(shown["env"]) == {common.REQUEST_ENV, scratch.SCRATCH_ENV}
+    assert set(shown["env"]) == {"MOXI_USAGE_CLI", common.REQUEST_ENV,
+                                 scratch.SCRATCH_ENV}
     assert shown["first_turn"] is None and shown["values"]["scratch"] is True
     assert rows() == [] and not common.scratch_dir(shown["values"]["name"]).exists()
 
@@ -1017,12 +1018,14 @@ def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(
     _with_modules(monkeypatch, "projects", "slots", *(("comms",) if with_comms else ()))
     assert cli.main(["catalog", "grok", "--json"]) == codes.OK
     rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
-    named = ("identity", "scope", "posture", "instructions", "instructions_file")
+    named = ("identity", "scope", "posture", "instructions", "instructions_file",
+             *(("director", "headless_exit") if with_comms else ()))
     for name in named:
-        # A named launch in Grok's own terminal or a slot carries them; without comms
-        # the launch is refused for want of comms' terminal wrapper.
+        # The acp target carries them, and so does a named launch in Grok's own terminal
+        # or a slot; without comms the launch is refused for want of comms' wrapper.
         assert (rows_[name]["offered"], rows_[name]["targets"]) == (
-            True, ["slot", "terminal"]), name
+            True, ["acp", "slot", "terminal"]), name
+    assert rows_["skills"]["unoffered"].startswith("grok launches take no ")
     for name in ("warn_at", "keep_warm"):
         assert rows_[name]["offered"] is False
         assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
@@ -1032,7 +1035,7 @@ def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "--identity on slot, terminal" in lines["identity"]
+    assert "--identity on acp, slot, terminal" in lines["identity"]
     assert "--warn-at" not in lines["warn_at"]
     assert "--brief" in lines["brief"]
 
@@ -1044,6 +1047,7 @@ def test_catalog_ends_each_reason_before_the_description(monkeypatch, capsys):
              if line.startswith("  ")}
     assert "OpenCode sessions only. The skills" in lines["skills"]
     assert "director needs comms. " in lines["director"]
+    assert "warn_at is not taken by grok launches. " in lines["warn_at"]
     assert "retired." in lines["limit_at"]
     assert "needs None" not in lines["limit_at"]
 
@@ -1059,14 +1063,13 @@ def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, 
 def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out.splitlines()
-    left = out[out.index("antigravity") + 1]
+    left = out[out.index("grok") + 1]
     assert left.startswith(
-        "  antigravity launches leave out the launcher rows inbox, profile_dir, ")
-    assert "identity, scope, " in left and "warn_at" in left
-    assert left.endswith("moxi launcher catalog antigravity says why")
-    # A named Grok launch in its own terminal takes comms' rows there.
-    grok = out[out.index("grok") + 1]
-    assert "skills" in grok and "identity" not in grok and "scope" not in grok
+        "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
+        "memory_snapshot_sandboxed, memory_snapshot_session, ")
+    # A named Grok launch takes comms' rows on acp, in its own terminal and in a slot.
+    assert "identity" not in left and "scope" not in left and "skills" in left
+    assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
 
