@@ -7,8 +7,11 @@
   `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a
   terminal is now refused without a request's code too, by `xdotool`, `wtype`, `wezterm`
   and `kitty`'s `send-text`, PowerShell's `SendKeys` and osascript's `keystroke` as by
-  `tmux send-keys`, and so is one with quotes inside its words. An agent's own `moxi
-  launcher answer ID yes --said WORDS` runs as before.
+  `tmux send-keys`, and so is one with quotes inside its words or a line continuation
+  between them. An agent's own `moxi launcher answer ID yes --said WORDS` runs as before.
+- The schedule guard's pre-filter reads a long command in a time that grows with its
+  length: a word such as `systemctl` or `brew` said many times over no longer makes it
+  read to the end from each one.
 - A plain yes approves a timer or a daemon. With the launcher installed (the new
   `launcher` extra), an agent's refused turn-on also asks the operator through the
   launcher, and the request keeps that ask's id beside its code; `moxi services enable ID

@@ -139,13 +139,34 @@ def test_the_pre_filter_passes_a_scheduler_word_handed_to_a_shell(command):
 
 @pytest.mark.parametrize("piece", [
     "\n", " ", "sudo ", "A=b ", "> a ", "a/", "cp a b\n", "tmux moxi services xdotool ",
-    "cmd /c ", "cmd /c sudo ", "moxi launcher ", "launcher moxi "])
+    "cmd /c ", "cmd /c sudo ", "moxi launcher ", "launcher moxi ", "brew ", "systemctl "])
 def test_the_pre_filter_reads_a_long_text_in_time(piece):
     """A pattern whose time grows with the square of the text takes minutes here."""
     long = "sudo " + piece * (40_000 // len(piece))
     start = time.monotonic()
     assert not MATCH.search(long)
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("piece", [
+    "brew ", "systemctl ", "s'ystemctl ", "moxi launcher ", "launcher moxi ",
+    "l'auncher moxi "])
+def test_a_command_word_said_again_and_again_is_read_in_time(piece):
+    """Each gap after the word reads on to the next one only: read to the text's end from
+    every word, this text takes about a minute here."""
+    long = "sudo " + piece * (120_000 // len(piece))
+    start = time.monotonic()
+    assert not MATCH.search(long)
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("command", [
+    "systemctl x systemct'l'ink a.timer", "launchctl x launchct'l'oad a.plist",
+    "sc x s'c'onfig a"])
+def test_the_pre_filter_passes_a_verb_that_begins_inside_the_command_word_again(command):
+    """The gap after a command's word stops where the word comes again, but not where a
+    verb begins inside it."""
+    assert MATCH.search(command), command
 
 
 def test_a_script_piped_to_a_shell_goes_to_the_second_guard():
@@ -457,6 +478,23 @@ def test_an_approval_aim_typed_into_a_terminal_is_refused_without_a_code(
     "cd x && moxi launcher answer r1 yes --said 'go'",
 ])
 def test_an_agents_own_launcher_answer_and_the_words_elsewhere_pass(command):
+    assert refused(command) is None, command
+
+
+@pytest.mark.parametrize("aim", ["moxi launcher \\\nanswer r1 yes",
+                                 "moxi services \\\napprove web"])
+@pytest.mark.parametrize("command", ["ssh box '{}'", "xdotool type '{}'"])
+def test_an_approval_aim_split_by_a_line_continuation_is_refused(command, aim):
+    """The far shell or the typed terminal joins the line, so the judge reads it joined."""
+    command = command.format(aim)
+    assert judged(command) == schedule.AIM, command
+
+
+@pytest.mark.parametrize("command", [
+    "ssh box 'moxi launcher \\\nlist'", "ssh box 'ls \\\n-l'",
+    "moxi launcher answer r1 yes \\\n--said 'go'",
+])
+def test_a_line_continuation_without_a_handed_aim_passes(command):
     assert refused(command) is None, command
 
 

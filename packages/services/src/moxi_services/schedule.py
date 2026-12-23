@@ -151,9 +151,10 @@ def text(kind: str, fix: str) -> str:
 #: What turns' shell readers take out of a word before the judge names it: quotes, the
 #: escapes of sh, PowerShell and cmd, the `$` of `$'...'`, and a line continuation.
 _DROPS = r"""[\\'"`^$\r\n]*"""
-#: Characters that may stand between a command's words in the pre-filter: anything but
-#: the operators that end a command, and a line continuation.
-_BETWEEN = r"(?:[^;&|\n]|\\\n)*?"
+#: What may stand between a command's words: anything but the operators that end a
+#: command, and a line continuation; `_BETWEEN` is a run of them.
+_GAP = r"(?:[^;&|\n]|\\\n)"
+_BETWEEN = _GAP + "*?"
 
 
 def _word(*names: str) -> str:
@@ -165,7 +166,16 @@ def _word(*names: str) -> str:
 
 
 def _pair(command: Sequence[str], verbs: Sequence[str]) -> str:
-    return _word(*command) + _BETWEEN + _word(*verbs)
+    """A pre-filter for a word of `command`, then one of `verbs` in the same command.
+    The gap stops where the command's word comes again, which reads the rest itself, so
+    each stretch is read once and the time grows with the text and no faster. It doesn't
+    stop where a verb begins inside that word (`systemct'l'ink`), so it passes every text
+    an unstopped gap passes."""
+    first, then = _word(*command), _word(*verbs)
+    inside = "|".join(_DROPS.join(re.escape(c) for c in name[:n])
+                      for name in command for n in range(1, len(name) + 1))
+    stop = rf"(?={first})(?!(?:^|[^A-Za-z0-9_=-])(?:{inside}){_DROPS}{then})"
+    return first + rf"(?:(?!{stop}){_GAP})*?" + then
 
 
 def _all(*groups: Sequence[str]) -> str:
@@ -948,8 +958,8 @@ HANDERS = frozenset({"abduco", "doas", "dtach", "expect", "nohup", "screen", "sc
 _DETACHERS = frozenset({"doas", "nohup", "setsid", "sudo"})
 #: An approval aim in a command's text: `moxi` and an entry of `_APPROVAL_AIMS`, in order.
 _APPROVE = re.compile(
-    r"\bmoxi(?:\.exe)?\b[^;&|\n]*?\b(?:" + "|".join(
-        rf"{re.escape(module)}\b[^;&|\n]*?\b(?:{'|'.join(map(re.escape, verbs))})"
+    r"\bmoxi(?:\.exe)?\b" + _BETWEEN + r"\b(?:" + "|".join(
+        rf"{re.escape(module)}\b{_BETWEEN}\b(?:{'|'.join(map(re.escape, verbs))})"
         for module, verbs in _APPROVAL_AIMS) + r")\b",
     re.IGNORECASE)
 #: The quotes and escapes a word's text may still hold from a script handed on in it.
