@@ -1,0 +1,19 @@
+{
+  "tip": "3e541c8e3b8b851640d13980816bd8ee3bb90454",
+  "base": "0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "command": "uv run --locked moxi-dev check --base 0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "exit": 1,
+  "packages": {
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/rounds/tests/test_check_driver.py:189: string lookup still names 'round'",
+    "static: renames packages/rounds/tests/test_check_driver.py:190: string lookup still names 'round'",
+    "static: renames packages/rounds/tests/test_check_driver.py:226: string lookup still names 'round'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 457,
+  "notes": "Static step renames failed on the new file packages/rounds/tests/test_check_driver.py (not in BASE), so no suites ran (rounds not run). git 2.43.0 (git-core PPA blocked); Chromium linked from preinstalled 1243 build; npm ci ok."
+}
