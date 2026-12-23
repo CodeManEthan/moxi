@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
+  (else the operator's comms copy, without a ring) once per launch and model when usage
+  told the launch's newest session that its context marks are estimates for a model its
+  price table lacks, with `watch.enabled` on or off. It reads usage's interface 18 under
+  the launch's own environment, retries its kept tells each pass, and a dry run says each
+  tell it would make. `keepwarm.unread_recipients` is the recipients helper's public name.
+
+- A Grok launch in a terminal, a slot or headless asks turns whether its Grok hook is in
+  place and warns, still starting, when no guard runs there or a guard that is on isn't
+  named. The catalog's new `trust_env` key gives Grok `GROK_FOLDER_TRUST=0` in a slot
+  launch alone, so it doesn't ask whether to trust the folder; the launch record and the
+  preview's `folder trust:` line say so.
+- A rotation entry's limit takes `min_usage_points_left` and `when_usage_points_unknown`
+  (`presets set rotation NAME limit.min_usage_points_left=5`). An entry with the floor
+  passes the job's work label to usage's room check, which decides it; the queue's room
+  JSON carries usage's deciding `floor_window`.
+- A queued run whose claimed rounds step has its result recorded is ended at the next
+  tick and its job settles done; such a job is never launched again, after a wall-clock
+  cut or any other end. One that ends without that result ends no-result (failed), and
+  the jobs after it stay held.
 - The run queue shares each lane's places between projects. A job counts as its round's
   project, else as the registered project of its folder (projects' `for_paths`), else as
   `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the

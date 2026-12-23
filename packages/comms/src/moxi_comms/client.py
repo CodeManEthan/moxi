@@ -249,7 +249,7 @@ class DaemonClient:
     def bind(self, *, name=None, scope=None, global_=False, project=None,
              adapter="claude-shim", session_id=None, projects_root=None,
              turned=None, report=None, endpoint=None, claim=None,
-             work_dir=None, launch=None) -> dict:
+             work_dir=None, launch=None, asks: bool = False) -> dict:
         """`bind`: the result's `identity`, `token` and `high`.
 
         `session_id`, `projects_root` and `turned` are the claude-shim's: which live
@@ -263,7 +263,10 @@ class DaemonClient:
         the session's working folder at launch, sent as `folder`; None sends nothing.
         `launch` is the launcher's request id stamped in the adapter's environment
         (`LauncherRequest`): "" says there is none, and None sends nothing, for an adapter
-        that can't read the launcher's stamp."""
+        that can't read the launcher's stamp.
+        `asks` True is the bind of a session that asks the daemon before each text it
+        puts into its terminal (`hand_next`, `hand_report`); it goes only when True, so
+        every other bind is the same frame it always was."""
         params = {key: value for key, value in dict(report or {}).items()
                   if key in REPORT_FIELDS}
         if session_id:
@@ -280,6 +283,8 @@ class DaemonClient:
             params["folder"] = str(work_dir)
         if launch is not None:
             params["launch"] = str(launch)
+        if asks:
+            params["asks"] = True
         params.update(name=name, scope=scope, project=project, adapter=adapter)
         params["global"] = global_
         return self.call("bind", params)

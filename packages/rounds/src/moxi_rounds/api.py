@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 9, 11 and 12: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 12: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -78,8 +78,15 @@ Interface 9 adds one call that lets several calls share their reads:
   one `with reading():` block share those reads, and the launcher's tick runs its whole
   pass in one. A log that changes is read again, and nothing is kept past the block.
 
+Interface 10 adds one call for the launcher's queue:
+
+- `launch_results(launches, since=None, steps=None)`: for each launcher request id,
+  the rounds step its launch claimed (or, through `steps`, the step its job was queued
+  for) when that step records its own result, and the verdict recorded from inside
+  that launch, or None while there is none.
+
 Interface 11 adds two calls for whoever orders work by urgency level, such as the
-launcher's queue (10 is left for other work):
+launcher's queue:
 
 - `levels()`: the configured urgency levels in order, each with its `name`, `order`,
   `runs` (`alone`, `batched` or `never`), `plain`, `asks` and `doc`.
@@ -496,6 +503,22 @@ def make_step_scratch(name: str, step: str) -> dict:
     return step_scratch.make(name, step)
 
 
+def launch_results(launches, since: str | None = None, steps=None) -> dict:
+    """For each launcher request id in `launches`, the step its launch claimed and the
+    result recorded from inside it (interface 10): `{id: {"round", "step", "stage",
+    "claimed": {"n", "at"} | None, "result": {"kind", "pass", "verdict", "report", "n",
+    "at"} | None}}`.
+
+    Only a claim of a step that records its own result is answered: verify-design,
+    verify-build, ratify, retro or a report step of the round's flow. `since` widens the
+    read to rounds that ended at or after it. `steps` maps an id to the `round_step` mark
+    its job was queued with; an id there that no claim names is answered with `claimed`
+    and `result` None when the mark's step records its own result. Rounds that can't be
+    read are skipped; it takes no lock and writes nothing.
+    """
+    return launch_reads.launch_results(launches, since, steps)
+
+
 @_one_read
 def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
@@ -562,6 +585,7 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "launch_results",
     "levels",
     "make_step_scratch",
     "operator_items",

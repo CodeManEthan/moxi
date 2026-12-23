@@ -15,12 +15,11 @@ from moxi_rounds import ci_times, cloud_send, module, notices, paths, render_ste
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12):
+    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api
-    for iface in (10, 13):
-        assert modules.load("rounds", interface=iface).state != modules.PRESENT
+    assert modules.load("rounds", interface=13).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():

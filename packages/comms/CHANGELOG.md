@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi comms terminal --harness grok --name NAME [options] -- grok [WORDS...]` (also
+  `moxi-comms-terminal`) starts a tool in the person's own terminal under a comms name,
+  through turns' terminal host, which needs turns' interface 12. Its adapter binds with
+  `asks`, asks the daemon before each step and puts one message at a time into the
+  conversation (`put_in`), reporting what the host saw (`shown`). A send to such a session
+  says it is handed over when its terminal is free, never "delivered", with delivery
+  `waiting`. A message sent again says so in its frame line. `moxi comms agents` shows why
+  such a session's mail waits, while some does, and `explain` and `agents` read that
+  reason for mail pushed to it too; a sighting clears it. The daemon's `session` answer
+  carries `asks`. comms offers API interface 10 now: interface 9 and
+  `api.TERMINAL_WRAPPER`. `DaemonClient.bind` takes `asks`.
 - A chat is rung at most once every ten seconds, where it was once a minute, so an answer
   that comes soon after the last ring wakes the chat in seconds. A ring still running
   holds the next until it ends, and one ring still carries all the mail that waits. The
@@ -22,6 +33,7 @@
   after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
   kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
   presets that can't be read, the bind goes on as before.
+- A message whose turn you stopped in a Claude Code session no longer goes in again by itself: it waits for the session's next turn end.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and

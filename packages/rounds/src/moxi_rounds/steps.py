@@ -178,9 +178,9 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import (brake, builds, checking, decisions, done_when, findings, finish_actions,
-               finish_gates, fix_step, flows, holds, needs, queue_log, questions,
-               render_step, skips, stages, tracing, versions)
+from . import (brake, builds, checking, corrections, decisions, done_when, findings,
+               finish_actions, finish_gates, fix_step, flows, holds, needs, queue_log,
+               questions, render_step, skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -966,7 +966,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT --said SAID"
+    how = "--chose K" if question.options else corrections.TEXT_AND_SAID.lstrip()
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 

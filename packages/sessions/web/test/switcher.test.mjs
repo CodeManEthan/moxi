@@ -8,6 +8,7 @@ import {
 
 const ID = "0190b000-0000-7000-8000-000000000001";
 const OTHER = "0190b000-0000-7000-8000-000000000002";
+const THIRD = "0190b000-0000-7000-8000-000000000003";
 const clock = (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16);
 const iso = (hm) => `2026-11-08T${hm}:00Z`;
 
@@ -125,4 +126,22 @@ test("a question that arrives in another session is said once, and the first rea
   // A session the last read did not read raises none: what it holds open may be old.
   assert.deepEqual(arrivals(new Map([[ID, asked("builder-1@atlas", [])]]), next, launches, shown), []);
   assert.deepEqual(arrivals(first, next, null, shown), []);
+});
+
+test("a question listed under two names is said in the other session once, whichever is read first", () => {
+  const launches = [launch("req-1", { session_id: ID, name: "builder-1" }), launch("req-2", { session_id: OTHER, name: "kestrel" }),
+                    launch("req-3", { session_id: THIRD, name: "lead" })];
+  const shown = { harness: "claude", session: ID };
+  const first = new Map([[ID, asked("builder-1@atlas", ["Q1"])], [OTHER, asked("kestrel@atlas", ["Q1"])]]);
+  // Read for the session shown after Q2 arrived and for kestrel before it.
+  const split = new Map([[ID, asked("builder-1@atlas", ["Q1", "Q2"])], [OTHER, asked("kestrel@atlas", ["Q1"])]]);
+  assert.deepEqual(arrivals(first, split, launches, shown), []);
+  const both = new Map([[ID, asked("builder-1@atlas", ["Q1", "Q2"])], [OTHER, asked("kestrel@atlas", ["Q1", "Q2"])]]);
+  assert.deepEqual(arrivals(split, both, launches, shown), [{ name: "kestrel", id: "Q2" }]);
+  assert.deepEqual(arrivals(first, both, launches, shown), [{ name: "kestrel", id: "Q2" }], "read in one go, the same");
+  // Under two names neither of them shown: said in the first read that holds it, and not again.
+  const three = new Map([...first, [THIRD, asked("lead@atlas", ["Q1"])]]);
+  const lead = new Map([...first, [THIRD, asked("lead@atlas", ["Q1", "Q2"])]]);
+  assert.deepEqual(arrivals(three, lead, launches, shown), [{ name: "lead", id: "Q2" }]);
+  assert.deepEqual(arrivals(lead, new Map([...both, [THIRD, asked("lead@atlas", ["Q1", "Q2"])]]), launches, shown), []);
 });

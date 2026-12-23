@@ -90,9 +90,11 @@ OPTIONAL = {
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
              "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
-             "usage's passive job log. Without usage those context rows aren't offered, "
-             "queued runs run unmarked with the gap shown, and accountless queue entries "
-             "still launch without observations.",
+             "usage's passive job log; the watch tells a launch's directors, with "
+             "watch.enabled on or off, when its session runs on a model usage can't "
+             "price. Without usage those context rows aren't offered, queued runs run "
+             "unmarked with the gap shown, accountless queue entries still launch without "
+             "observations, and nobody is told of an unknown model.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "

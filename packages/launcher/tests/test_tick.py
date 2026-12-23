@@ -1607,6 +1607,36 @@ def test_a_cross_plan_rooms_on_the_plan_account_but_launches_on_the_lane_account
     assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "lane"}
 
 
+def test_one_tick_asks_a_floor_entry_once_for_each_work_label(brief, tmp_path):
+    class FloorUsage(Usage):
+        def __init__(self):
+            super().__init__()
+            self.works = []
+
+        def room(self, harness, rule, *, usage_account=None, work=None):
+            self.works.append(work)
+            fits = work == "check"
+            return {"has_room": fits, "wrap": False,
+                    "reason": "under" if fits else "usage-points",
+                    "why": f"{work}'s share"}
+
+    usage = FloorUsage()
+    write_rotation(("a1", HARNESS_A, 3), rules=False)
+    with presets.path().open("a", encoding="utf-8") as fh:
+        fh.write("\n[rotation.a1.limit]\nmin_usage_points_left = 5\n")
+    add(brief, tmp_path, "--id", "large", "--work", "build")
+    add(brief, tmp_path, "--id", "alike", "--work", "build")
+    add(brief, tmp_path, "--id", "small", "--work", "check")
+    run_tick(usage)
+    # the refused label is asked once for its two jobs, the other for its own
+    assert usage.works[:2] == ["build", "check"]
+    assert usage.works.count("build") == 1
+    assert find("small").state == "running"
+    for held in ("large", "alike"):
+        assert find(held).state != "running"
+        assert "build's share" in find(held).reason
+
+
 def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
     main = tmp_path / "accounts" / "main"
     outside = tmp_path / "outside"

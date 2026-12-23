@@ -1817,8 +1817,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
                                       "limit.plan=HARNESS, limit.marks='[...]', "
-                                      "limit.wrap_marks='[...]' and "
-                                      "limit.when_unknown=wait|go.")
+                                      "limit.wrap_marks='[...]', "
+                                      "limit.when_unknown=wait|go, "
+                                      "limit.min_usage_points_left=POINTS and "
+                                      "limit.when_usage_points_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
                               "seat|project|child|rotation NAME ROW=VALUE ..., or remove "
@@ -2102,8 +2104,9 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped, a lead went cold or a "
-                      "keep-warm cache can't be read, and tell each once",
+        "watch", help="read whether the queue has stopped, a lead went cold, a "
+                      "keep-warm cache can't be read or a launch runs on a model usage "
+                      "can't price, and tell each once",
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
@@ -2111,7 +2114,8 @@ def _act_parsers(verbs) -> None:
                     "whose launched session went cold with work out. While watch.enabled is "
                     "off it makes neither check. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache.")
+                    "session's cache, and its directors, else the operator, once per "
+                    "model, when its session runs on a model usage can't price.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A verdict recorded inside a launch carries the launch's request id, and the read API's
+  `launch_results` says, for each launch that claimed a step recording its own result or
+  was queued for one, whether that result is recorded.
 - A command rounds prints for recording the operator's words at a comms message holds no
   `--said SAID`, since `rule` copies the words from that message: the command in the
   message that tells an agent of an answer or a reply, the fix of a question marked
@@ -10,6 +13,12 @@
   saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
   installed, the command a correction is kept with, and the one the page's tray shows,
   read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
+- The board's value says how long building usually takes: each line serves its open
+  build's `building`, when its builder first claimed it and when it was handed over, and
+  the board serves `usual`, each repo's range of its newest 40 build times, from 20 on,
+  worked out from the logs the index keeps, with no setting. `moxi rounds claim
+  --no-session` records the claim for a builder working where this machine can't see it,
+  run once by whoever starts it, so its build has a start.
 - A project can say which machines its checks run on, and in what order: `check_places`
   lists `"here"` and the names of its lanes. A check then goes to the first of them that
   fits the build and can start it, so a project can use its lanes before this machine. A
@@ -67,6 +76,11 @@
   `check.ran` names its `place`, a run here also the words it was declared with
   (`declared`), and a build's `check` in `show --json` its `place`; records without them
   are read as before. A check by CI is read as before.
+- A command rounds prints with `PTR` for its pointer, in `next`, `show`, the board's data,
+  the round note and the fixes `rule` names, writes `--text TEXT [--said SAID unless PTR
+  is comms:<digits>]`: beside a comms message `rule` copies the operator's words from it
+  and refuses `--said`. The fixes that name `PTR` in a sentence say it is the pointer given
+  to `--record`.
 - The lander reruns alone, at most twice, a job still red after a red run's one rerun
   that ended cancelled in its attempt before, before it lists failures or halves.
 - The rounds notice pass lists the stages that read ready with nobody on them. A stage
