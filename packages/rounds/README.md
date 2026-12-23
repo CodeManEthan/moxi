@@ -107,6 +107,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
+| `moxi rounds rule ROUND kind:KIND --record PTR` | open a configured kind that declares `needs_ruling` to the round's builds, so `mark --kind KIND` may give it; `revoke:` takes it back (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
 | `moxi rounds rule ROUND N<n>=on\|off --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | the operator's answer for a switch: `on` approves turning it on, `off` keeps it off; a second answer names the first with `--supersedes` (see Switches) |
@@ -132,6 +133,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
 | `moxi rounds mark ROUND thread:NAME --close\|--accept-risk --record PTR` | the lead's decision on a design that was sent back twice in a row |
+| `moxi rounds mark ROUND B<n> --kind KIND [--unblocks REF] \| --level LEVEL \| --rank N --reason TEXT [--record PTR]` | change the kind of a stage's open build and the level it gives, its level alone, or its rank, as a lead or the operator, never its own builder; a member waiting in the merge queue moves at once, and a level that asks the operator puts its question first (see Urgency levels and kinds) |
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
@@ -2609,11 +2611,12 @@ pause and every check again, until it lands or is dropped. The mark counts only 
 the build has no level on record (see Urgency levels and kinds): once a `build.level` of
 its stage stands after its commission, whether written before the mark or after it, the
 round's log no longer reads the build as urgent, and `show`, `next` and `queue` no
-longer say it stays urgent. `finish --urgent` on a build with a level is not refused but
-does nothing more: no `queue.urgent`, no `urgent` event in the queue file, and its join
-stays at its level.
-`finish --urgent` on a build
-already waiting at its tip and not urgent makes that member urgent where it stands, so it
+longer say it stays urgent. `finish --urgent` on a build with a level on record, its
+own or one a level that asks gave it while the operator's answer is out, is refused
+before anything is written, with the fix `moxi rounds mark ROUND B<n> --level LEVEL
+--reason TEXT`; a plain finish of it joins at its level.
+`finish --urgent` on a build with no level on record,
+already waiting at its tip and not urgent, makes that member urgent where it stands, so it
 is taken ahead of every member that is not. While the mark holds, `show` gives the
 build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
 out of the queue (`queue` lists it under `urgent, out of the queue`), and the lander's
@@ -5374,8 +5377,9 @@ shipped default, and nothing in rounds reads a level's or a kind's name to decid
 to do, only what the table declares. `moxi config rounds init` writes both defaults.
 This version ships the tables, their check, two reads in the read API (interface
 11), the lander's order by level, joins and check tickets that carry a build's level,
-and the refusal of a parked build's check; no command sets a build's level yet, so every
-build stands where it stood before.
+the refusal of a parked build's check, and `moxi rounds mark ROUND B<n> --kind`,
+`--level` and `--rank`, the command that sets a build's level (see Setting a level).
+A build nothing sets a level on stands where it stood before.
 
 **The lander's order.** A queue member carries the level its join, or a later `level`
 event in the queue file, records, with the `as_set` it was recorded with and its rank;
@@ -5408,19 +5412,20 @@ where it stands against the plain level, and `keeps_urgent_place` for a build ma
 urgent before levels raised to a level that asks, which keeps its place in the queue
 while the operator's answer is out), its `rank` within the level, what it unblocks
 (`unblocks`), why (`reason`), the pointer to where that was said (`record`), the ruling
-that agreed to a level that asks (`agreed`) and who set it (`by`). A `queue.join` of a
+that agreed to a level that asks (`agreed`), the level question it was written under
+while the operator's answer is out (`asked`) and who set it (`by`). A `queue.join` of a
 build with a level on record may name the `level` it joined at, with its `as_set` and
-`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. No
-command writes a `build.level` or a `stage.start_set` yet; the log accepts them, and the
-reads take a level as it stands on record.
+`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. `mark`
+and the operator's answer to a level question write a `build.level`; no command writes a
+`stage.start_set` yet, and the reads take a level as it stands on record.
 
 **What joins and tickets carry.** `finish` in a queue project reads the build's level in
 the read of its gates. A build with a level on record joins with it at every join (the
 first, after its branch moved, and a finish again after an ejection, a leave or a hold):
 its `level`, its `as_set` as recorded, `keeps_urgent_place` included, and its `rank`, in
 the queue file's `join` and in `queue.join` alike, with `urgent` false; `finish --urgent`
-on it writes no `urgent` event and no `queue.urgent`, and a finish again of a member
-already waiting at its tip writes nothing about its level. A build with no level joins
+on it is refused, and a finish again of a member already waiting at its tip writes
+nothing about its level. A build with no level joins
 as before, with none of these fields. Every ticket a check takes in the machine's check
 line (a check waiting, a coordinated check's, a restored one, each pre-check part's)
 carries the build's level as `level_order` and `rank` (see The machine's check lock).
@@ -5439,6 +5444,54 @@ so. A read that fails keeps the level read last. A level or rank set otherwise r
 its ticket in place. The time out of the line counts toward neither the stall notice nor
 the line's stall clock. A run that holds a place, or that a lane has placed, runs to its
 end and records.
+
+**Setting a level.** `moxi rounds mark ROUND B<n> --kind KIND --reason TEXT` gives the
+stage's open build a kind, the level it gives and the rank it starts at; `--level LEVEL`
+sets the level alone and keeps the kind and rank, and `--rank N` sets the rank, alone or
+beside either. `--rank N` alone keeps the build's urgent place in the merge queue where it
+holds one: a build marked urgent with no level on record, or one whose level line keeps
+it (`keeps_urgent_place`). `--unblocks REF` goes with `--kind` and names
+what a kind that names what it unblocks unblocks. `--reason` is required, and
+`--record PTR` names where it was given. The mark is a lead's or the operator's: it is
+refused to the build's own builder, for a round that ended, a stage with no open build
+or one whose build ended, a kind or level not configured (with the list), any guard of
+the kind that doesn't hold, a rank outside -99 to 99 and a bad pointer, and `--kind`
+with `--level`, or with any other form of `mark`, is refused before anything is read.
+It writes one `build.level` line. A member of the build waiting in the merge queue is
+moved in the same call with a queue `level` event, and the mark says `merge queue: moved
+at once to LEVEL`; a member inside a running batch stays at its level until that batch
+ends (`in batch N at LEVEL until it ends`, the level the batch was built with). `--level parked` holds the build in every
+line, and any other level releases it.
+
+**A level that asks.** A level that declares `asks` is given only once the operator says
+yes to it for the round. A mark that would give it, with no standing yes of the operator's
+for the round and level, puts one question on the round's record, or names the one open already:
+one question for each round and level while it is open, `about` `level:<name>`, tagged
+`urgency`, `level-ask` and `kind:permission`, holding up no stage, with the options `a`
+(yes, the level) and `b` (no, the highest batched level that doesn't ask), and the reason
+it has no recommendation at the end of its text. Its origin is `--record`, else the
+stage at the build's newest commit, else its base. Until the operator answers, the build takes
+what the level's `unanswered` says: `below` (the shipped value) the highest batched level
+that doesn't ask, at once, but never lower than the level it stands at, and a build
+marked urgent before levels keeps its place in the merge queue (`keeps_urgent_place`);
+`target-red` the level itself, at once, when the kind needs its target red and the target
+reads red, else as `below`; `reason` the level itself when a reason is recorded with the
+mark; and `wait` nothing, so the mark says `level unchanged` and `it waits for the
+answer; after a yes, mark it again`. The `build.level` line
+written then names the question as `asked`. The answer, `moxi rounds rule ROUND Q<n>
+--chose a|b --record PTR`, writes in the same append a `build.level` line, with `agreed`
+the ruling, for every open build whose newest level line still names the question: the
+level asked on a yes, the level `b` names on a no; each such member waiting in the merge
+queue moves as a mark moves it. While that yes stands, a later mark gives the level at
+once, with `agreed`. Under `wait` no line names the question, so after a yes the lead
+marks the build again.
+
+**A kind that needs a ruling.** A kind that declares `needs_ruling` is given to a round's
+builds only while the operator's ruling `moxi rounds rule ROUND kind:KIND --record PTR`
+stands for that round. The kind must be configured and declare `needs_ruling`, else the
+ruling is refused; it may be ruled again, and `revoke:` takes one back, which closes the
+kind to the round's builds unless another such ruling stands. A build given the kind
+keeps it.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its
@@ -5501,8 +5554,8 @@ wrong and the fix:
 
 Any kind not configured is refused with the list of kinds; a change of a build's kind,
 level or rank needs a reason and is refused to the build's own builder; a rank is a
-whole number from -99 to 99. The guards are in `kind_guards.py`; no command runs them
-yet.
+whole number from -99 to 99. The guards are in `kind_guards.py`; `mark --kind` runs
+them.
 
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never

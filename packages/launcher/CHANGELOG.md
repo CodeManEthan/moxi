@@ -6,6 +6,18 @@
   was written, and `start_skipped(env)`, whether a session's start shows its seat no
   lines of its own (a headless launch, a fork, a session started inside a launch). Both
   read only.
+- The sessions shown a request are known by their id and their comms name, never by the
+  OS user's name, which every session of that user shares: a yes typed in a session that
+  never showed the request doesn't count from another one's showing.
+- A module can ask the user with no agent behind the request (interface 14,
+  `ask_approval(no_agent=True)`): the module's words go under the launcher's send-only name,
+  marked as taking replies until the request ends, to the chat or the operator's lane, and a
+  plain yes there is read as any door's. Nobody is told of its answer, and a yes typed to an
+  agent counts only from when that agent's session was shown the request. An open request is
+  now found by module and digest whoever asks: a second asker gets the same request, an
+  `untold` one is sent then, and the reply mark comes off once the request is answered, used,
+  ended or expired. The store takes step 16.
+
 - A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
   terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
   named headless launch's refusal names the terminal, slot and acp targets.
@@ -25,6 +37,24 @@
   was given (`notify_given`) hears of every end. `queue log` prints each notice's
   `needs`. Interface 13 adds `queue_notices(since, needs=None)`. `tick.OWNER_ALONE` is
   gone; an old `owner_alone` notice reads as one for the tender.
+- `queue replace`'s refusal of `--level` and `--rank` names `moxi rounds mark ROUND B<n>
+  --level LEVEL` (or `--rank N`) `--reason TEXT` for a build, in a rounds that offers it,
+  and for a job tied to no build says to remove it and add it again with `--level`;
+  `queue add --level` of a level that asks says the build is marked instead, which puts
+  the operator's question.
+- On `--target acp`, the bind wait no longer takes another session's hold of the
+  launch's name for its own while the launch has no session id: the hold counts only
+  once turns finds the launch's own ACP host. Of two launches of one name at the same
+  moment, one gets its first turn and the other ends `identity-taken` (3).
+- A project preset's launch on `--target acp` gets the preset's next free comms name for
+  every harness with an `acp` mode, Antigravity, Grok, Muse and Copilot included, since
+  comms' ACP wrapper binds it (`catalog.names_by`); the launch's own target decides, so
+  the same preset in a terminal or a slot gets none. A preset that sets no target has a
+  sequence when some target takes a name: `presets show` marks such names `(on acp only)`,
+  and the launch page's button names none where the target's rows leave the identity
+  out. A named launch on `acp` can be resumed: comms' ACP wrapper gets `--resume` and
+  keeps the name, scope and directors; a comms whose wrapper doesn't hand it on is
+  refused (upgrade moxi-comms). A fork on `acp` stays refused.
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that

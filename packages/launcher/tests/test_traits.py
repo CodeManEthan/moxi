@@ -374,8 +374,9 @@ def probe_joiner_work(harness, monkeypatch):
 
 
 def probe_name_sequence(harness, monkeypatch):
-    """A project preset draws a name when the harness carries an identity."""
-    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    """A project preset on a slot draws a name when the harness carries an identity. One
+    that sets no target, or sets `acp`, is read by `catalog.names_by` alone (below)."""
+    preset = presets.Preset("project", "kestrel", {"harness": harness, "target": "slot"})
     return agent_names.has_sequence(preset)
 
 
@@ -654,6 +655,20 @@ def plain_reads() -> set[str]:
                         and isinstance(node.value, ast.Name) and node.value.id == "catalog"):
                     found.add(f"{module}.{func.name}")
     return found
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_on_acp_every_harness_gets_its_name_through_the_wrapper_whatever_its_traits(harness):
+    assert catalog.names_by(harness, catalog.ACP_TARGET) == "wrapper"
+    for target in ("terminal", "slot", "headless", None):
+        assert catalog.names_by(harness, target) == traits_of(harness).identity
+    has_acp = "acp" in catalog.load(harness).modes
+    named = catalog.named_on(harness)
+    assert (catalog.ACP_TARGET in named) == has_acp
+    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    assert agent_names.has_sequence(preset) == bool(named)
+    on_acp = presets.Preset("project", "kestrel", {"harness": harness, "target": "acp"})
+    assert agent_names.has_sequence(on_acp)
 
 
 def test_no_launcher_site_reads_plain_but_the_composer_s():

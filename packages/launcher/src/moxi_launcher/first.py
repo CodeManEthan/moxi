@@ -150,11 +150,16 @@ class HandoffUnreadable(Exception):
 # -- the text ---------------------------------------------------------------------------
 
 
+def comms_name(env: Mapping[str, str] | None = None) -> str | None:
+    """The caller's comms identity, from comms' stamp in its environment, or None."""
+    caller_env = os.environ if env is None else env
+    return caller_env.get(comms_name_env() or "", "").strip() or None
+
+
 def actor(env: Mapping[str, str] | None = None) -> str:
     """Who launched, as the header names them: the caller's comms identity when its
     environment holds comms' stamp, else the OS user name."""
-    caller_env = os.environ if env is None else env
-    name = caller_env.get(comms_name_env() or "", "").strip()
+    name = comms_name(env)
     if name:
         return name
     try:

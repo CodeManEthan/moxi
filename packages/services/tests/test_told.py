@@ -137,12 +137,13 @@ def test_the_operators_own_acts_an_agents_pause_and_resume_and_revoke_tell_nothi
 # --- the order: a stop after each step ----------------------------------------------------
 
 def test_a_stop_before_the_turn_off_is_finished_by_the_next_run(
-        fake, site, capsys, clock, agent_run, teller):
+        fake, site, capsys, clock, agent_run, agent, teller):
     row = a_timer(fake)
     approve(row)
     change_nightly()
     fake.apply_fails = True  # the turn-off doesn't happen: as if the run stopped there
     run(capsys, "enable", "nightly")
+    agent["harness"] = None  # the pass runs outside every session
     found = store.read_ledger()
     assert found.standing(row.id) is None
     assert [m.mark for m in found.marks] == ["to turn off"]
@@ -157,7 +158,7 @@ def test_a_stop_before_the_turn_off_is_finished_by_the_next_run(
 
 
 def test_a_stop_after_the_mark_and_before_the_delivery_mails_once_at_the_next_run(
-        fake, site, capsys, clock, agent_run, teller):
+        fake, site, capsys, clock, agent_run, agent, teller):
     row = a_timer(fake)
     approve(row)
     change_nightly()
@@ -165,6 +166,7 @@ def test_a_stop_after_the_mark_and_before_the_delivery_mails_once_at_the_next_ru
     run(capsys, "enable", "nightly")
     assert len(owed()) == 1 and teller.mails() == []
     teller.raises = None
+    agent["harness"] = None  # the pass runs outside every session
     assert watch.run_pass(say=lambda _line: None) == 0
     assert len(teller.mails()) == 1
     assert watch.run_pass(say=lambda _line: None) == 0
@@ -375,11 +377,13 @@ def test_no_text_names_the_services_page():
 
 
 def test_the_mail_quoted_back_by_an_agent_approves_nothing(
-        fake, site, capsys, clock, agent_run, teller):
+        fake, site, capsys, clock, agent_run, agent, teller):
     row = a_timer(fake)
     approve(row)
     change_nightly()
     run(capsys, "enable", "nightly")
+    agent["harness"] = None  # only a run outside every session mails it
+    assert watch.run_pass(say=lambda _line: None) == 0
     mail = teller.records[teller.mails()[0]].text
     code = store.read_ledger().waiting(row.id).code
     assert f"Its code is {code}." in mail

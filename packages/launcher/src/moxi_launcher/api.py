@@ -34,6 +34,7 @@
     start_skipped(env) -> bool              # interface 15: a start that shows a seat nothing
     ask_approval, read_approval, use_approval, free_approval  # interface 11: a module's
                                             # request for one act of the user's (`approvals`)
+    ask_approval(..., no_agent=True)        # interface 14: a request no agent asks
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
