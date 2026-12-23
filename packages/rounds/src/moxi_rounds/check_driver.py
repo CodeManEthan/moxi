@@ -1,5 +1,5 @@
-"""One driver at a time for a build's whole check, in a project that names the machines
-its check may run on (`check_places`).
+"""One driver at a time for a build's whole check, in a project that names the places its
+check may run (`check_places`).
 
 A check that names no place itself drives its build: it holds the build's lock
 (`build_lock`, one file for each round and stage) from before its first pre-check part
@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -81,6 +81,9 @@ class Driver:
         self.full = False
         #: The number of the round's last event as the command began.
         self.began = 0
+        #: Called with the round's state at each read of a wait's poll; it may raise to end
+        #: the wait. None for none.
+        self.watch: Callable[[states.State], None] | None = None
         self._carried: str | None = None
         self._next_poll_s = 0.0
         self._lock = ExitStack()
@@ -93,14 +96,16 @@ class Driver:
         self._lock.close()
 
     def begin(self, name: str, where: write.Where, settings, *, full: bool = False,
-              wait_s: float = write.WAIT_S) -> None:
+              wait_s: float = write.WAIT_S,
+              read: Callable[[], write.View] | None = None) -> None:
         """Read the round `name`, whose log is at `where`, and drive the stage's build
         when it is open and its project sets `check_places`; `full` says that the check is
-        the project's full one. Nothing is read where no project sets it."""
+        the project's full one. Nothing is read where no project sets it. `read` reads the
+        round in place of `write.look`."""
         self.name, self.where, self.full = name, where, full
         if not check_places.any_order(settings):
             return
-        view = write.look(where, wait_s=wait_s, env=self.env)
+        view = write.look(where, wait_s=wait_s, env=self.env) if read is None else read()
         build = builds.current(view.state, self.stage)
         self.drives = (build is not None and build.ended is None
                        and check_places.order(settings, build.repo) is not None)
@@ -138,6 +143,8 @@ class Driver:
         except (RoundsError, OSError):
             return
         self.look(state)
+        if self.watch is not None:
+            self.watch(state)
 
     def look(self, state: states.State) -> None:
         """Raise `checking._AlreadyChecked` where `state` holds a run of the build's whole

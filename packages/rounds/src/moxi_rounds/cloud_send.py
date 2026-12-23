@@ -723,14 +723,19 @@ class Checked:
     def see(self) -> tuple[Standing, states.State]:
         """Where the newest request stands now, and the round's state it was read from:
         the log under the round's lock, then the request's branch with no lock held."""
+        state = self.read_log()
+        return self.stand(state, self.newest(state)), state
+
+    def read_log(self, *, if_due: bool = False) -> states.State:
+        """The round's state, read under its lock, and the build with it (`read_build`)."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
-        self.read_build(view)
+        self.read_build(view, if_due=if_due)
         newest = self.newest(view.state)
         if self._joined is not None and (
                 newest is None or newest["n"] != self._joined.request["n"]):
             # What it waited on is replaced, also where the newer one can't be read now.
             self._joined = None
-        return self.stand(view.state, newest), view.state
+        return view.state
 
     def stand(self, state: states.State, request: Mapping | None) -> Standing:
         """Where `request` stands by `state` and its branch, read now."""
@@ -1056,7 +1061,12 @@ class Checked:
         self._look_at_gate()
 
     def _leave_count(self) -> None:
-        if self.count is not None:
+        """Leave the launcher's command count, once; a check that may still run on a
+        machine keeps its count, to come back into."""
+        if self.count is not None and self.among_places:
+            if not self.count.left:
+                self.count.leave(WAITS_ON)
+        elif self.count is not None:
             self.count.leave(WAITS_ON)
             self.count = None
 
@@ -1268,10 +1278,7 @@ class Checked:
             self._pause(POLL_S)
         elif found.state in (NONE, DEAD):
             if found.state == DEAD and found.request["n"] in self._mine:
-                raise NoResult(
-                    f"no result on {found.request['branch']} in {found.passed_s:.0f} s"
-                    + (f" (session {found.session})" if found.session else ""),
-                    f"{self.command} --wait asks for a fresh session")
+                raise self.no_result_in_time(found)
             self.cloud()
             self.ask(found, most=REQUESTS_MAX if found.state == DEAD else None)
         elif found.state == UNSENT:
@@ -1285,6 +1292,12 @@ class Checked:
         else:
             return self._ended(found)
         return None
+
+    def no_result_in_time(self, found: Standing) -> NoResult:
+        """What a check ends with that waited for the session of a dead request in vain."""
+        return NoResult(f"no result on {found.request['branch']} in {found.passed_s:.0f} s"
+                        + (f" (session {found.session})" if found.session else ""),
+                        f"{self.command} --wait asks for a fresh session")
 
     def _join(self, found: Standing) -> None:
         self._joined = found

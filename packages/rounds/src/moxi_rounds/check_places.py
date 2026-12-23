@@ -46,6 +46,7 @@ fits (`CloudStep.act`):
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -212,6 +213,24 @@ class Choice:
         """Whether this machine is one of the places."""
         return own.PLACE_HERE in self.places
 
+    @property
+    def cloud(self) -> bool:
+        """Whether the cloud is one of the places, and not out for the command."""
+        return own.PLACE_CLOUD in self.places and own.PLACE_CLOUD not in self._dropped
+
+    @property
+    def lanes(self) -> tuple[str, ...]:
+        """The lanes among the places, in order."""
+        return tuple(one for one in self.places
+                     if one not in (own.PLACE_HERE, own.PLACE_CLOUD))
+
+    def before_cloud(self) -> Choice:
+        """The same choice, and what it is told, with the places ahead of the cloud
+        alone."""
+        found = copy.copy(self)
+        found.places = self.places[:self.places.index(own.PLACE_CLOUD)]
+        return found
+
     def asked(self, lane: str, answer_by_s: float) -> None:
         """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
         first call for a lane counts."""
@@ -226,10 +245,10 @@ class Choice:
         """`place` offered a place the check could not take, and `why`: not its say."""
         self._why[place] = why
 
-    def drop(self, lane: str, why: str) -> None:
-        """`lane` is out for the rest of the command, and `why`."""
-        self._dropped.add(lane)
-        self._why[lane] = why
+    def drop(self, place: str, why: str) -> None:
+        """`place`, a lane or the cloud, is out for the rest of the command, and `why`."""
+        self._dropped.add(place)
+        self._why[place] = why
 
     def takes(self, now_s: float) -> tuple[str, ...]:
         """The machines the check would start at now, in the project's order."""
