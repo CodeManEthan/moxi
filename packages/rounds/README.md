@@ -2738,22 +2738,29 @@ sends the landing notices once.
 `batches_at_once` lets a project run more than one batch by stacking each new one on the
 newest running candidate. The default, 1, keeps one batch at a time. With a higher cap,
 the lander takes waiting members eagerly once the newest batch has been pushed and has
-no red, cancelled or absent reading. The stacked batch's branch and id name that
+no red, cancelled or absent reading, or has one and its one rerun has started with no
+job open but those that were red or cancelled before it. A red local run still keeps a
+stack off it, as does a rerun that reads red, or one with a job open that had no verdict
+yet, such as one skipped before. The stacked batch's branch and id name that
 candidate as their base, and its queue event names the lower batch as `on`. It cannot
 land while an older batch runs. If the lower batch lands by fast-forward, the stacked
 candidate lands by fast-forward with no new run. If the lower batch lands carried, the
 stacked batch is carried or rebuilt by the same rule, with the lower batch's carry
 read as main's change. If a lower batch ends
 without landing, every batch above it ends too and its members return to their places.
-The next lander pass completes a cascade interrupted by a killed lander.
+So a batch stacked on one whose rerun then reads red ends when that batch ends on its
+red path, and lands after it when it lands excused. The next lander pass completes a
+cascade interrupted by a killed lander.
 
 Source groups (survivors of a departure, a red batch's rest, suspect, halves and
 confirmation groups, a released hold, and each-alone groups and role-less join-order
 halves recorded by an older lander) run beside other
-batches, do not count against `batches_at_once`, and run alone. Nothing stacks while a
-source group runs or an unbuilt one remains. Stacking is eager, so the first member to
-join while one slot is open may run as a one-member batch. While the queue is paused, a
-group with no urgent member is not built, and it keeps no urgent member waiting.
+batches, are built whatever `batches_at_once` says, and run alone. Nothing stacks while
+a source group runs or an unbuilt one remains, except a survivors group outside a hunt:
+a batch stacks on it by the same rule as on any batch, and it then counts against
+`batches_at_once`, so with the default of 1 nothing stacks on it. Stacking is eager,
+so the first member to join while one slot is open may run as a one-member batch.
+While the queue is paused, a group with no urgent member is not built, and it keeps no urgent member waiting.
 
 **Beside a hunt.** A red batch that is halved starts a hunt: its first batch's tree (the
 batches its groups, and their groups, were built from) runs until the failing build is
@@ -2770,9 +2777,9 @@ Urgent members that wait while the beside batch runs are built at once as one ba
 stacked on it (or on the newest batch stacked on it), in a pass that built no source
 group, when exactly one hunt runs, every other running batch belongs to the beside tree,
 and that tree runs fewer than `batches_at_once` batches. The newest batch must be no
-source group and must have been pushed with no red, cancelled or absent reading and no
-red local run, and only members of its target are taken. So with the default of 1
-nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
+source group and must have been pushed with no red local run and no red, cancelled
+or absent reading but one its going rerun allows, as above, and only members of its
+target are taken. So with the default of 1 nothing stacks beside a hunt, and with 2 the lander runs the hunt's batches, the beside
 batch and one batch on it: one more CI run during a halving. A member that is not urgent
 waits until the beside tree or the hunt ends. The stacked batch belongs to the beside
 tree and lands after the beside batch; a beside batch that ends without landing ends it
@@ -4237,7 +4244,8 @@ ticket; the full command runs no pick.
 much CI a running batch may have left and still finish under the critical hold: a whole
 number from 0 to 240, 10 by default.
 `defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
-stack cap. It must be a whole
+stack cap: the running batches a new one may stack beside, a survivors group among them
+counting. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
 is a comms name told about a queue project's queue as a
 whole and about a red main whose owner has no running session. An open install step is
