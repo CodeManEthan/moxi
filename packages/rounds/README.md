@@ -5200,11 +5200,14 @@ asks about it, and `moxi config set rounds watched_paths_guard.enabled true` tur
 on. A change reaches a running session only at its start or at a `ready` (a resume, a
 clear, a compaction). Each path and entry is named once per agent in a session's
 endpoint process. It sees the file-writing tools of Claude Code (`Write`, `Edit`),
-Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`) and
+Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`),
+Antigravity (`write_file`, `edit_file`) and
 Pi (`write`, `edit`, a `codemode` script's calls among them,
 each path read as Pi reads it, `moxi.paths.pi_path`; one that can't be placed is in no
 project): a shell command that writes a file is not seen, and neither
-is any OpenCode write, since turns has no point before an OpenCode tool call. In a
+is any OpenCode write, since turns has no point before an OpenCode tool call. Grok's
+writes aren't seen either, since the names of Grok's write tools aren't known and turns
+reads no Grok call for the files it writes. In a
 linked git worktree, patterns are matched from the worktree's own top, at the root's
 place in it.
 

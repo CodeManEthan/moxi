@@ -9,6 +9,8 @@
   over only the start, and with no start on record when it was commissioned. The phone's
   list, a round's sheet, the Key and the placed round block show them too. The board's
   `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
+- The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
+  aren't seen, since the names of its write tools aren't known.
 - A verdict recorded inside a launch carries the launch's request id, and the read API's
   `launch_results` says, for each launch that claimed a step recording its own result or
   was queued for one, whether that result is recorded.
