@@ -1,0 +1,20 @@
+{
+  "tip": "f55b1efb4b9dfff44ee5c1e28c7d333f00344c1e",
+  "base": "9d93acdc606f27279f0780107da40695e95cdb55",
+  "command": "uv run --locked moxi-dev check --base 9d93acdc606f27279f0780107da40695e95cdb55",
+  "exit": 1,
+  "packages": {
+    "comms": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/comms/src/moxi_comms/daemon.py:2421 unresolved attribute still uses 'delivered'",
+    "static: renames packages/comms/tests/test_seat_holders.py:121 string lookup still names 'environ'",
+    "static: renames packages/comms/tests/test_seat_holders.py:192 unresolved attribute still uses '_client'",
+    "static: renames packages/comms/tests/test_seat_holders.py:196 unresolved attribute still uses '_client'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 495,
+  "notes": "Static step renames failed (4 leftovers, all on lines the build added or changed), so no suites ran; comms suite not run. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 linked as 1248 and launched fine; npm ci ok."
+}
