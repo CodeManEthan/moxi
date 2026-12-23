@@ -27,6 +27,14 @@ says so:
 - `set_hold(target, stage, held=..., record=..., by=...)` puts a stage of a round, or
   every stage of a project, on hold, or takes the hold off, with one `hold.marked` event
   in the round's log or the project's. `on_hold` says whose mark wins and reads it.
+
+Beside them, a change of a build's urgency level, by a lead or the operator, with a reason:
+
+- `set_level(round, stage, kind=..., level=..., rank=..., reason=..., by=...)` sets the
+  kind of the stage's open build and the level it gives, or the level alone, or the rank,
+  after the guards a commission runs (`kind_guards`), with one `build.level` line. A level
+  that asks puts its question first (`level_asks`). A member waiting in the merge queue is
+  moved in the same call, with a queue `level` event.
 """
 
 from __future__ import annotations
@@ -34,8 +42,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (corrections, ending, folders, pointers, questions, stages, state, tagging,
-               write)
+from . import (builds, corrections, ending, folders, kind_guards, level_asks, levels,
+               pointers, questions, stages, state, tagging, write)
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, Unmet
 
@@ -353,13 +361,168 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool, record: st
                    failed=written.failed)
 
 
+@dataclass(frozen=True)
+class LevelSet:
+    """A level set on a build: the `name` of its round, the `stage`, the `event` written
+    (None under an `unanswered` of `wait`), the `level` it is at now, the level `question`
+    put or named for it (`asked` is true when this call put it), `why` the level was
+    reached, in words, `queue` what the merge queue does with it, in words (None for a
+    build waiting in no queue), and `failed` each after-append callback that raised."""
+
+    name: str
+    stage: str
+    event: dict | None
+    level: str | None = None
+    question: str | None = None
+    asked: bool = False
+    why: str | None = None
+    queue: str | None = None
+    failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
+              level: str | None = None, rank=None, unblocks: str | None = None,
+              reason: str | None = None, record: str | None = None, settings=None,
+              wait_s: float = write.WAIT_S, at: str | None = None,
+              env=None) -> LevelSet:
+    """Set the kind (and the level it gives), the level, or the rank of the open build of
+    `stage` in the round `target`, with `reason`, and `record` where it was given.
+
+    Raises `BadArgument` for flags that don't go together, and `Refused` for a round that
+    ended, a stage with no open build, an unknown kind or level, a guard of the kind that
+    doesn't hold, a missing reason, the build's own builder as `by`, or a bad rank or
+    pointer. A level that asks, with no yes on record for the round and level, puts one
+    question for the round and level, or names the open one."""
+    if kind is not None and level is not None:
+        raise BadArgument("--kind sets the level its kind gives, and --level sets one",
+                          "give --kind, or --level")
+    if unblocks is not None and kind is None:
+        raise BadArgument("--unblocks names what a kind unblocks", "give it with --kind")
+    if kind is None and level is None and rank is None:
+        raise BadArgument("nothing says what to change",
+                          f"moxi rounds mark {target} {stage} --kind KIND | --level LEVEL "
+                          "| --rank N --reason TEXT")
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round", "name it as <project>/<slug>")
+    if not questions.STAGE.fullmatch(stage or ""):
+        raise BadArgument(f"{stage!r} is not a stage's id", "name the stage as B<n>")
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    configured = levels.configured(settings)
+    flags = (f" --kind {kind}" if kind else "") + (f" --level {level}" if level else "")
+    again = f"moxi rounds mark {name} {stage}{flags} --reason TEXT"
+    read: dict = {}
+
+    def gate(view):
+        build = levels.open_build(view.state, stage)
+        if build is None:
+            if builds.current(view.state, stage) is not None:
+                return Unmet(f"{stage} ended; nothing carries its level any more",
+                             f"moxi rounds show {name}")
+            return Unmet(f"{stage} of {name} has no build to set a level on",
+                         f"moxi rounds commission {name} {stage}")
+        unmet = []
+        found_kind = None
+        if kind is not None:
+            unmet += kind_guards.refusals(
+                kind, name=name, state=view.state, stage=stage, unblocks=unblocks,
+                rank_value=rank, is_change=True, reason=reason, by=by,
+                settings=settings, env=env)
+            found_kind = kind_guards.configured(settings).get(kind)
+        else:
+            unmet += kind_guards.change(stage, state=view.state, reason=reason, by=by)
+            bad_rank = None if rank is None else kind_guards.rank(rank)
+            if bad_rank is not None:
+                unmet.append(bad_rank)
+        if record is not None:
+            bad = pointers.unmet(record, f"{again} --record PTR")
+            if bad is not None:
+                unmet.append(bad)
+        now = levels.recorded(view.state, stage)
+        wanted = (level if level is not None
+                  else found_kind.level if found_kind is not None
+                  else now.get("level") if now is not None
+                  else levels.plain(configured).name)
+        target_level = next((one for one in configured if one.name == wanted), None)
+        if target_level is None:
+            listed = ", ".join(one.name + (f": {one.doc}" if one.doc else "")
+                               for one in configured)
+            unmet.append(Unmet(f"no level {wanted}; the levels are: {listed}",
+                               "give one of them"))
+        if unmet:
+            return unmet
+        kept_kind = kind if kind is not None else (now or {}).get("kind")
+        if found_kind is None and kept_kind is not None:
+            found_kind = kind_guards.configured(settings).get(kept_kind)
+        new_rank = (int(str(rank).strip()) if rank is not None
+                    else found_kind.rank if kind is not None and found_kind is not None
+                    else (now or {}).get("rank", 0))
+        commissioned = next((one for one in view.state.history
+                             if one.get("n") == build.n), {})
+        base = {"stage": stage, "by": by}
+        for key, value in (("build", commissioned.get("build")), ("kind", kept_kind),
+                           ("unblocks", unblocks if kind is not None
+                            else (now or {}).get("unblocks")),
+                           ("reason", reason), ("record", record)):
+            if value is not None:
+                base[key] = value
+        read.update(build=build, kind=kept_kind, placed=level_asks.placed(
+            view.state, stage, level=target_level, configured=configured,
+            kind=found_kind, rank=new_rank, base=base, reason=reason,
+            settings=settings, env=env))
+        return None
+
+    def act(view):
+        placed, build = read["placed"], read["build"]
+        question, put = None, None
+        if placed.asked is not None:
+            question = level_asks.open_question(view.state, placed.asked.name)
+            if question is None:
+                put = level_asks.question_entry(
+                    view.state, name=name, stage=stage, level=placed.asked,
+                    configured=configured, kind=read["kind"],
+                    origin=record or level_asks.origin_of(build, stage), by=by, at=at)
+        asked_id = (question.id if question is not None
+                    else put.fields["id"] if put is not None else None)
+        line = None if placed.fields is None else dict(placed.fields)
+        if line is not None and asked_id is not None:
+            line["asked"] = asked_id
+        said = None if line is None else level_asks.move_waiting(
+            name, line, repo=build.repo, by=by, settings=settings, configured=configured,
+            env=env)
+        return line, put, asked_id, said
+
+    def event(_view, result):
+        line, put, _asked, _said = result
+        entries = [] if put is None else [put]
+        if line is not None:
+            entries.append(write.Entry(levels.LEVEL, line, log=write.ROUND))
+        return entries or None
+
+    try:
+        written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
+                               gates=[ending.takes_new_work(name, "a mark"), gate],
+                               act=act, event=event, wait_s=wait_s, at=at, env=env)
+    except NoLog:
+        raise NoRound(name) from None
+    line, put, asked_id, said = written.result
+    return LevelSet(name=name, stage=stage, event=line,
+                    level=None if line is None else line["level"], question=asked_id,
+                    asked=put is not None, why=read["placed"].why, queue=said,
+                    failed=written.failed)
+
+
 __all__ = [
     # keep-sorted start
     "HoldSet",
+    "LevelSet",
     "Marked",
     "Tagged",
     "reopen",
     "set_hold",
+    "set_level",
     "tag",
     "widen",
     # keep-sorted end

@@ -249,12 +249,13 @@ TYPES = _types(
     # its `rank` within the level (a whole number from -99 to 99, higher first), what the
     # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said
-    # (`record`), the ruling that agreed to a level that asks (`agreed`) and who set it
-    # (`by`). The newest after the build's commission is what stands; a later edit of the
-    # config changes nothing of it.
+    # (`record`), the ruling that agreed to a level that asks (`agreed`), the question
+    # put to the operator for a level that asks while the answer is out (`asked`, `Q<n>`)
+    # and who set it (`by`). The newest after the build's commission is what stands; a
+    # later edit of the config changes nothing of it.
     EventType("build.level",
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
-               "record", "agreed", "by"),
+               "record", "agreed", "asked", "by"),
               required=("stage", "level", "as_set", "rank", "by")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found

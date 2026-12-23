@@ -110,7 +110,8 @@ LEVEL_SET = {"stage": "B1", "level": "Plain",
              "as_set": {"runs": "batched", "lands_while_paused": False, "side": "plain"},
              "rank": 0, "by": "atlas"}
 LEVEL_ALL = {**LEVEL_SET, "build": "a1b2c3", "kind": "fix", "unblocks": "B2",
-             "reason": "the next stage waits on it", "record": "comms:12", "agreed": "R3"}
+             "reason": "the next stage waits on it", "record": "comms:12", "agreed": "R3",
+             "asked": "Q2"}
 
 
 def test_a_level_set_passes_with_all_its_fields_and_with_the_required_ones_alone():

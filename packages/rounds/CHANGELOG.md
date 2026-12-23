@@ -24,6 +24,22 @@
   `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
 - The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
   aren't seen, since the names of its write tools aren't known.
+- `moxi rounds mark ROUND B<n>` takes `--kind KIND [--unblocks REF]`, `--level LEVEL`
+  and `--rank N`, with a required `--reason` and an optional `--record`: a lead or the
+  operator, never the build's own builder, sets the open build's kind and the level it
+  gives, its level, or its rank, after the kind's guards, with one `build.level` line.
+  A member waiting in the merge queue moves at once with a queue `level` event; one in a
+  running batch stays at its level until the batch ends. A level that asks puts one
+  question for the round and level (tags `urgency`, `level-ask`, `kind:permission`;
+  `about` `level:<name>`; options a and b, and the reason it has no recommendation), or
+  names the open one, and the level's `unanswered` decides what the build takes until
+  the operator answers. The operator's answer sets the level of every build it was asked for
+  in the same append, and moves those waiting. `build.level` gains an optional `asked`.
+- `moxi rounds rule ROUND kind:KIND` opens a configured kind that declares
+  `needs_ruling` to the round's builds; `revoke:` takes it back. `corrections.KINDS`
+  gains `a kind opened`.
+- `finish --urgent` is refused for a build with a level on record, with the `mark
+  --level` fix; before, it was taken and did nothing.
 - A build with an urgency level on record joins the queue with it at every join, its
   `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
   `finish --urgent` on it marks nothing. Every check ticket carries the build's level
