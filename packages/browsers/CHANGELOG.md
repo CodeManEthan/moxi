@@ -10,6 +10,21 @@
   config variables and its default config files, then runs the real program past the
   shim folder. The doctor gains a `shim` row. In a call too long to check whole, the
   guard now places the files `tee`, `truncate` and `sed -i` write as it does a removal's.
+- `open` and the deny list read an address as the browser does: an http or https
+  address that could be read two ways (a backslash, a user part, an escape or other
+  letters in the host, a space or a control character, no `//` after the scheme) is
+  refused, and `.` and `..` path segments are resolved before the lists compare it.
+- `moxi browsers open NAME URL --person` opens a profile's browser on your own screen, to
+  sign in by hand: your act, checked like every other (the profile, its holds, its sites
+  and the challenge list, the copy checks, `extra_args` and the binary). The browser
+  starts as the binary itself with browsers' own switches, the automation feature off, no
+  proxy variable and no debugging port, and a small process of the open's own stays with
+  it, so it outlives the command and its profile is released when it ends. An agent's
+  `open` is refused in this version, naming what it still waits for: the profile-open
+  guard on and covering its session, the check of the network, the watch of its pages,
+  and on macOS a separate display. A `--password-store` in `extra_args` that the store can't use is refused at
+  open. When an agent's session ends, turns tells browsers, which closes its browser.
+  `repair-audit` closes every agent's browser first. The doctor gains an open row.
 - The profile-open guard, `browsers.profile-open`, which turns runs while
   `guard.profile_open` is on (it ships off): it refuses an agent's Claude Code, Codex,
   OpenCode or Pi tool call that would change browsers' config or state by hand, launch or
@@ -26,8 +41,8 @@
   an account you signed in to by hand), `close` and `repair-audit` complete the set. `add`,
   `retire`, `clear` and `repair-audit` are the person's: run at their own terminal they act
   at once, and from anywhere else they change nothing, exit 3 and print the command to run.
-  `open` says it isn't built yet. The doctor gains rows for the registered profiles,
-  unregistered signed-in stores and moved folders.
+  The doctor gains rows for the registered profiles, unregistered signed-in stores and
+  moved folders.
 - browsers makes the separate display an agent's browser runs on, headed and never on the
   person's screen: on Linux an Xvfb of the open's own, found at its usual places and never
   on the PATH, that only a program holding its private key may use; on Windows a desktop
@@ -35,7 +50,7 @@
   refused, saying why. A display and the programs started on it end when the process that
   made it ends, a start that fails leaves nothing, and a display left behind is ended by
   its recorded process. Its doctor row says whether a display can be made here and which
-  are in use. Nothing opens a browser yet.
+  are in use.
 - browsers keeps each profile's state: a mutex taken before the audit's, a whole open
   record, and the recovery of an open left behind, which ends its recorded processes,
   refuses a store in use or a browser lock it can't explain, and removes a crashed

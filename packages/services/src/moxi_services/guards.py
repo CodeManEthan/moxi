@@ -12,10 +12,11 @@ when turns' `guards.run` names it. Both refuse in the same words.
 (`schedule.MATCH`, read case-blind) passes only a command that may turn a schedule or a
 login service on, or reach an approval: a scheduler word with a turn-on verb after it
 (`systemctl` and `enable`), `at`, `batch` or `crontab` where a command may start, a D-Bus
-client with `systemd1`, `moxi services` with `approve` or `decline`, or a program that
-types into a terminal with the word that makes it type, and a scheduler command whose text
-names services' approval watch (`services-approvals`, `services.approvals`). So
-`systemctl status`, `reg query`, `launchctl list`, `tmux ls`, `git log --grep crontab`
+client with `systemd1`, `moxi services` with `approve` or `decline`, `launcher` followed by
+`answer` in a text that holds `moxi`, or a program that types into a terminal with the word
+that makes it type, and a scheduler command whose text names services' approval watch
+(`services-approvals`, `services.approvals`). So `systemctl status`, `reg query`,
+`launchctl list`, `tmux ls`, `git log --grep crontab`, `git log --grep="launcher answer"`
 and a stop of any other unit never reach the judge.
 
 It fails closed (`on_error = "deny"`): a judge that raises or overruns its bound refuses

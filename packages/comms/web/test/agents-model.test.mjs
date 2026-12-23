@@ -448,7 +448,7 @@ test("without launcher: no where, comms' cache fact, no loud case", () => {
 
 // --- comms' words for the connector's binding ----------------------------------------------------
 
-const CONNECTOR = "Claude's apps, through the connector";
+const CONNECTOR = "a chat app, through the connector";
 
 test("the connector's binding has comms' words for it as its where, with or without launcher", () => {
   const app = bound("claude-app", { adapter: "connector", via: CONNECTOR });

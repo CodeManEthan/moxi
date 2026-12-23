@@ -3155,16 +3155,29 @@ refuses its ID as unknown.
 ## The run queue
 
 With comms installed, every queued job must have either the configured comms queue owner
-or a named `--notify` recipient. The queue owner receives every terminal, failure, hold,
-stall and chain notice; the named recipient remains a de-duplicated copy. A manual hold
-writes and attempts its notice immediately, then writes one reminder if that same hold
-is still open after `queue.stall_notice_minutes` (60 by default). Releasing and holding
-again starts a new reminder clock.
+or a named `--notify` recipient. Each notice is classed when it is written by who it
+needs, and told by its class:
 
-Notice obligations and their owner/copy results are queue events, so `queue show --json`
-and Home's queue block keep them visible when a send fails or comms is unavailable.
-Terminal jobs are retained past the normal queue sweep until the owner obligation is
-resolved.
+| needs | what | told to |
+| --- | --- | --- |
+| a lead | a failed check job; a round job that failed for its work; a job outside a round whose `--notify` was given, at any end; a round job's `done` end where rounds' next step needs a lead or the operator | the job's notify name, the queue owner copied once |
+| the tender | a stall, a hold reminder, a launch refused or a job that failed for a cause outside its work (usage, a lost run, a rate-limited turn, a command's exit 75), commits missing or left uncommitted at a done end, a `--notify-on failed` job's `done` end | the queue owner alone; with none set, the notify name |
+| nothing | a job held, removed, displaced or handed off by hand; a round job's `done` end whose next step is already queued; a `done` end of a job outside a round that named nobody | no one: kept, its `told` `not-sent` "needs nothing" |
+
+A round job's `done` end carries rounds' `next_line` for its stage (rounds' read API
+interface 13) as its last line. Where rounds isn't installed, doesn't offer it or can't
+read the round, the end needs a lead and its detail's `needs_why` says why. A notice
+written before notices were classed is told as it was then. A manual hold writes its
+notice at once, then writes one reminder if that same hold is still open after
+`queue.stall_notice_minutes` (60 by default). Releasing and holding again starts a new
+reminder clock.
+
+Notice obligations and their owner/copy results are queue events, so `queue show --json`,
+`queue log` (which prints each notice's `needs`) and Home's queue block keep them visible
+when a send fails or comms is unavailable. Terminal jobs are retained past the normal
+queue sweep until the owner obligation is resolved; one that needs nothing is resolved
+once written. The launcher's read API offers them as `queue_notices(since, needs=None)`
+(interface 13), `needs` one of `lead`, `tender` or `nothing`.
 
 The run queue holds agent launches and commands waiting their turn. An agent job is a
 brief plus the launch settings passed beside it, never as headers inside it:
@@ -3225,8 +3238,8 @@ The settings, each a flag of `queue add`:
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
-| `--notify NAME` | `queue.notify_default` | who is told of the job's end and a cut-off; where comms is installed one is required (`no-notify`) |
-| `--notify-on failed` | unset | the notify name is told of a failure or a cut-off only; while comms names a queue owner, a `done` end goes to the owner alone |
+| `--notify NAME` | `queue.notify_default` | who is told of the job's end; where comms is installed one is required (`no-notify`). Given, a job outside a round tells it of every end, the queue owner copied; an `--again` copy keeps that only while it keeps the name |
+| `--notify-on failed` | unset | the notify name is told of a failure only; while comms names a queue owner, a `done` end goes to the owner alone; a cut-off the job goes on from is told to no one, as for any job |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; a rotation entry's own preset is refused (`entry-preset`), since the job-level preset would apply wherever the job lands; another preset whose posture rows differ from `[defaults]` is refused (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a limit turns would not judge at the job's harness and target is refused (`run-limit-unreachable`) |

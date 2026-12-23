@@ -284,10 +284,13 @@ as a registered service, which asks the operator's approval:
 
 Where services can't hold the thing (the system instance, another machine or account, a
 registry key, `at`), the refusal says to ask the operator to run it. It also refuses a
-shell call that would answer an approval request: `moxi services approve` or `decline`
-handed on by `script`, `setsid`, `ssh`, `tmux` and the like, or a waiting request's code
-typed into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, `SendKeys`).
-Stopping, disabling, listing and reading pass, and so does every plain `moxi` command.
+shell call that would answer an approval request: `moxi services approve` or `decline`,
+or `moxi launcher answer`, handed on by `script`, `setsid`, `ssh`, `tmux` and the like or
+typed into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, `wtype`,
+`kitty @ send-text`, `SendKeys`, osascript's `keystroke`), `--said` or not, and a waiting
+request's code typed into a terminal. Stopping, disabling, listing and reading pass, and so
+does every plain `moxi` command, an agent's own `moxi launcher answer ID yes --said WORDS`
+among them: the launcher judges that one.
 
 A call that names such a command itself is read by `services.schedule`; one it can't check
 is refused. A call that only runs a script file (`bash setup.sh`, `./setup.sh`, `source

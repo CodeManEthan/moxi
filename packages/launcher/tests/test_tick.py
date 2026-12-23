@@ -771,6 +771,11 @@ def queue_store_events(seq: int):
         conn.close()
 
 
+def notice_texts(seq: int) -> list[str]:
+    return [event.detail["text"] for event in queue_store_events(seq)
+            if event.kind == "notice"]
+
+
 def test_a_job_whose_place_is_held_waits_busy(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 3))
     shared_dir = tmp_path / "shared"
@@ -2402,7 +2407,6 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
     job = find(new_id)
     assert job.state == "done"
     expected = [
-        ("old-lead", "queue: j: j ended removed."),
         ("new-lead", f"queue: {new_id}: {new_id} ended done."),
     ]
     assert [(to[0], text) for _, to, text in teller.sent] == expected
@@ -2419,7 +2423,8 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
     assert "launch" in [event.kind for event in events]
     assert "ended" in [event.kind for event in events]
     assert len(removed_notices) == 1
-    assert all(event.told["state"] == "sent" for event in removed_notices)
+    assert all(event.told == {"state": "not-sent", "why": tick.NEEDS_NOTHING_WHY}
+               for event in removed_notices)
     assert len(notices) == 1
     assert all(event.told["state"] == "sent" for event in notices)
     assert queue.show(new_id).data["job"]["seq"] == job.seq
@@ -2490,7 +2495,6 @@ def test_readded_members_of_a_chain_each_send_their_own_end_notice(
     run_tick(usage, comms=teller)
 
     assert [(to[0], text.split(". ")[0]) for _, to, text in teller.sent] == [
-        ("old-lead", "queue: shared: A ended removed."),
         ("a1-lead", "queue: shared: A ended done."),
         ("a2-lead", "queue: shared: A failed (exit 3)"),
         ("b-lead", "queue: shared: B ended done."),
@@ -2534,14 +2538,14 @@ def test_a_running_job_removed_by_hand_has_its_end_and_chain_told(
     run_tick(usage, comms=teller)
 
     assert find("j").state == "removed"
-    assert [(to[0], text) for _, to, text in teller.sent] == [
-        ("lead", "queue: j: j ended removed."),
-    ]
+    assert teller.sent == []
     events = queue_store_events(job.seq)
     removed = [event for event in events if event.kind == "ended"]
     notices = [event for event in events if event.kind == "notice"]
     assert len(removed) == 1 and len(notices) == 1
     assert removed[0].id < notices[0].id
+    assert notices[0].detail["text"] == "queue: j: j ended removed."
+    assert notices[0].told == {"state": "not-sent", "why": tick.NEEDS_NOTHING_WHY}
 
 
 def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):
@@ -3489,10 +3493,9 @@ def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
     teller = Teller()
     teller.owner = "owner"
     queue.hold("j", reason="waiting on review", teller=teller)
-    assert [(to[0], text) for _, to, text in teller.sent] == [
-        ("owner", "queue: j: j held by hand: waiting on review."),
-        ("lead", "queue: j: j held by hand: waiting on review."),
-    ]
+    # the hold needs nothing: kept, sent to no one; its reminder needs the tender
+    assert teller.sent == []
+    assert notice_texts(find("j").seq) == ["queue: j: j held by hand: waiting on review."]
     conn = store.connect()
     try:
         held = queue_store.last_event(conn, find("j").seq, "held")
@@ -3501,15 +3504,14 @@ def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
     start = store.parse_time(held.at)
     run_tick(usage, comms=teller, at=start + timedelta(minutes=61))
     run_tick(usage, comms=teller, at=start + timedelta(minutes=62))
-    reminders = [text for _, _, text in teller.sent if "remains held" in text]
+    reminders = [(to, text) for _, to, text in teller.sent if "remains held" in text]
     assert reminders == [
-        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
-        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+        (["owner"], "queue: j: j remains held by hand after 60 minutes: waiting on review."),
     ]
 
     queue.release("j")
     queue.hold("j", reason="waiting again", teller=teller)
-    assert sum("held by hand: waiting again" in text for _, _, text in teller.sent) == 2
+    assert sum("held by hand: waiting again" in text for _, _, text in teller.sent) == 0
 
 
 def test_the_owner_is_primary_and_deduplicated_with_a_named_copy(
@@ -3563,7 +3565,7 @@ def test_notify_on_failed_tells_a_done_end_to_the_owner_alone_while_one_is_set(
     run_tick(usage, comms=teller)
     [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
     assert notice.detail["to"] == ["lead"]
-    assert notice.detail.get(tick.OWNER_ALONE) is (True if status == 0 else None)
+    assert notice.detail["needs"] == ("tender" if status == 0 else "lead")
     assert [to for _, to, _ in teller.sent] == told
     assert all(text == notice.detail["text"] for _, _, text in teller.sent)
 
@@ -3576,7 +3578,7 @@ def test_a_job_without_notify_on_tells_its_done_end_to_the_owner_and_its_name(
     teller.owner = "owner"
     run_tick(usage, comms=teller)
     [notice] = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
-    assert tick.OWNER_ALONE not in notice.detail
+    assert notice.detail["needs"] == "lead"
     assert [to for _, to, _ in teller.sent] == [["owner"], ["lead"]]
 
 
@@ -3973,8 +3975,10 @@ def test_a_run_ended_at_its_bound_is_a_cut_off_told_and_continued(usage, brief, 
     [cut] = [e for e in queue_store_events(job.seq) if e.kind == "cut-off"]
     assert (cut.detail["reason"], cut.detail["bound_s"], cut.detail["from"],
             cut.detail["by"]) == ("wall-clock", 600, "entry", "waiter")
+    # a continuation needs nothing: kept, sent to no one
     assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
-            "it continues at the next tick with room.") in [t for _, _, t in comms.sent]
+            "it continues at the next tick with room.") in notice_texts(job.seq)
+    assert not any("cut off" in t for _, _, t in comms.sent)
     # the continuation: the same tick picked it again, fresh, under a new bound
     assert (job.state, len(job.runs)) == ("running", 2)
     assert launcher.requests[0].declaration is None
@@ -4788,7 +4792,7 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     comms = Comms()
     run_tick(epoch, Launcher(), comms=comms)
     assert any("j was cut off by claude's limit; it continues when room returns "
-               "(expected 2026-11-29 14:20)." in t for _, _, t in comms.sent)
+               "(expected 2026-11-29 14:20)." in t for t in notice_texts(job.seq))
     epoch.full = {HARNESS_A}
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
     write_rotation(("a1", HARNESS_A, 3))
@@ -5117,8 +5121,8 @@ def test_a_wall_clock_cut_off_with_a_hand_off_says_it_goes_on_from_it(usage, bri
     launcher = Launcher()
     run_tick(usage, launcher, comms=comms)
     assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
-            "it continues at the next tick with room, from its hand-off.") in [
-        t for _, _, t in comms.sent]
+            "it continues at the next tick with room, from its hand-off.") in notice_texts(
+        job.seq)
     assert launcher.requests[0].typed["handoff"] == str(tick.handoff_path(job, job.runs[0]))
 
 

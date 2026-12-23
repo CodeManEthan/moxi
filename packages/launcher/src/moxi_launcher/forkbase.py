@@ -737,7 +737,8 @@ class Bases:
                 f"{now.table.builds_per_day}; its jobs start fresh until "
                 f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-budget:{':'.join(now.key[:4])}:{oldest.started_at}")  # noqa: MX7 -- a notice key
+                          f"base-budget:{':'.join(now.key[:4])}:{oldest.started_at}",  # noqa: MX7 -- a notice key
+                          needs=queue_store.NEEDS_TENDER)
 
     # -- ended builds -----------------------------------------------------------------------
 
@@ -815,7 +816,8 @@ class Bases:
                 f"generation failed in a row, the last because {base.why}; reuse is off for "
                 f"that generation, and its jobs start fresh until {changes}.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-latched:{':'.join(base.key)}:{base.generation}")
+                          f"base-latched:{':'.join(base.key)}:{base.generation}",
+                          needs=queue_store.NEEDS_TENDER)
 
 
 def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,

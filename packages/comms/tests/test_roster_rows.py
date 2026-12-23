@@ -191,7 +191,7 @@ def test_the_connectors_binding_carries_comms_words_for_it(monkeypatch):
                      LEAD: held(SID_LEAD)}).install(monkeypatch)
     app, lead = api.roster_rows()
     assert (app.qualified, app.adapter, app.via) == (
-        APP, "connector", "Claude's apps, through the connector")
+        APP, "connector", "a chat app, through the connector")
     assert (lead.adapter, lead.via) == ("claude-shim", None)
 
 
@@ -425,7 +425,7 @@ def test_agents_json_prints_exactly_what_roster_rows_returns(monkeypatch):
                           directors=("boss",), session_id=SID_LEAD, bound_at=12.5,
                           awaiting=(PLAN,),
                           cache=api.CacheFact(kind="warm", until=1300.0),
-                          via="Claude's apps, through the connector"),
+                          via="a chat app, through the connector"),
             api.RosterRow(qualified="herald", name="herald", scope="global", live=False,
                           kind="agent", module=None, tier=None, adapter=None))
     asked = []
@@ -435,7 +435,7 @@ def test_agents_json_prints_exactly_what_roster_rows_returns(monkeypatch):
         "module": None, "tier": "chosen", "adapter": "connector", "directors": ["boss"],
         "session_id": SID_LEAD, "bound_at": 12.5, "awaiting": [PLAN],
         "cache": {"kind": "warm", "until": 1300.0}, "holder": None,
-        "via": "Claude's apps, through the connector", "policy_directors": [],
+        "via": "a chat app, through the connector", "policy_directors": [],
         "seat_mark": None}, {
         "qualified": "herald", "name": "herald", "scope": "global", "live": False,
         "kind": "agent", "module": None, "tier": None, "adapter": None, "directors": [],

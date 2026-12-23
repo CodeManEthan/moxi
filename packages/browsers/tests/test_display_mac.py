@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from moxi_browsers import display, display_mac, doctor, places
+from moxi_browsers import display, display_mac, doctor, launch, places
 from moxi_browsers.records import Display
 
 MAC = pytest.mark.skipif(sys.platform != "darwin", reason="reads macOS's own provider")
@@ -45,6 +45,14 @@ def test_the_doctors_display_row_says_why_when_there_is_no_provider(account_plac
     monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
     row = doctor.check_display(account_places, None)
     assert (row.state, row.detail, row.fix) == ("warn", display_mac.REASON, display_mac.FIX)
+
+
+def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,
+                                                                monkeypatch):
+    monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
+    row = doctor.check_open(account_places, None)
+    assert row.state == "off" and row.detail.endswith(display_mac.REASON)
+    assert all(launch.NOT_BUILT[kind] in row.detail for kind in ("network", "watch"))
 
 
 @MAC

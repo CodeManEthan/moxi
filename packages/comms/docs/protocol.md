@@ -22,7 +22,7 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   extension), and `copilot`, `muse`, `antigravity` and `grok` (turns' ACP host). An ACP
   session of Claude Code, Codex or OpenCode binds as `claude-shim`, `codex` or
   `opencode`. The kind `connector` is comms'
-  provider in the connector, which serves the Claude apps, and `speech` is a person
+  provider in the connector, which serves chat apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
   A send-only name is one a module or a registered program sends under and nobody binds

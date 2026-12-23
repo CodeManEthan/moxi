@@ -21,7 +21,8 @@ from moxi_launcher.compose import common
 from test_forkbase import World, base_job, builds, finish, reads
 from test_forkbase import run as run_bases
 from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_at_wall_clock, end_row,
-                       end_row_dead, find, write_brief_result, write_rotation)
+                       end_row_dead, find, notice_texts, write_brief_result,
+                       write_rotation)
 
 #: The marks a marked run carries, as typed and as recorded on its run.
 MARKS = {"warn_at": "1x", "stop_at": "1.5x"}
@@ -772,7 +773,7 @@ def test_a_context_stop_names_the_run_stop(
     end_row(job.request_id, 0)
     comms = Comms()
     run_tick(usage, comms=comms)
-    assert any(words in text for _, _, text in comms.sent)
+    assert any(words in text for text in notice_texts(job.seq))
 
 
 @pytest.mark.parametrize(("first_line", "expected"), [
@@ -884,7 +885,7 @@ def test_a_fix_or_build_job_that_commits_hands_off_without_spending(
         if n == 0:
             assert any("handed off after its context notice with 1 commit; "
                        "context_handoffs not spent, 0 used, 3 left." in text
-                       for _, _, text in comms.sent)
+                       for text in notice_texts(job.seq))
     shown = "\n".join(queue.show("j").lines)
     assert "spent False" in shown
 
@@ -974,7 +975,7 @@ def test_a_fix_context_stop_spends_only_without_commits(usage, tmp_path, monkeyp
     assert job.runs[0]["context_handoff"]["spent"] is False
     assert tick._context_handoffs(job.runs) == 0
     assert any("with 1 commit; context_handoffs not spent" in text
-               for _, _, text in comms.sent)
+               for text in notice_texts(job.seq))
     fire(monkeypatch, stop=3.0)
     end_row(job.request_id, 0)
     run_tick(usage)
@@ -1003,7 +1004,7 @@ def test_a_job_that_is_neither_a_fix_nor_a_build_spends_even_when_it_committed(
     assert job.state == "running"
     assert job.runs[0]["context_handoff"] == {"notice_at": 1.0}
     assert tick._context_handoffs(job.runs) == 1
-    assert any("context_handoffs 1 used" in text for _, _, text in comms.sent)
+    assert any("context_handoffs 1 used" in text for text in notice_texts(job.seq))
 
 
 def on_run(usage, tmp_path, role: str, n: int) -> queue_store.Job:

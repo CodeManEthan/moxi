@@ -17,8 +17,16 @@ command at their own terminal acts at once, and any other caller's changes nothi
 3 and prints the command for the person to run. Each reads the account's places
 (`places.for_act`), which refuses a moved folder, and the config afresh
 (`settings.read_at`). `list`, `show` and `audit` write nothing; they read the account's
-places and say when the command's environment moves one. `open` isn't built in this
-version: it says so, opens nothing and exits 3.
+places and say when the command's environment moves one.
+
+`open` checks, in this order: the caller (an agent's session, or for `--person` the
+person's approval), the profile (known, not retired, not held), for an agent this
+computer and the readiness `launch.agent_missing` names, the URL (`launch.url_problem`),
+the copy check and `extra_args`, the binary and, for an agent, the pace gap. Then, under
+the mutex, it reads the config and holds again, recovers what an earlier open left,
+writes the `opening` record and starts the open's supervisor (`launch`), publishes the
+`live` record and the `open` line, and commits. An agent's second open in the same
+session reuses its browser. `repair-audit` ends every agent's open before it repairs.
 
 `add` checks the store is no copy of a signed-in one (`stores.copy_check`) and reads its
 accounts live, records this computer's id (`machine.read`) in the profile's `machines`,
@@ -35,24 +43,26 @@ error, 3 refused, 75 a profile's mutex was busy.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import socket
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from moxi import exit as codes
 from moxi import files
 
-from . import approval, audit, engines, holds, lock, machine, places, settings, stores
+from . import approval, audit, engines, holds, lock, machine, places, records, settings, stores
 from .records import RecordError, stamp_seconds
 
 #: The terminal test and the session lookup `approval.gate` uses; a test sets them.
 _PERSON = None
 _FIND = None
-UNAVAILABLE_OPEN = ("opening a profile isn't built in this version of browsers yet; "
-                    "nothing was opened")
+#: What is left of a pace gap after `open` waited it out that still counts as none.
+PACE_SLACK_S = 1.0
 
 
 class Refusal(Exception):
@@ -91,10 +101,12 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="print this computer's id, for a profile's machines")
     p = verbs.add_parser("retire", help="stop a profile's use, keeping its store")
     p.add_argument("name", metavar="name".upper())
-    p = verbs.add_parser("open", help="open a profile (not built yet)")
+    p = verbs.add_parser("open", help="open a profile's browser at URL")
     p.add_argument("name", metavar="name".upper())
     p.add_argument("url", metavar="URL")
-    p.add_argument("--person", action="store_true")
+    p.add_argument("--person", action="store_true",
+                   help="open it on the person's own screen, for a sign-in by hand "
+                        "(the person's)")
     p = verbs.add_parser("close", help="end a profile's browser and release it")
     p.add_argument("name", metavar="name".upper())
     p = verbs.add_parser("clear", help="lift a profile's holds (the person's)")
@@ -406,7 +418,177 @@ def _retire(args) -> int:
 
 
 def _open(args) -> int:
-    raise Refusal(UNAVAILABLE_OPEN)
+    from moxi import proc
+
+    from . import caller, display, launch
+
+    found = act_places()
+    name, url = args.name, args.url
+    session = None
+    if args.person:
+        who = audit.Who.person(_gate(["open", name, url, "--person"]))
+    else:
+        session = (_FIND or caller.find)()
+        if not isinstance(session, caller.AgentSession):
+            raise Refusal(f"no agent session is found above this command ({session.detail});"
+                          " an agent's open belongs to its session. The person opens a "
+                          f"profile on their own screen with: moxi browsers open {name} "
+                          f"{url} --person")
+        if session.pid is None:
+            raise Refusal(f"turns gives no process of session {session.session}, which "
+                          "an agent's open lives no longer than; nothing was opened")
+        who = audit.Who(by=audit.UNKNOWN, session=session.session, harness=session.harness)
+    policy = settings.read_at(found)
+    profile = _profile(policy, name)
+    if profile.retired:
+        raise Refusal(f"profile {name} is retired; nothing was opened")
+    shut = holds.refusal(found, name)
+    if shut:
+        raise Refusal(f"{shut}. Nothing was opened")
+    if session is not None:
+        this = machine.read()
+        if not machine.granted(profile, this):
+            raise Refusal(f"profile {name} doesn't open on this computer ("
+                          + (this.id if this.known else this.problem) + "); agents use "
+                          "it only on the computers its machines name. Nothing was opened")
+        missing = launch.agent_missing(found, session)
+        if missing:
+            raise Refusal("an agent's open isn't possible yet: " + "; ".join(missing)
+                          + f". The person can open it on their own screen with: moxi "
+                          f"browsers open {name} {url} --person. Nothing was opened")
+    problem = launch.url_problem(url, profile, policy, person=args.person)
+    if problem:
+        raise Refusal(f"{problem}; nothing was opened")
+    check = _check(found, policy, name, profile.store_dir, _accepted_ids(found, name))
+    if not check.passed:
+        raise Refusal(f"profile {name}'s store fails its copy check: " + "; ".join(
+            one.detail for one in check.signals) + ". Nothing was opened")
+    problem = settings.password_store_problem(profile, signed_in=bool(check.read.accounts))
+    for arg in profile.extra_args:
+        problem = problem or settings.extra_arg_problem(arg)
+    if problem:
+        raise Refusal(f"profile {name}'s extra_args: {problem}; nothing was opened")
+    try:
+        binary = engines.binary(profile.engine, policy, found)
+    except engines.EngineError as exc:
+        raise Refusal(f"{exc}; nothing was opened", codes.ERROR) from None
+    gap = 0 if session is None else policy.min_gap_s(profile)
+    _pace(found, name, gap)
+    agent = session is not None
+    argv = launch.browser_argv(binary, profile, url, agent=agent)
+    env = launch.browser_env(os.environ, agent=agent)
+    command = proc.identity(os.getpid())
+    owner = (records.Owner("person") if not agent else records.Owner(
+        "agent", session=session.session, harness=session.harness,
+        session_proc=proc.identity(session.pid)))
+    if agent and owner.session_proc is None:
+        raise Refusal(f"session {session.session}'s process, pid {session.pid}, has "
+                      "ended; nothing was opened")
+    with lock.profile_mutex(found, name):
+        if _profile(settings.read_at(found), name) != profile:
+            raise Refusal(f"profile {name}'s config changed while the command ran; run it "
+                          "again. Nothing was opened")
+        shut = holds.refusal(found, name)
+        if shut:
+            raise Refusal(f"{shut}. Nothing was opened")
+        record, _ = lock.examine(found, name)
+        if (agent and record is not None and record.phase == "live"
+                and record.owner.session == session.session and lock.owner_alive(record)):
+            launch.mark_open(found, name)
+            audit.append(found, audit.line("open", "done", who, profile=name, url=url,
+                                           detail={"generation": record.generation,
+                                                   "reused": True}))
+            _say_open(profile, record.endpoint, url, reused=True)
+            return codes.OK
+        if _pace_left(found, name, gap) > PACE_SLACK_S:
+            raise Refusal(f"profile {name} was opened meanwhile; run it again once its "
+                          "gap has passed. Nothing was opened", codes.TEMPFAIL)
+        lock.recover(found, name, profile.store_dir, who,
+                     clean_display=lambda one: display.clean(found, one))
+        launch.clear_launches(found, name)
+        display.remove_abandoned(found, _generations(found))
+        generation = lock.new_generation()
+        opened = records.OpenRecord(profile=name, generation=generation, phase="opening",
+                                    command=command, owner=owner,
+                                    opened_at=records.stamp(time.time()))  # noqa: MX7 -- a stored stamp
+        lock.publish(found, opened)
+        try:
+            supervisor = launch.start_supervisor(
+                found, name=name, generation=generation, argv=argv, env=env, owner=owner,
+                command=command, approval=who.approval)
+            lock.publish(found, dataclasses.replace(opened, supervisor=supervisor))
+            ready = launch.await_ready(found, name, generation, supervisor)
+        except launch.LaunchFailed as exc:
+            now = lock.read_open(found, name)
+            if now is not None and now.generation == generation:
+                lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
+                lock.release(found, name, generation)
+            launch.clear_launches(found, name)
+            audit.append(found, audit.line("open", "refused", who, profile=name, url=url,
+                                           detail={"generation": generation,
+                                                   "why": str(exc)}))
+            raise Refusal(f"profile {name}'s browser didn't open: {exc}", codes.ERROR) \
+                from None
+        lock.publish(found, dataclasses.replace(
+            opened, phase="live", supervisor=supervisor, browser=ready.browser,
+            display=ready.display, endpoint=ready.endpoint,
+            live_at=records.stamp(time.time())))  # noqa: MX7 -- a stored stamp
+        audit.append(found, audit.line("open", "done", who, profile=name, url=url,
+                                       detail={"generation": generation}))
+        launch.commit(found, name, generation)
+        if agent:
+            launch.mark_open(found, name)
+    _say_open(profile, ready.endpoint, url, reused=False)
+    return codes.OK
+
+
+def _pace_left(found: places.Places, name: str, gap: float) -> float:
+    from . import launch
+
+    return launch.pace_left(found, name, gap) if gap else 0.0
+
+
+def _pace(found: places.Places, name: str, gap: float) -> None:
+    """Wait out an agent's pace gap under `PACE_WAIT_MAX_S`, outside the mutex; refuse a
+    longer one."""
+    from . import launch
+
+    left = _pace_left(found, name, gap)
+    if left > launch.PACE_WAIT_MAX_S:
+        raise Refusal(f"profile {name} opens again in {left:.0f} seconds, its least gap "
+                      "between opens; try again then. Nothing was opened", codes.TEMPFAIL)
+    if left > 0:
+        print(f"waiting {left:.0f} seconds, profile {name}'s least gap between opens",
+              file=sys.stderr)
+        time.sleep(left)
+
+
+def _generations(found: places.Places) -> list[str]:
+    root = found.state_dir / lock.LOCKS_DIR
+    out = []
+    for path in sorted(root.glob("*.json")) if root.is_dir() else []:
+        try:
+            record = lock.read_open(found, path.stem)
+        except (OSError, RecordError):
+            continue
+        if record is not None:
+            out.append(record.generation)
+    return out
+
+
+def _say_open(profile: settings.Profile, endpoint: str, url: str, *, reused: bool) -> None:
+    if endpoint:
+        done = "is open already" if reused else "is open"
+        print(f"profile {profile.name} {done} for this session; DevTools endpoint "
+              f"{endpoint}")
+        print(f"  open {url} there; only these sites: {', '.join(profile.sites)}")
+    else:
+        print(f"opened profile {profile.name} on your screen at {url}: sign in by hand "
+              "there. It stays open until you close its window or run moxi browsers "
+              f"close {profile.name}")
+    if profile.note:
+        print(f"  plan: {profile.note}")
+    print(f"  close it with: moxi browsers close {profile.name}")
 
 
 def _close(args) -> int:
@@ -551,8 +733,12 @@ def _repair(args) -> int:
         raise approval.Withheld(_repair_state(history, record, damaged, lost) + "\n"
                                 + exc.text, code=exc.code, command=exc.command,
                                 caller=exc.caller) from None
-    done = audit.repair(found, names, audit.Who.person(approved))
+    who = audit.Who.person(approved)
+    stopped = _stop_agent_opens(found)
+    done = audit.repair(found, names, who)
     print("repaired the audit" if done.done else "nothing to repair")
+    for name in stopped:
+        print(f"  closed the agent's browser of {name}")
     if done.missing:
         print("  the audit was missing; a new one is started")
     for kept in done.kept:
@@ -561,6 +747,30 @@ def _repair(args) -> int:
         print(f"  held for review: {name}; the person clears it with "
               f"{holds.CLEAR_COMMAND.format(name=name)}")
     return codes.OK
+
+
+def _stop_agent_opens(found: places.Places) -> list[str]:
+    """End every agent's open before a repair, each under its profile's mutex; the
+    damaged audit takes no close line, the repair's own lines follow. Returns the
+    profiles closed."""
+    from . import display
+
+    closed = []
+    root = found.state_dir / lock.LOCKS_DIR
+    for path in sorted(root.glob("*.json")) if root.is_dir() else []:
+        with lock.profile_mutex(found, path.stem):
+            try:
+                record = lock.read_open(found, path.stem)
+            except (OSError, RecordError):
+                continue
+            if record is None or record.owner.kind != "agent":
+                continue
+            lock._end_recorded(record)  # noqa: SLF001 - the same ending recovery does
+            if record.display is not None:
+                display.clean(found, record.display)
+            lock.release(found, path.stem, record.generation)
+            closed.append(path.stem)
+    return closed
 
 
 def _shim(args) -> int:
@@ -625,7 +835,6 @@ _VERBS = {
 
 __all__ = [
     "Refusal",
-    "UNAVAILABLE_OPEN",
     "act_places",
     "main",
     "read_places",
