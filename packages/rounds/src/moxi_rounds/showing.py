@@ -283,6 +283,7 @@ def _rulings(found: Shown) -> list:
                        else ruling.stages),
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
             "said": ruling.said, "said_from": ruling.said_from,
+            "widens": list(ruling.widens),
             "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
             "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
@@ -303,7 +304,8 @@ def _ruling_lines(listed: list) -> list[str]:
         lines += [f"  {one['id']}: {one['rules'] if one['text'] is None else one['text']}",
                   *(f"    {line}".replace("\n", "\n      ")
                     for line in answering.lines(one["said"], one["answers"],
-                                                said_from=one.get("said_from"))),
+                                                said_from=one.get("said_from"),
+                                                widens=one.get("widens", ()))),
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")

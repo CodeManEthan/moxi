@@ -93,22 +93,25 @@ def of_item(rules: str | None, chose: str | None, state: states.State) -> dict |
 
 
 def lines(said: str | None, answers: Mapping | None, *,
-          said_from: str | None = None) -> list[str]:
+          said_from: str | None = None, widens: Sequence[str] = ()) -> list[str]:
     """The lines printed under a ruling's sentence: the operator's words when it keeps
     them, as `said (typed): ...` when `said_from` is `heard.TYPED` (written down by
     whoever recorded the ruling) and as `said: ...` otherwise (copied from a comms
     message, or recorded before rulings kept where their words came from); then, for a
     ruling that answers a question or decision, its sentence, and the option it chose by
-    key and line."""
+    key and line; then, when its event lists `widens`, the line that names them,
+    `widens: <entries> (not in the operator's words or the ask)`."""
     label = "said (typed)" if said_from == heard.TYPED else "said"
     printed = [] if said is None else [f"{label}: {said}"]
-    if answers is None:
-        return printed
-    printed.append(f"answers {answers['id']}: {answers['text']}")
-    chose = answers.get("chose")
-    if chose is not None:
-        line = answers.get("line")
-        printed.append(f"chose {chose}" + ("" if line is None else f": {line}"))
+    if answers is not None:
+        printed.append(f"answers {answers['id']}: {answers['text']}")
+        chose = answers.get("chose")
+        if chose is not None:
+            line = answers.get("line")
+            printed.append(f"chose {chose}" + ("" if line is None else f": {line}"))
+    if widens:
+        printed.append(f"widens: {', '.join(widens)} (not in the operator's words or "
+                       "the ask)")
     return printed
 
 

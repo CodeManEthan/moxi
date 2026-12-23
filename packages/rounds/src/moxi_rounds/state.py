@@ -154,6 +154,9 @@ class Ruling:
     #: points at, or `typed` by whoever recorded it; None when it keeps no words, or
     #: was recorded before rounds said where they came from.
     said_from: str | None = None
+    #: The words its sentence says that neither the operator's words nor the ask say,
+    #: as its event's `widens` lists them; empty when it lists none.
+    widens: tuple[str, ...] = ()
     #: Its tags, in order: the newest `ruling.tagged` event's for it, else its
     #: recording's; empty when it carries none.
     tags: tuple[str, ...] = ()
@@ -638,7 +641,7 @@ def _ruling_recorded(state: State, event: dict) -> None:
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
         supersedes=event.get("supersedes"), revokes=event.get("revokes"),
         said=event.get("said"), said_from=event.get("said_from"),
-        tags=tagging.of(event)))
+        widens=tuple(event.get("widens") or ()), tags=tagging.of(event)))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:

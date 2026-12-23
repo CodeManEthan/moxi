@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `rule` flags a `--text` sentence that holds an entry of the new
+  `defaults.widening_words` setting (scope and time words such as `standing` and
+  `from now on`) that neither the operator's words nor the ask hold: the ruling is
+  recorded with them as `widens` and one warning; `--answered-by` carries them.
+  `Recorded as`, `show`, the round note and `rulings.md` print a `widens:` line.
 - rounds' page says under each open build's line when its builder started and how long
   building usually takes in its project, from rounds' own logs: `usually built in` a
   repo's range once it has 20 build times, else for a project that tracks fewer than
