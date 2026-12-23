@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A plain yes approves a timer or a daemon. With the launcher installed (the new
+  `launcher` extra), an agent's refused turn-on also asks the operator through the
+  launcher, and the request keeps that ask's id beside its code; `moxi services enable ID
+  --request RID` reads its answer and asks nothing. The request, its code and
+  `--approved` stay as they were, and work beside it. A "no" there is a decline. The
+  operator's own act on the row, their `disable` included, ends the request and the ask
+  alike. `show` and `list --json` give the ask's id. The store migrates to schema 8.
 - A press on a button or a link of the Services page counts though the page moves it while
   the press is down. An opened row draws its log, unit and acts a moment after it opens,
   and every row under it moves down; a press on another row's `Open` just then did

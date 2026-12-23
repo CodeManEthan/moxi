@@ -6,7 +6,8 @@ they come from the modules' declarations. Only a module daemon's stop by hand is
 approvals, declines) and, from schema version 6, what the operator must be told: the
 messages and what was done with each, the marks of a turn-off or hold still to finish,
 the holds placed, what was told of once, the yeses typed at `moxi install` already taken,
-agents' notes, the approval watch's name and the last ring.
+agents' notes, the approval watch's name and the last ring; from version 8, the id of the
+launcher's request added to a request of services' own.
 
 Reads never write: they never create the store, never migrate it and never change a byte
 of it. A missing store is an empty list. A store this code can't read raises
@@ -228,6 +229,8 @@ STEPS: tuple[str, ...] = (
     # An approval may be given by a prompt typed to the asking agent's session: see
     # `_STEP_SEVEN`.
     lambda conn: _step_seven(conn),
+    # A request may also be asked through the launcher: see `_STEP_EIGHT`.
+    lambda conn: _step_eight(conn),
 )
 
 #: The name the approval watch takes, or the first free of `<name>-2`, `<name>-3` and on
@@ -395,6 +398,53 @@ _STEP_SEVEN = (
 )
 
 
+_STEP_EIGHT = (
+    # The id of the launcher's request added to services' own (`rid`), and when the
+    # launcher let it go after services' request ended (`rid_gone`).
+    "ALTER TABLE requests ADD COLUMN rid TEXT",
+    "ALTER TABLE requests ADD COLUMN rid_gone TEXT",
+    # A fifth way, `launcher`, whose pointer is `launcher:<request id>`. SQLite can't alter
+    # a check, so the table is made again and every row copied, as in step 7.
+    """
+    CREATE TABLE approvals_next (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms', 'install', 'prompt',
+                                                'launcher')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        block      TEXT,
+        units      TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way IN ('comms', 'prompt', 'launcher')) = (pointer IS NOT NULL))
+    )""",
+    """
+    INSERT INTO approvals_next (id, row, digest, way, pointer, given, given_by, used,
+                                used_by, paused, paused_by, ended, end_reason, block, units)
+        SELECT id, row, digest, way, pointer, given, given_by, used, used_by, paused,
+               paused_by, ended, end_reason, block, units
+        FROM approvals""",
+    "DROP TABLE approvals",
+    "ALTER TABLE approvals_next RENAME TO approvals",
+    "CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL",
+)
+
+
+def _step_eight(conn: sqlite3.Connection) -> None:
+    """Schema step 8: a request's launcher id and when the launcher let it go, and the
+    approvals table again with a fifth way, `launcher`."""
+    for statement in _STEP_EIGHT:
+        conn.execute(statement)
+
+
 def _step_seven(conn: sqlite3.Connection) -> None:
     """Schema step 7: the approvals table again with a fourth way, `prompt`."""
     for statement in _STEP_SEVEN:
@@ -421,8 +471,9 @@ VERSION = len(STEPS)
 #: stops; a store before version 3 holds no adopted timer's schedule; a store before
 #: version 4 holds no triggered kind; a store before version 5 holds no approvals; a store
 #: before version 6 holds no message, mark, hold, note or watch; a store before version 7
-#: holds no approval given by a prompt.
-READS = frozenset({1, 2, 3, 4, 5, 6, 7})
+#: holds no approval given by a prompt; a store before version 8 holds no launcher id on
+#: a request and no approval given through the launcher.
+READS = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -752,6 +803,10 @@ class Request:
     #: What `asked_by` is: `comms` (a comms name), `harness` (a harness's name) or
     #: `none` (no session); None for a request recorded before the kind was kept.
     asker: str | None = None
+    #: The id of the launcher's request added to this one (None where the launcher wasn't
+    #: asked), and when the launcher let it go once this request ended (None until then).
+    rid: str | None = None
+    rid_gone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -853,6 +908,11 @@ class Ledger:
     def request(self, request_id: str) -> Request | None:
         return next((r for r in self.requests if r.id == request_id), None)
 
+    def to_let_go(self) -> tuple[Request, ...]:
+        """The ended requests whose launcher request the launcher hasn't let go yet."""
+        return tuple(r for r in self.requests
+                     if r.ended is not None and r.rid and r.rid_gone is None)
+
 
 @dataclass(frozen=True)
 class Mark:
@@ -949,17 +1009,20 @@ _MESSAGES = ("id", "subject", "text", "state", "joined_to", "try", "tried", "mad
              "agent_done")
 #: The first schema version that holds messages, marks, holds, notes and the watch.
 TOLD_VERSION = 6
+#: The first schema version that holds a request's launcher id.
+RID_VERSION = 8
 
 
 def ledger_of(conn: sqlite3.Connection, version: int | None = None) -> Ledger:
-    """The ledger as connection `conn` sees it; empty in a store before version 5, and
-    with no asker kind, block, unit digests, mark, hold, taken yes or note before
-    version 6."""
+    """The ledger as connection `conn` sees it; empty in a store before version 5, with
+    no asker kind, block, unit digests, mark, hold, taken yes or note before version 6,
+    and no launcher id on a request before version 8."""
     version = _version(conn) if version is None else version
     if version < 5:
         return Ledger()
     told = version >= TOLD_VERSION
-    request_cols = _REQUESTS + (("asker",) if told else ())
+    request_cols = (_REQUESTS + (("asker",) if told else ())
+                    + (("rid", "rid_gone") if version >= RID_VERSION else ()))
     approval_cols = _APPROVALS + (("block", "units") if told else ())
     requests = tuple(Request(*r) for r in conn.execute(
         f"SELECT {', '.join(request_cols)} FROM requests ORDER BY asked, rowid").fetchall())
@@ -1014,6 +1077,19 @@ def end_request(conn: sqlite3.Connection, row: str, reason: str) -> bool:
                         "WHERE row = ? AND ended IS NULL", (now(), reason, row)).rowcount > 0
 
 
+def set_rid(conn: sqlite3.Connection, request_id: str, rid: str) -> bool:
+    """Add the launcher's request `rid` to services' request `request_id`, only while that
+    request is still open; True when it was."""
+    return conn.execute("UPDATE requests SET rid = ?, rid_gone = NULL "
+                        "WHERE id = ? AND ended IS NULL", (rid, request_id)).rowcount > 0
+
+
+def set_rid_gone(conn: sqlite3.Connection, rid: str) -> None:
+    """Record that the launcher let its request `rid` go."""
+    conn.execute("UPDATE requests SET rid_gone = ? WHERE rid = ? AND rid_gone IS NULL",
+                 (now(), rid))
+
+
 def insert_approval(conn: sqlite3.Connection, *, row: str, digest: str, way: str,
                     pointer: str | None, by: str, block: str | None = None,
                     units: dict[str, str] | None = None) -> None:
@@ -1054,12 +1130,15 @@ def mark_paused(conn: sqlite3.Connection, row: str, *, by: str) -> bool:
                         "WHERE row = ? AND ended IS NULL", (now(), by, row)).rowcount > 0
 
 
-def set_decline(conn: sqlite3.Connection, row: str, digest: str, *, by: str) -> None:
-    """Record the operator's decline of row `row` at `digest`, in place of one before."""
+def set_decline(conn: sqlite3.Connection, row: str, digest: str, *, by: str,
+                at: str | None = None) -> None:
+    """Record the operator's decline of row `row` at `digest`, in place of one before,
+    as made at `at` (UTC; now when None)."""
     conn.execute("INSERT INTO declines (row, digest, declined, declined_by, live) "
                  "VALUES (?, ?, ?, ?, 1) ON CONFLICT (row) DO UPDATE SET "
                  "digest = excluded.digest, declined = excluded.declined, "
-                 "declined_by = excluded.declined_by, live = 1", (row, digest, now(), by))
+                 "declined_by = excluded.declined_by, live = 1",
+                 (row, digest, at or now(), by))
 
 
 def clear_decline(conn: sqlite3.Connection, row: str) -> None:
@@ -1254,6 +1333,7 @@ __all__ = [
     "Mark",
     "Message",
     "Note",
+    "RID_VERSION",
     "Ring",
     "TOLD_VERSION",
     "WATCH_NAME",
@@ -1275,6 +1355,8 @@ __all__ = [
     "set_mark",
     "set_message",
     "set_note",
+    "set_rid",
+    "set_rid_gone",
     "set_ring",
     "set_taken",
     "set_told",

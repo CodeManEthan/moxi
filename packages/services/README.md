@@ -41,6 +41,7 @@ moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable ID...
 moxi services enable ID --approved comms:<id>
+moxi services enable ID --request RID
 moxi services disable ID...
 moxi services approve ID
 moxi services decline ID
@@ -127,6 +128,23 @@ tree is not caught.
   guard now (turns' interface 13). Another program can type that yes into an agent's
   session, and Moxi can't tell: to Claude Code, words a program types or pastes into the
   terminal look the same as the operator's own.
+- A plain yes, through the launcher: with the launcher installed (the `launcher` extra,
+  interface 12), an agent's refused turn-on also asks the operator through the launcher's
+  door, and the request keeps that ask's id (RID) beside its code. A plain "yes" there,
+  or one the operator types to the agent and it quotes with `moxi launcher answer RID yes
+  --said "THEIR WORDS"`, approves the request; the agent then runs `moxi services enable
+  ID --request RID`, or the same command without `--request`. The command exits 75 while
+  the ask waits at a door, and 3 when it reached none. A "no" there is a decline. The code
+  and every way above still work beside it; the refusal names the plain yes where the ask
+  takes one, and the code only for a way where it doesn't. A request longer than the
+  launcher takes is asked only by the ways above. Of a yes and a no for one request, the
+  later counts. The operator's own act on the row (`approve`, `decline`, their `enable`
+  or `disable`, `revoke`, `remove`) ends the request and its ask alike, so a yes given
+  before it counts for nothing; services then tells the launcher to let the ask go, at
+  once and again on each later changing command and watch pass until it can. A row behind
+  a settings switch counts a yes only while the core's settings history shows no change
+  of the switch since the request, `moxi services`' own aside; otherwise it is asked
+  again.
 
 `approve` and `decline` work only at the operator's own terminal; from any other run they
 exit 3 with nothing asked or written. An approval holds while the row's digest is the one
@@ -193,7 +211,8 @@ on (a timer's schedule armed, a daemon starting at login and running) is registe
 with nothing changed, and reads as running without approval until the operator approves
 it or it is turned off; any other is stored off and left as the supervisor has it. `show`
 and `list --json` give each timer's and daemon's approval state: `none`, `waiting`,
-`declined`, `approved`, `running without approval`, `changed since approved` or `ended`.
+`declined`, `approved`, `running without approval`, `changed since approved` or `ended`,
+and a waiting request's launcher RID where it has one.
 The page asks for no approval yet. Until it has its own mark of the operator, any session
 signed in to the page, an agent's included, can turn a timer or a daemon on from it (its
 Enable, its act enable, or Add with enable on) with no request. The page's own enable,
