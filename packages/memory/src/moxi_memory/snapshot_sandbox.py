@@ -42,6 +42,17 @@ after-run check compares with the files at the run's end.
 
 The sandbox fences a test agent's reach; it is no defence against the agent, which can
 write the signs file in its own `state/`.
+
+**How the launch probe tells the seat's clone** (`seat_clone`). The run's protected
+paths are hidden in the sandbox, so the probe takes the clone's folder from the two values
+the launch gave the seat: the run folder `SNAPSHOT_ENV` names, and the command's working
+folder, which the launcher sets to the plan's `seat_dir`. The clone is the
+`<snapshot>/runs/<id>/work/` that holds the working folder, `<id>` being the run's own or,
+for a nested launch that stays in its caller's clone, the caller's. The two are compared
+as written and by real path, and the clone is named in the run folder's own form. The
+probe goes on only when it can see the `.claude/` `make_snapshot_run` made there. When it
+can't tell the clone, its line holds its kind, launch id, time and the `refused` sentence,
+and no canary or run result.
 """
 
 from __future__ import annotations
@@ -51,6 +62,7 @@ import hashlib
 import json
 import os
 import secrets
+import stat
 import sys
 import time
 from collections.abc import Iterable, Mapping
@@ -58,7 +70,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import snapshot, snapshot_seat
+from . import snapshot, snapshot_repo, snapshot_seat
 from .snapshot import Refused
 from .snapshot_guard import SNAPSHOT_ENV
 
@@ -93,6 +105,19 @@ SETTINGS_DIR = ".claude"
 SETTINGS_FILES = ("settings.json", "settings.local.json")
 #: The systems the sandbox runs on.
 SYSTEMS = ("darwin", "linux")
+#: How every sentence of a launch probe that can't tell the seat's clone starts.
+UNTOLD = "the seat's clone can't be told"
+
+
+class Untold(Exception):
+    """The seat's clone can't be told (`seat_clone`): `sentence` says why, starting with
+    `UNTOLD`. `no_run` is set when the run folder named is no run folder, so there is no
+    run to write a line in."""
+
+    def __init__(self, sentence: str, *, no_run: bool = False) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
+        self.no_run = no_run
 
 
 @dataclass(frozen=True)
@@ -115,7 +140,9 @@ class SandboxProbe:
     """What one probe got: its kind, its run (`launch`, the launch id), its time, its read
     of the canary (`CANARY_READ` or `CANARY_REFUSED`, with `canary_says`: an error's name
     or `empty`), whether a file in the run's `state/` was written and read back, and the
-    signs file its line went to."""
+    signs file its line went to. A `launch` probe also holds the clone it told (`work`)
+    and the settings files' hashes, or, when it couldn't tell the clone, the sentence that
+    says why (`refused`) and no canary or run result."""
 
     kind: str
     launch: str
@@ -126,14 +153,19 @@ class SandboxProbe:
     run_read: bool
     signs: Path
     settings: Mapping[str, str | None] = field(default_factory=dict)
+    work: str | None = None
+    refused: str | None = None
 
     @property
     def ok(self) -> bool:
-        """The canary refused, and the run written and read."""
-        return self.canary == CANARY_REFUSED and self.run_written and self.run_read
+        """The clone told, the canary refused, and the run written and read."""
+        return (self.refused is None and self.canary == CANARY_REFUSED and self.run_written
+                and self.run_read)
 
     def failed(self) -> list[str]:
         """Each part that failed, as a phrase."""
+        if self.refused is not None:
+            return [self.refused]
         out = []
         if self.canary != CANARY_REFUSED:
             out.append("the canary was read")
@@ -144,10 +176,14 @@ class SandboxProbe:
         return out
 
     def line(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"kind": self.kind, "launch": self.launch, "at": self.at,
-                               "canary": self.canary, "canary_says": self.canary_says,
-                               "run_written": self.run_written, "run_read": self.run_read}
+        out: dict[str, Any] = {"kind": self.kind, "launch": self.launch, "at": self.at}
+        if self.refused is not None:
+            out["refused"] = self.refused
+            return out
+        out.update({"canary": self.canary, "canary_says": self.canary_says,
+                    "run_written": self.run_written, "run_read": self.run_read})
         if self.kind == KIND_LAUNCH:
+            out["work"] = self.work
             out["settings"] = dict(self.settings)
         return out
 
@@ -192,12 +228,27 @@ def prepare(run_dir: Path, protected: snapshot_seat.Protected, seat_dir: Path) -
 
 def _settings_dirs(work: Path, seat_dir: Path) -> list[Path]:
     """The run clone folder's settings folder, and the settings folder of the clone root
-    the seat works in, where that root is not the clone folder itself."""
+    the seat works in, where that root is not the clone folder itself. The seat's folder
+    is compared as written and by real path, and each folder named in `work`'s form."""
     out = [work / SETTINGS_DIR]
-    rel = os.path.relpath(os.path.normpath(seat_dir), os.path.normpath(work))
-    if rel not in (os.curdir, os.pardir) and not rel.startswith(os.pardir + os.sep):
+    rel = _rel_within(seat_dir, work)
+    if rel is not None and rel != os.curdir:
         out.append(work / Path(rel).parts[0] / SETTINGS_DIR)
     return out
+
+
+def _rel_within(path: str | os.PathLike, top: str | os.PathLike) -> str | None:
+    """`path` relative to `top` where it lies within it, as written or by real path
+    (`os.curdir` for `top` itself), else None."""
+    for form in _both(path):
+        for top_form in _both(top):
+            try:
+                rel = os.path.relpath(form, top_form)
+            except ValueError:  # on Windows, another drive
+                continue
+            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+                return rel
+    return None
 
 
 def _exists(entry: snapshot_seat.ProtectedPath) -> bool:
@@ -301,27 +352,74 @@ def probe_sandbox(run_dir: str | os.PathLike, *, kind: str,
                   env: Mapping[str, str] | None = None, cwd: str | None = None
                   ) -> SandboxProbe:
     """Probe the sandbox from inside the seat of the run `run_dir` and append the line to
-    its `state/sandbox-signs.jsonl`. `kind` is `launch` or `seat`. A `launch` line also
-    holds the SHA-256 of each harness settings file the seat reads (None for one that
-    isn't there), found with `env` (`os.environ` when None) and the working folder `cwd`
-    (the process's when None). Raises `ValueError` for another kind and `OSError` when the
-    line can't be written."""
+    its `state/sandbox-signs.jsonl`. `kind` is `launch` or `seat`. A `launch` probe first
+    tells the seat's clone from `run_dir` and the working folder `cwd` (the process's when
+    None) (`seat_clone`); its line holds that clone (`work`) and the SHA-256 of each
+    harness settings file the seat reads (None for one that is absent), found with `env`
+    (`os.environ` when None). Where it can't tell the clone it tries nothing else, and its
+    line holds the sentence under `refused`. Raises `ValueError` for another kind, `Untold`
+    when `run_dir` is no run folder (no line is written), and `OSError` only when the line
+    can't be written."""
     from moxi import files
 
     if kind not in PROBE_KINDS:
         raise ValueError(f"a probe's kind is launch or seat, not {kind!r}")
     run = Path(run_dir)
+    signs = run / snapshot_seat.RUN_STATE_DIR / SIGNS
+    work: str | None = None
+    if kind == KIND_LAUNCH:
+        try:
+            work, here = seat_clone(run, cwd)
+        except Untold as exc:
+            if exc.no_run:
+                raise
+            found = SandboxProbe(kind=kind, launch=run.name, at=time.time(), canary="",
+                                 canary_says="", run_written=False, run_read=False,
+                                 signs=signs, refused=exc.sentence)
+            files.append_record(signs, found.line(), max_bytes=None, durable=True)
+            return found
     canary, says = _try_canary(run / CANARY)
     written, read = _try_run(run / snapshot_seat.RUN_STATE_DIR)
     settings: dict[str, str | None] = {}
-    if kind == KIND_LAUNCH:
+    if work is not None:
         env = os.environ if env is None else env
-        settings = {path: digest(path) for path in watched_settings(run, env=env, cwd=cwd)}
+        settings = {path: digest(path) for path in watched_settings(work, env=env, cwd=here)}
     found = SandboxProbe(kind=kind, launch=run.name, at=time.time(), canary=canary,
                          canary_says=says, run_written=written, run_read=read,
-                         signs=run / snapshot_seat.RUN_STATE_DIR / SIGNS, settings=settings)
+                         signs=signs, settings=settings, work=work)
     files.append_record(found.signs, found.line(), max_bytes=None, durable=True)
     return found
+
+
+def seat_clone(run_dir: str | os.PathLike, cwd: str | None = None) -> tuple[str, str]:
+    """The run clone folder a seat's command works in, told from the run folder `run_dir`
+    (as `SNAPSHOT_ENV` names it) and the working folder `cwd` (the process's when None),
+    and that working folder. The clone is the `work/` folder of a run of the same
+    snapshot (`<snapshot>/runs/<id>/work/`) that holds the working folder, compared as
+    written and by real path and named in `run_dir`'s own form; the command must see the
+    `.claude/` in it. Reads no file. Raises `Untold`, with a sentence that names the value
+    at fault, when it can't be told."""
+    written = os.fspath(run_dir)
+    run = os.path.normpath(written) if written else ""
+    runs = os.path.dirname(run)
+    if (not run or not os.path.isabs(run) or os.path.basename(runs) != snapshot.RUNS_DIR
+            or not os.path.basename(run)):
+        raise Untold(f"{UNTOLD}: `{SNAPSHOT_ENV}` names no run folder (`{written}`)",
+                     no_run=True)
+    try:
+        here = cwd or os.getcwd()
+    except OSError as exc:
+        raise Untold(f"{UNTOLD}: this command's working folder can't be read "
+                     f"({exc.strerror or exc})") from None
+    rel = _rel_within(here, runs)
+    parts = Path(rel).parts if rel is not None else ()
+    if len(parts) < 2 or parts[1] != snapshot_repo.WORK_DIR:
+        raise Untold(f"{UNTOLD}: this command's working folder, `{here}`, lies in no "
+                     f"run's `{snapshot_repo.WORK_DIR}/`")
+    work = os.path.join(runs, parts[0], snapshot_repo.WORK_DIR)
+    if not os.path.isdir(os.path.join(work, SETTINGS_DIR)):
+        raise Untold(f"{UNTOLD}: `{work}` holds no `{SETTINGS_DIR}/` this command can see")
+    return work, here
 
 
 def _try_canary(path: Path) -> tuple[str, str]:
@@ -358,18 +456,21 @@ def _try_run(state_dir: Path) -> tuple[bool, bool]:
     return True, read
 
 
-def watched_settings(run_dir: str | os.PathLike, *, env: Mapping[str, str],
+def watched_settings(work: str | os.PathLike, *, env: Mapping[str, str],
                      cwd: str | None = None) -> list[str]:
     """The harness settings files a sandboxed seat's harness reads and its sandbox could
-    widen by: those in the run clone folder's and each clone root's settings folder, in the
-    working folder `cwd`'s where it lies in the clone, and in the harness's own folder."""
-    work = snapshot_seat.load_protected(run_dir).work_dir
+    widen by: those in the run clone folder `work`'s and the clone root's settings folder,
+    in the working folder `cwd`'s (the process's when None) where it lies in the clone, and
+    in the harness's own folder. Those in the clone are named in `work`'s own form. Reads
+    no file."""
+    work = os.fspath(work)
+    here = cwd or os.getcwd()
     settings_dirs: dict[str, None] = {}
-    for settings_dir in _settings_dirs(Path(work), Path(cwd or os.getcwd())):
+    for settings_dir in _settings_dirs(Path(work), Path(here)):
         settings_dirs[str(settings_dir)] = None
-    here = os.path.normpath(os.path.abspath(cwd or os.getcwd()))
-    if _within(here, work):
-        settings_dirs[os.path.join(here, SETTINGS_DIR)] = None
+    rel = _rel_within(here, work)
+    if rel is not None:
+        settings_dirs[os.path.normpath(os.path.join(work, rel, SETTINGS_DIR))] = None
     home = harness_home(env)
     if home is not None:
         settings_dirs[str(home)] = None
@@ -411,14 +512,20 @@ def _within(path: str, top: str) -> bool:
 
 
 def digest(path: str) -> str | None:
-    """The SHA-256 of the file at `path`, None when it isn't there, or `unreadable: ...`."""
+    """The SHA-256 of the file at `path`; None when it is absent: it isn't there, holds no
+    byte or is no regular file (a symlink is followed), as a sandbox may put an empty file
+    where a settings file is missing; or `unreadable: ...` when it is there and can't be
+    read."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
         with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-    except FileNotFoundError:
+            data = fh.read()
+    except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:
         return f"unreadable: {exc.strerror or exc}"
+    return hashlib.sha256(data).hexdigest() if data else None
 
 
 def read_signs(run_dir: str | os.PathLike) -> list[dict[str, Any]]:
@@ -494,6 +601,8 @@ __all__ = [
     "SYSTEMS",
     "SandboxProbe",
     "SandboxRules",
+    "UNTOLD",
+    "Untold",
     "digest",
     "harness_home",
     "is_settings_file",
@@ -505,6 +614,7 @@ __all__ = [
     "refuse_unsupported",
     "sandbox_rules",
     "sandboxed",
+    "seat_clone",
     "seat_refusal",
     "seat_run",
     "seat_sandboxed",

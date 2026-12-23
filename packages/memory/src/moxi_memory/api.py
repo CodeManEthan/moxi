@@ -58,8 +58,11 @@ snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
 * `probe_sandbox(run_dir, *, kind, env=None, cwd=None) -> SandboxProbe`: run inside the
   seat, it tries the run's canary and a write and read in the run's `state/`, and appends
   its line, kind `launch` or `seat`, to the run's `state/sandbox-signs.jsonl`;
-  `SandboxProbe.ok` says the canary was refused and the run written and read. `moxi
-  memory snapshot probe` runs it, kind `launch`.
+  `SandboxProbe.ok` says the canary was refused and the run written and read. A `launch`
+  probe first tells the seat's clone from `run_dir` and the working folder `cwd`, and
+  its line holds it as `work`; where it can't tell the clone, the line holds only the
+  sentence that says why, as `refused`, and `ok` is False. `moxi memory snapshot probe`
+  runs it, kind `launch`.
 * `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
   launch read, which the after-run check sets beside the transcripts'.
 * `SNAPSHOT_SANDBOXED_ENV`: the variable a launch sets to `1` in a sandboxed seat; every

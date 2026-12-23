@@ -1,13 +1,15 @@
 """A snapshot seat's optional OS sandbox, memory's half: a sandboxed run's canary, settings
 folders and record; what a sandboxed command may reach, by kind, each path as written and
 real, with a missing entry named; the probe's line with the canary read and with it
-refused; a seat command that can read the canary refused; the sandbox off changing
-nothing; and the refusal on a system the sandbox doesn't run on. A real sandbox is
-exercised by the launcher's proof."""
+refused; how the launch probe tells the seat's clone, and each sentence for when it
+can't; a settings file that is empty, a device or unreadable; a seat command that can read
+the canary refused; the sandbox off changing nothing; and the refusal on a system the
+sandbox doesn't run on. A real sandbox is exercised by test_snapshot_sandbox_run.py."""
 
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -205,6 +207,7 @@ def test_the_rules_refuse_a_run_whose_protected_paths_dont_read(run):
 
 def test_with_the_canary_readable_the_line_says_read_and_a_seat_command_refuses(
         run, monkeypatch, capsys):
+    monkeypatch.chdir(run.plan.seat_dir)
     found = snapshot_sandbox.probe_sandbox(run.run_dir, kind="launch",
                                            env=seat_env(run), cwd=str(run.plan.seat_dir))
     assert found.canary == "read" and not found.ok
@@ -225,6 +228,7 @@ def test_with_the_canary_readable_the_line_says_read_and_a_seat_command_refuses(
 
 def test_with_the_canary_refused_the_line_says_refused_and_a_seat_command_runs(
         run, monkeypatch, capsys):
+    monkeypatch.chdir(run.plan.seat_dir)
     for name, value in seat_env(run).items():
         monkeypatch.setenv(name, value)
     with CanaryAway(run):
@@ -233,6 +237,7 @@ def test_with_the_canary_refused_the_line_says_refused_and_a_seat_command_runs(
         assert cli.main(["snapshot", "probe"]) == 0
         out = capsys.readouterr().out
         assert "canary: refused" in out and "read back: yes" in out
+        assert f"clone: {run.run_dir / 'work'}" in out
         assert cli.main(["snapshot", "list"]) == 0
     lines = snapshot_sandbox.read_signs(run.run_dir)
     assert [(line["kind"], line["canary"]) for line in lines] == [
@@ -275,6 +280,196 @@ def test_the_launch_line_holds_each_settings_files_digest(run):
     assert found.settings[str(clone / ".claude" / "settings.local.json")] is None
     seat = snapshot_sandbox.probe_sandbox(run.run_dir, kind="seat")
     assert "settings" not in seat.line()
+
+
+# -- how the launch probe tells the seat's clone ----------------------------------------
+
+def _untold(run_dir, cwd) -> str:
+    with pytest.raises(snapshot_sandbox.Untold) as caught:
+        snapshot_sandbox.seat_clone(run_dir, cwd)
+    assert caught.value.sentence.startswith("the seat's clone can't be told: ")
+    return caught.value.sentence
+
+
+def test_the_launch_line_names_the_clone_it_told_from_the_two_values(run, tmp_path):
+    work = str(run.run_dir / "work")
+    below = run.plan.seat_dir / "deep" / "er"
+    below.mkdir(parents=True)
+    for cwd in (str(run.plan.seat_dir), str(below), work, os.path.realpath(below)):
+        assert snapshot_sandbox.seat_clone(run.run_dir, cwd) == (work, cwd)
+    found = snapshot_sandbox.probe_sandbox(run.run_dir, kind="launch", env=seat_env(run),
+                                           cwd=str(below))
+    assert found.work == work and found.refused is None
+    line = snapshot_sandbox.read_signs(run.run_dir)[-1]
+    assert line["work"] == work and "refused" not in line
+    assert str(below / ".claude" / "settings.json") in line["settings"]
+    assert str(run.plan.seat_dir / ".claude" / "settings.json") in line["settings"]
+
+
+def test_each_value_at_fault_gets_its_sentence(run, tmp_path, monkeypatch):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    assert _untold(run.run_dir, str(outside)).endswith(
+        f"this command's working folder, `{outside}`, lies in no run's `work/`")
+    # the run folder itself and its state/ are in no run's work/
+    for cwd in (run.run_dir, run.run_dir / "state", run.run_dir.parent):
+        assert "lies in no run's `work/`" in _untold(run.run_dir, str(cwd))
+    for named in (tmp_path / "not-a-run", "relative/runs/l1", ""):
+        with pytest.raises(snapshot_sandbox.Untold) as caught:
+            snapshot_sandbox.seat_clone(named, str(run.plan.seat_dir))
+        assert caught.value.no_run
+        assert "`MOXI_MEMORY_SNAPSHOT` names no run folder" in caught.value.sentence
+    work = run.run_dir / "work"
+    os.replace(work / ".claude", work / ".claude-aside")
+    try:
+        assert _untold(run.run_dir, str(run.plan.seat_dir)).endswith(
+            f"`{work}` holds no `.claude/` this command can see")
+    finally:
+        os.replace(work / ".claude-aside", work / ".claude")
+
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(os, "getcwd", gone)
+    assert "this command's working folder can't be read" in _untold(run.run_dir, None)
+
+
+def test_a_launch_probe_that_cant_tell_the_clone_tries_nothing_else(
+        run, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name, value in seat_env(run).items():
+        monkeypatch.setenv(name, value)
+    found = snapshot_sandbox.probe_sandbox(run.run_dir, kind="launch")
+    assert not found.ok and found.work is None
+    assert found.failed() == [found.refused]
+    assert cli.main(["snapshot", "probe"]) == 1
+    captured = capsys.readouterr()
+    assert "lies in no run's `work/`" in captured.err and str(tmp_path) in captured.err
+    assert "can't be written" not in captured.err
+    lines = snapshot_sandbox.read_signs(run.run_dir)
+    assert len(lines) == 2
+    for line in lines:
+        assert set(line) == {"kind", "launch", "at", "refused"}
+        assert line["refused"].startswith("the seat's clone can't be told")
+    assert not [p for p in (run.run_dir / "state").iterdir()
+                if p.name.startswith(".sandbox-probe")]
+
+
+def test_a_variable_that_names_no_run_folder_writes_no_line(run, tmp_path, monkeypatch,
+                                                            capsys):
+    named = tmp_path / "nowhere" / "l1"
+    monkeypatch.chdir(run.plan.seat_dir)
+    monkeypatch.setenv(snapshot_seat.SNAPSHOT_ENV, str(named))
+    assert cli.main(["snapshot", "probe"]) == 1
+    err = capsys.readouterr().err
+    assert "the seat's clone can't be told: `MOXI_MEMORY_SNAPSHOT` names no run folder" in err
+    assert "can't be written" not in err
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_a_run_folder_reached_through_a_symlink_names_the_clone_in_its_form(run, tmp_path):
+    link = tmp_path / "snap-link"
+    link.symlink_to(run.plan.snapshot_dir, target_is_directory=True)
+    via = link / "runs" / "l1"
+    real_seat = os.path.realpath(run.plan.seat_dir)
+    work, _ = snapshot_sandbox.seat_clone(via, real_seat)
+    assert work == str(via / "work")
+    found = snapshot_sandbox.probe_sandbox(via, kind="launch", env=seat_env(run),
+                                           cwd=real_seat)
+    assert found.work == str(via / "work")
+    seat_rel = run.plan.seat_dir.relative_to(run.run_dir / "work")
+    clone_keys = [k for k in found.settings if not k.startswith(
+        str(snapshot_sandbox.harness_home(seat_env(run))))]
+    assert clone_keys and all(k.startswith(str(via / "work")) for k in clone_keys)
+    assert str(via / "work" / seat_rel / ".claude" / "settings.json") in found.settings
+
+
+def test_a_working_folder_on_another_drive_lies_in_no_runs_work(run, tmp_path,
+                                                                monkeypatch):
+    if sys.platform == "win32":
+        own = os.path.splitdrive(str(run.run_dir))[0].upper()
+        other = next(f"{d}:" for d in "ZYXWVUTSRQ" if f"{d}:" != own)
+        cwd = other + "\\elsewhere"
+    else:
+        cwd = str(tmp_path / "other-drive")
+        real = os.path.relpath
+
+        def relpath(path, start=os.curdir):
+            if os.fspath(path).startswith(cwd) or os.fspath(start).startswith(cwd):
+                raise ValueError("path is on mount 'Z:', start on mount 'C:'")
+            return real(path, start)
+
+        monkeypatch.setattr(os.path, "relpath", relpath)
+    assert f"`{cwd}`, lies in no run's `work/`" in _untold(run.run_dir, cwd)
+
+
+# -- a settings file that is absent -----------------------------------------------------
+
+def test_an_empty_file_or_a_device_in_a_settings_files_place_counts_as_absent(run):
+    settings = run.plan.seat_dir / ".claude" / "settings.json"
+    settings.write_text("")
+    assert snapshot_sandbox.digest(str(settings)) is None
+    assert snapshot_sandbox.digest(str(settings / "under-a-file")) is None
+    settings.unlink()
+    settings.mkdir()
+    assert snapshot_sandbox.digest(str(settings)) is None
+    settings.rmdir()
+    if os.name == "posix":
+        settings.symlink_to(os.devnull)
+        assert snapshot_sandbox.digest(str(settings)) is None
+        settings.unlink()
+    settings.write_text("{}")
+    link = settings.with_name("settings.local.json")
+    link.symlink_to(settings)
+    assert snapshot_sandbox.digest(str(link)) == snapshot_sandbox.digest(str(settings))
+    assert snapshot_sandbox.digest(str(settings)) is not None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX file modes")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root reads a file of mode 000")
+def test_an_unreadable_settings_file_is_recorded_unreadable(run):
+    settings = run.plan.seat_dir / ".claude" / "settings.json"
+    settings.write_text("{}")
+    os.chmod(settings, 0)
+    try:
+        assert snapshot_sandbox.digest(str(settings)).startswith("unreadable: ")
+    finally:
+        os.chmod(settings, 0o600)
+
+
+# -- the settings folders at a nested launch --------------------------------------------
+
+def test_a_nested_run_from_the_real_path_with_the_data_folder_behind_a_symlink(
+        repo, tmp_path, monkeypatch, linux):
+    from moxi_memory import settings
+
+    real_data = settings.layout().data_root()
+    real_data.mkdir(parents=True, exist_ok=True)
+    link = tmp_path / "data-link"
+    link.symlink_to(real_data, target_is_directory=True)
+    monkeypatch.setenv(f"{settings.layout().prefix}DATA_HOME", str(link))
+    assert settings.data_dir().is_relative_to(link)
+    links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root().mkdir(parents=True,
+                                                                       exist_ok=True)
+    Path(sessions.root("claude")).mkdir(parents=True, exist_ok=True)
+    snapshot.add(snapshot.Ask(name="s1", at=AT, repo_dirs=(str(repo),)))
+    with snapshot_seat.make_snapshot_run("s1", launch_id="l1", work_dir=repo,
+                                         sandboxed=True) as caller:
+        assert str(caller.run_dir).startswith(str(link))
+        real_seat = os.path.realpath(caller.plan.seat_dir)
+        assert real_seat != str(caller.plan.seat_dir)
+        env = {**os.environ, snapshot_seat.SNAPSHOT_ENV: str(caller.run_dir)}
+        with snapshot_seat.make_snapshot_run(str(caller.run_dir), launch_id="n1",
+                                             work_dir=real_seat, env=env,
+                                             sandboxed=True) as nested:
+            dirs = snapshot_sandbox.record(nested.run_dir)["settings_dirs"]
+            work = Path(snapshot_seat.load_protected(nested.run_dir).work_dir)
+            root = caller.plan.seat_dir.relative_to(caller.run_dir / "work").parts[0]
+            assert sorted(dirs) == sorted([str(work / ".claude"),
+                                           str(work / root / ".claude")])
+            assert snapshot_sandbox.seat_clone(nested.run_dir, real_seat)[0] == \
+                str(caller.run_dir / "work")
 
 
 def test_a_probe_of_another_kind_or_outside_a_seat_is_refused(run, monkeypatch, capsys):
