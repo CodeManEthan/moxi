@@ -1,5 +1,5 @@
-"""secrets' chat redaction, as comms reaches it for text it puts in front of a chat in the
-Claude apps: the `mail` line of the connector's startup tool, and a ring's frames and
+"""secrets' chat redaction, as comms reaches it for text it puts in front of a chat in a
+chat app: the `mail` line of the connector's startup tool, and a ring's frames and
 reasons (`ring`).
 
 secrets comes with comms' `connector` extra and comms needs it nowhere else, so it is

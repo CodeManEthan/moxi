@@ -321,7 +321,7 @@ module that has one.
 Comms API interface 7 adds the operator tell. A module that has to tell the operator
 directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
 tells `text` through the teller, once per key, to the connector identity (`claude-app` by
-default), whose mail the Claude apps read, and, only when that copy is new, rings the chat
+default), whose mail a chat app reads, and, only when that copy is new, rings the chat
 once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
 waited out and tried once more; `off` and `failed` are returned and not tried again. It
 answers the copy's state and the ring's answer, so two callers that tell one key ring the
@@ -595,7 +595,7 @@ bottom:
 
 **An agent row.** Line one is the name, where it works, and at the right the row's fact.
 Where it works is, in this order: comms' words for the connector's binding, with the
-connector module installed (`Claude's apps, through the connector`); launcher's where
+connector module installed (`a chat app, through the connector`); launcher's where
 for a session launcher runs (`slot 3 · atlas-api`); with sessions, the session's folder,
 when it started and its harness as sessions has them (`atlas-api · started today 12:45 ·
 claude`); else nothing. Line two says what kind of waiting it is:
@@ -720,7 +720,7 @@ reads adds to it when installed:
   that link is absent. Without launcher, or while its read fails: none of these, the
   cache fact from comms alone, and the empty state gives the command instead of
   `Launch one from Home`.
-- **connector**: the words `Claude's apps, through the connector` as the where of the
+- **connector**: the words `a chat app, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
   `Cache` link. Without it, unread mail reads `not read yet`.
@@ -780,9 +780,9 @@ Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one c
 figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
 items: the line itself is what needs you.
 
-## In the Claude apps
+## In chat apps
 
-With its `connector` extra, comms serves four tools to the Claude apps
+With its `connector` extra, comms serves four tools to chat apps
 through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
 `send_and_wait`, sending and reading as one name of their own, `[connector] identity`
 (`claude-app` by default), or as one of several ("Several names" below).
@@ -893,8 +893,8 @@ per chat app the connector's sign-in admits: `chatgpt-app`, `gemini-app`, `grok-
 `other-app`. A sign-in through an app's own callback list acts as that app's name, and a
 code or key minted with `--identity NAME` acts as NAME. So ChatGPT, Gemini or Grok signed
 in to the connector reads and sends as its own name, with its own mailbox, `Mail for you`
-line, chat address (`chat-addresses/<name>.json`) and ring, and never reads the Claude
-chat's mail. A Claude sign-in whose code names no identity picks its name by identifier,
+line, chat address (`chat-addresses/<name>.json`) and ring, and never reads the default
+name's mail. A Claude sign-in whose code names no identity picks its name by identifier,
 as above; the app names are not in that choice.
 
 comms acts only for the names of one set: `[connector] identity`, the names in

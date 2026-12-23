@@ -18,11 +18,11 @@ one name. It registers with the daemon as one of the daemon's adapter **kinds**:
 | `opencode` | `moxi comms opencode` (also `moxi-comms-opencode`) | an OpenCode session, through Moxi turns' OpenCode host (see [OpenCode](#opencode)) |
 | `pi` | `moxi comms pi` (also `moxi-comms-pi`) | a Pi session, through Moxi turns |
 | `copilot`, `muse`, `antigravity`, `grok` | `moxi comms acp --harness <name>` (also `moxi-comms-acp`) | an ACP session, through Moxi turns' ACP host; the person sits in the Sessions page chat (see [ACP sessions](#acp-sessions)) |
-| `connector` | none: comms' provider runs in the connector | the Claude apps, through the connector; a person kind |
+| `connector` | none: comms' provider runs in the connector | a chat app, through the connector; a person kind |
 | `speech` | none: voice binds it | a person speaking and listening through voice, which binds the operator's name as it; a person kind |
 
 A live row of `api.roster_rows()` and `agents --json` bound as the `connector` kind
-carries `via`, `Claude's apps, through the connector`, while the connector module is
+carries `via`, `a chat app, through the connector`, while the connector module is
 installed; every other row's `via` is null. The Comms page shows it after the name.
 
 A live row whose name is a seat's, where the bind showed no launch of that seat, carries

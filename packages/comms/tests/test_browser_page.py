@@ -96,9 +96,9 @@ needs_turns = pytest.mark.skipif(importlib.util.find_spec("moxi_turns") is None,
                                  reason="the turns module is not installed here")
 needs_connector = pytest.mark.skipif(not modules.load("connector", interface=1).ok,
                                      reason="the connector module is not installed here")
-#: The name comms' tools in the Claude apps bind as, and comms' words for it.
+#: The name comms' tools in a chat app bind as, and comms' words for it.
 APP = "claude-app"
-CONNECTOR_WORDS = "Claude's apps, through the connector"
+CONNECTOR_WORDS = "a chat app, through the connector"
 
 
 def rig_env() -> dict[str, str]:
@@ -667,7 +667,7 @@ sys.meta_path.insert(0, _LeftOut())
 
 @pytest.fixture
 def app_link(rig):
-    """comms' tools in the Claude apps bound as `claude-app` on the rig's daemon, as the
+    """comms' tools in a chat app bound as `claude-app` on the rig's daemon, as the
     connector binds them."""
     from moxi_comms.connector.link import Link
 
@@ -724,7 +724,7 @@ def test_without_the_connector_its_name_shows_no_words_and_no_gap(
     expect(agent(root, APP)).to_have_attribute("name", APP)
     assert agent(root, APP).get_attribute("where") is None
     expect(agent(root, APP)).not_to_contain_text("connector")
-    expect(agent(root, APP)).not_to_contain_text("Claude's apps")
+    expect(agent(root, APP)).not_to_contain_text(CONNECTOR_WORDS)
 
 
 # --- M6: is comms working, with the daemon stopped mid-page ----------------------------------

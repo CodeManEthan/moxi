@@ -47,7 +47,7 @@ test("a send-only row's holder is kept when it is a string, else null", () => {
 
 test("comms' words for a binding are kept when they are a string with text, else null", () => {
   const via = (value) => parseRoster({ state: "up", detail: null, rows: [{ ...ROW, via: value }] }).rows[0].via;
-  assert.equal(via("Claude's apps, through the connector"), "Claude's apps, through the connector");
+  assert.equal(via("a chat app, through the connector"), "a chat app, through the connector");
   for (const bad of [undefined, null, "", 3, ["x"]]) assert.equal(via(bad), null, JSON.stringify(bad));
 });
 

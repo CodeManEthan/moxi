@@ -193,7 +193,7 @@ class Link:
             self.holder = None
             self.generation += 1
             state = self._set(BOUND, f"bound as {self.identity}, adapter {KIND}")
-        log.info("comms' tools for the Claude apps are bound as %s", self.identity)
+        log.info("comms' tools for chat apps are bound as %s", self.identity)
         self._wakeup()
         return state
 
