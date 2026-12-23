@@ -1,22 +1,27 @@
-"""Which machines a build's whole check may run on, in the order its project names them
+"""Which places a build's whole check may run, in the order its project names them
 (`check_places`): what fits the build, and each place passed over with its reason. It
 reads the settings and the machines record, runs nothing and writes nothing.
 
-A place is `settings.PLACE_HERE`, this machine, or the name of a lane the project has a
-table for. `fitting` gives the places of one check:
+A place is `settings.PLACE_HERE`, this machine; `settings.PLACE_CLOUD`, a cloud session;
+or the name of a lane the project has a table for. `fitting` gives the places of one check:
 
 - A lane fits a build whose pick holds no more packages than its `packages_max` (0 is no
-  limit) and none of its `not_packages`. This machine has no limits. A pick of no package
-  fits every place, and so does a build with no pick, or one that could not be read.
+  limit) and none of its `not_packages`. This machine has no limits. A build with no pick,
+  or one that could not be read, fits every place.
+- The cloud's limits are the same two keys of `cloud_check` (`cloud_check.why_here`). A
+  pick of no package fits every place but the cloud, whose result could not be green;
+  where the list names no machine, such a build runs here.
 - A lane whose machine can't be used (`settings.lane_absent`) fits nothing.
 - A full check picks nothing, so it goes to this machine and to the lanes that set neither
-  limit; where that leaves none of the list, it runs here, in the list or not.
+  limit, never to the cloud; where that leaves none of the list, it runs here, in the list
+  or not.
 
 Where a scoped check fits no place, `none_fits` gives its refusal, naming each place and
 what kept it out.
 
 `Choice` is one check's way through its places: what each has said so far, which of them
-the check would start at now, and what it passed over. A lane keeps this machine, where the
+the check would start at now, and what it passed over. Its `takes` is of machines alone:
+the cloud has a line of its own. A lane keeps this machine, where the
 project names it later, back until the lane has had its say, once in a command.
 """
 
@@ -28,7 +33,7 @@ from dataclasses import dataclass
 from . import settings as own
 from .errors import Unmet
 
-#: The name of the setting, and of a lane's two limits.
+#: The name of the setting, and of a lane's and the cloud's two limits.
 CHECK_PLACES = "check_places"
 PACKAGES_MAX = "packages_max"
 NOT_PACKAGES = "not_packages"
@@ -58,7 +63,8 @@ class Fitting:
     @property
     def lanes(self) -> tuple[str, ...]:
         """The lanes among the places, in order."""
-        return tuple(one for one in self.places if one != own.PLACE_HERE)
+        return tuple(one for one in self.places
+                     if one not in (own.PLACE_HERE, own.PLACE_CLOUD))
 
     def lines(self) -> list[str]:
         """What a check says before it asks any place: the order, then each place passed
@@ -70,8 +76,9 @@ class Fitting:
 
 
 def named(place: str) -> str:
-    """A place in words: `this machine`, or `lane <name>`."""
-    return "this machine" if place == own.PLACE_HERE else f"lane {place}"
+    """A place in words: `this machine`, `the cloud`, or `lane <name>`."""
+    return {own.PLACE_HERE: "this machine",
+            own.PLACE_CLOUD: "the cloud"}.get(place, f"lane {place}")
 
 
 def order(settings, repo: str) -> tuple[str, ...] | None:
@@ -103,7 +110,7 @@ def why_not_lane(packages: Sequence[str] | None, table: Mapping) -> str | None:
 
 
 def _limited(table: Mapping) -> list[str]:
-    """The limits a lane's table sets, by name."""
+    """The limits a lane's table, or `cloud_check`, sets, by name."""
     return [key for key in (PACKAGES_MAX, NOT_PACKAGES) if table.get(key)]
 
 
@@ -112,14 +119,22 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
     """The places of a check of the project `repo`, which sets `check_places`: a build
     whose pick holds `packages`, None with no pick, `pick_failed` saying why when one was
     made and could not be read; with `full`, the project's full check."""
+    from . import cloud_check
+
     listed = order(settings, repo) or ()
-    lanes = own.project_lanes(settings, repo)
+    tables = {**own.project_lanes(settings, repo),
+              own.PLACE_CLOUD: own.cloud_check(settings, repo)}
     fits: list[str] = []
     passed_over: list[PassedOver] = []
     for place in listed:
         why = None
-        if place != own.PLACE_HERE:
-            table = lanes.get(place, {})
+        table = tables.get(place, {})
+        if place == own.PLACE_CLOUD:
+            if full:
+                why = "a full check runs on a machine"
+            elif packages is not None:
+                why = cloud_check.why_here(packages, table)
+        elif place != own.PLACE_HERE:
             absent = own.lane_absent(settings, place)
             if absent is not None:
                 why = "; ".join(one for one in absent if one)
@@ -134,9 +149,11 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
             passed_over.append(PassedOver(place, why))
     if full:
         return Fitting(tuple(fits) or (own.PLACE_HERE,), tuple(passed_over))
+    if packages is not None and not packages and listed == (own.PLACE_CLOUD,):
+        return Fitting((own.PLACE_HERE,), tuple(passed_over))
     note = None
     if packages is None:
-        limited = [one for one in listed if _limited(lanes.get(one, {}))]
+        limited = [one for one in listed if _limited(tables.get(one, {}))]
         if pick_failed is not None:
             note = (f"the pick could not be read ({pick_failed}), so every place fits "
                     "this check")
@@ -187,10 +204,12 @@ class Choice:
         self._why[lane] = why
 
     def takes(self, now_s: float) -> tuple[str, ...]:
-        """The places the check would start at now, in the project's order."""
+        """The machines the check would start at now, in the project's order."""
         found: list[str] = []
         held_back = False
         for place in self.places:
+            if place == own.PLACE_CLOUD:
+                continue
             if place == own.PLACE_HERE:
                 if not held_back:
                     found.append(place)
