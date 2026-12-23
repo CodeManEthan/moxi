@@ -278,10 +278,15 @@ check, waiting or begun, gives way to an older batch's local check, check at `M`
 carry's check or focused retest (ended, recorded `local check ended` and started again
 from the beginning at a later pass), and an older batch's check makes a newer batch's
 check or retest wait for a later pass, with no wait recorded.
-A waiting member is stacked eagerly when the newest batch has been pushed and has no
-red, cancelled or absent reading. Source groups do not count against the cap and run
-alone: nothing stacks while one runs or remains unbuilt, except the stack beside a hunt
-below.
+A waiting member is stacked eagerly when the newest batch has been pushed, its newest
+local run did not fail, and it has no red, cancelled or absent reading, or has one and
+its one rerun has started with no job open but those that were red or cancelled before
+it (`rerun_on_red_jobs`). If that batch ends without landing, after its rerun read red
+too or for any other cause, the batch on it ends as well (`cascade`) and its members
+wait again at their places. Source groups are built whatever the cap and run alone:
+nothing stacks while one runs or remains unbuilt, except on a survivors group outside a
+hunt (what is left of a batch a member left), which takes a stack as any batch does and
+then counts against the cap, and the stack beside a hunt below.
 
 **Beside a hunt** (`build_beside`). A tree of batches that holds one ended `halved`
 and still has one running is a hunt (`queue_file.Trees`). In a pass
@@ -469,6 +474,12 @@ RERUN_CANCELLED = "rerun cancelled"
 UNTRIED_WHY = "untried"
 UNTRIED_RERUNS_MAX = 2
 UNTRIED_REFUSALS_MAX = 2
+#: The readings of a batch's CI that stop a stack on it until its one rerun goes on
+#: the jobs that were red or cancelled before it (`_Pass.rerun_on_red_jobs`).
+_STOPPED = frozenset({ci.ABSENT, ci.RED, queue_ci.CANCELLED})
+#: A job's conclusions, before the rerun, that gave no red or cancelled verdict: a job
+#: of one of them still open in the rerun keeps a stack off its batch.
+_NO_RED_VERDICT = frozenset({None, "", "neutral", "skipped", "success"})
 #: One attempt to carry a batch onto a moved target, and a carry's check that ended for
 #: the machine, which leaves the batch for the next pass.
 CARRY, CARRY_WAIT = "carry", "carry wait"
@@ -1652,9 +1663,15 @@ class _Pass:
         return True
 
     def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
-        """Build one batch on the newest running candidate when the cap and the
-        running batches allow it."""
-        if len(running) >= self.batches_at_once or any(one.source for one in running):
+        """Build one batch on the newest running candidate when fewer than
+        `batches_at_once` batches run, a survivors group among them counting, no other
+        source group runs, and that candidate may take a stack (`stackable`). A
+        survivors group of a hunt's tree runs alone like the hunt's other groups."""
+        if len(running) >= self.batches_at_once:
+            return
+        trees = queue.trees()
+        if any(one.source is not None
+               and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
             return
         below = running[-1]
         if not self.stackable(below):
@@ -1665,17 +1682,64 @@ class _Pass:
                        on=below.id)
 
     def stackable(self, batch: queue_file.Batch) -> bool:
-        """Whether a new batch may be built on `batch` now: never on one built alone."""
+        """Whether a new batch may be built on `batch` now: never on one built alone,
+        one not pushed or one whose newest local run failed. One with a red, cancelled
+        or absent reading takes one only while its one rerun goes on the jobs that were
+        red or cancelled before it (`rerun_on_red_jobs`)."""
         if batch.alone or batch.candidate is None or batch.target is None:
             return False
         if not any(one.get("kind") == PUSHED for one in batch.runs):
             return False
-        stopped = {ci.RED, queue_ci.CANCELLED, ci.ABSENT}
-        if any(one.get("kind") == READ and one.get("reading") in stopped
-               for one in batch.runs):
-            return False
         local = _newest(batch.runs, LOCAL)
-        return local is None or local.get("exit_code") in (None, 0)
+        if local is not None and local.get("exit_code") not in (None, 0):
+            return False
+        if not any(one.get("kind") == READ and one.get("reading") in _STOPPED
+                   for one in batch.runs):
+            return True
+        return self.rerun_on_red_jobs(batch)
+
+    def rerun_on_red_jobs(self, batch: queue_file.Batch) -> bool:
+        """Whether `batch`'s one rerun of its red run has started and every job still
+        open is one that was red or cancelled before it. The rerun must have been asked
+        of CI runs and taken, and no reading after it be red, cancelled or absent; a
+        reading after it must show the run going again or green, and the latest jobs of
+        its runs must show a job the jobs before it (its `before_jobs`) did not hold, so
+        the new attempt is the one read. A job still open that was green, skipped,
+        neutral or not yet ended before, or that the jobs before it did not list, keeps
+        the stack off, as does a rerun with no jobs recorded before it (one an older
+        lander wrote) or a failed read of the jobs. The log and CI's jobs are all it
+        reads, so a restarted lander decides the same."""
+        rerun = _newest(batch.runs, RERUN, why=RED_WHY)
+        if (rerun is None or not rerun.get("runs") or rerun.get("code") not in (None, 0)
+                or rerun.get("local")):
+            return False
+        after = batch.runs[next(index for index, one in enumerate(batch.runs)
+                                if one is rerun) + 1:]
+        reads = [one.get("reading") for one in after if one.get("kind") == READ]
+        if not reads or any(one in _STOPPED for one in reads):
+            return False
+        before = [one for one in rerun.get("before_jobs") or ()
+                  if isinstance(one, Mapping)]
+        if not before:
+            return False
+        try:
+            latest = self.ci.latest_jobs(
+                self.place, str(batch.candidate),
+                tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.ReadFailed:
+            return False
+        before_ids = {(str(one.get("run")), str(one.get("job"))) for one in before}
+        if all((str(one.get("run")), str(one.get("job"))) in before_ids for one in latest):
+            return False
+        had = {(str(one.get("run")), str(one.get("name"))): one for one in before}
+        for job in latest:
+            if job.get("status") == "completed":
+                continue
+            was = had.get((str(job.get("run")), str(job.get("name"))))
+            if (was is None or was.get("status") != "completed"
+                    or was.get("conclusion") in _NO_RED_VERDICT):
+                return False
+        return True
 
     # -- the critical hold ---------------------------------------------------------------
 
