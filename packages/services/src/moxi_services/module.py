@@ -25,6 +25,11 @@ OPTIONAL = {
              "or daemon to turn on (`enable --approved comms:<id>`), and a refusal names "
              "the connector's chat when comms reads it as linked; without comms the "
              "operator approves at their own terminal.",
+    "launcher": "A plain yes approves a timer or daemon: an agent's refused turn-on also "
+                "asks the operator through the launcher's door (interface 12), a yes there "
+                "or one typed to the agent and quoted counts, and `enable --request RID` "
+                "reads it; without the launcher only the request's code and the terminal "
+                "approve.",
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
     "slots": "What a stop or restart of slots' server would end: the services page "
