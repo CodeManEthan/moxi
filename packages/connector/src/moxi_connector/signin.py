@@ -42,13 +42,16 @@ GRANT = "moxi.connector.grant"
 @dataclass(frozen=True)
 class Grant:
     """The sign-in or key a call came through: its 8-hex id, its label, its client's id,
-    the identity it acts as (or None) and its kind (`sign-in` or `key`)."""
+    the identity it acts as (or None), its kind (`sign-in` or `key`) and the callback
+    list that admitted it (`app`; None for a key and for a grant made before it was
+    recorded)."""
 
     id: str
     label: str | None = None
     client_id: str | None = None
     identity: str | None = None
     kind: str = "sign-in"
+    app: str | None = None
 
     @property
     def bound(self) -> bool:
