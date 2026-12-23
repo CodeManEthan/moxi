@@ -3160,9 +3160,9 @@ needs, and told by its class:
 
 | needs | what | told to |
 | --- | --- | --- |
-| a lead | a failed check job; a round job that failed for its work; a job outside a round whose `--notify` was given, at any end; a round job's `done` end where rounds' next step needs a lead or the operator | the job's notify name, the queue owner copied once |
-| the tender | a stall, a hold reminder, a launch refused or a job that failed for a cause outside its work (usage, a lost run, a rate-limited turn, a command's exit 75), commits missing or left uncommitted at a done end, a `--notify-on failed` job's `done` end | the queue owner alone; with none set, the notify name |
-| nothing | a job held, removed, displaced or handed off by hand; a round job's `done` end whose next step is already queued; a `done` end of a job outside a round that named nobody | no one: kept, its `told` `not-sent` "needs nothing" |
+| a lead | a failed check job; a round job that failed for its work; a job outside a round whose `--notify` was given, at any end; a round job's `done` end where rounds' next step needs a lead or the operator; a round job failed for a cause outside its work, its re-queues spent, where rounds' next step needs a lead or the operator or is the job's own | the job's notify name, the queue owner copied once |
+| the tender | a stall, a hold reminder, a launch refused or a job that failed for a cause outside its work after its re-queues (usage, a lost run, a rate-limited turn, an outage, a command's exit 75), commits missing or left uncommitted at a done end, a `--notify-on failed` job's `done` end | the queue owner alone; with none set, the notify name |
+| nothing | a job held, removed, displaced or handed off by hand; a job re-queued; a round job's `done` end whose next step is already queued; a `done` end of a job outside a round that named nobody | no one: kept, its `told` `not-sent` "needs nothing" |
 
 A round job's `done` end carries rounds' `next_line` for its stage (rounds' read API
 interface 13) as its last line. Where rounds isn't installed, doesn't offer it or can't
@@ -4322,6 +4322,26 @@ its backoff after the sixth rate-limited attempt ends the job `failed`, capped a
 seconds. A job gets at most five retries after its first attempt, and a rate-limited
 attempt never releases a job waiting with `--after`.
 
+A job whose run fails for a reason that is not its work's fault goes back into the queue
+by itself, as the same job: its id, its place, its chain and the jobs waiting `--after`
+it stay as they were, and those jobs wait on it again. The reasons: a quota card; a turn
+still rate-limited after its five retries; an outage, read from the harness's own error
+line (HTTP 500, 502, 503 or 504, "internal server error", "service unavailable", "bad
+gateway", "connection error", "connection reset" or "stream disconnected"), never from
+what a tool printed; a lost run (an agent job's second, a command job's first, its waiter
+gone included); and a command job carrying a round step that exits 75. A run the memory
+cap ended, a fix job at its session cap, a build job at `queue.marked_runs` and a fork
+base are never re-queued. The job waits `requeued <cause>`, then holds `requeued-until
+<time>`, which is no stall: `queue.requeue_wait_s` (300 seconds as shipped) after the end,
+doubled at each later re-queue, never past an hour. A quota card sets no time (the
+entry's quota hold keeps the job off it) and does not count. After `queue.requeue_max`
+counted re-queues (3 as shipped; 0 re-queues nothing) the job fails as it would have,
+its notice saying `(re-queued N times)` and going to the tender, and for a round job to
+its lead too when rounds' next line for the stage needs one or names the job's own step.
+A re-queue tells no one; it writes a `requeued` event, which `queue show` prints, and a
+re-queued run starts its five rate-limit retries afresh. `queue release JOB` starts a
+re-queued job at the next tick.
+
 Every job's end, success or failure, is told once to that job's notify name, and no
 other job's outcome gates or suppresses it. That end notice (`queue: C: ID ended done`,
 `queue: C: ID failed (...)`, a command's `... done (exit 0)`, `queue: C: ID ended
@@ -4332,7 +4352,8 @@ Command jobs use the same headless waiter for their process: stdout and stderr a
 the run log, the process and waiter are recorded, the wall clock or `queue remove --end`
 ends the process tree, and its exit event settles the job. Exit 0 is `done`; non-zero, a
 signal, a start failure, wall clock or lost waiter is `failed` and is never retried on its
-own.
+own, but a lost waiter, and exit 75 from a job carrying a round step, are re-queued as
+above.
 
 `queue tick` runs one tick now (with the switch off it settles and tells, and launches
 nothing). `queue list` shows each rotation entry (running `n of max`, its last room
@@ -4345,7 +4366,8 @@ line, or `none written`) and its events; `--json` gives them as `handoffs`. A co
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
 Launching, running and ended jobs have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go. `queue release --room ENTRY` clears an active quota-card hold for that rotation
+it go; for a job waiting re-queued it clears the wait, and any other waiting job is
+refused `not-held`. `queue release --room ENTRY` clears an active quota-card hold for that rotation
 entry's harness and account, for example after an upgrade or an early reset. `queue
 remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a

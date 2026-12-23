@@ -187,7 +187,11 @@ HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's 
 rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
 through five retries after the first attempt; non-zero
 while usage reads a window of its plan harness at its limit, `continuing` as a cut-off; other
-non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
+non-zero, `failed` `exit <n>` (or `signal <n>`). A `failed` end for a reason not the
+work's fault (`requeue.py`: a quota card, a rate limit past its retries, an outage, a lost
+run, a round command's exit 75) is re-queued instead, in the same write: `waiting`
+`requeued <cause>`, held `requeued-until <time>`, at most `queue.requeue_max` times
+counting all but quota cards, after the caps below, and never for a base job. A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
 carries rounds' fixed line with role fix, has at most `FIX_SESSIONS` runs: an outcome
 that would continue it after that many fails it `session-cap`, whatever the run ended
@@ -256,7 +260,8 @@ retries. Its rotation entry launches nothing new during that delay: 60 seconds f
 first rate-limited attempt, doubling to at most 900 seconds. A launch whose brief turn
 completes resets the entry's delay. An adapter that cannot identify a turn error as
 rate-limited reports an ordinary failure, which is never retried and never releases jobs
-waiting with `--after`.
+waiting with `--after`; one the harness's own error line names an outage is re-queued. A
+re-queued job's next run starts its retries afresh.
 
 A Claude run whose session has no model request and only synthetic API-error replies
 ends `synthetic-error`, never `done`. It writes a hand-off naming the reply and its reset,
@@ -267,7 +272,8 @@ rate-limited adapter result, or a transcript read that cannot prove the result k
 ordinary outcome.
 
 A command job never continues: status 0 is `done`; non-zero, a signal, `spawn-failed`, a
-wall clock or a lost waiter is `failed`, told with its first argv words and run log. Its
+wall clock or a lost waiter is `failed`, told with its first argv words and run log; a
+lost waiter, and exit 75 from one carrying a round step, are re-queued as above. Its
 bound is its `--wall-clock-s`, else `queue.command_wall_clock_s`.
 
 Each run is launched with its wall-clock bound (the job's `--wall-clock-s`, else its
@@ -282,8 +288,8 @@ a lead, the queue's tender, or nothing (`notice_needs` classes a job's end). One
 needs nothing is kept and sent to no one, its `told` reading `not-sent` "needs nothing".
 One for the tender goes to comms' queue owner alone while comms names one; with none, to
 the job's notify name. One for a lead goes to the job's notify name, the queue owner
-copied. A round job's `done` end carries rounds' `next_line` for its stage as its last
-line. A stall notice carries its subject as the
+copied. A round job's `done` end, and its `failed` end for a reason not its work's,
+carry rounds' `next_line` for its stage as their last line. A stall notice carries its subject as the
 tell's `heads_up` where comms takes one (`HEADS_UP_INTERFACE`), so a cold notify name's
 alert gets the heads-up name a line.
 
@@ -323,9 +329,9 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, notice_needs, own_key,
-               presets, queue, queue_store, queued_check, quota, room, rotation, round_pull,
-               round_step, run_limit, scratch, share, step_result, store, targets,
-               usage_client, waiter)
+               presets, queue, queue_store, queued_check, quota, requeue, room, rotation,
+               round_pull, round_step, run_limit, scratch, share, step_result, store,
+               targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -524,13 +530,14 @@ ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 
 #: The reasons that hold a job before the walk, by their code.
 HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
-         "harness-not-in-rotation", "no-entry-accepts")
+         "harness-not-in-rotation", "no-entry-accepts", requeue.REQUEUED_UNTIL)
 #: The hold of a job no entry in rotation takes: told by its own clock, not as a stall.
 NO_ENTRY = "no-entry-accepts"
 #: The holds that are no stall: a job held by hand, behind its chain or by a busy folder
-#: waits on a person or a job, not on room or an entry, so it is never stall-told.
+#: waits on a person or a job, and one re-queued waits out its own time, not room or an
+#: entry, so it is never stall-told.
 NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
-              "backoff")
+              "backoff", requeue.REQUEUED_UNTIL)
 
 
 @dataclass(frozen=True)
@@ -1331,6 +1338,9 @@ class _Tick:
         left = self._scope_left(job)
         if left:
             out.append(f"{SCOPE_LIVES} {left}")
+        until = requeue.held_until(job, self.at)
+        if until:
+            out.append(until)
         place = job.place or job_place(job, env=self.env)
         busy = _busy(place, job, held_places) if place else None
         if busy:
@@ -3173,7 +3183,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif (turn_result is not None and not turn_result.completed
           and turn_result.reported and not stop_idle):
         retry_attempt = 1 + sum(
-            1 for prior in runs[:-1]
+            1 for prior in requeue.since_last(runs[:-1])
             if (prior.get("end") or {}).get("outcome") == "rate-limited")
         failure_cause = ("brief-failed" if turn_result.phase == "brief"
                          else "turn-failed")
@@ -3379,12 +3389,17 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         left_now = uncommitted(str(run["cwd"]))
         if left_now is not None:
             run["uncommitted"] = {"count": left_now[0], "first": left_now[1]}
+    # Read before the caps, which come first: a job at one is not re-queued. A base job
+    # never is: it is built again by its own path.
+    cause = (requeue.cause_of(job, str(reason), end, turn_result=turn_result,
+                              status=status)
+             if state == "failed" and not job.settings.get("base") else None)
     if job.settings.get("base") and state == "continuing":
         # A base job never continues: its build failed.
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
-    elif state in ("continuing", "waiting") and build_job \
+    elif (state in ("continuing", "waiting") or cause) and build_job \
             and 0 < (bound := marked_runs()) <= len(runs):
         # Every run counts, whatever it did; the run keeps its own outcome.
         path = handoff_path(job, run, env)
@@ -3392,15 +3407,24 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed ({MARKED_RUN_BOUND}: {len(runs)} runs in total, "
                         f"queue.marked_runs is {bound}; the last one ended {reason})"
                         f"{written}.", True)
-        state, reason = "failed", MARKED_RUN_BOUND
-    elif state in ("continuing", "waiting") and len(runs) >= FIX_SESSIONS \
+        state, reason, cause = "failed", MARKED_RUN_BOUND, None
+    elif (state in ("continuing", "waiting") or cause) and len(runs) >= FIX_SESSIONS \
             and _brief_role(job) == "fix":
         # A rate-limited run leaves its job waiting: its next try is a run too.
         path = handoff_path(job, run, env)
         written = f"; its hand-off is {path}" if path.is_file() else ""
         tell, behind = (f"failed (session-cap: {FIX_SESSIONS} sessions in total, the last "
                         f"one ended {reason}){written}.", True)
-        state, reason = "failed", "session-cap"
+        state, reason, cause = "failed", "session-cap", None
+    requeued = requeue.decide(job, cause, _settings(), at=moment)
+    if requeued.requeued:
+        failed_words = (f"{reason}: {turn_result.error}"
+                        if turn_result is not None and turn_result.error
+                        and reason in ("brief-failed", "turn-failed") else str(reason))
+        state, reason = "waiting", f"requeued {requeued.cause}"
+        tell, behind = requeue.words(requeued, failed_words), False
+    elif requeued.spent and tell:
+        tell = f"{tell.removesuffix('.')} {requeue.spent_words(requeued)}."
     extra_events: list[queue_store.NewEvent] = []
     if state == "done" and not job.is_command and not job.settings.get("base") \
             and not step_result.has_result(job):
@@ -3458,6 +3482,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["cause"] = end["cause"]
         if unread is not None:
             run["end"][step_result.UNREAD] = unread
+        if requeued.requeued:
+            run["end"][requeue.RUN_MARK] = requeued.cause
         if limit_refused:
             run["end"][RUN_LIMIT] = "refused" if limit_answer else "unknown"
         handle = run.get("usage_job")
@@ -3492,6 +3518,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         events.append(queue_store.NewEvent("lane-backoff", backoff))
     if cut:
         events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
+    if requeued.requeued:
+        events.append(requeue.event(requeued, moment))
     if state == "done" and not job.is_command and not job.settings.get("base") \
             and any("commits" in one for one in runs) \
             and not any(one.get("commit_notice") for one in runs[:-1]):
@@ -3515,7 +3543,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                        "job runs.",
             f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER)
     if tell:
-        if job.is_command:
+        if job.is_command and not requeued.requeued:
             shown = queue.command_line(job.command[:3])
             if state == "removed":
                 result = "removed"
@@ -3525,6 +3553,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 status_words = (f"exit {status}" if status is not None else
                                 f"signal {signal}" if signal is not None else outcome)
                 result = f"failed ({status_words})"
+                if requeued.spent:
+                    result += f" {requeue.spent_words(requeued)}"
             text = (f"queue: {job.chain}: {job.job_id} command {shown} {result}. "
                     f"Run log: {_run_log(request_id, env)}.")
         else:
@@ -3537,6 +3567,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         classed = notice_needs.ended(
             job, state, str(reason or outcome),
             rate_limited=turn_result is not None and turn_result.rate_limited,
+            outage=bool(getattr(turn_result, "outage", False)),
             status=status if job.is_command else None, api=line_api)
         events += notices(conn, job, classed.text(text),
                           f"{outcome}:{job.seq}:{request_id}", needs=classed.needs,
@@ -3544,7 +3575,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
     if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
-                               if k not in WAIT_KEYS}
+                               if k not in WAIT_KEYS and k != requeue.REQUEUE_AT}
+        if requeued.requeued:
+            changes["settings"] = requeue.settings_of(job, changes["settings"], requeued)
     if state == "done" and queued_check.read_step(job.settings) is not None:
         # The next tick reads whether the stage's check follows it, from no tries.
         changes["settings"] = queued_check.owing(job.settings)

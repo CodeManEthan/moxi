@@ -551,8 +551,9 @@ def _rebind_after(binding: object, source: queue_store.Job,
 def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
                     env: Mapping[str, str] | None) -> QueueRefused:
     """The state-specific refusal for a second fix job of one build. It names
-    `--handoff-of` only for a job whose newest run left a `state: left` hand-off."""
-    from . import tick
+    `--handoff-of` only for a job whose newest run left a `state: left` hand-off, and
+    `queue replace` for a job the queue re-queued."""
+    from . import requeue, tick
 
     problem = (f"{fixed.round} {fixed.stage} already has a fix job not yet ended: "
                f"{job.job_id} ({job.state}); one fixer works a build at a time")
@@ -573,6 +574,11 @@ def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
     elif job.state == "held" and job.runs:
         hint = (f"{job.job_id} is held after a run; add yours with --handoff-of "
                 f"{job.job_id}, or release it to let it go on")
+    elif job.state == "waiting" \
+            and ((job.last_run or {}).get("end") or {}).get(requeue.RUN_MARK):
+        hint = (f"{job.job_id} was re-queued and runs again by itself; to give it a new "
+                f"brief in its place, replace it (moxi launcher queue replace "
+                f"{job.job_id} --brief-file FILE)")
     else:
         hint = (f"write one brief with every open finding (moxi rounds brief "
                 f"{fixed.round} {fixed.stage} --role fix --report FILE), then queue it "
@@ -2238,10 +2244,23 @@ def hold(job_id: str, *, reason: str | None = None,
 
 
 def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
-    """Let a held job go back to what it was."""
+    """Let a held job go back to what it was, or a job waiting re-queued for its time
+    (`queue_store.REQUEUE_AT`) go at the next tick."""
     conn = store.connect(env=env)
     try:
         job = _found(conn, job_id)
+        if job.state == "waiting" and job.settings.get(queue_store.REQUEUE_AT):
+            new = queue_store.update(
+                conn, job.seq, expect=("waiting",), reason=None,
+                settings=lambda now: {k: v for k, v in now.items()
+                                      if k != queue_store.REQUEUE_AT},
+                events=[queue_store.NewEvent("released", {"to": "waiting",
+                                                          "cleared": "requeue_at"})])
+            if new is None:
+                raise QueueRefused("busy", f"job {job_id} changed while it was released",
+                                   "try again", exit_code=codes.TEMPFAIL)
+            return Said((f"released {job_id}: waiting, its re-queue wait cleared",),
+                        {"outcome": "released", "job": new.as_json()})
         if job.state != "held":
             raise QueueRefused("not-held", f"job {job_id} is {job.state}, not held",
                                "moxi launcher queue show " + job_id)

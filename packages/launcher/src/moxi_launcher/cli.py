@@ -2409,7 +2409,8 @@ def _queue_parsers(verbs) -> None:
     replace.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go, or clear an entry's quota hold"),
+                         ("release", "let a held job go, start a re-queued job's run "
+                                     "at the next tick, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")

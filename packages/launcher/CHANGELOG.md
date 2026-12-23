@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A queued job whose run fails for a reason not its work's fault (a quota card, a turn
+  still rate-limited after its retries, an outage in the harness's own error line, a
+  lost run, a round command's exit 75) goes back into the queue by itself, as the same
+  job, with its place and the jobs waiting after it. It waits `queue.requeue_wait_s`
+  (300 seconds, doubled at each later re-queue, at most an hour), and fails after
+  `queue.requeue_max` re-queues (3), its notice saying how many. **This changes what a
+  running queue does once installed:** such jobs that failed before now run again; set
+  `queue.requeue_max = 0` to keep the old way. `queue release JOB` starts a re-queued
+  job at the next tick; `stage_jobs` rows carry `reason` and `requeues` (interface 16).
 - A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
   terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
   named headless launch's refusal names the terminal, slot and acp targets.

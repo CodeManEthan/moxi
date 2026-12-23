@@ -508,6 +508,23 @@ read = "use"
 label = "End a build job after runs"
 group = "Queue"
 
+[queue.requeue_max]
+type = "int"
+default = 3
+doc = "How many times a queued job whose run failed for a reason not its work's fault (an outage, a rate limit after its retries, a lost run, a round command's exit 75) goes back into the queue by itself, as the same job with its place and the jobs after it, before it fails. A quota card goes back too and is not counted. 0 to 20, a value outside is read as the nearer end; 0 re-queues nothing."
+read = "use"
+label = "Re-queue a job failed by no fault of its work"
+group = "Queue"
+
+[queue.requeue_wait_s]
+type = "int"
+default = 300
+doc = "How long, in seconds, a re-queued job waits before it runs again: doubled at each later re-queue, never past 3600. 60 to 3600, a value outside is read as the nearer end. moxi launcher queue release JOB starts it at the next tick."
+read = "use"
+unit = "seconds"
+label = "Wait before a re-queued job runs"
+group = "Queue"
+
 [queue.stop_grace_minutes]
 type = "int"
 default = 10
