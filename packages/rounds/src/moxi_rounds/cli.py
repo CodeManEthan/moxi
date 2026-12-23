@@ -748,6 +748,8 @@ def _rule(args, out) -> int:
               "is new work, in a new round", file=sys.stderr)
     if ruled.note is not None:
         print(f"{args.prog} {args.verb}: note: {ruled.note}", file=sys.stderr)
+    if ruled.warning is not None:
+        print(f"{args.prog} {args.verb}: warning: {ruled.warning}", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
 
@@ -799,7 +801,8 @@ def _recorded(ruled) -> list[str]:
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
     lines += [line.replace("\n", "\n  ")
                for line in answering.lines(ruled.said, ruled.answers,
-                                           said_from=ruled.said_from)]
+                                           said_from=ruled.said_from,
+                                           widens=ruled.widens)]
     carried = tagging.of(ruled.event)
     if carried or ruled.event.get("kind") == ruling.SUBSTANCE:
         lines.append(f"tags: {tagging.shown(carried)}")

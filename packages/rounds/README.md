@@ -1953,6 +1953,20 @@ commission block and `next`'s `changed since your block` lines (`next --json` ca
 `said_from` with each), the questions export, and the Rounds page, which shows `said`
 without the mark. `search --json` carries `said_from` beside each hit's `said`.
 
+**Words that widen a ruling.** A sentence given with `--text` is checked for the entries
+of `defaults.widening_words` (a project's own `widening_words` replaces it) that it holds
+and neither the operator's words nor the ask holds: the question's, decision's or
+switch's sentence and the option chosen. An entry is a word or short phrase, matched as
+whole words with case and accents aside, so `standingly` doesn't match `standing`. The
+ruling is recorded all the same, with the entries in its event as `widens`, and `rule`
+prints one warning naming them and the fix: correct the ruling with `--supersedes` if
+the operator did not say it, or ask which reading is meant. An answer by
+`--answered-by` carries the earlier ruling's `widens` and warns again, naming that
+ruling. A pick by `--chose` alone isn't checked. `Recorded as`, `show` (`show --json`
+as `widens`, empty for none), the round note and `rulings.md` print
+`widens: <entries> (not in the operator's words or the ask)` under the ruling. An empty
+list turns the check off. An older rounds reads such an event and shows no such line.
+
 ### Tags
 
 A ruling or a question can carry tags: short index words its recorder chooses, so a
@@ -3745,6 +3759,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
+| `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |

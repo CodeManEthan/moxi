@@ -94,6 +94,15 @@ its ask and answer in its record: the question's or the decision's sentence and 
 option. An answer by an earlier ruling (`answered_by`) carries that ruling's words and
 where they came from, read from its log, not from the message again.
 
+**Words that widen it.** A ruling given with a sentence (`text`) is checked for the
+entries of the `widening_words` setting of its project that the sentence holds and
+neither its `said` nor the ask holds: the question's, decision's or switch's sentence
+it answers, and the option it chose (`widening`). It is recorded all the same, with
+the entries found in the event as `widens`, and the returned ruling's `warning` says
+what to do. An answer by an earlier ruling carries that ruling's `widens`, and its
+warning names that ruling. A pick by `chose` alone is not checked: its sentence is the
+option chosen.
+
 **Tags.** Any ruling takes tags (`tagging`), short index words stored in the event as
 `tags`; none is needed, and a ruling carrying none is recorded all the same. An answer
 to a question, by a sentence, a key it chose or an earlier ruling, takes the
@@ -114,7 +123,7 @@ from dataclasses import dataclass, field
 
 from . import (answering, builds, corrections, decisions, ending, folders, heard,
                open_builds, pointers, questions, skips, stages, stepping, switches,
-               tagging, write)
+               tagging, widening, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -237,6 +246,19 @@ class Ruled:
         """Where `said` came from, `heard.MESSAGE` or `heard.TYPED`; None when the
         ruling keeps no words, or keeps them from before rounds said where from."""
         return self.event.get("said_from")
+
+    @property
+    def widens(self) -> tuple[str, ...]:
+        """The words its sentence says that neither the operator's words nor the ask
+        say, as the event's `widens` lists them; empty when it lists none."""
+        return tuple(self.event.get("widens") or ())
+
+    @property
+    def warning(self) -> str | None:
+        """What `rule` warns of a ruling whose event lists `widens`, naming the earlier
+        ruling an answer by `answered_by` carries them from; None when it lists none."""
+        return widening.warning(self.id, self.widens,
+                                carried_from=self.event.get("answered_by"))
 
 
 def rule(target: str, *, by: str, record: str | None = None, text: str | None = None,
@@ -364,11 +386,17 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                   else tagging.checked(tags))
     settings = own.load() if settings is None else settings
     said_from = None if said is None else heard.TYPED
+    # The sentence as given, which the widening check reads; an answer by an earlier
+    # ruling takes none and carries that ruling's `widens`.
+    worded = text
+    carried: tuple[str, ...] = ()
     if answered_by is not None:
-        text, record, said, said_from = _answered_by(
+        text, record, said, said_from, carried = _answered_by(
             target, item, answered_by, text=text, chose=chose, record=record, said=said,
             settings=settings)
     home = folders.home(project, settings)
+    flags = (() if worded is None
+             else tuple(own.round_setting(settings, home.project, "widening_words")))
     name = home.project if slug is None else f"{home.project}/{slug}"
     form = _form(item, Asked(name=name, standing=standing, text=text, stages=staged,
                              slug=slug, record=record, until=until,
@@ -468,12 +496,18 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["said_from"] = said_from
         if answered_by is not None:
             fields["answered_by"] = answered_by.strip()
-        carried = carried_tags(view)
-        if carried:
-            fields["tags"] = list(carried)
+        index_tags = carried_tags(view)
+        if index_tags:
+            fields["tags"] = list(index_tags)
         # The question or decision as the operator was asked it, and the option
         # chosen, go with the ruling to whoever recorded it.
         answers[0] = answering.of_item(form.rules, fields.get("chose"), held)
+        asked = (() if answers[0] is None
+                 else (answers[0]["text"], answers[0].get("line")))
+        widens = (carried if answered_by is not None
+                  else widening.widens(worded, flags, said=said, asked=asked))
+        if widens:
+            fields["widens"] = list(widens)
         if _QUESTION.fullmatch(form.rules or ""):
             asked_as = questions.find(held, form.rules)
             asked_by[0] = None if asked_as is None else asked_as.by
@@ -505,10 +539,11 @@ _ANSWERED_BY = re.compile(r"(?:(?P<elsewhere>[^\s:]+/[^\s:]+):)?(?P<id>[CS][1-9]
 
 
 def _answered_by(target: str, item: str | None, ref: str, *, text, chose, record, said,
-                 settings) -> tuple[str, str, str | None, str | None]:
+                 settings) -> tuple[str, str, str | None, str | None, tuple[str, ...]]:
     """The sentence, the pointer and the operator's words of an answer that the earlier
-    ruling `ref` gives: `Answered by <ref>: <its sentence>`, its own pointer, and its
-    `said` and `said_from` as its log holds them (None for what it keeps none of). Raises
+    ruling `ref` gives: `Answered by <ref>: <its sentence>`, its own pointer, its
+    `said` and `said_from` as its log holds them (None for what it keeps none of), and
+    its `widens` (empty when it lists none). Raises
     `BadArgument` for what can't go with it and `Refused` for a ruling not on record, or
     replaced or taken back."""
     if not _QUESTION.fullmatch(item or ""):
@@ -556,7 +591,7 @@ def _answered_by(target: str, item: str | None, ref: str, *, text, chose, record
     if not ruled.text:
         raise Refused([Unmet(f"{ref} has no sentence to answer {item} with", fix)])
     return (f"Answered by {ref.strip()}: {ruled.text}", ruled.record, ruled.said,
-            ruled.said_from)
+            ruled.said_from, ruled.widens)
 
 
 def _whose(ruling_id: str) -> str:
