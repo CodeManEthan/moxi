@@ -221,3 +221,7 @@ def test_a_policy_broken_between_two_reads_refuses(account_places, broken):
     with pytest.raises(ConfigError) as caught:
         settings.read_at(account_places)
     assert caught.value.file == str(account_places.config_file)
+
+
+def test_the_settings_names_are_listed_in_sorted_order():
+    assert settings.__all__ == sorted(settings.__all__)

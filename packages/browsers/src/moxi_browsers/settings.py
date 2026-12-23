@@ -484,8 +484,8 @@ def _dir_problem(path: str) -> str:
 __all__ = [
     "ENGINES",
     "ENGINE_KEYS",
-    "MACHINE_KEYS",
     "LABEL_MAX_CHARS",
+    "MACHINE_KEYS",
     "MODULE",
     "Machine",
     "NAME_MAX_CHARS",

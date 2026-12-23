@@ -133,7 +133,9 @@ agent's open adds a debugging port the browser picks, which is its endpoint; you
 passes none. A `--password-store` in `extra_args` is refused when it differs from the
 profile's `password_store`, or is `basic` for a signed-in store whose `password_store`
 isn't. The browser gets no proxy variable, and an agent's browser no display variable of
-whoever ran the command.
+whoever ran the command. An agent's browser also starts with `--no-proxy-server`, so it
+uses no proxy, the one your system's settings name included (see Networks); yours keeps
+your system's proxy.
 
 Each open has a small process of its own that starts the browser and stays with it, so
 the browser outlives the command. It closes the browser, and releases the profile with
@@ -208,9 +210,13 @@ What counts:
 - A VPN that carries the web traffic is a network of its own, and can be recorded when its
   route has a router with a link address. A full-tunnel VPN or an exit node usually has
   none: it can't be recorded, and while it is on agents can't open a profile.
-- A loopback destination (`localhost`, 127.0.0.0/8) needs no network and isn't checked. A
-  destination on your local network, such as a dev server at 192.168.1.50, has no router
-  of its own, so the web route's router is checked for it as for any other.
+- A profile whose sites are all on this computer (`localhost`, 127.0.0.0/8) needs no
+  network: neither an agent's open nor the watch checks it. A profile with any other site
+  is checked, also for an open at `localhost`, since the browser can go on to its other
+  sites between two checks; record the network, or give such work a profile whose sites
+  are all on this computer. A destination on your local network, such as a dev server at
+  192.168.1.50, has no router of its own, so the web route's router is checked for it as
+  for any other.
 - A router missing from the neighbour table, or stale there, is asked for its address (one
   empty UDP datagram to its discard port) before an open is refused. The doctor sends
   nothing and reads the table as it is.
@@ -218,7 +224,16 @@ What counts:
 Routes are read from the system: netlink on Linux, a routing socket on macOS, the IP
 Helper functions on Windows. No outside service is asked. The check can't tell a network
 made to look like one you recorded, and it says nothing of where the traffic leaves for
-the Internet. A proxy the system's own settings name is not read.
+the Internet.
+
+An agent's browser uses no proxy, so its traffic takes the route the check reads: it starts
+with `--no-proxy-server`, which also turns off the proxy your system's settings name
+(GNOME, Windows Internet settings, macOS). On a network you can leave only through a
+proxy, an agent's pages then don't load. Two things win over the switch: a proxy set by a
+managed Chrome policy (`ProxySettings`, or the older `ProxyMode`; Chrome's policy text
+says it then ignores the command line's proxy options), and one an extension in the
+profile sets through `chrome.proxy`, as Chromium ranks an extension's settings above the
+command line's. Neither is read or refused.
 
 ## Records
 

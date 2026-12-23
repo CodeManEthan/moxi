@@ -6,8 +6,10 @@
   computer is on now for a profile, by the link address of each address family's web
   route's router; an agent's open needs this computer on one of the profile's networks,
   and a browser an agent has open closes when its route goes through another router.
-  Loopback destinations aren't checked; a route with no router, as a full-tunnel VPN's,
-  can't be recorded and refuses. `networks` entries are now checked as
+  A profile whose sites are all on this computer isn't checked, and any other is, also
+  for an open at `localhost`; a route with no router, as a full-tunnel VPN's, can't be
+  recorded and refuses. An agent's browser starts with no proxy (`--no-proxy-server`),
+  so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
   `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
   row. The doctor's `open` row names a profile-open guard that is off.
 - `open` and the deny list read an address as the browser does: an http or https

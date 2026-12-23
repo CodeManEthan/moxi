@@ -167,9 +167,24 @@ def test_a_stale_neighbour_that_stays_so_is_read_as_it_is():
 
 @pytest.mark.parametrize("url", ["http://localhost:8000/", "http://127.0.0.1/x",
                                  "http://app.localhost/"])
-def test_a_loopback_destination_needs_no_network(url):
+def test_a_profile_whose_sites_are_all_on_this_computer_needs_no_network(url):
     reader = Fake({"ipv4": OSError(5, "never read")})
-    assert network.problem(profile(), url, reader=reader) == ""
+    local = profile(sites=("localhost", "127.0.0.1"))
+    assert network.problem(local, url, reader=reader) == ""
+    assert network.problem(profile(HOME, sites=("localhost",)), url, reader=at(CAFE)) == ""
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8000/", "http://127.0.0.1/x"])
+def test_an_open_at_localhost_of_a_profile_with_other_sites_checks_the_network(url):
+    mixed = ("localhost", "127.0.0.1", "example.com")
+    found = network.problem(profile(HOME, sites=mixed), url, reader=at(CAFE))
+    assert "profile work has sites that aren't on this computer (example.com)" in found
+    assert "isn't on one of profile work's networks" in found
+    assert "or use a profile whose sites are all on this computer" in found
+    found = network.problem(profile(sites=mixed), url, reader=at(HOME))
+    assert "has sites that aren't on this computer" in found
+    assert "no recorded network" in found
+    assert network.problem(profile(HOME, sites=mixed), url, reader=at(HOME)) == ""
 
 
 def test_a_local_network_destination_checks_the_web_routes_router():
@@ -221,8 +236,16 @@ def test_the_watch_rereads_the_config_and_names_a_profile_gone(watched):
 
 
 def test_the_watch_leaves_a_loopback_only_profile_alone(watched):
-    watched["profile"] = profile(sites=("localhost",))
-    assert network.check(None, record(), reader=Fake(), clock=lambda: 0.0) == ""
+    watched["profile"] = profile(HOME, sites=("localhost", "127.0.0.1"))
+    assert network.check(None, record(), reader=at(CAFE), clock=lambda: 0.0) == ""
+    assert network.check(None, record(), reader=at(CAFE), clock=lambda: 1.0) == ""
+
+
+def test_the_watch_checks_a_profile_with_other_sites_on_its_router(watched):
+    watched["profile"] = profile(HOME, sites=("localhost", "example.com"))
+    assert network.check(None, record(), reader=at(HOME), clock=lambda: 0.0) == ""
+    assert "isn't on one of" in network.check(None, record(), reader=at(CAFE),
+                                              clock=lambda: 1.0)
 
 
 # -- the system readers' messages ---------------------------------------------------------------
@@ -276,6 +299,54 @@ def test_a_routing_socket_reply_gives_its_addresses():
     assert network.sockaddr_address(scoped) == ("fe80::1", 4)
     empty = struct.pack("=BBHBBBB", 12, 18, 4, 6, 0, 0, 0) + b"\0" * 5
     assert network.sockaddr_link(empty) == ""
+
+
+class RouteSocket:
+    """A routing socket whose send fails with `refused`, or whose reply carries `error`."""
+
+    def __init__(self, refused=0, error=0):
+        self.refused, self.error = refused, error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def settimeout(self, seconds):
+        pass
+
+    def send(self, data):
+        if self.refused:
+            raise OSError(self.refused, "refused")
+
+    def recv(self, size):
+        return network._RT_HEADER.pack(network._RT_HEADER.size, 5, 4, 0, 0, 0,
+                                       os.getpid(), 1, self.error, 0, 0)
+
+
+MAC_ERRNO = SimpleNamespace(ENETUNREACH=51, EHOSTUNREACH=65, ESRCH=3)
+
+
+def route_socket(monkeypatch, **found):
+    monkeypatch.setattr(network, "errno", MAC_ERRNO)
+    monkeypatch.setattr(network, "socket", SimpleNamespace(
+        **{**vars(socket), "socket": lambda *args: RouteSocket(**found)}))
+
+
+@pytest.mark.parametrize("found", [{"refused": 51}, {"refused": 65}, {"refused": 3},
+                                   {"error": 51}, {"error": 65}, {"error": 3}])
+def test_a_routing_socket_with_no_route_reads_by_the_systems_own_numbers(monkeypatch,
+                                                                         found):
+    route_socket(monkeypatch, **found)
+    assert network.MacReader().route("ipv4") is None
+
+
+@pytest.mark.parametrize("found", [{"refused": 101}, {"error": 113}])
+def test_a_routing_socket_error_of_another_kind_is_raised(monkeypatch, found):
+    route_socket(monkeypatch, **found)
+    with pytest.raises(OSError):
+        network.MacReader().route("ipv4")
 
 
 # -- the networks' config -------------------------------------------------------------------------
@@ -393,6 +464,16 @@ def test_an_agents_open_waits_for_a_recorded_network(run, account_places, added)
     run.readers["now"] = at(CAFE)
     code, _, err = run("open", "work", "https://example.com/", agent=True)
     assert code == 3 and "isn't on one of profile work's networks" in err
+
+
+def test_an_agents_open_at_localhost_of_a_profile_with_other_sites_is_checked(
+        run, account_places, make_store):
+    store = make_store(account_places.home / "stores" / "work", {"Default": ["111"]})
+    assert run("add", "work", "--dir", store, "--engine", "chrome", "--site",
+               "example.com", "localhost")[0] == 0
+    code, _, err = run("open", "work", "http://localhost:3000/", agent=True)
+    assert code == 3 and "has sites that aren't on this computer (example.com)" in err
+    assert "no recorded network" in err and "Nothing was opened" in err
 
 
 # -- the doctor ---------------------------------------------------------------------------------

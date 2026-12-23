@@ -20,16 +20,19 @@ Windows through the IP Helper functions (`GetBestRoute2`, `GetIpNetEntry2`,
 `ResolveIpNetEntry2`); no outside service is asked.
 
 `problem(profile, url)` is the check of an agent's open: "" when it may go on, else why
-not. A loopback destination (`localhost`, 127.0.0.0/8, ::1) needs no network and isn't
-checked. A destination on the local network has no router of its own, so the web route's
-router is checked for it as for any other: the check never depends on the destination.
+not. A profile whose sites are all on this computer (`local_only`: `localhost` and
+loopback addresses) needs no network and isn't checked; any other profile is, also for an
+open at `localhost`, as the page it is on can turn to one of its other sites between two
+of the watch's polls. A destination on the local network has no router of its own, so the
+web route's router is checked for it as for any other: the check never depends on the
+destination.
 Each family's route must go through a recorded router; a profile with no record has no
 agent's open. A route that can't be read, one with no router and a router with no link
 address all refuse.
 
 `check(places, record)` is the supervisor's watch callback (`launch.WATCHES`), polled
-while an agent's browser is open: it reads the routes again and answers why the browser
-must close, or "". A moment with no web route at all, as when a cable is pulled and Wi-Fi
+while an agent's browser is open: it reads the routes again, for a profile that isn't
+`local_only`, and answers why the browser must close, or "". A moment with no web route at all, as when a cable is pulled and Wi-Fi
 takes over, is let pass for `GRACE_S`; a route through another router closes at once.
 `ready(places, session)` says whether this system's routes can be read at all.
 
@@ -39,6 +42,7 @@ where the traffic leaves for the Internet.
 
 from __future__ import annotations
 
+import errno
 import ipaddress
 import socket
 import struct
@@ -236,8 +240,10 @@ _NDA_DST, _NDA_LLADDR = 1, 2
 _RTN_UNICAST = 1
 _NUD_FRESH = 0x02 | 0x80  # reachable, permanent
 _NUD_STALE = 0x04 | 0x08 | 0x10  # stale, delay, probe
-#: The errors a route lookup gives for a family with no route.
-_NO_ROUTE_ERRNOS = frozenset({101, 113, 3})  # ENETUNREACH, EHOSTUNREACH, ESRCH
+def _no_route(number: int | None) -> bool:
+    """Whether a route lookup's error `number` means the family has no route, by this
+    system's own numbers: ENETUNREACH, EHOSTUNREACH, ESRCH."""
+    return number in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ESRCH)
 
 
 def _family_number(family: str) -> int:
@@ -344,7 +350,7 @@ class LinuxReader:
         try:
             found = self._ask(_RTM_GETROUTE, 0, payload)
         except OSError as exc:
-            if exc.errno in _NO_ROUTE_ERRNOS:
+            if _no_route(exc.errno):
                 return None
             raise
         for mtype, body in found:
@@ -457,21 +463,21 @@ class MacReader:
             try:
                 sock.send(header + body)
             except OSError as exc:
-                if exc.errno in _NO_ROUTE_ERRNOS:
+                if _no_route(exc.errno):
                     return None
                 raise
             while True:
                 data = sock.recv(1 << 16)
                 if len(data) < _RT_HEADER.size:
                     continue
-                (_len, _ver, kind, index, flags, addrs, pid, seq, errno, _use,
+                (_len, _ver, kind, index, flags, addrs, pid, seq, error, _use,
                  _inits) = _RT_HEADER.unpack_from(data)
                 if kind != _RTM_GET or pid != os.getpid() or seq != self._seq:
                     continue
-                if errno:
-                    if errno in _NO_ROUTE_ERRNOS:
+                if error:
+                    if _no_route(error):
                         return None
-                    raise OSError(errno, os.strerror(errno))
+                    raise OSError(error, os.strerror(error))
                 return index, flags, parse_sockaddrs(data[_RT_HEADER.size:], addrs)
 
     def route(self, family: str):
@@ -638,6 +644,12 @@ def loopback(host: str) -> bool:
         return False
 
 
+def local_only(profile) -> bool:
+    """Whether every one of `profile`'s sites is on this computer (`loopback`), so neither
+    an agent's open nor the watch checks its network."""
+    return bool(profile.sites) and all(loopback(site) for site in profile.sites)
+
+
 def allowed_links(profile) -> frozenset[str]:
     """The link addresses of the routers `profile`'s networks record."""
     return frozenset(one.link for one in profile.networks)
@@ -663,15 +675,22 @@ def profile_problem(profile, reading: Reading) -> str:
 
 def problem(profile, url: str = "", *, reader=None) -> str:
     """Why an agent's open of `profile` at `url` may not go on for its network, or ""
-    (module doc). A loopback `url` isn't checked."""
-    if url:
+    (module doc). A `local_only` profile isn't checked, and any other is, whatever `url`."""
+    if local_only(profile):
+        return ""
+    found = profile_problem(profile, read(allowed=allowed_links(profile), reader=reader))
+    if found and url:
         try:
             address = urls.read(url)
         except urls.AddressError:
             address = None
         if address is not None and loopback(address.host):
-            return ""
-    return profile_problem(profile, read(allowed=allowed_links(profile), reader=reader))
+            others = ", ".join(site for site in profile.sites if not loopback(site))
+            found = (f"profile {profile.name} has sites that aren't on this computer "
+                     f"({others}), so its network is checked for an open at "
+                     f"{address.host} too: {found}; or use a profile whose sites are all "
+                     "on this computer")
+    return found
 
 
 def ready(places, session) -> str:
@@ -711,7 +730,7 @@ def check(places, record, *, reader=None, clock: Callable[[], float] = time.mono
     profile = memory["profile"]
     if profile is None:
         return f"profile {record.profile} is no longer registered"
-    if profile.sites and all(loopback(site) for site in profile.sites):
+    if local_only(profile):
         return ""
     reading = read(allowed=allowed_links(profile), reader=reader)
     if not reading.problem and not reading.routes:
@@ -746,6 +765,7 @@ __all__ = [
     "check",
     "interface_name",
     "link_text",
+    "local_only",
     "loopback",
     "parse_neighbour",
     "parse_route",

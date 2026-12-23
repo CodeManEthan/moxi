@@ -67,11 +67,12 @@ def test_the_launch_line_holds_browsers_own_switches_and_never_automation():
     assert found == ["/opt/chrome", "--user-data-dir=/stores/work",
                      "--profile-directory=Default", "--remote-debugging-port=0",
                      "--no-first-run", "--no-default-browser-check",
-                     "--disable-blink-features=AutomationControlled",
+                     "--disable-blink-features=AutomationControlled", "--no-proxy-server",
                      "--password-store=basic", "--lang=fr", "https://example.com/a"]
     person = launch.browser_argv("/opt/chrome", profile(password_store="basic"),
                                  "https://example.com", agent=False, system="win32")
     assert not any(word.startswith("--remote-debugging") for word in person)
+    assert not any("proxy" in word for word in person)
     assert not any(word.startswith("--password-store") for word in person)
     for argv in (found, person):
         assert "--enable-automation" not in argv
