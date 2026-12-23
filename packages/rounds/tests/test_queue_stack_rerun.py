@@ -177,14 +177,15 @@ def test_at_the_bound_neither_a_going_rerun_nor_a_survivors_group_takes_a_stack(
 # -- through the lander's passes ------------------------------------------------------
 
 
-def red_with_rerun_going(repo, ready, fake, lander_pass, configure, *, kill: bool = False):
+def red_with_rerun_going(repo, ready, fake, lander_pass, configure, *, kill: bool = False,
+                         before=BEFORE, red_open=RED_OPEN):
     """Cap 2: a batch of two members read red and rerun, its rerun read going on its red
     job alone, and two members joined meanwhile; the lower batch and the one built on it.
     With `kill`, the lander dies as it builds the stack and a new one builds it."""
     configure_cap(configure, 2)
     ready()
     ready(OTHER, branch="other", file="other.txt")
-    fake.word, fake.failed, fake.jobs = ci.RED, [IN_SCOPED], BEFORE
+    fake.word, fake.failed, fake.jobs = ci.RED, [IN_SCOPED], before
     fake.words[repo.rev("main")] = ci.GREEN
     lander_pass(0.0)
     lander_pass(1.0)
@@ -195,7 +196,7 @@ def red_with_rerun_going(repo, ready, fake, lander_pass, configure, *, kill: boo
     lander_pass(2.0)
     assert [one.id for one in queue().running_batches()] == [lower.id]
 
-    fake.word, fake.jobs = ci.PENDING, RED_OPEN
+    fake.word, fake.jobs = ci.PENDING, red_open
     if kill:
         lander = pass_obj(fake)
 
@@ -257,6 +258,38 @@ def test_a_batch_stacked_on_a_going_rerun_ends_with_it_when_the_rerun_is_red(
     assert not any(one.state == queue_file.LANDED for one in queue().members.values())
     assert repo.rev("main") == main
     assert all(one.source is not None for one in queue().running_batches())
+
+
+def test_a_stack_stays_while_a_job_cut_at_its_limit_gets_its_extra_try(
+        repo, ready, fake, lander_pass, configure):
+    """GitHub's rerun of the failed jobs leaves a job cancelled at its limit as it was; the
+    lander runs that job once more, and the batch below isn't over until it ends."""
+    linux, cut = job("1", "linux", "completed", "failure"), job(
+        "2", "macos", "completed", "cancelled")
+    lower, upper = red_with_rerun_going(
+        repo, ready, fake, lander_pass, configure, before=[linux, cut],
+        red_open=[job("4", "linux", "in_progress", ""), {**cut, "job": "5"}])
+
+    fake.word = ci.CANCELLED
+    fake.words[str(upper.candidate)] = ci.PENDING
+    fake.jobs = [job("4", "linux", "completed", "success"), {**cut, "job": "5"}]
+    lander_pass(5.0)
+    assert fake.job_reruns == [("101", "5")]
+    assert [one.id for one in queue().running_batches()] == [lower.id, upper.id]
+
+    fake.word = ci.PENDING
+    fake.jobs = [job("4", "linux", "completed", "success"),
+                 job("6", "macos", "in_progress", "")]
+    lander_pass(6.0)
+    assert [one.id for one in queue().running_batches()] == [lower.id, upper.id]
+
+    fake.word = fake.words[str(upper.candidate)] = ci.GREEN
+    fake.jobs = [job("4", "linux", "completed", "success"),
+                 job("6", "macos", "completed", "success")]
+    lander_pass(7.0)
+    for name in (ROUND, OTHER, THIRD, FOURTH):
+        assert queue().member(name, "B1").state == queue_file.LANDED
+    assert fake.job_reruns == [("101", "5")]
 
 
 def survivors_running(ready, fake, lander_pass, configure, cap: int):
