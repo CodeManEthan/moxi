@@ -265,6 +265,7 @@ class Choice:
         self._dropped: dict[str, str] = {}
         self._fix: dict[str, str] = {}
         self._used_up: dict[str, str] = {}
+        self._cut_once: dict[str, str] = {}
         #: The places that cut this check once and are asked once more, after the others.
         self.once_cut: frozenset[str] = frozenset()
         self._answer_by: dict[str, float] = {}
@@ -296,8 +297,9 @@ class Choice:
         fits = self.fitting.places
         self._used_up = {one: f"used up at this tip: {cut_words(cuts[one])}"
                          for one in fits if cuts.get(one) and is_used_up(cuts[one])}
-        self.once_cut = frozenset(one for one in fits
-                                  if cuts.get(one) and one not in self._used_up)
+        self._cut_once = {one: f"gave this check no result once: {cut_words(cuts[one])}"
+                          for one in fits if cuts.get(one) and one not in self._used_up}
+        self.once_cut = frozenset(self._cut_once)
         self.places = tuple(sorted((one for one in fits if one not in self._used_up),
                                    key=self.once_cut.__contains__))
 
@@ -353,9 +355,9 @@ class Choice:
                               < self.places.index(lane))
 
     def passed_over(self, chosen: str | None = None) -> tuple[PassedOver, ...]:
-        """Each place that did not fit, then each that is used up or gave a reason not to
-        start the check, but the one `chosen`."""
-        why = {**self._why, **self._used_up}
+        """Each place that did not fit, then each that is used up, gave a reason not to
+        start the check or cut it once, but the one `chosen`."""
+        why = {**self._cut_once, **self._why, **self._used_up}
         return (*self.fitting.passed_over,
                 *(PassedOver(one, why[one]) for one in self.fitting.places
                   if one in why and one != chosen))

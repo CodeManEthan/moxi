@@ -197,7 +197,10 @@ def test_a_cut_that_may_be_chance_puts_a_place_last_and_the_second_uses_it_up(ca
     one = choice("a", "here", "b")
     one.go_by(cuts(a=[cause]))
     assert (one.places, one.once_cut) == (("here", "b", "a"), {"a"})
-    assert one.takes(0.0) == ("here", "b", "a") and one.passed_over() == ()
+    assert one.takes(0.0) == ("here", "b", "a")
+    [over] = one.passed_over("b")
+    assert over.place == "a" and f"no result once: {cause}" in over.why
+    assert one.passed_over("a") == ()
     one.go_by(cuts(a=[cause, cause]))
     assert one.places == ("here", "b")
     assert one.passed_over()[0].why.startswith(f"used up at this tip: {cause}, then {cause}")

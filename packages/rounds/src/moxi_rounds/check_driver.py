@@ -4,8 +4,9 @@ check may run (`check_places`).
 A check that names no place itself drives its build: it holds the build's lock
 (`build_lock`, one file for each round and stage) from before its first pre-check part
 runs until the command ends, so two checks of one build never choose places side by
-side. A second one waits (`Driver.take`). The system frees the lock when its process
-ends, however it ends.
+side. After a place cut the check it gives the lock back (`Driver.give_back`) and takes it
+again before it asks the next place. A second one waits (`Driver.take`). The system frees
+the lock when its process ends, however it ends.
 
 On Linux and macOS a run started here can outlive the check that started it. Its result
 can't be recorded any more, but it still uses this machine and the build's worktree, so
@@ -203,6 +204,10 @@ class Driver:
                 if held.count is not None:
                     held.count.leave(WAITS_ON)
             _sleep(POLL_S)
+
+    def give_back(self) -> None:
+        """Let the build's lock go, to be taken again (`take`)."""
+        self._lock.close()
 
     def _say(self, held: checking._Held, line: str) -> None:
         if held.say is not None:
