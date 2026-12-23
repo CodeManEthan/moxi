@@ -64,7 +64,7 @@ STAGE = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"
 def fold(round_dir, *rows):
     text = ("# A design\n\n```toml rounds\n" + "\n\n".join([STAGE, *rows])
             + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
 
 
@@ -132,7 +132,7 @@ def with_systems(round_dir, systems='["windows"]'):
             + STAGE.replace('after = []', f'after = []\nsystems = {systems}', 1)
             .replace('done_when = "tests"', f'done_when = "{ON_THE_SYSTEMS}"', 1)
             + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     rule("skip:verify-design")
 

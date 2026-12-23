@@ -390,11 +390,11 @@ def test_mail_claimed_but_not_injected_is_undelivered_and_injection_clears_it(ri
     assert wait_until(lambda: query_owed(R)["undelivered"] is False)
 
 
-def test_a_digest_open_across_a_daemon_restart_is_handed_again_and_reads_undelivered(
+def test_a_digest_open_across_a_daemon_restart_reads_undelivered_until_it_is_reopened(
         rig, reboot):
-    """The restart's fence ends the open digest and its row waits; the reconnect holds
-    nothing, so the bind hands the message again and it reads undelivered until the
-    shim injects it again."""
+    """The restart's fence ends the open digest and its row waits, and the bind hands
+    the message again. It reads undelivered until the shim, which still has it in hand,
+    reopens it and reports it `injected` with no text; it is not put in again."""
     reviewer = rig.shim(**REVIEWER, autoreconnect=True, backoff=iter([0.05] * 200))
     sent = send(rig, "reviewer", "task")
     wait_for_queue(reviewer, 1)
@@ -403,10 +403,12 @@ def test_a_digest_open_across_a_daemon_restart_is_handed_again_and_reads_undeliv
     daemon = reboot(rig)
     assert wait_until(lambda: R in daemon.bindings, timeout=PROC_WAIT_S)
     assert wait_until(lambda: daemon.bindings[R].handed_max == sent.id)
-    assert wait_until(lambda: [p["message_id"] for p in reviewer.queue] == [sent.id])
+    assert wait_until(lambda: sent.id in reviewer.in_hand.copies)
+    assert reviewer.queue == []
     assert query_owed(R)["undelivered"] is True
-    reviewer.on_turn_boundary()
+    reviewer.reopen()
     assert wait_until(lambda: query_owed(R)["undelivered"] is False)
+    assert reviewer.on_turn_boundary() is None, "not put in again"
 
 
 # --------------------------------------------------------------- presence

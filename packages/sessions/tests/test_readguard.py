@@ -172,8 +172,8 @@ def test_a_long_command_is_still_refused_from_the_path_as_written(home):
         assert judged(home, command) is not None, command[:24]
 
 
-def test_a_turns_without_the_path_reader_lets_the_call_run_and_says_so(home, monkeypatch,
-                                                                       caplog):
+def test_a_turns_without_the_path_reader_makes_the_judge_raise_and_says_so(home, monkeypatch,
+                                                                           caplog):
     real = modules.load
 
     def older(name, *, interface=None):
@@ -183,5 +183,6 @@ def test_a_turns_without_the_path_reader_lets_the_call_run_and_says_so(home, mon
     monkeypatch.setattr(modules, "load", older)
     call = turns.ToolCall(harness="claude", session_id="s", agent_id=None, tool="Bash",
                           input={"command": "cat /x"}, cwd=str(home), env={"HOME": "/h"})
-    assert readguard.judge(call) is None
-    assert "it was allowed" in caplog.text
+    with pytest.raises(LookupError):
+        readguard.judge(call)
+    assert "could not check a call" in caplog.text

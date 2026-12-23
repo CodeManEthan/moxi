@@ -9,7 +9,10 @@ index is then left as it is, and the answer is the same.
 flow, its lead (as data only: its own, else its project's, `leads.of`), the step it is
 at and its counts; or, when the ended ones are asked for, the
 rounds that are open no longer, each with how it ended and when, and for a dropped
-one by whom and on what pointer. A round whose
+one by whom and on what pointer. An open round also has the stages that have read
+ready with nobody on them for its project's `ready_notice_days`, from the record of
+the notice pass's last pass, less any its index summary knows to be on hold or to
+have a build open or finished. A round whose
 log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
@@ -185,6 +188,9 @@ class Round:
     #: Stages whose only open jobs have been held long enough to mark, each
     #: `{"name", "scope", "since"}`.
     held_jobs: tuple[Mapping, ...] = ()
+    #: Stages that have read ready with nobody on them for the set days, each
+    #: `{"name", "scope", "since"}`.
+    ready_stages: tuple[Mapping, ...] = ()
     #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
     #: them.
     on_hold: tuple[Mapping, ...] = ()
@@ -204,6 +210,7 @@ class Round:
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
                 "held_jobs": [dict(one) for one in self.held_jobs],
+                "ready_stages": [dict(one) for one in self.ready_stages],
                 "on_hold": [dict(one) for one in self.on_hold],
                 "broken": None if self.broken is None else dict(self.broken),
                 "ended": None if self.ended is None else dict(self.ended)}
@@ -294,6 +301,10 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     held_jobs=tuple(notices.held_job_rows(
                         summary.name, now=now, settings=one.settings,
                         folded=stall_record() if stalls_on else None)),
+                    ready_stages=() if ended else _not_started(
+                        summary, own_log, notices.ready_stage_rows(
+                            summary.name, now=now, settings=one.settings,
+                            folded=stall_record() if stalls_on else None)),
                     on_hold=() if ended else on_hold.listed(summary, own_log),
                     broken=next((dict(item.body)
                                  for item in summary.of(index.BROKEN)), None),
@@ -308,6 +319,29 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unreadable=tuple(one.unreadable.reason for one in found
                                    if one.unreadable is not None),
                   unplaced=unplaced)
+
+
+def _not_started(summary, project, rows: list[dict]) -> tuple[dict, ...]:
+    """`rows`, the ready rows of the round whose index summary is `summary`, less each
+    stage the summary does not hold in its plan, or knows to be on hold (`project` the
+    summary of its project's log) or to have a build open or finished, so that one
+    commissioned since the last pass is not shown."""
+    if not rows:
+        return ()
+    planned = {item.id: item.body for item in summary.of(index.STAGE)}
+    building = {item.id for item in summary.of(index.BUILD)}
+    held = {one["stage"] for one in on_hold.listed(summary, project)}
+    return tuple(row for row in rows if row["scope"] in planned
+                 and not planned[row["scope"]].get("finished")
+                 and row["scope"] not in building and row["scope"] not in held)
+
+
+def _ready_said(row: Mapping, now: str) -> str:
+    """One ready stage as a round's line of the list says it; `now` is when the list
+    was computed, an event stamp."""
+    days = int(notices.elapsed(row["since"], notices._instant(now) or 0) // 86400)
+    waited = f"{days} {'day' if days == 1 else 'days'}"
+    return f"{row['scope']} ready since {times.moment(row['since'])} ({waited}), not started"
 
 
 def rounds_as_text(listing: Rounds) -> str:
@@ -335,6 +369,9 @@ def rounds_as_text(listing: Rounds) -> str:
             held = "   " + ", ".join(
                 f"{row['scope']} job held since {times.moment(row['since'])}"
                 for row in one.held_jobs)
+        if one.ready_stages:
+            held += "   " + ", ".join(_ready_said(row, listing.computed)
+                                      for row in one.ready_stages)
         waits = ("" if not one.on_hold
                  else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
         broken = small_fixes.broken_line(one.broken)

@@ -1368,7 +1368,8 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `seat_dir`
   (the seat's working folder: the place in the run's clone that `work_dir` has in the
   live repo, or `work_dir` itself when it lies in the caller's run clone), `notes` (each
-  live notes folder mapped to its frozen copy), `snapshot_dir` and `at`. Raises
+  live notes folder mapped to its frozen copy), `snapshot_dir`, `cut_list` (sessions' cut
+  list in the snapshot) and `at`. Raises
   `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run, for a
   `work_dir` in no git repository (a limit of this version), and for one in a work tree
   the snapshot holds no clone of, naming `--repo-dir`.

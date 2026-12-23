@@ -22,8 +22,10 @@ name; interface 16 is 15 plus uploads: `upload_files`, `uploads()`, `remove_uplo
 `moxi.sessions.stored`; interface 17 is 16 plus `check_cut_list`, how a cut list's
 entries check out now; interface 18 is 17 plus the cloud sessions' list, `cloud_add`,
 `cloud_sessions` and `cloud_pull`; interface 19 is 18 plus `ended_tasks` and `ended_subagent`,
-a Claude Code subagent's end as a hook reads it, and `Subagent.plugin_steered`, whether a
-plugin started a subagent), the verb `moxi sessions`, whose `upload` reads export files into
+a Claude Code subagent's end as a hook reads it, `Subagent.plugin_steered`, whether a
+plugin started a subagent, `cut_list_holds`, whether a cut list holds a session, and
+`copy_cut_session`, a cut session copied for its harness to resume), the verb
+`moxi sessions`, whose `upload` reads export files into
 sessions' own upload store, a setup that prints how long each harness keeps its
 transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
 sessions and shows one session's last turns, and a block other pages may place for that

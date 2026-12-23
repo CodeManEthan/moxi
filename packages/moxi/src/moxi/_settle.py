@@ -46,7 +46,9 @@ question (`QUESTIONS`) is asked once per module and recorded in `questions.json`
 (`moxi._questions`): a key the config file already sets is recorded without a question
 or a write. A key whose setting `needs` a module that isn't present is left alone until
 that module is: not asked, recorded or counted. A key the module names in `QUESTIONS_YES`
-is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
+is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. A key that is
+one of the module's timer switches is asked only of a run that passes the person test
+(`moxi.terminal.person()`). With no one at the keyboard (`keyboard`) nothing
 is asked, written or recorded, so the defaults apply and a later install at a terminal
 asks; `moxi install` then prints one line for all its modules (`left_line`). Every listener's `on_install(module, found)` is called, the module's own included; one
 that fails is printed, the rest still run, and the step exits 1.
@@ -84,9 +86,12 @@ daemon for a version change (a daemon restarts only when its own unit text chang
 second run with nothing changed writes and restarts nothing, and says its units are
 current. Its timers are decided by `_decide`, not `_switches`: a timer is written only
 when the step clears it by name (`apply`'s `cleared`), and it clears one only when writing
-it arms nothing or the person at the keyboard (`keyboard`) says yes. A timer that will
+it arms nothing or the person (`moxi.terminal.person()`) says yes. A timer that will
 run (its switch reads on, it has no switch, or it shares a switch that reads on) is
-otherwise held: nothing written, recorded or switched, and one line naming the fix. The
+otherwise held: nothing written, recorded or switched, and one line naming the way to
+it: a full install, which writes it off, then `moxi services enable`, which asks the
+operator's approval; or, for a timer with no switch or with no services installed, the
+operator running the units-only write at their own terminal. The
 step never turns a switch on, nor off but on the person's answer. It takes the same
 signals and lock claim; it exits 1 when a unit failed or a switch can't be read, else 3
 (`moxi.exit.REFUSED`) when it held a timer, else 0.
@@ -680,14 +685,15 @@ def _current_line(module: str) -> str:
 def _switches(step: Settle, changes) -> bool:
     """Each switched timer `plan` will write or keep: a new one is asked about (off with
     nobody at the keyboard), a changed one is set off, an unchanged one is left. The
-    switch is written first and its `units.json` entry second.
+    switch is written first and its `units.json` entry second. Only a run that passes
+    the person test (`moxi.terminal.person()`) is asked; any other leaves it off.
 
     A switch key another daemon or timer of the module also uses is never written here:
     writing it would turn that unit on or off too. The key is left as the file has it.
     While it reads off, the timer's entry is written and the timer installed, off; while
     it reads on, no entry is written, so `apply` holds the timer and says how it gets
     installed. One line names the key either way."""
-    from . import config
+    from . import config, terminal
     from .units import _apply
     from .units import _state as recorded
 
@@ -707,8 +713,9 @@ def _switches(step: Settle, changes) -> bool:
         turn_on = f"moxi config set {module} {switch} true"
         on = False
         if before is None:
-            # Asked only of the person: an agent's tool can hold a terminal of its own.
-            on = keyboard() and _ask(f"{change.unit}: {_describe(change)}. Turn it on? "
+            # Asked only of the person (`moxi.terminal.person()`): an agent's tool can
+            # hold a terminal of its own, and a run outside one may still be an agent's.
+            on = terminal.person() and _ask(f"{change.unit}: {_describe(change)}. Turn it on? "
                                      f"[y/N] ")
             if on:
                 _mark_person(change, change.digest)
@@ -770,12 +777,13 @@ def _decide(step: Settle, changes) -> bool:
     - whose switch reads on: asked about at the keyboard, `[Y/n]`; a yes writes its entry
       and clears it, a no sets the switch false, writes the entry and clears it.
 
-    With nobody at the keyboard (`keyboard`), each timer that would be asked about is
-    held: nothing written for it, and one line naming the fix (`step.waiting`). A config
+    Only a run that passes the person test (`moxi.terminal.person()`) is asked. In any
+    other, each timer that would be asked about is held: nothing written for it, and one
+    line (`_held_line`) naming the way to it (`step.waiting`). A config
     that won't load clears no switched timer, with one line. A `keep` whose entry is
     missing or differs has its entry written: the unit is already on disk, so that arms
     nothing new."""
-    from . import config, units
+    from . import config, terminal, units
     from .units import _apply
     from .units import _state as recorded
 
@@ -785,7 +793,7 @@ def _decide(step: Settle, changes) -> bool:
 
     def at_keyboard() -> bool:
         if not person:
-            person.append(keyboard())
+            person.append(terminal.person())
         return person[0]
 
     def hold(change, line: str) -> None:
@@ -809,8 +817,7 @@ def _decide(step: Settle, changes) -> bool:
             continue
         if action not in ("add", "change"):
             continue
-        waits = (f"{change.unit} waits for the person at the keyboard: run "
-                 f"{units.write_fix(module, replace=displaced)} in your own terminal")
+        waits = _held_line(change, replace=displaced)
         if switch is None:
             if not at_keyboard():
                 hold(change, waits)
@@ -875,6 +882,31 @@ def _decide(step: Settle, changes) -> bool:
     return ok
 
 
+def _held_line(change, *, replace: bool = False) -> str:
+    """The line for a timer `_decide` holds. One with a switch takes the approval path
+    when services is installed: a full install writes it off, and `moxi services enable`
+    asks the operator's approval before it turns it on. Without services, and for a
+    timer with no switch, which no approval reaches, the operator runs the units-only
+    write at their own terminal."""
+    from . import modules, units
+    from .units import _turn_on
+
+    module = change.module
+    fix = units.write_fix(module, replace=replace)
+    if change.switch is not None and modules.present(_turn_on.SERVICES):
+        enable = (f"then `moxi services enable {change.unit}`, which asks the operator's "
+                  "approval.")
+        if replace:
+            # A full install leaves another program's file in place; only the
+            # units-only write replaces it, and only off.
+            return (f"{change.unit} would run as changed. Run `moxi config set {module} "
+                    f"{change.switch} false` and `{fix}`, which write it off, {enable}")
+        return (f"{change.unit} would run as changed. Run `moxi install {module}`, which "
+                f"writes it off, {enable}")
+    return (f"{change.unit} would run as changed; ask the operator to run `{fix}` in "
+            "their own terminal.")
+
+
 def _mark_person(change, digest: str) -> None:
     """Mark a yes to one of the unit questions when the terminal person test holds."""
     from . import terminal
@@ -904,11 +936,12 @@ def _ask(question: str, *, suggest_yes: bool = False) -> bool:
 
 
 def keyboard() -> bool:
-    """Whether someone is at the keyboard to answer an install question: standard input
-    is a terminal, and the core's agent test (`moxi.terminal.agent()`) names no harness,
-    since an agent's tool can hold a terminal of its own. The test errs wide, so a person
-    whose terminal inherited a harness's mark counts as absent; that only leaves a
-    question for a later install."""
+    """Whether someone is at the keyboard to answer an install question that turns no
+    timer on: standard input is a terminal, and the core's agent test
+    (`moxi.terminal.agent()`) names no harness, since an agent's tool can hold a terminal
+    of its own. The test errs wide, so a person whose terminal inherited a harness's mark
+    counts as absent; that only leaves a question for a later install. A question that
+    can turn a timer on takes the person test (`moxi.terminal.person()`) instead."""
     from . import terminal
 
     stdin = sys.stdin
@@ -1392,13 +1425,14 @@ def _ask_questions(step: Settle) -> bool:
     recorded for the module is not asked again. A key whose setting needs a module that
     isn't present (`needs_absent`) is left alone: not asked, recorded or written. A key the config file already sets is
     recorded without a question or a write. Otherwise, with someone at the keyboard
-    (`keyboard`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
+    (`keyboard`; for a key that is one of the module's timer switches,
+    `moxi.terminal.person()`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
     The answer is set with `moxi.config.set` and then recorded, both in one held span; an
     answer of no prints the line that turns the key on. With no one at the keyboard the
     key is left as it is: nothing set, nothing recorded, no line here (`moxi install`
     prints one for all its modules)."""
-    from . import _questions, config
-    from .units import switch_problem
+    from . import _questions, config, terminal
+    from .units import switch_problem, switched_timers
 
     module, found = step.module, step.found
     if not found.questions:
@@ -1411,6 +1445,7 @@ def _ask_questions(step: Settle) -> bool:
     done = _questions.recorded(module)
     ok = True
     present: bool | None = None
+    person: bool | None = None
     for key, text in found.questions.items():
         problem = switch_problem(schema, key)
         if problem is not None:
@@ -1429,10 +1464,16 @@ def _ask_questions(step: Settle) -> bool:
             with held():
                 _questions.record(module, key)
             continue
-        if present is None:
-            present = keyboard()
-        if not present:
-            continue
+        if switched_timers(module, key):
+            if person is None:
+                person = terminal.person()
+            if not person:
+                continue
+        else:
+            if present is None:
+                present = keyboard()
+            if not present:
+                continue
         yes = key in found.questions_yes
         on = _ask(f"{module}: {text}? {'[Y/n]' if yes else '[y/N]'} ", suggest_yes=yes)
         try:

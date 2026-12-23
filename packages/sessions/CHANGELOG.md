@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
+  session's entries of a cut list, each up to its byte and checked against its hash,
+  copied under a new id into the live home the harness has in `env`, where Claude Code,
+  Codex or Pi looks for the sessions of `work_dir`, its ids and working folder made the copy's; the new id is
+  returned. It is written whole or not at all, never over a file that is there, on Windows
+  also where its path passes 260 characters, and a session with no entry or an entry
+  changed or gone since the cut is refused with nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
+  holds a session.
 - Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
   the `cloud` timer (every 5 minutes, backing off to 2 hours while nothing changes, and
@@ -42,6 +50,12 @@
   with the counts by state, the newest pull's time and the sessions with gaps. It checks
   the environment a timed pull uses, never the doctor's own shell's.
 - The announcement declares the stores `cloud`, `cloud-list` and `cloud-stop` and the timer `cloud`.
+- The transcript-read guard raises when it can't check a call, where it let it run with
+  nothing said: turns still runs it, with one line telling the model the guard could not
+  check it and why. It raises when sessions' config or the core's list of accounts can't
+  be read and when it can't reach turns for its path reader or its refusal; the log says
+  so once per kind and process. A call that isn't the guard's still passes with no line.
+  The guards file names the settings the guard reads, `SETTING_KEYS`.
 - The live chat and `Waiting on you` name the subagent a chat item or request came from:
   its title from the session's list of agents, or its id where there is none, after the
   item's label, in a request's heading and beside a waiting row's session link. The main
