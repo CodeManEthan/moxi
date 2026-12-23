@@ -41,7 +41,8 @@ harness session: `moxi comms claude` loads turns' Claude plugins into the sessio
 starts. Codex and OpenCode work through experimental adapters. `moxi comms acp` gives a
 name to a session turns runs over ACP, which you sit in from the Sessions page; it hands
 turns' ACP host its options, `--model`, `--effort`, `--add-dir` and `--off-posture`
-among them, as given. Each
+among them, as given. A name another session holds ends it with 3 and the daemon's
+words, before the host starts. Each
 digest comms hands turns names comms as the module that asked and the senders of its
 messages, so a session's `prompt` listeners can tell a comms delivery from a prompt the
 user typed.

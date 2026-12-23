@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On `--target acp`, the bind wait no longer takes another session's hold of the
+  launch's name for its own while the launch has no session id: the hold counts only
+  once turns finds the launch's own ACP host. Of two launches of one name at the same
+  moment, one gets its first turn and the other ends `identity-taken` (3).
 - A project preset's launch on `--target acp` gets the preset's next free comms name for
   every harness with an `acp` mode, Antigravity, Grok, Muse and Copilot included, since
   comms' ACP wrapper binds it (`catalog.names_by`); the launch's own target decides, so

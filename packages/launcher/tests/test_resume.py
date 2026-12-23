@@ -531,6 +531,9 @@ def test_a_named_acp_resume_runs_comms_acp_wrapper_with_its_name_scope_and_direc
     assert argv[argv.index("--scope") + 1] == "kestrel"
     assert argv[argv.index("--director") + 1] == "ann"
     assert argv[argv.index("--resume") + 1] == SID and argv.count("--resume") == 1
+    # It keeps its posture: the host's instructions end on the row's start posture.
+    assert got.instructions_file.text.endswith("start posture: operator")
+    assert argv[argv.index("--instructions-file") + 1] == got.instructions_file.path
 
 
 def test_a_harness_no_longer_catalogued_is_refused(conn, monkeypatch):

@@ -5053,7 +5053,12 @@ check, say), its words show where it ran and the row ends `failed` with `comms-o
 comms says its wrappers wait, and 5 s more. A wrapper that never starts the harness
 without the name and is still alive then, the name not its own, ends the row
 `comms-failed`. One that starts the harness anyway after its wait leaves the row
-`started`.
+`started`. On `--target acp` a new launch knows no session id while it waits, and a holder
+that has found no session yet names none, so a hold counts as the launch's own only once
+turns also finds the launch's own ACP host, which comms' ACP wrapper starts only after
+it has bound the name. Two launches of one name at the same moment then end with one
+bound and given its first turn, and the other `identity-taken` (3) with none. A resume
+is told by its session id, which its row and its holder both name from the bind on.
 
 **A headless launch with an identity.** Where comms' wrapper for the harness takes
 `--headless` (comms' API lists the harnesses in `HEADLESS`: Claude and Codex in a comms
