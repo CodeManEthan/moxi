@@ -163,7 +163,7 @@ def not_carried(harness: str, name: str, target: object = None
         return None
     if (name in ACP_CARRIES and "acp" in catalog.launch_targets(harness)
             and "comms" in (catalog.linked(harness, "acp") or ())):
-        return (f"{harness} launches take {why.split(':')[0]} here: only a {harness} "
+        return (f"{harness} launches take {why.split(':')[0]} here: only a "
                 "session on Moxi's own screen (--target acp) takes it",
                 f"leave {name} out, or launch with --target acp")
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"

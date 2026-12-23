@@ -11,7 +11,7 @@
   a start posture and instructions, which their other targets still refuse, now saying to
   use `--target acp`. `moxi launcher catalog` names the targets a plain harness's row is
   carried on. A Home card of a launch that ran on `acp` runs it again there when the
-  page's default refuses it, and the launch form's comms switches that are on by default
+  page's default refuses it, and the card says so; the launch form's comms switches that are on by default
   no longer refuse a launch on a target that doesn't take them.
 - Interface 12: a module's request counts only a whole message of the person's, sent after
   the request, that says a plain yes. A reply on the operator's own lane needs comms'

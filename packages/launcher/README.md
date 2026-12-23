@@ -4705,7 +4705,9 @@ pick its scope only if you mean it. A harness you
 pick in the chip lets go of the values filled and fills the comms identity for that
 harness, unless you set the identity yourself. Under the box,
 `Run again` lists up to three earlier launches there; pointing at one shows what a click
-runs today, and one click runs it again where the button places a launch.
+runs today, and one click runs it again where the button places a launch. A launch that ran
+on the Sessions page and that the button's place can't take runs there again, and its card
+says so.
 
 **The Sessions row on Home.** Under the box, the row `Sessions` says how many launched
 sessions are running (`3 running`), and shows nothing when none is. Click it to open the
