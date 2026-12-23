@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The approval watch's message is the ask: with the launcher at interface 14 and a comms
+  that keeps replies to it, the launcher sends it with no agent behind it, and a plain yes
+  to it does at the next pass what it asked, for the version it showed: turn a changed
+  timer on, start a held daemon's new version, or approve a running row as it is. A row
+  changed since stays off and gets a new message; a no is a decline. Joined messages, an
+  agent's ask there first and a launcher or comms without it keep the mail with the code.
+  A run inside an agent's session no longer sends what is owed, nor counts a try for it.
+  The store migrates to schema 9.
 - A plain yes approves a timer or a daemon. With the launcher installed (the new
   `launcher` extra), an agent's refused turn-on also asks the operator through the
   launcher, and the request keeps that ask's id beside its code; `moxi services enable ID

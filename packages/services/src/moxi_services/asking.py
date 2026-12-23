@@ -25,6 +25,14 @@ last act on the row ends both.
   and then `end_approval`. Each changing `moxi services` command and each pass of the
   watch tries what is left.
 
+- **The watch's message is the ask** (`ask_messages`, at `UNATTENDED_INTERFACE`). A
+  message that asks one thing of one version (`store.ASKS`) is sent by the launcher with
+  no agent behind it, with its own words, only while the request it was written with is
+  the row's open one at the row's digest now; else its words are never asked, and a row
+  changed since gets a new message (`replace`). An agent's ask that is there first makes
+  it main's mail. Each pass reads the answers (`read_asks`): a yes does what the message
+  asked (`acts.watch_yes`), a no is a decline, and no answer leaves the row as it is.
+
 Without the launcher, or with one that lacks the interface, nothing here asks or reads,
 and services does what it does without it.
 """
@@ -39,13 +47,21 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
 import moxi.files
+from moxi import units
 from moxi.paths import Layout
 
 from . import approvals, store
+from .errors import ServicesError
 from .rows import MODULE
 
 #: The module services asks through, and the interface whose calls it uses.
 LAUNCHER, LAUNCHER_INTERFACE = "launcher", 12
+#: The interface the watch's own ask needs: a request no agent asks.
+UNATTENDED_INTERFACE = 14
+#: The launcher's line when its own send rang the chat.
+LAUNCHER_RANG = "the chat was rung"
+#: Who marks a message heard when the launcher's send rang the chat.
+BY_LAUNCHER_RING = "the launcher's ring of the operator's chat"
 #: The module name services asks as.
 ASKER = "services"
 #: Seconds a second asking for one row waits for the first before it sends nothing.
@@ -65,10 +81,19 @@ OWN_ENDS = frozenset({approvals.ENDED_CHANGED, approvals.ENDED_REMOVED,
 def launcher():
     """The launcher's API at `LAUNCHER_INTERFACE`, or None where it isn't installed, is
     older, or won't load."""
+    return _load(LAUNCHER_INTERFACE)
+
+
+def unattended():
+    """The launcher's API at `UNATTENDED_INTERFACE`, or None."""
+    return _load(UNATTENDED_INTERFACE)
+
+
+def _load(interface: int):
     import moxi.modules
 
     try:
-        found = moxi.modules.load(LAUNCHER, interface=LAUNCHER_INTERFACE)
+        found = moxi.modules.load(LAUNCHER, interface=interface)
     except Exception:  # noqa: BLE001 -- a launcher that won't load asks nothing
         return None
     return found.api if found.state == "present" and found.api is not None else None
@@ -177,7 +202,10 @@ def _ask(api, row, request: store.Request, *,
     if waiting.rid:
         found = read(api, waiting.rid)
         if found is not None and found.state in ANSWERABLE and fits(waiting, found):
-            return Asked(found)
+            # One that reached no door, or one no agent asks, is asked again: the
+            # launcher sends it now, or takes this agent on as its asker, under one id.
+            if found.state != "untold" and getattr(found, "asker", "") is not None:
+                return Asked(found)
     try:
         limit = int(api.words_limit())
     except Exception as exc:  # noqa: BLE001 -- a launcher that can't say is no ask
@@ -210,6 +238,240 @@ def _end(api, rid: str, why: str) -> bool:
     except Exception:  # noqa: BLE001 -- left for the next try
         return False
     return getattr(ended, "outcome", None) in ("ended", "refused")
+
+
+# --- the watch's message is the ask ------------------------------------------------------
+
+def _set(ident: str, **fields) -> None:
+    store.write(lambda conn: store.set_message(conn, ident, **fields))
+
+
+def _later(message: store.Message) -> bool:
+    """An ask to try again: whether main's mail still waits for it (an hour from the
+    first try)."""
+    first = message.ask_first or store.now()
+    _set(message.id, ask_state=store.ASK_LATER, ask_first=first)
+    seconds = approvals.instant(first)
+    return seconds is None or store.clock() - seconds < _next_try_s()
+
+
+def _next_try_s() -> float:
+    from .told import NEXT_TRY_S
+
+    return NEXT_TRY_S
+
+
+def ask_messages(lines: list[str], *, api=...) -> set[str]:
+    """Ask the launcher, with no agent behind it, for each message that asks something
+    and whose ask isn't decided (the module doc). Returns the ids main's mail leaves
+    owed for now. Never raises."""
+    try:
+        todo = [m for m in store.read_messages() if m.asks and m.request and (
+            (m.ask_state is None and m.state == "owed") or m.ask_state == store.ASK_LATER)]
+    except Exception as exc:  # noqa: BLE001 - left for the next run
+        lines.append(f"services: the messages weren't read for asking: {_line(exc)}")
+        return set()
+    if not todo:
+        return set()
+    api = unattended() if api is ... else api
+    held: set[str] = set()
+    seen: set[str] = set()
+    # A message written in place of one whose row changed is asked in the same run.
+    for _round in range(3):
+        for message in todo:
+            seen.add(message.id)
+            try:
+                keep = _ask_message(api, message, lines)
+            except Exception as exc:  # noqa: BLE001 - one message's failure ends no other
+                lines.append(f"services: message {message.id} was not asked now: "
+                             f"{_line(exc)}")
+                keep = _later(message)
+            if keep and message.state == "owed":
+                held.add(message.id)
+        todo = [m for m in store.read_messages() if m.id not in seen and m.asks
+                and m.request and m.ask_state is None and m.state == "owed"]
+        if not todo:
+            break
+    return held
+
+
+def _ask_message(api, message: store.Message, lines: list[str]) -> bool:
+    from . import acts
+
+    request = store.read_ledger().request(message.request)
+    if api is None or request is None:
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    try:
+        row = acts.resolve(request.row)
+    except ServicesError:
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    try:
+        with _row_lock(row.id):
+            return _ask_locked(api, message, row, lines, locked=acts._locked)
+    except moxi.files.LockTimeout:
+        return _later(message)
+
+
+def _ask_locked(api, message: store.Message, row, lines: list[str], *, locked) -> bool:
+    with locked():
+        ledger = store.read_ledger()
+        waiting = ledger.waiting(row.id)
+        digest = approvals.read_digest(row)
+        if digest.value is None:
+            lines.append(f"services: {row.id} can't be read now ({digest.problem}); its "
+                         "message is asked at the next run")
+            return _later(message)
+        if waiting is None:
+            # Its request is over: the words are never asked, the news still goes.
+            _set(message.id, ask_state=store.ASK_MAIL)
+            return False
+        if waiting.id != message.request or waiting.digest != digest.value:
+            store.write(lambda conn: replace(conn, message, row, digest))
+            return message.state == "owed"
+    try:
+        limit = int(api.words_limit())
+    except Exception:  # noqa: BLE001 - a launcher that can't say asks nothing
+        limit = -1
+    if len(message.ask_text or "") > limit:
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    try:
+        approval = api.ask_approval(ASKER, message.ask_text,
+                                    launcher_digest(row.id, waiting.digest, waiting.id),
+                                    ["moxi", "services", "enable", row.id], no_agent=True)
+    except Exception as exc:  # noqa: BLE001 - the launcher's refusal is for now
+        lines.append(f"services: the launcher wasn't asked about {row.id}: {_line(exc)}")
+        return _later(message)
+    rid = getattr(approval, "id", None)
+    if not rid:
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    with locked():
+        noted = store.write(lambda conn: store.set_rid(conn, waiting.id, rid))
+    if not noted:
+        _end(api, rid, "services' request was no longer open")
+        return _later(message)
+    if approval.outcome == "no-door":
+        if getattr(approval, "later", False):
+            return _later(message)
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    ours = getattr(approval, "asker", "") is None
+    if ours and approval.state == "asked" and approval.replies is not True:
+        _end(api, rid, "it was posted without the mark that lets it take a reply")
+        _set(message.id, ask_state=store.ASK_MAIL)
+        return False
+    if ours and approval.state in ("asked", "allowed"):
+        def change(conn):
+            fields = {"rid": rid, "ask_state": store.ASK_ASKED}
+            if message.state == "owed":
+                fields.update(state="mailed", mailed=store.now())
+            store.set_message(conn, message.id, **fields)
+        store.write(change)
+        if LAUNCHER_RANG in (getattr(approval, "lines", ()) or ()):
+            from .told import mark_heard
+
+            mark_heard(message.id, by=BY_LAUNCHER_RING)
+        return True
+    # An agent's ask was there first: main's mail, saying where that ask went.
+    text = message.text
+    if getattr(approval, "replies", False) is True:
+        from .told import with_line
+
+        text = with_line(text, f"The same question waits for an answer there: "
+                               f"{_where(approval)}")
+    _set(message.id, ask_state=store.ASK_MAIL, text=text)
+    return False
+
+
+def replace(conn, message: store.Message, row, digest: approvals.Digest) -> str:
+    """In the caller's transaction: message `message`'s words are dropped, since row
+    `row` or its request changed since; a new message asks the same of the version there
+    is now (`digest`), with the row's open request at that digest. Returns its id."""
+    from . import told
+
+    ledger = store.ledger_of(conn)
+    request = approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
+                             asker=store.ASKER_SERVICES)
+    name, kind = approvals.arg(row), message.asks
+    if kind == store.ASK_APPROVE:
+        made = [told.unapproved(row.id, name, row.kind, block=list(digest.block),
+                                code=request.code, ask=ask) for ask in (False, True)]
+    else:
+        last = ledger.last_ended(row.id)
+        given = None if last is None else last.given
+        before = [] if last is None else approvals.approved_lines(ledger, last)
+        noun = "daemon" if kind == store.ASK_REPLACE else "timer"
+        kept = (told.daemon_kept(units.backend(), held=True)
+                if kind == store.ASK_REPLACE else None)
+        made = [told.changed(row.id, name, noun, given=given, before=before,
+                             after=list(digest.block), code=request.code, was_on=True,
+                             daemon_kept=kept, asks=asks) for asks in (None, kind)]
+    (subject, text), (_subject, words) = made
+    new = told.owe(conn, subject, text, message.about(), agent=told.agent_of(conn, row.id),
+                   asks=(kind, request.id, words))
+    if kind == store.ASK_APPROVE:
+        store.set_told(conn, row.id, new)
+    fields = {"ask_state": store.ASK_REPLACED}
+    if message.state == "owed" and message.try_n is None:
+        fields.update(state="joined", joined_to=new)
+    store.set_message(conn, message.id, **fields)
+    return new
+
+
+def read_asks(lines: list[str], *, api=...) -> None:
+    """Read the answer to each of the watch's own asks still open, and do what it says
+    (the module doc). One message's failure ends nothing else; a read that fails is read
+    again at the next pass. Never raises."""
+    try:
+        asked = [m for m in store.read_messages()
+                 if m.ask_state == store.ASK_ASKED and m.rid]
+    except Exception as exc:  # noqa: BLE001 - left for the next pass
+        lines.append(f"services: the answers weren't read: {_line(exc)}")
+        return
+    if not asked:
+        return
+    api = unattended() if api is ... else api
+    if api is None:
+        return
+    for message in asked:
+        try:
+            _read_one(api, message, lines)
+        except Exception as exc:  # noqa: BLE001 - read again at the next pass
+            reason = getattr(exc, "reason", None) or _line(exc)
+            lines.append(f"services: the answer to request {message.rid} is read again at "
+                         f"the next pass: {reason}")
+
+
+def _read_one(api, message: store.Message, lines: list[str]) -> None:
+    from . import acts
+
+    request = store.read_ledger().request(message.request)
+    if request is None or request.ended is not None:
+        _set(message.id, ask_state=store.ASK_DONE)
+        return
+    answer = read(api, message.rid)
+    if answer is None or answer.state in ("asked", "untold"):
+        return
+    if answer.state == "allowed" and fits(request, answer):
+        acts.watch_yes(api, answer, message, request, lines)
+        return
+    if answer.state == "refused" and fits(request, answer):
+        at, by = stamp_of(answer.at), answer.by or BY_LAUNCHER
+
+        def change(conn):
+            if store.ledger_of(conn).waiting(request.row) == request:
+                store.set_decline(conn, request.row, request.digest, by=by, at=at)
+                store.end_request(conn, request.row, approvals.ENDED_DECLINED)
+        with acts._locked():
+            store.write(change)
+        lines.append(f"services: {request.row}: the operator declined it; it stays as it "
+                     "is")
+    # A no, an ask that expired or ended, one the launcher doesn't know: over, and the
+    # watch doesn't ask again by itself.
+    _set(message.id, ask_state=store.ASK_DONE)
 
 
 # --- letting go ---------------------------------------------------------------------------
@@ -345,11 +607,15 @@ __all__ = [
     "ASK_WAIT_S",
     "Asked",
     "BY_LAUNCHER",
+    "BY_LAUNCHER_RING",
     "LAUNCHER",
     "LAUNCHER_INTERFACE",
+    "LAUNCHER_RANG",
     "OWN_ENDS",
+    "UNATTENDED_INTERFACE",
     "YES_STATES",
     "ask",
+    "ask_messages",
     "fits",
     "heard",
     "launcher",
@@ -357,9 +623,12 @@ __all__ = [
     "let_go",
     "not_fit",
     "read",
+    "read_asks",
     "refusal",
+    "replace",
     "stamp_of",
     "take",
     "unasked_line",
+    "unattended",
     # keep-sorted end
 ]

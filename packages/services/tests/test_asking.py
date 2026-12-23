@@ -65,6 +65,10 @@ class FakeLauncher:
         for rid, row in self.rows.items():
             if row["digest"] == digest and self._state(rid) in ("asked", "allowed"):
                 return self._of(rid, "again")
+            if row["digest"] == digest and self._state(rid) == "untold":
+                # An open request that reached no door is sent now, under its own id.
+                row["state"] = "untold" if self.no_door else "asked"
+                return self._of(rid, "no-door" if self.no_door else "asked")
         self.made += 1
         rid = f"r{self.made:04d}"
         self.rows[rid] = dict(state="untold" if self.no_door else "asked", digest=digest,
@@ -204,7 +208,7 @@ def test_an_untold_ask_stays_and_its_later_yes_counts(fake, capsys, api, agent_r
     code, _out, err = run(capsys, "enable", "nightly")
     assert code == 3 and "reached no door" in err
     assert run(capsys, "enable", "nightly")[0] == 3
-    assert len(api.asked) == 1 and rid() == "r0001"
+    assert len(api.asked) == 2 and rid() == "r0001"
     api.answer("r0001", "yes")
     code, _out, err = run(capsys, "enable", "nightly")
     assert code == 0, err
@@ -781,7 +785,7 @@ def test_a_step_seven_store_with_an_open_request_migrates(store_path):
     assert before.waiting("services/a").rid is None
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
     conn.close()
     after = store.read_ledger()
     assert after.waiting("services/a") == before.waiting("services/a")

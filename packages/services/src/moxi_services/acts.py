@@ -851,6 +851,83 @@ def _weigh(api, answer, row: Row, digest: approvals.Digest, waiting, caller, mes
     return None, decline, approvals.read_digest(row, decline=decline), None
 
 
+def watch_yes(api, answer, message: store.Message, request: store.Request,
+              lines: list[str]) -> None:
+    """The operator's yes to the watch's own message: under the core lock, the row, its
+    digest, the open request and the switch's history are read again, and only where the
+    row is the version the message showed is the yes used, to do what the message asked
+    (`message.asks`) and no more. A row changed since gets a new message; a read that
+    fails raises, and the next pass reads again."""
+    from . import told
+    from .watch import BY_WATCH
+
+    with _locked():
+        now = next((m for m in store.read_messages() if m.id == message.id), None)
+        if now is None or now.ask_state != store.ASK_ASKED:
+            return
+        try:
+            row = resolve(request.row)
+        except Refused:
+            _done(message)
+            return
+        if store.read_ledger().waiting(row.id) != request:
+            _done(message)
+            return
+        digest = approvals.read_digest(row)
+        if digest.value is None:
+            raise Busy(f"{row.id} can't be read ({digest.problem})", None)
+        if digest.value != request.digest:
+            store.write(lambda conn: asking.replace(conn, now, row, digest))
+            lines.append(f"services: {row.id} changed since the operator was asked; the "
+                         "yes is not used, and the version there is now is asked about")
+            return
+        st, flag = state.read_one(row), state.flag(row)
+        if getattr(st, "state", None) == "unknown":
+            raise Busy(f"{row.id}: its supervisor can't be read now", None)
+        switched = approvals.switched_since(row, request.asked, unread=None)
+        if switched is None:
+            raise Busy(f"{row.id}: its settings history can't be read now", None)
+        if switched:
+            store.write(lambda conn: store.end_request(conn, row.id,
+                                                       approvals.ENDED_SWITCHED))
+            _done(message)
+            return
+        if not asking.take(api, answer):
+            return
+        running = approvals.reads_on(row, st, flag=flag)
+        approvals.record(row, digest.value, way="launcher",
+                         pointer=f"launcher:{answer.id}",
+                         by=answer.by or asking.BY_LAUNCHER, block=digest.block,
+                         used_by=BY_WATCH if running and message.asks != store.ASK_ON
+                         else None)
+        _done(message)
+        said = _Lines()
+        if message.asks == store.ASK_ON:
+            code, _fix = _switch_row(row, enabled=True, by=BY_WATCH, lines=said)
+        elif message.asks == store.ASK_REPLACE:
+            _release(row, said)
+            code = moxi.exit.OK
+            # Only a version that runs is replaced: a row paused or stopped since gets
+            # the approval alone.
+            if running and getattr(st, "state", None) == "active" and \
+                    isinstance(row, UserRow) and row.unit:
+                acted = units.restart(MODULE, [row.unit], foreign=True, kinds=_kinds(row))
+                code = moxi.exit.OK if _acted(acted, said) else moxi.exit.ERROR
+        else:
+            code = moxi.exit.OK
+        lines.extend(said)
+        if code != moxi.exit.OK:
+            subject, text = told.still_off(row.id, list(said))
+            store.write(lambda conn: told.owe(conn, subject, text, [row.id]))
+        elif message.asks == store.ASK_ON:
+            approvals.mark_used(row, by=BY_WATCH)
+
+
+def _done(message: store.Message) -> None:
+    store.write(lambda conn: store.set_message(conn, message.id,
+                                               ask_state=store.ASK_DONE))
+
+
 def _request_refused(row: Row, rid: str, answer, waiting, lines: list[str]):
     """`--request RID` with no yes found: 3 for an id that fits no open request, 75 while
     its ask still waits, else 3."""
