@@ -57,11 +57,13 @@ TURN_RUNS = "turn-runs"
 @dataclass(frozen=True)
 class PutIn:
     """`put_in`'s answer, shaped as turns gives it: its state (`taken`, `can` or a
-    refusal) with the refusal's `code` and `reason`."""
+    refusal) with the refusal's `code` and `reason`, and with no text how many sessions
+    the terminal holds open (`sessions`)."""
 
     state: str
     code: str | None = None
     reason: str | None = None
+    sessions: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1213,6 +1215,210 @@ def test_a_send_to_a_session_that_asks_queries_no_bindings(rig, launch, monkeypa
     monkeypatch.setattr(DaemonClient, "call", refusing_lookup)
     code, out = rig.cli(["send", "--posture", "none", RECIPIENT, "one"], name=SENDER)
     assert code == moxi_exit.OK and "handed over" in out, out
+
+
+# --------------------------------------------------------------------------- open sessions
+
+LEFT = sending.HANDED_NOTE.format(name=RECIPIENT) + sending.LEFT_SESSION
+
+
+class _Found:
+    """What turns' `find` hands the send: a session of its own on the played host, which
+    the send closes when it is done."""
+
+    def __init__(self, host: Played):
+        self.host = host
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.closed = True
+
+    def put_in(self, *args, **kw):
+        return self.host.put_in(*args, **kw)
+
+
+def _hosts_by_session(monkeypatch, *hosts, raises=None) -> list:
+    """turns' `find(session_id=)` finds each played host by its session id, or raises
+    `raises`; the ids asked, in order, are kept."""
+    import moxi_turns
+
+    by_id = {host.session_id: host for host in hosts}
+    asked: list = []
+
+    def find(*, session_id=None, **_kw):
+        asked.append(session_id)
+        if raises is not None:
+            raise raises
+        found = by_id.get(session_id)
+        return None if found is None else _Found(found)
+
+    monkeypatch.setattr(moxi_turns, "find", find)
+    return asked
+
+
+def _reported(rig, host: Played, name: str = RECIPIENT) -> None:
+    """Wait until the daemon's `session` answer for `name` names the host's session."""
+    assert wait_until(lambda: rig.daemon._session_query({"identity": name}).get(
+        "session_id") == host.session_id)
+
+
+def _counted(rig, launch, monkeypatch, sessions) -> Played:
+    host = Played()
+    host.can = PutIn(REFUSED, TURN_RUNS, "a turn runs", sessions=sessions)
+    rig.shim(name=SENDER)
+    launch(host=host)
+    _reported(rig, host)
+    _hosts_by_session(monkeypatch, host)
+    return host
+
+
+def _what_a_sender_reads(rig) -> list:
+    """The NOTE lines and the recipient's data of `send`, `send --check`, a reply and
+    the message tools, each to RECIPIENT."""
+    from moxi_comms import api
+    from test_api import _sender
+
+    read = []
+    for argv in (["send", "--posture", "none", RECIPIENT, "one"],
+                 ["send", "--check", "--posture", "none", RECIPIENT, "one"]):
+        code, out = rig.cli(argv, name=SENDER)
+        assert code == moxi_exit.OK, out
+        read.append([line for line in out.splitlines() if RECIPIENT + ":" in line])
+    mid = post(rig, "a question", to=SENDER, author=RECIPIENT)
+    code, out = rig.cli(["reply", "--posture", "none", mid, "an answer"], name=SENDER)
+    assert code == moxi_exit.OK, out
+    read.append([line for line in out.splitlines() if RECIPIENT + ":" in line])
+    with rig.session_holding(_sender(rig, SENDER)) as path:
+        got = api.send(api.Sender.socket(path), RECIPIENT, "two", posture="none")
+        checked = api.check(api.Sender.socket(path), RECIPIENT, "three", posture="none")
+    for result in (got, checked):
+        (r,) = result.recipients
+        assert r.delivery == sending.DELIVERY_WAITING
+        read.append([r.reason])
+    return read
+
+
+def test_several_open_sessions_add_the_sentence_wherever_the_sender_reads(
+        rig, launch, monkeypatch):
+    _counted(rig, launch, monkeypatch, "several")
+    assert _what_a_sender_reads(rig) == [[LEFT]] * 5
+
+
+@pytest.mark.parametrize("sessions", ["one", "unknown", "two-or-so", None])
+def test_any_other_count_gives_the_handed_words_word_for_word(rig, launch, monkeypatch,
+                                                              sessions):
+    host = _counted(rig, launch, monkeypatch, sessions)
+    before = host.questions()
+    words = sending.HANDED_NOTE.format(name=RECIPIENT)
+    assert _what_a_sender_reads(rig) == [[words]] * 5
+    assert host.questions() > before
+
+
+@pytest.mark.parametrize("how", ["no-host", "raises", "find-raises", "older-turns"])
+def test_no_host_an_error_or_an_older_turns_gives_the_handed_words(rig, launch,
+                                                                   monkeypatch, how):
+    host = Played()
+    host.can = PutIn(REFUSED, TURN_RUNS, "a turn runs", sessions="several")
+    rig.shim(name=SENDER)
+    launch(host=host)
+    _reported(rig, host)
+    if how == "no-host":
+        _hosts_by_session(monkeypatch)
+    elif how == "find-raises":
+        _hosts_by_session(monkeypatch, host, raises=TurnsError("an endpoint too old"))
+    else:
+        _hosts_by_session(monkeypatch, host)
+    if how == "raises":
+        host.can = TurnsError("the host didn't answer")
+    if how == "older-turns":
+        monkeypatch.setattr(sending, "SESSIONS_TURNS_INTERFACE", 999)
+    code, out = rig.cli(["send", "--posture", "none", RECIPIENT, "one"], name=SENDER)
+    assert code == moxi_exit.OK, out
+    assert sending.HANDED_NOTE.format(name=RECIPIENT) in out
+    assert sending.LEFT_SESSION.strip() not in out
+
+
+def test_held_unbound_and_other_harnesses_are_not_asked(rig, launch, monkeypatch):
+    host = _counted(rig, launch, monkeypatch, "several")
+    asked = _hosts_by_session(monkeypatch, host)
+    rig.shim(name="reviewer")
+    for argv in (["send", "--held", "--posture", "none", RECIPIENT, "one"],
+                 ["send", "--posture", "none", "reviewer", "one"],
+                 ["send", "--new-name", "--posture", "none", "nobody-bound", "one"]):
+        code, out = rig.cli(argv, name=SENDER)
+        assert code == moxi_exit.OK, out
+        assert sending.LEFT_SESSION.strip() not in out
+    assert asked == []
+
+
+class _Silent:
+    """A terminal host found by its session id whose `put_in` never answers until the
+    test lets it go."""
+
+    def __init__(self, session_id: str, let_go):
+        self.session_id = session_id
+        self.let_go = let_go
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def put_in(self, *_args, **_kw):
+        self.let_go.wait(30)
+        return PutIn(REFUSED, TURN_RUNS, sessions="several")
+
+
+def test_one_deadline_bounds_every_question_of_a_send(rig, launch, monkeypatch):
+    """Three hosted recipients that say `several` and three whose host never answers:
+    the send waits once, not once for each, and the silent ones get B2's words."""
+    import threading
+
+    import moxi_turns
+
+    monkeypatch.setattr(sending, "SESSIONS_WAIT_S", 0.5)
+    let_go = threading.Event()
+    rig.shim(name=SENDER)
+    talking = [f"talk{n}" for n in range(3)]
+    silent = [f"mute{n}" for n in range(3)]
+    found = {}
+    for name in talking + silent:
+        host = Played(session_id=f"ses-{name}")
+        host.can = PutIn(REFUSED, TURN_RUNS, "a turn runs", sessions="several")
+        launch(host=host, name=name)
+        _reported(rig, host, name)
+        found[host.session_id] = (_Found(host) if name in talking
+                                  else _Silent(host.session_id, let_go))
+    monkeypatch.setattr(moxi_turns, "find", lambda *, session_id=None, **_kw:
+                        found.get(session_id))
+    real, spent = sending._several_open, []
+
+    def timed(targets):
+        began = time.monotonic()
+        try:
+            return real(targets)
+        finally:
+            spent.append(time.monotonic() - began)
+
+    monkeypatch.setattr(sending, "_several_open", timed)
+    try:
+        code, out = rig.cli(["send", "--posture", "none", ",".join(talking + silent),
+                             "one"], name=SENDER)
+    finally:
+        let_go.set()
+    assert code == moxi_exit.OK, out
+    for name in talking:
+        assert sending.HANDED_NOTE.format(name=name) + sending.LEFT_SESSION in out
+    for name in silent:
+        line = next(line for line in out.splitlines() if f"NOTE: {name}:" in line)
+        assert line == sending.HANDED_NOTE.format(name=name)
+    # The silent hosts' wait once, not once for each of the three.
+    (took,) = spent
+    assert sending.SESSIONS_WAIT_S * 0.9 <= took < 2 * sending.SESSIONS_WAIT_S, took
 
 
 # --------------------------------------------------------------------------- the launch

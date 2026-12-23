@@ -22,6 +22,8 @@ read-only.
 #: one.
 #: Interface 13 adds `Session.window`, whether a person is at the session's prompt as its
 #: harness said, and `Session.guards`, the ids of the guards the session runs now.
+#: Interface 14 adds `PutIn.sessions`, how many sessions a terminal host's terminal holds
+#: open, said by `Session.put_in` with no text.
 INTERFACES = frozenset({
     2,
     3,
@@ -35,6 +37,7 @@ INTERFACES = frozenset({
     11,
     12,
     13,
+    14,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
