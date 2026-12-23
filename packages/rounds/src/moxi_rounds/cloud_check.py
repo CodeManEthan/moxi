@@ -161,6 +161,8 @@ KILLED = "killed"
 LOST = "lost"
 MEMORY = "memory"
 TIME = "time"
+#: The causes that say nothing sure of the build, so another try there may end well.
+MAY_BE_CHANCE = (DEAD, KILLED, LOST)
 #: The clock and the sleep `check` waits with; a test that fakes them patches these.
 _monotonic = time.monotonic
 _sleep = time.sleep
@@ -910,7 +912,7 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None, listed: bool = False) ->
 
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
-           "RED", "UNFINISHED", "COMMAND", "DEAD", "KILLED", "LOST", "MEMORY", "TIME",
+           "RED", "UNFINISHED", "COMMAND", "DEAD", "KILLED", "LOST", "MAY_BE_CHANCE", "MEMORY", "TIME",
            "cuts", "cut_cause", "cut_place", "branch_of", "requests", "results", "asked_at",
            "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
