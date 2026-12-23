@@ -439,6 +439,100 @@ def test_a_codex_resume_with_a_comms_name_continues_its_thread(conn, monkeypatch
     assert "--sandbox" in argv[:-2]
 
 
+#: comms' ACP wrapper's host options, `--resume` among them.
+ACP_FLAGS = frozenset({"--add-dir", "--agent-arg", "--effort", "--keep-stricter", "--mode",
+                       "--model", "--needs-guards", "--off-posture", "--resume"})
+#: A comms whose ACP wrapper hands --resume on, and whose Codex wrapper can't resume.
+ACP_COMMS = SimpleNamespace(ACP_WRAPPER_FLAGS=ACP_FLAGS, CODEX_RESUME=False)
+ACP_HOST = "/env/bin/moxi-turns-acp-host"
+
+
+def acp_launched(conn, *, request_id="r1", harness="codex", session_id=SID, at=None,
+                 identity="builder"):
+    """A named launch on the `acp` target, its session id learned from the host."""
+    store.insert(conn, request_id=request_id, by="ann", harness=harness, target="acp",
+                 cwd="/work", values={"harness": harness, "target": "acp", "cwd": "/work",
+                                      "identity": identity, "scope": "kestrel",
+                                      "director": ["ann"], "posture": "operator"},
+                 argv=["moxi"], env={}, posture="operator", session_id=None, slot=None,
+                 identity=identity, at=at)
+    store.learn_session(conn, request_id, session_id, "sender")
+    conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = ?",
+                 (os.getpid(), ENDED, request_id))
+
+
+@pytest.fixture
+def acp_host(monkeypatch):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: ACP_HOST)
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env=None: (harness,))
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "codex", "grok"])
+def test_a_named_acp_launch_is_resumable_with_comms_acp_wrapper_and_no_codex_resume(
+        conn, monkeypatch, acp_host, harness):
+    reads = with_comms(monkeypatch, ACP_COMMS)
+    acp_launched(conn, harness=harness)
+    [past] = resume.sessions(conn=conn, turns=None).data["sessions"]
+    assert past["resumable"] and past["why"] is None
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("given", [SimpleNamespace(CODEX_RESUME=True),
+                                   SimpleNamespace(ACP_WRAPPER_FLAGS=ACP_FLAGS - {"--resume"},
+                                                   CODEX_RESUME=True)])
+def test_a_named_acp_launch_with_a_comms_whose_acp_wrapper_cant_resume_is_not_yet(
+        conn, monkeypatch, acp_host, given):
+    reads = with_comms(monkeypatch, given)
+    acp_launched(conn, request_id="r1", harness="antigravity",
+                 at="2026-10-30T10:00:00.000000+00:00")
+    acp_launched(conn, request_id="r2", harness="codex", session_id=SID2,
+                 at="2026-10-31T10:00:00.000000+00:00")
+    for past in resume.sessions(conn=conn, turns=None).data["sessions"]:
+        assert not past["resumable"]
+        assert "comms' ACP wrapper here can't resume a session" in past["why"]
+        assert past["hint"] == "upgrade moxi-comms"
+    # comms is read once for the whole list, not once per entry.
+    assert len(reads) == 1
+    with pytest.raises(resume.Refused) as refused:
+        go(conn, SID)
+    assert refused.value.code == "not-yet" and launches(conn) == 2
+
+
+def test_a_codex_row_off_acp_still_asks_comms_codex_wrapper(conn, monkeypatch):
+    with_comms(monkeypatch, ACP_COMMS)
+    launched(conn, harness="codex", target_name="terminal", session_id=THREAD,
+             identity="builder")
+    [past] = resume.sessions(conn=conn, turns=None).data["sessions"]
+    assert not past["resumable"]
+    assert "comms' Codex wrapper here can't resume a thread" in past["why"]
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "codex"])
+def test_a_named_acp_resume_runs_comms_acp_wrapper_with_its_name_scope_and_directors(
+        conn, monkeypatch, acp_host, harness):
+    with_comms(monkeypatch, ACP_COMMS)
+    monkeypatch.setattr(slots, "links", lambda name: name in ("comms", "turns"))
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: SimpleNamespace())
+    acp_launched(conn, harness=harness)
+    composed = []
+
+    def launch(request, *, env=None, warn=None):
+        composed.append(api.preview(request, env=env))
+        return Launch()(request, env=env, warn=warn)
+
+    result = resume.resume(SID, conn=conn, turns=None, slots_api=None, launch=launch,
+                           request_id="r2", caller_env={first.comms_name_env(): "ann"})
+    assert result.exit_code == 0 and result.data["resume_of"] == "r1"
+    [got] = composed
+    argv = list(got.argv)
+    assert got.target == "acp"
+    assert argv[1:7] == ["comms", "acp", "--harness", harness, "--name", "builder"]
+    assert argv[argv.index("--scope") + 1] == "kestrel"
+    assert argv[argv.index("--director") + 1] == "ann"
+    assert argv[argv.index("--resume") + 1] == SID and argv.count("--resume") == 1
+
+
 def test_a_harness_no_longer_catalogued_is_refused(conn, monkeypatch):
     launched(conn)
     monkeypatch.setattr(catalog, "HARNESSES", ("codex",))

@@ -156,14 +156,21 @@ def stem_of(name: str) -> str:
 
 def has_sequence(preset: Any) -> bool:
     """Whether `preset` has an agent name sequence: a project preset that sets no
-    `identity` and whose `harness` row, when it sets one, carries a comms identity
-    (`catalog.traits`)."""
+    `identity` and whose `harness` row, when it sets one, carries a comms identity on the
+    target its `target` row sets (`catalog.names_by`), or, when it sets none, on some
+    target of that harness (`catalog.named_on`). A launch on a target that takes no name
+    fills none whatever this says (`presets.resolve`)."""
     from . import catalog
 
     if getattr(preset, "kind", None) != "project" or preset.values.get("identity"):
         return False
     harness = preset.values.get("harness")
-    return not (harness and catalog.traits(harness).identity == "none")
+    if not harness:
+        return True
+    target = preset.values.get("target")
+    if target:
+        return catalog.names_by(harness, target) != "none"
+    return bool(catalog.named_on(harness))
 
 
 def candidates(preset: Any, project: Any | None = None) -> Iterator[Candidate]:

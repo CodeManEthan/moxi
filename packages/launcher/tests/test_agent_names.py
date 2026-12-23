@@ -156,12 +156,26 @@ def test_preset_with_identity_and_seat_preset_have_no_sequence():
         assert list(agent_names.candidates(item, _project("kestrel"))) == []
 
 
-def test_a_project_preset_on_a_plain_harness_has_no_sequence():
+def test_a_project_preset_on_a_plain_harness_has_a_sequence_only_where_acp_may_name_it():
     grok = _project_preset("kestrel-grok", project="kestrel", harness="grok")
+    slot = _project_preset("kestrel-grok", project="kestrel", harness="grok", target="slot")
+    acp = _project_preset("kestrel-grok", project="kestrel", harness="grok", target="acp")
     claude = _project_preset("kestrel-claude", project="kestrel", harness="claude")
-    assert not agent_names.has_sequence(grok)
-    assert list(agent_names.candidates(grok, _project("kestrel"))) == []
+    pi = _project_preset("kestrel-pi", project="kestrel", harness="pi")
+    assert not agent_names.has_sequence(slot)
+    assert list(agent_names.candidates(slot, _project("kestrel"))) == []
+    assert agent_names.has_sequence(acp) and agent_names.has_sequence(grok)
     assert agent_names.has_sequence(claude)
+    assert not agent_names.has_sequence(pi)
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "copilot", "grok", "muse"])
+def test_a_preset_setting_no_target_has_a_sequence_when_its_acp_target_takes_a_name(harness):
+    assert agent_names.has_sequence(_project_preset("k", project="kestrel", harness=harness))
+    assert agent_names.has_sequence(_project_preset("k", project="kestrel", harness=harness,
+                                                    target="acp"))
+    assert not agent_names.has_sequence(_project_preset("k", project="kestrel",
+                                                        harness=harness, target="terminal"))
 
 
 def test_two_project_presets_of_one_project_share_one_sequence():

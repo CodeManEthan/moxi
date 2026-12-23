@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A project preset's launch on `--target acp` gets the preset's next free comms name for
+  every harness with an `acp` mode, Antigravity, Grok, Muse and Copilot included, since
+  comms' ACP wrapper binds it (`catalog.names_by`); the launch's own target decides, so
+  the same preset in a terminal or a slot gets none. A preset that sets no target has a
+  sequence when some target takes a name: `presets show` marks such names `(on acp only)`,
+  and the launch page's button names none where the target's rows leave the identity
+  out. A named launch on `acp` can be resumed: comms' ACP wrapper gets `--resume` and
+  keeps the name, scope and directors; a comms whose wrapper doesn't hand it on is
+  refused (upgrade moxi-comms). A fork on `acp` stays refused.
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that

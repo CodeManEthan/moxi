@@ -146,11 +146,31 @@ def test_a_wrapper_lacking_an_option_the_launch_needs_is_refused_naming_its_row(
     assert "--effort" in compose.compose(asked, named(chosen=frozenset({"effort"}))).argv
 
 
-def test_a_resume_of_a_named_acp_launch_is_not_composed_yet():
+@pytest.mark.parametrize("harness", ACP_HARNESSES)
+def test_a_resume_of_a_named_acp_launch_hands_resume_to_comms_acp_wrapper(harness):
+    got = compose.compose(values(harness=harness, identity="agy-probe", scope="kestrel"),
+                          named(session_id=SID, resume=True))
+    argv = list(got.argv)
+    assert argv[1:7] == ["comms", "acp", "--harness", harness, "--name", "agy-probe"]
+    assert argv[argv.index("--scope") + 1] == "kestrel"
+    assert argv[argv.index("--resume") + 1] == SID and argv.count("--resume") == 1
+    assert got.values["identity"] == "agy-probe"
+
+
+def test_a_named_acp_resume_from_a_comms_whose_wrapper_takes_no_resume_is_refused():
     with pytest.raises(NotYet) as caught:
-        compose.compose(values(harness="codex", identity="agy-probe"),
-                        named(session_id=SID, resume=True))
-    assert caught.value.row == "resume"
+        compose.compose(values(harness="antigravity", identity="agy-probe"),
+                        named(session_id=SID, resume=True,
+                              comms_acp=WRAPPER_FLAGS - {"--resume"}))
+    assert caught.value.row == "resume" and "--resume" in caught.value.problem
+    assert caught.value.hint == "upgrade moxi-comms, or start a new session with the name"
+
+
+def test_a_named_acp_fork_is_still_refused():
+    with pytest.raises(NotYet) as caught:
+        compose.compose(values(harness="antigravity", identity="agy-probe"),
+                        named(fork_of="r0"))
+    assert caught.value.row == "fork"
 
 
 def test_the_resolver_refuses_a_name_on_acp_from_a_comms_with_no_acp_wrapper(monkeypatch):

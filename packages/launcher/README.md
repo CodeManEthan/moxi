@@ -536,8 +536,10 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
-doesn't take, flags passed on, a fork and a resume of a launch with a comms name are refused
-on this target for now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
+doesn't take, flags passed on and a fork are refused on this target for now, never
+dropped. A resume of a launch with a comms name runs comms' ACP wrapper again with the
+row's name, scope, directors and posture, and hands it `--resume`; a comms whose wrapper
+doesn't hand `--resume` on is refused (upgrade moxi-comms). So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
 or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
 on, and a resume or relaunch leaves out, with the same warning, one its row holds.
@@ -1701,7 +1703,14 @@ scratch preset, or projects absent) uses its own name as the stem. The names fol
 preset, not the place one launch of it runs in: a folder picked for a launch leaves them
 as they are. A project preset that sets `identity` launches under that one name with no
 sequence, and `moxi launcher presets check` warns that it turns the sequence off. Without comms there is no sequence: the
-session-name template names the session as usual.
+session-name template names the session as usual. A launch gets a name only where its
+own target takes one: on `--target acp` every harness does, since comms' ACP wrapper binds
+it, and elsewhere the harness's own (Claude, Codex, OpenCode). So an Antigravity, Grok,
+Muse or Copilot preset's launch on `acp` gets the next free name, and one in a terminal,
+a slot or headless gets none. A preset that sets no target has a sequence when some
+target of its harness takes a name; `presets show` then marks its names `(on acp only)`
+where only `acp` does, and the launch page's button names none for a launch on a target
+whose rows leave the identity out.
 
 A name is free when comms' identity check lets a launch bind it in the launch's scope:
 the scope typed for the launch, else the preset's, else `[defaults]`'s, else the global
@@ -2258,8 +2267,10 @@ the session. Every exit tried writes a row to the exit log, `moxi launcher exits
 **Resume.** `moxi launcher sessions` lists past launches, newest first, each with whether
 it is live and whether it can be resumed, and why not: it is live (attach to its slot
 instead), it ran headless, it never learned a session id (a Codex launch made without
-turns' host: use `codex resume`), it ran Codex under a comms name and the installed comms'
-Codex wrapper can't resume a thread (upgrade moxi-comms), its harness is no longer
+turns' host: use `codex resume`), it ran Codex under a comms name off `--target acp` and the
+installed comms' Codex wrapper can't resume a thread (upgrade moxi-comms), it ran on
+`--target acp` under a comms name and comms' ACP wrapper there doesn't hand `--resume` on
+(upgrade moxi-comms), its harness is no longer
 launched, or a later launch resumed it since. A session a park entry keeps a slot for is
 marked `parked in slot N` (below). `moxi launcher resume SESSION_ID` launches
 it again from its launch's values, resumed, keeping its session id (a Codex launch under a
