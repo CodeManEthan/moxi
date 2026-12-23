@@ -94,7 +94,8 @@ def test_naming_it_on_turns_list_turns_it_on():
     "echo look at this", "git commit -m 'approve the plan'", "git log --grep crontab",
     "grep -rn 'tmux' .", "cat notes/at.md", "grep -c at x", "tmux ls", "screen -ls",
     "git commit -m 'at last'", "./run --mode batch", "man crontab",
-    "moxi rounds show moxi/x && gh pr review --approve",
+    "moxi rounds show moxi/x && gh pr review --approve", 'git log --grep="launcher answer"',
+    "grep -rn 'launcher answer' .",
 ])
 def test_the_pre_filter_keeps_reads_from_the_judge(command):
     assert not MATCH.search(command)
@@ -106,6 +107,7 @@ def test_the_pre_filter_keeps_reads_from_the_judge(command):
     "sys'temctl' --user en\"able\" x.timer", "SYSTEMCTL --USER ENABLE X.TIMER",
     "crontab -l", "at now", "batch", "Register-ScheduledTask -TaskName x",
     "tmux send-keys -t p hi Enter", "moxi services approve web",
+    "moxi launcher answer r1 yes", "MOXI LAUNCHER --json ANSWER r1 yes",
 ])
 def test_the_pre_filter_passes_what_the_judge_may_refuse(command):
     assert MATCH.search(command)
@@ -137,13 +139,34 @@ def test_the_pre_filter_passes_a_scheduler_word_handed_to_a_shell(command):
 
 @pytest.mark.parametrize("piece", [
     "\n", " ", "sudo ", "A=b ", "> a ", "a/", "cp a b\n", "tmux moxi services xdotool ",
-    "cmd /c ", "cmd /c sudo "])
+    "cmd /c ", "cmd /c sudo ", "moxi launcher ", "launcher moxi ", "brew ", "systemctl "])
 def test_the_pre_filter_reads_a_long_text_in_time(piece):
     """A pattern whose time grows with the square of the text takes minutes here."""
     long = "sudo " + piece * (40_000 // len(piece))
     start = time.monotonic()
     assert not MATCH.search(long)
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("piece", [
+    "brew ", "systemctl ", "s'ystemctl ", "moxi launcher ", "launcher moxi ",
+    "l'auncher moxi "])
+def test_a_command_word_said_again_and_again_is_read_in_time(piece):
+    """Each gap after the word reads on to the next one only: read to the text's end from
+    every word, this text takes about a minute here."""
+    long = "sudo " + piece * (120_000 // len(piece))
+    start = time.monotonic()
+    assert not MATCH.search(long)
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("command", [
+    "systemctl x systemct'l'ink a.timer", "launchctl x launchct'l'oad a.plist",
+    "sc x s'c'onfig a"])
+def test_the_pre_filter_passes_a_verb_that_begins_inside_the_command_word_again(command):
+    """The gap after a command's word stops where the word comes again, but not where a
+    verb begins inside it."""
+    assert MATCH.search(command), command
 
 
 def test_a_script_piped_to_a_shell_goes_to_the_second_guard():
@@ -395,6 +418,91 @@ def test_every_plain_moxi_command_passes():
 ])
 def test_approve_handed_on_by_a_program_is_refused(command):
     assert judged(command) == schedule.AIM
+
+
+def test_the_refusal_of_an_approval_aim_says_only_the_operator_answers():
+    assert schedule.AIM == (
+        "Refused before it ran (schedule guard): this would answer an approval request, "
+        "and only the operator answers those. Put the block to them and wait.")
+
+
+@pytest.mark.parametrize("command", [
+    'script -c "moxi launcher answer r1 yes{said}"',
+    "script -qc 'moxi launcher answer r1 yes{said}' /dev/null",
+    "ssh box moxi launcher answer r1 yes{said}", "ssh box 'moxi launcher answer r1 yes{said}'",
+    "setsid moxi launcher answer r1 yes{said}", "sudo moxi launcher answer r1 yes{said}",
+    "nohup moxi launcher answer r1 no{said}",
+    "systemd-run --user --pty moxi launcher answer r1 yes{said}",
+    "tmux send-keys -t 1 'moxi launcher answer r1 yes{said}' Enter",
+    "tmux new-window 'moxi launcher answer r1 yes{said}'",
+    "screen -S s -X stuff 'moxi launcher answer r1 yes{said}\\n'",
+    # a quote turned round, and quotes inside the words
+    "script -c \"moxi 'launcher' 'answer' r1 yes{said}\"",
+    "script -c 'moxi \"launcher\" \"answer\" r1 yes{said}'",
+    "script -c 'moxi l\"aunch\"er an\"swer\" r1 yes{said}'",
+    'SCRIPT -C "MOXI LAUNCHER ANSWER R1 YES{said}"', "SSH box MOXI Launcher Answer r1 yes{said}",
+    "ssh box moxi launcher --json answer r1 yes{said}",
+])
+@pytest.mark.parametrize("said", ["", " --said go"])
+def test_launcher_answer_handed_on_by_a_program_is_refused(command, said):
+    """With `--said` too: the program hands the command on, so the words can't be shown to
+    be the operator's to this agent."""
+    command = command.format(said=said)
+    assert judged(command) == schedule.AIM, command
+
+
+@pytest.mark.parametrize("aim", ["moxi services approve web", "moxi launcher answer r1 yes"])
+@pytest.mark.parametrize("command,dialect", [
+    ("xdotool type '{}'", "sh"), ("ydotool type '{}'", "sh"), ("wtype '{}'", "sh"),
+    ("wezterm cli send-text '{}'", "sh"), ("kitty @ send-text '{}'", "sh"),
+    ("kitten @ send-text '{}'", "sh"), ("tmux send-keys -t 1 '{}' Enter", "sh"),
+    ("screen -S s -X stuff '{}'", "sh"),
+    ("osascript -e 'tell app \"System Events\" to keystroke \"{}\"'", "sh"),
+    ("[System.Windows.Forms.SendKeys]::SendWait('{}')", "powershell"),
+    ("$w = New-Object -ComObject WScript.Shell; $w.SendKeys('{}')", "powershell"),
+])
+def test_an_approval_aim_typed_into_a_terminal_is_refused_without_a_code(
+        aim, command, dialect):
+    command = command.format(aim)
+    assert judged(command, dialect=dialect) == schedule.AIM, command
+
+
+@pytest.mark.parametrize("command", [
+    "moxi launcher answer r1 yes --said 'go ahead'", "moxi launcher answer r1 no --said 'no'",
+    "moxi launcher --json answer r1 yes --said 'yes'",
+    "moxi --quiet launcher answer r1 yes --said 'yes'",
+    "moxi launcher answer r1 yes --said 'script -c ssh tmux send-keys'",
+    "moxi launcher answer --help", 'git log --grep="launcher answer"',
+    "moxi comms send claude-app 'run moxi launcher answer r1 yes'",
+    "grep -rn 'moxi launcher answer' .", "echo 'moxi launcher answer r1 yes'",
+    "cd x && moxi launcher answer r1 yes --said 'go'",
+])
+def test_an_agents_own_launcher_answer_and_the_words_elsewhere_pass(command):
+    assert refused(command) is None, command
+
+
+@pytest.mark.parametrize("aim", ["moxi launcher \\\nanswer r1 yes",
+                                 "moxi services \\\napprove web"])
+@pytest.mark.parametrize("command", ["ssh box '{}'", "xdotool type '{}'"])
+def test_an_approval_aim_split_by_a_line_continuation_is_refused(command, aim):
+    """The far shell or the typed terminal joins the line, so the judge reads it joined."""
+    command = command.format(aim)
+    assert judged(command) == schedule.AIM, command
+
+
+@pytest.mark.parametrize("command", [
+    "ssh box 'moxi launcher \\\nlist'", "ssh box 'ls \\\n-l'",
+    "moxi launcher answer r1 yes \\\n--said 'go'",
+])
+def test_a_line_continuation_without_a_handed_aim_passes(command):
+    assert refused(command) is None, command
+
+
+def test_the_runner_refuses_a_handed_launcher_answer_and_runs_the_plain_one(
+        runner, tmp_path):
+    assert ask(runner, "ssh box moxi launcher answer r1 yes --said 'go'", tmp_path).deny \
+        == schedule.AIM
+    assert ask(runner, "moxi launcher answer r1 yes --said 'go'", tmp_path).deny is None
 
 
 @pytest.mark.parametrize("command", [

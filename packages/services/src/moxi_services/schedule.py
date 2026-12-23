@@ -33,12 +33,16 @@ or `doas` before it), another machine (`--host`, `--machine`, `schtasks /s`) and
 account (`schtasks /ru`, `Register-ScheduledTask -User`) are the operator's: services
 holds only the user's own units.
 
-**Approval aims.** `moxi services approve` or `decline` handed on by a program (`script`,
-`setsid`, `systemd-run`, `ssh`, `screen`, `tmux` and the rest of `HANDERS`, or `setsid`,
-`sudo`, `doas` or `nohup` before it), and a waiting request's code inside a command that
-types into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, PowerShell's
-`SendKeys` and the rest of `_typing`). The codes are read from services' store at the
-call, and only for such a command; any other command that holds a code passes.
+**Approval aims.** `moxi services approve` or `decline`, or `moxi launcher answer`
+(`_APPROVAL_AIMS`), handed on by a program (`script`, `setsid`, `systemd-run`, `ssh`,
+`screen`, `tmux` and the rest of `HANDERS`, or `setsid`, `sudo`, `doas` or `nohup` before
+it) or inside a command that types into a terminal (`tmux send-keys`, `screen -X stuff`,
+`xdotool type`, `wtype`, `kitty @ send-text`, PowerShell's `SendKeys`, osascript's
+`keystroke` and the rest of `_typing`), quotes inside its words or not; and a waiting
+request's code inside a command that types into a terminal. The codes are read from
+services' store at the call, and only for such a command; any other command that holds a
+code passes. An agent's own `moxi launcher answer ID yes --said WORDS` passes, and the
+launcher judges it.
 
 **The approval watch.** The raw forms that stop, disable or take away services' approval
 watch, naming its unit: `systemctl` `stop`, `disable`, `mask`, `kill`, `edit`, `revert`
@@ -147,9 +151,10 @@ def text(kind: str, fix: str) -> str:
 #: What turns' shell readers take out of a word before the judge names it: quotes, the
 #: escapes of sh, PowerShell and cmd, the `$` of `$'...'`, and a line continuation.
 _DROPS = r"""[\\'"`^$\r\n]*"""
-#: Characters that may stand between a command's words in the pre-filter: anything but
-#: the operators that end a command, and a line continuation.
-_BETWEEN = r"(?:[^;&|\n]|\\\n)*?"
+#: What may stand between a command's words: anything but the operators that end a
+#: command, and a line continuation; `_BETWEEN` is a run of them.
+_GAP = r"(?:[^;&|\n]|\\\n)"
+_BETWEEN = _GAP + "*?"
 
 
 def _word(*names: str) -> str:
@@ -161,7 +166,16 @@ def _word(*names: str) -> str:
 
 
 def _pair(command: Sequence[str], verbs: Sequence[str]) -> str:
-    return _word(*command) + _BETWEEN + _word(*verbs)
+    """A pre-filter for a word of `command`, then one of `verbs` in the same command.
+    The gap stops where the command's word comes again, which reads the rest itself, so
+    each stretch is read once and the time grows with the text and no faster. It doesn't
+    stop where a verb begins inside that word (`systemct'l'ink`), so it passes every text
+    an unstopped gap passes."""
+    first, then = _word(*command), _word(*verbs)
+    inside = "|".join(_DROPS.join(re.escape(c) for c in name[:n])
+                      for name in command for n in range(1, len(name) + 1))
+    stop = rf"(?={first})(?!(?:^|[^A-Za-z0-9_=-])(?:{inside}){_DROPS}{then})"
+    return first + rf"(?:(?!{stop}){_GAP})*?" + then
 
 
 def _all(*groups: Sequence[str]) -> str:
@@ -192,6 +206,21 @@ _BEFORE = (r"""(?:(?:[A-Za-z_]\w*=(?:[^\s;&|"']|"[^"]*"|'[^']*')*"""
 _PATH_BEFORE = r"""(?:[^\s;&|()'"`]*[/\\])?"""
 
 
+#: The approval channels a program may not be handed: `moxi`, a module's word, then one of
+#: its verbs. The pre-filter's parts and the judge's `_APPROVE` are made from it.
+_APPROVAL_AIMS = (
+    ("launcher", ("answer",)),
+    ("services", ("approve", "decline")),
+)
+
+
+def _aim_part(module: str, verbs: Sequence[str]) -> str:
+    """A pre-filter for `module` followed by one of `verbs`, options allowed between, in a
+    text that holds `moxi`. Read from the text's start once, so it takes no longer than
+    `_pair` does."""
+    return "^" + rf"(?=[\s\S]*{_word('moxi')})" + r"[\s\S]*" + _pair([module], verbs)
+
+
 def _command_word(*names: str) -> str:
     """A pre-filter for these words where a command may start, past assignments,
     redirects, `_PREFIXES` and a folder. A script an `echo` pipes to a shell isn't seen
@@ -219,7 +248,9 @@ MATCH_PARTS = (
           "set-itemproperty"),
     _pair(["reg"], ["add", "import"]),
     _pair(["sc"], ["config", "create"]),
+    # services' words also anywhere, in any order.
     _all(["moxi"], ["services"], ["approve", "decline"]),
+    *(_aim_part(module, verbs) for module, verbs in _APPROVAL_AIMS),
     _all(["tmux"], ["send-keys", "send", "set-buffer", "setb", "load-buffer", "loadb",
                     "paste-buffer", "pasteb"]),
     _all(["screen"], ["stuff"]),
@@ -528,12 +559,14 @@ class _Reader:
     def aim(self, cmd: _Command) -> str | None:
         program = cmd.program
         joined = cmd.said or " ".join(cmd.words)
-        if program in HANDERS and _APPROVE.search(joined):
+        if program in HANDERS and _aims_at(joined):
             return AIM
         if program == "moxi" and any(_program(w) in _DETACHERS for w in cmd.before) \
-                and _APPROVE.search(joined):
+                and _aims_at(joined):
             return AIM
         if _typing(program, cmd.words):
+            if _aims_at(joined):
+                return AIM
             found = _words_of(joined)
             for code in self.codes():
                 span = len(code)
@@ -923,9 +956,22 @@ HANDERS = frozenset({"abduco", "doas", "dtach", "expect", "nohup", "screen", "sc
                      "setsid", "ssh", "su", "sudo", "systemd-run", "tmux", "unbuffer"})
 #: Words before a command word that run it away from the caller's terminal.
 _DETACHERS = frozenset({"doas", "nohup", "setsid", "sudo"})
+#: An approval aim in a command's text: `moxi` and an entry of `_APPROVAL_AIMS`, in order.
 _APPROVE = re.compile(
-    r"\bmoxi(?:\.exe)?\b[^;&|\n]*?\bservices\b[^;&|\n]*?\b(?:approve|decline)\b",
+    r"\bmoxi(?:\.exe)?\b" + _BETWEEN + r"\b(?:" + "|".join(
+        rf"{re.escape(module)}\b{_BETWEEN}\b(?:{'|'.join(map(re.escape, verbs))})"
+        for module, verbs in _APPROVAL_AIMS) + r")\b",
     re.IGNORECASE)
+#: The quotes and escapes a word's text may still hold from a script handed on in it.
+_QUOTES = re.compile(r"""[\\'"`^]""")
+
+
+def _aims_at(text_: str) -> bool:
+    """Whether `text_` holds an approval aim, read as it is or with its quotes taken out."""
+    return _APPROVE.search(text_) is not None or \
+        _APPROVE.search(_QUOTES.sub("", text_)) is not None
+
+
 #: tmux's commands that put text into a pane, with their short names.
 _TMUX_TYPING = frozenset({"send-keys", "send", "set-buffer", "setb", "load-buffer",
                           "loadb", "paste-buffer", "pasteb"})
