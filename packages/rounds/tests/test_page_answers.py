@@ -461,6 +461,22 @@ def test_words_on_an_item_of_an_ended_round_get_no_command_and_say_why(rounds, c
     assert newest_ruling(ENDED)["supersedes"] == "C1"
 
 
+@pytest.mark.parametrize("person", [True, False])
+def test_a_correction_of_a_taking_back_on_an_ended_round_says_no_ruling_is_taken(
+        rounds, comms, person):
+    taken = ruling.rule(ENDED, item="revoke:C1", record=SAID, by="atlas-lead")
+
+    [receipt] = send([draft(CORRECT, ENDED, item=taken.id, text="keep it")], comms=comms,
+                     to="atlas-lead", person=person)["receipts"]
+
+    assert "command" not in receipt and "record" not in receipt
+    assert receipt["reason"].startswith(f"{ENDED} was dropped, and a round that has ended "
+                                        "takes no new ruling")
+    assert taken.id in receipt["reason"] and "--record" not in receipt["reason"]
+    [message] = comms.to("atlas-lead")
+    assert receipt["reason"] in message and commands_in(message) == []
+
+
 def test_a_correction_of_a_taking_back_gives_no_command_and_the_pointer_to_rule_again(
         rounds, comms):
     taken = ruling.rule(ROUND, item="revoke:C1", record=SAID, by="atlas-lead")

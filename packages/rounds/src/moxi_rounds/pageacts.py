@@ -519,7 +519,8 @@ def _way(draft: Draft, held: _Held | None,
       `corrections.KINDS` is False, or no kind knows it): no command, and the reason
       with the way on, in words. For a taking back the way on is to rule again what the
       ruling it took back ruled, at `pointer`, which is kept; with no pointer it is
-      `UNMARKED`'s case. Any other such kind keeps no pointer.
+      `UNMARKED`'s case. A round that has ended takes no such ruling, so there a taking
+      back gets the reason words get. Any other such kind keeps no pointer.
     """
     if held is None or draft.kind not in (WORDS, CORRECT):
         return pointer, None
@@ -529,9 +530,7 @@ def _way(draft: Draft, held: _Held | None,
         how = ending.how(held.state)
         if how is None:
             return pointer, None
-        return None, (f"{draft.holder} was {how}, and a round that has ended takes no new "
-                      "ruling, so there is no command to record these words. What follows "
-                      "from them is new work, in a new round.")
+        return None, _ended(draft.holder, how, "these words")
     ruled = corrections.find(held.state, draft.item)
     kind = None if ruled is None else corrections.kind_of(ruled.rules)
     if ruled is None or (kind is not None and kind.again):
@@ -539,6 +538,9 @@ def _way(draft: Draft, held: _Held | None,
     named = "of no kind rounds knows" if kind is None else kind.name
     why = (f"{ruled.id} is {named}, which no second ruling replaces, so there is no "
            "command to record this correction.")
+    how = None if ruled.revokes is None else ending.how(held.state)
+    if how is not None:
+        return None, _ended(draft.holder, how, f"this correction of {ruled.id}")
     if kind is not None and kind.instead is not None:
         way = kind.instead(ruled, held.state, draft.holder).reason
         why += f" {way[:1].upper()}{way[1:]}."
@@ -553,6 +555,13 @@ def _way(draft: Draft, held: _Held | None,
         why += f" {ruled.revokes} said: {first.text.rstrip('.')}."
     return pointer, (f"{why} Record that ruling with --record {pointer}, {TEXT} your "
                      f"wording and {SAID} the words quoted above.")
+
+
+def _ended(holder: str, how: str, what: str) -> str:
+    """Why `what`, given on the round `holder` that was `how` (`ending.how`), gets no
+    command."""
+    return (f"{holder} was {how}, and a round that has ended takes no new ruling, so there "
+            f"is no command to record {what}. What follows is new work, in a new round.")
 
 
 def _until(item: str) -> str:
