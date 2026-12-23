@@ -9,6 +9,11 @@
   the launch's own environment, retries its kept tells each pass, and a dry run says each
   tell it would make. `keepwarm.unread_recipients` is the recipients helper's public name.
 
+- A Grok launch in a terminal, a slot or headless asks turns whether its Grok hook is in
+  place and warns, still starting, when no guard runs there or a guard that is on isn't
+  named. The catalog's new `trust_env` key gives Grok `GROK_FOLDER_TRUST=0` in a slot
+  launch alone, so it doesn't ask whether to trust the folder; the launch record and the
+  preview's `folder trust:` line say so.
 - The run queue shares each lane's places between projects. A job counts as its round's
   project, else as the registered project of its folder (projects' `for_paths`), else as
   `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
