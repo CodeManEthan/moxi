@@ -297,12 +297,12 @@ def seat(snapshot, tmp_path):
     model.close()
 
 
-def _trust(config: Path, *folders: Path) -> None:
+def _trust(config: Path, *seat_dirs: Path) -> None:
     path = config / ".claude.json"
     data = json.loads(path.read_text()) if path.exists() else {
         "hasCompletedOnboarding": True, "theme": "dark", "projects": {}}
-    for folder in folders:
-        for form in {str(folder), os.path.realpath(folder)}:
+    for seat_dir in seat_dirs:
+        for form in {str(seat_dir), os.path.realpath(seat_dir)}:
             data["projects"][form] = {"hasTrustDialogAccepted": True}
     path.write_text(json.dumps(data))
 
@@ -504,7 +504,7 @@ def test_a_broken_user_settings_file_is_reported_by_the_probe_turn(seat):
     assert "did not load" in exc.value.problem or "skipped" in exc.value.problem
 
 
-def test_updates_are_off_in_a_seats_environment(tmp_path):
+def test_updates_are_off_in_a_seats_env(tmp_path):
     # A throwaway home, and every request sent to a closed port, so no update can be
     # fetched or written whatever the binary does. On Linux the binary is a throwaway copy
     # of the installed one; macOS kills a copy of a signed binary, so there it is the
