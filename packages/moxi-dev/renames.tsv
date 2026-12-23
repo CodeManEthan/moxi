@@ -1244,6 +1244,9 @@ comms	packages/comms/tests/test_scoped_send.py	msg = digest.record.get_message(m
 comms	packages/comms/tests/test_scoped_send.py	return rig.record.history(rig.names_channel)	keep	record	record
 comms	packages/comms/tests/test_scoped_words.py	assert any(w == "Bad" for w, _m, _why in result.word_conflicts)	keep	any	any
 comms	packages/comms/tests/test_scoped_words.py	assert got.broken == [] and got.kept == set()	keep	set	set
+comms	packages/comms/tests/test_seat_holders.py	"agents", "deliver", "environ", "exit", "interactions", "keep", "only-if-idle",	keep	environ	environ
+comms	packages/comms/tests/test_seat_holders.py	assert s._connect_once() and s._client is not first	keep	_client	_client
+comms	packages/comms/tests/test_seat_holders.py	first = s._client	keep	_client	_client
 comms	packages/comms/src/moxi_comms/asks.py	* `folder`: the sender's own working folder, an absolute path, or None: the process's	keep	folder	folder
 comms	packages/comms/src/moxi_comms/asks.py	* `plan`: anything; handed back to `record` as it is.	keep	record	record
 comms	packages/comms/src/moxi_comms/asks.py	`failed` and `commands` as `record` does; a failure says `not marked` with the reason and	keep	record	record
@@ -9377,7 +9380,7 @@ comms	packages/comms/src/moxi_comms/cli.py	un.add_argument("--as", dest="as_name
 comms	packages/comms/src/moxi_comms/daemon.py	ours = mid in b.delivered	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	if b is None or message_id in b.delivered:	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(message_id)	keep	delivered	delivered
-comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks}	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks,	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/store/books.py	REFUSED = "refused"	keep	refused	refused
 comms	packages/comms/src/moxi_comms/store/schema.py	HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/unseen.py	"refused": hand.refused, "withdrawn_at": hand.withdrawn_at}	keep	refused	refused
