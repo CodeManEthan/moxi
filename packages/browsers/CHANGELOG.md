@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
+  edit_file calls, the text bash_input and powershell_input type into a running shell,
+  and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
+  agent's open in a Muse session is still refused, naming what is missing: turns doesn't
+  yet say which guards a Muse session runs or which Muse version it is.
 - `open` and the deny list read an address as the browser does: an http or https
   address that could be read two ways (a backslash, a user part, an escape or other
   letters in the host, a space or a control character, no `//` after the scheme) is

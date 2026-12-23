@@ -310,8 +310,9 @@ def check_guard(places: Places, policy) -> Row:
                    f"the profile-open guard is on ({on}) but turns doesn't run it")
     return Row(MODULE, "guard", "ok",
                f"the profile-open guard is on ({on}); turns judges "
-               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, or "
-               "on Codex not started by Moxi's launcher, can't open a profile")
+               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, "
+               "on Codex not started by Moxi's launcher, or on Muse, whose session's "
+               "guards turns doesn't report yet, can't open a profile")
 
 
 def check_places(places: Places, policy) -> Row:
