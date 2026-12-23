@@ -991,6 +991,48 @@ def test_show_prints_the_cause_after_no_reading(repo, rec, monkeypatch, capsys):
     assert json_rows["failed"]["cause"] == rows["failed"]["cause"]
 
 
+#: A chained failure's text as pytest writes it (`report.longreprtext`), with the
+#: separator line Python writes for each form of a chain.
+CHAINED = """def test_chain():
+        try:
+>           helper()
+
+test_chain.py:7: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def helper():
+>       raise KeyError("inner")
+E       KeyError: 'inner'
+
+test_chain.py:2: KeyError
+
+{separator}
+
+    def test_chain():
+        try:
+            helper()
+        except KeyError as exc:
+>           raise ValueError("outer") from exc
+E           ValueError: outer
+
+test_chain.py:9: ValueError"""
+
+
+@pytest.mark.parametrize("separator", [
+    "The above exception was the direct cause of the following exception:",
+    "During handling of the above exception, another exception occurred:"])
+def test_show_names_the_error_and_the_line_of_the_last_exception_of_a_chain(
+        repo, rec, separator):
+    tip = commits(repo, 1)[0]
+    machine_file(rec, "alpha", tip, {
+        "chained": {"1": result("failed", reading=None, budget=None, unit=None,
+                                   failure=CHAINED.format(separator=separator))}},
+        collected=["chained"])
+    _, by, _ = shown(repo, rec)
+    [row] = by["alpha"]["tests"]
+    assert row["cause"] == "ValueError: outer, test_chain.py:9"
+
+
 def test_each_machines_newest_tick_and_an_older_tick_version(repo, rec, monkeypatch):
     tip = commits(repo, 1)[0]
     machine_file(rec, "host-b", tip, {"t": {"1": result("passed")}}, collected=["t"])
