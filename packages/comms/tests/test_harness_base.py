@@ -320,6 +320,22 @@ def bound_port(*, connected=True):
     return port
 
 
+def test_the_owed_query_names_the_highest_id_the_port_injected(monkeypatch):
+    """The Stop's `owed` query goes on a connection of its own, and the daemon may read
+    it before the port's `injected`: the query names the highest id put in."""
+    calls = []
+    monkeypatch.setattr(binding_mod, "query_owed",
+                        lambda *a, **kw: calls.append(kw) or {})
+    port = bound_port()
+    port._query_owed(IDENTITY, {}, [])
+    push(port, 7)
+    port.flush()                                   # 7 in digest 100
+    port.notify_injected(IDENTITY, "7", "body 7")
+    assert port._daemon.frames[-1]["op"] == "injected"
+    port._query_owed(IDENTITY, {}, [])
+    assert [int(kw["through"]) for kw in calls] == [0, 7]
+
+
 def test_a_turn_end_names_the_digests_that_held_its_ids():
     """`report_turn_end` takes message ids from the port and sends `turn_ended` with
     the digests that hold them; the ids stop being held and leave the digest map."""
