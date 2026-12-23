@@ -2846,6 +2846,49 @@ def _precheck_words(done) -> str:
             f"{done.again}")
 
 
+# -- hand-in -----------------------------------------------------------------------------
+
+def _declare_hand_in(verbs) -> None:
+    said = ("Record the hand-in of a build or fix pass: the block FILE holds (its first "
+            "line `state: done`, `state: left` or `state: blocked: <why>`, then optional "
+            "`left:` and `owed:` lines), read from a hand-off file or from the last "
+            "`## Hand-in` section of a build report, with the count of the files the "
+            "build changed at its branch's tip, read from git: every path changed since "
+            "the merge-base with the target, less generated files and one-line edits. A "
+            "typed `files:` line is not the count. Nothing stops on the count. Until a "
+            "driver hands in each end of a queued job, a lead runs this by hand.")
+    parser = verbs.add_parser("hand-in", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", help="the round, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage of the build, B<n>")
+    parser.add_argument("file", metavar="FILE",
+                        help="the hand-off file, or the build report; a relative "
+                             "name not found here is read in the round folder, as "
+                             "b<n>-build.md")
+    parser.add_argument("--job", metavar="ID",
+                        help="the queued job whose run this is; a second hand-in of the "
+                             "same job and run writes nothing and prints the first")
+    parser.add_argument("--run", metavar="N", type=int,
+                        help="the job's run, from 1 (default: 1); given with --job")
+    _writes(parser)
+
+
+def _hand_in(args, out) -> int:
+    from . import hand_in
+
+    done = hand_in.hand_in(args.target, args.stage, args.file, by=_actor(args),
+                           job=args.job, run=args.run)
+    record = done.record
+    said = "handed in" if done.written else "already handed in, nothing written"
+    print(f"{done.name} {args.stage}: {said}", file=out)
+    print(f"hand-in: {hand_in.line(record)}", file=out)
+    if record.get("tip"):
+        base = record.get("base") or "?"
+        print(f"counted: {str(base)[:12]}..{str(record['tip'])[:12]}", file=out)
+    for _callback, exc in done.failed:
+        print(f"warning: written, but an after-write step failed: {exc}", file=out)
+    return 0
+
+
 # -- merge-target ------------------------------------------------------------------------
 
 def _declare_merge_target(verbs) -> None:
@@ -4109,6 +4152,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_precheck,
     _declare_render,
     _declare_finish,
+    _declare_hand_in,
     _declare_merge_target,
     _declare_ask,
     _declare_rule,
@@ -4141,6 +4185,7 @@ _VERBS: dict[str, Callable] = {
     "finish": _finish,
     "fix": _fix,
     "fold": _fold,
+    "hand-in": _hand_in,
     "installed": _installed,
     "land": _land,
     "line": _line,

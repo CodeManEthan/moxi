@@ -333,7 +333,7 @@ def jotter(site, fake, monkeypatch):
     def config_set(module, key, value, *, by):
         # As the core applies a switch: its daemons are turned on or off with it.
         switches[key] = value
-        changes.append({"module": module, "key": key, "by": by})
+        changes.append({"module": module, "key": key, "by": by, "at": store.now()})
         for name in covers[key]:
             unit = fake.modules[("jotter", name)]
             if unit.kind == "daemon":
@@ -341,7 +341,9 @@ def jotter(site, fake, monkeypatch):
         return []
 
     def history(module, key=None, *, tail=200):
-        return [c for c in changes if c["module"] == module and c["key"] == key][-tail:]
+        # As the core's: `tail=None` gives every change.
+        found = [c for c in changes if c["module"] == module and c["key"] == key]
+        return found if tail is None else found[-tail:]
 
     monkeypatch.setattr(moxi.config, "set_value", config_set)
     monkeypatch.setattr(moxi.config, "history", history)

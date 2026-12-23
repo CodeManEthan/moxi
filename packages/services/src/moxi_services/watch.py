@@ -15,13 +15,14 @@ A pass (`run_pass`):
 3. reads each approved row against its supervisor (`approvals.settle` under the core
    lock): a change ends the approval, records the message and turns a timer off or holds
    a daemon's new version back;
-4. records a yes typed at `moxi install` that is not on record yet;
+4. records a yes typed at `moxi install` that is not on record yet, and lets the
+   launcher's requests of ended requests go (`asking.let_go`);
 5. tells of what runs without approval: a row that reads on, and each timer armed here
    that no row holds, once each;
 6. finishes the marks and delivers again.
 
-A changing command (`after_command`) finishes marks and delivers before its own work and
-after it, records a yes at `moxi install`, and keeps the watch's unit as the store needs
+A changing command (`after_command`) finishes marks, lets the launcher's requests of ended
+requests go and delivers before its own work and after it, records a yes at `moxi install`, and keeps the watch's unit as the store needs
 it: written again when it is missing, enabled when it is off, each told when the store
 says the watch had been written; removed once nothing is left to watch. Nothing it does
 fails the command or changes its exit code.
@@ -36,7 +37,7 @@ from collections.abc import Callable
 
 from moxi import units
 
-from . import approvals, rows, store, told
+from . import approvals, asking, rows, store, told
 from .errors import ServicesError
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -343,6 +344,7 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
                 with acts.between_acts(acts.LOCK_TIMEOUT):
                     acts._settle(acts.resolve(row.id), by=BY_WATCH, lines=lines)
         take_install_yes(lines)
+        asking.let_go(lines)
         armed = units.armed_timers()
         refs = list(getattr(armed, "refs", ()) or ())
         if getattr(armed, "problem", None):
@@ -365,9 +367,10 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
 
 
 def after_command(*, before: bool) -> list[str]:
-    """What a changing `moxi services` command does around its own work: marks finished
-    and what is owed delivered, and after it also a yes at `moxi install` recorded and the
-    watch's unit kept. Never raises; the lines say what was left."""
+    """What a changing `moxi services` command does around its own work: marks finished,
+    the launcher's requests of ended requests let go (`asking.let_go`) and what is owed
+    delivered, and after it also a yes at `moxi install` recorded and the watch's unit
+    kept. Never raises; the lines say what was left."""
     from . import acts
 
     lines: list[str] = []
@@ -380,6 +383,7 @@ def after_command(*, before: bool) -> list[str]:
             take_install_yes(lines)
             keep_unit(lines)
             acts.finish_marks(lines)
+        asking.let_go(lines)
         told.deliver()
     except Exception as exc:  # noqa: BLE001 - a delivery never fails a command
         lines.append(f"services: what is owed was left for the next run: {exc}")
