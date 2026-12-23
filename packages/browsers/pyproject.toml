@@ -36,6 +36,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 browsers = "moxi_browsers.module"
 
+# The profile-open guard, which turns loads and enforces when it is on.
+[project.entry-points."moxi.turns.guards"]
+browsers = "moxi_browsers.guards"
+
 # The session events turns hands browsers: an ending session's open is closed.
 [project.entry-points."moxi.turns.listeners"]
 browsers = "moxi_browsers.listeners"

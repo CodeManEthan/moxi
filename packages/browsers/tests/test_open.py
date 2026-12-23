@@ -116,8 +116,9 @@ def test_the_persons_open_runs_without_comms_and_their_close_ends_it(
 def test_an_agents_open_is_refused_naming_what_it_waits_for(run, account_places, added):
     code, _, err = run("open", "work", URL, agent=True)
     assert code == 3
-    for missing in launch.NOT_BUILT.values():
-        assert missing in err
+    assert "the profile-open guard is off" in err
+    for kind in ("network", "watch"):
+        assert launch.NOT_BUILT[kind] in err
     assert f"moxi browsers open work {URL} --person" in err
     assert lock.read_open(account_places, "work") is None
     assert not (Path(added) / "fake-browser.json").exists()
@@ -127,8 +128,8 @@ def test_the_doctors_open_row_says_an_agents_open_is_refused_and_why(account_pla
                                                                     monkeypatch):
     row = doctor.check_open(account_places, None)
     assert row.state == "off" and row.detail.startswith("a person's open is available")
-    for missing in launch.NOT_BUILT.values():
-        assert missing in row.detail
+    for kind in ("network", "watch"):
+        assert launch.NOT_BUILT[kind] in row.detail
     ready = type("Ready", (), {"ready": staticmethod(lambda places, session: "")})
     monkeypatch.setattr(launch, "_optional", lambda name: ready)
     monkeypatch.setattr(display, "status", lambda places: display.Status(

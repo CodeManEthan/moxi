@@ -57,10 +57,13 @@ class Bound:
 
 class Apps:
     """The bound app names. `make_link(identity, operator=...)` builds a link and
-    `make_tools(link)` its tools; `rings` is whether mail rings a chat at all."""
+    `make_tools(link)` its tools; `rings` is whether mail rings a chat at all;
+    `live_for(name)` whether a live sign-in can act as `name`, which a webhook ring
+    needs."""
 
     def __init__(self, cfg: CommsConfig, env: dict[str, str], *, make_link: Callable,
-                 make_tools: Callable, rings: bool):
+                 make_tools: Callable, rings: bool,
+                 live_for: Callable[[str], bool] | None = None):
         self.cfg = cfg
         self.env = env
         connector = cfg.connector
@@ -70,6 +73,8 @@ class Apps:
         self.make_link = make_link
         self.make_tools = make_tools
         self.rings = rings
+        #: Whether a live sign-in can act as a name now, for a webhook ring.
+        self.live_for = live_for
         self._lock = threading.Lock()
         self._bound: dict[str, Bound] = {}
         self._departing: set[Bound] = set()
@@ -173,7 +178,9 @@ class Apps:
                 one.tools.ringer = Ringer(
                     one.tools, identity=name, names=self.name_set,
                     carries_text=connector.ring_text, claude=connector.claude,
-                    account=connector.account, env=self.env)
+                    account=connector.account, env=self.env,
+                    live=(functools.partial(self.live_for, name)
+                          if self.live_for is not None else None))
             link.start(0)
             self._bound[name] = one
         if one.tools.ringer is not None:

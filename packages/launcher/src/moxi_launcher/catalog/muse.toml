@@ -194,6 +194,9 @@ background_stop_line = '^muse: stopping \d+ background process'
 [catalog.modes.interactive]
 words = "muse"
 args = []
+# A named launch here runs behind comms' terminal wrapper (moxi comms terminal); comms'
+# rows need the name (moxi_launcher.named_terminal).
+links = ["comms", "slots", "projects"]
 targets = ["terminal", "slot"]
 target_values = { slot = { trust_cwd = true } }
 prompt = "argv"

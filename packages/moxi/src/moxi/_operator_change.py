@@ -11,6 +11,9 @@ write. It works the change out once from the file as it is (`moxi.config.judged`
   signed in at their terminal (`page_person`), goes through at once;
 - a fence that can't be loaded or raises refuses the change to anyone else, and asks
   nothing (exit 3): Moxi can't say what the change is;
+- a change that can't be worked out because the file is held locked is refused to anyone
+  else with the lock's own refusal (exit 75); any other refusal of the value or the file
+  is left to the change, which refuses it;
 - the Settings page's write for a page without the mark is refused, and asks nothing;
 - anyone else's change is asked through the launcher's shared approval
   (`ask_approval`, interface 12), which the core reaches by name with
@@ -93,9 +96,13 @@ def gate(module: str, key: str, op: str, value, *, argv: list[str],
                 "nothing was asked. Ask them to run, at their own terminal:\n"
                 + shown(argv))
         return Gate(go=False, code=codes.REFUSED, text=text, fix=shown(argv))
-    except config.ConfigError:
-        # A value or a file the change itself refuses: left to the change.
-        return Gate(go=True)
+    except config.ConfigError as exc:
+        # A value or a file the change itself refuses: left to the change. A file held
+        # locked can't be judged now, so anyone else's change isn't written now either.
+        if exc.exit_code != codes.TEMPFAIL or terminal.person(view=view) \
+                or _turn_on.page_person(view=view):
+            return Gate(go=True)
+        return Gate(go=False, code=exc.exit_code, text=str(exc), fix=exc.fix)
     if judged is None or judged.words is None:
         if request is not None:
             return Gate(go=False, code=codes.USAGE,

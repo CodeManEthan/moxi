@@ -13,6 +13,9 @@ OPTIONAL = {"ui": "The cache panel and its chip in the browser UI shell.",
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
+#: A change of `timer.subscriber`, which names programs the watcher starts, is the
+#: operator's: an agent's is asked of them (`moxi config`).
+CONFIG_FENCE = "moxi_cache.settings:subscriber_changed"
 SETUP = None
 SEGMENT = "moxi_cache.segment"
 #: The watcher, which `moxi install cache` writes as a unit through the core's writer.

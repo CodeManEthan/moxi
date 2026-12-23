@@ -118,10 +118,10 @@ least gap since its last open, up to 60 seconds, and refuses a longer one; after
 restart, or with no record of the last open, it waits the whole gap. Your own open
 waits for no gap.
 
-An agent's open also needs, in this version still missing: browsers' guard of the agent's
-session, the check of the network this computer is on, the watch of the agent's pages,
-and a separate display (none on macOS). Its refusal names each, and the command you run
-to open the profile yourself.
+An agent's open also needs the profile-open guard on and covering its session (see The
+profile-open guard), and, in this version still missing, the check of the network this
+computer is on and the watch of the agent's pages, and a separate display (none on
+macOS). Its refusal names each, and the command you run to open the profile yourself.
 
 The browser is started as the binary itself, never through a driver, with browsers' own
 switches only: the store and its one `Default` profile folder, no first-run or
@@ -229,6 +229,70 @@ character or a backslash in it, a user part before the host, no `//` and host af
 scheme, or a host that isn't plain letters, digits, dots and hyphens; and the deny list
 names such an address too. A path's `.` and `..` segments, `%2e` among them, are
 resolved before the lists compare it.
+
+## The profile-open guard
+
+The profile-open guard is a guard of turns', `browsers.profile-open`. turns judges an
+agent's tool calls with it before they run: Claude Code's Bash, Write, Edit, MultiEdit
+and NotebookEdit, Codex's shell call and patches, OpenCode's bash, write and edit, Pi's
+bash, powershell, write and edit, and each one's MCP `browser_navigate` and
+`browser_tabs`. It ships off. You turn it on with
+`moxi config set browsers guard.profile_open true`, or by naming it on turns'
+`guards.run`. It needs turns.
+
+What it refuses, saying why:
+
+- a change to browsers' config file, state folder or data folder: a write, a write
+  redirect, `sed -i`, a removal or move, or any program but a known reader given one of
+  their paths. Reading them is fine. So is `moxi config set browsers ...` refused; your
+  own `moxi browsers` commands pass to the command, whose own checks decide.
+- a recursive removal, a mirror (`rsync --delete`, `robocopy /MIR`), a move, or a copy
+  whose destination reaches those folders from a folder above them. A copy whose source
+  gives no name (`src/`, `src/.`, a glob) reaches the whole destination. `find ... -delete`,
+  `find ... -exec rm` and `find ... | xargs rm` are refused unless their name filters can't
+  match a protected file in any protected folder below the search. `find` reads from left
+  to right, so a filter after `-delete` or `-exec rm` filters nothing. The guard reads up
+  to 200,000 names of those folders in one call, for up to a second; a store too large for
+  that is refused, and the search should leave it out. `find ... | tee list | xargs rm`
+  is judged by its `find`.
+- in a call too long to check whole, a removal, move, copy or write redirect whose word
+  only running it can place (a variable, a substitution, a relative path after `cd`),
+  and an `xargs` removal. Run such a call in parts.
+- a browser started on a registered profile's store, or on an engine's own store when a
+  profile registers it (a plain `google-chrome` too; `--version` and `--help` pass), and a
+  driver (`playwright-cli`, `npx playwright`) whose arguments
+  or config file name one; an attach to a registered browser's debugging port that
+  another session or you hold.
+- a copy or archive of a registered store, your own store of each browser, or a
+  signed-in store no profile registers.
+- a held browser's navigation (`playwright-cli goto`) to a page on the deny or challenge
+  list or outside its profile's sites.
+- inline code (`python -c`, `node -e`, `perl -e`, `ruby -e`) whose text names a protected
+  path, and a `moxi browsers` command run behind a loader variable or a namespace wrapper.
+
+Unrelated work passes: throwaway browsers and ports, the same words in `rg` or a commit
+message, work in your home folder, and programs that only name a folder above.
+
+What it misses: a value set by an earlier shell call; a substitution's output; `eval`,
+`iex`, aliases and functions; scripts on disk and native programs; a link made and used
+in one command; unknown programs given only a folder above; archives unpacked above the
+state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; the names `xargs`
+reads from a file (`xargs -a list rm`, `xargs rm < list`); an MCP navigation
+whose server no profile is associated with (nothing records that association yet); text
+typed into a program a Codex shell let open; calls that bypass turns; and any call it
+can't check, which turns lets run with a line saying so. Code loaded before
+`moxi browsers` runs its checks also gets past: the loader variables `PYTHONPATH`,
+`PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
+`DYLD_*`, and the namespace wrappers `bwrap`, `unshare`, `nsenter` and `firejail`. The
+guard refuses the visible `moxi browsers` call made that way, but can't undo code loaded
+another way before the command starts.
+
+An agent may open a profile only from a session the guard covers: Claude Code (a session
+started or cleared after the guard came on), Codex where Moxi's launcher started it, so
+that typing into its running shell isn't a way round, OpenCode and Pi. Grok,
+Antigravity and Muse sessions are refused until their guards land. `moxi doctor
+browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
+there or can't load it.
 
 ## Displays
 

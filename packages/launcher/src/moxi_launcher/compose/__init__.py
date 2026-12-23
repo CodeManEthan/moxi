@@ -54,6 +54,7 @@ from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
                 own_key, presets, scratch, settings, skills, slots, store)
+from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -247,6 +248,9 @@ def context(values: Mapping[str, object], *, request_id: str,
 
     comms = bool(values.get("identity")) and "comms" in links
     comms_api = presets.comms_api() if comms else None
+    if named_terminal.runs_named(harness, defaults):
+        named_terminal.refuse(str(harness), defaults, launch_env, comms=comms_api,
+                              has_comms=comms)
     codex_comms = harness == "codex" and comms
     key = handoffs.key_of_row(SimpleNamespace(
         identity=values.get("identity") if comms else None, preset_kind=preset_kind,

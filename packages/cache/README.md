@@ -193,6 +193,13 @@ Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows
 them.
 
+`timer.subscriber` names programs the watcher starts by itself, so a change of it is the
+operator's. Their own `moxi config set cache timer.subscriber ...` (`--add` and
+`--remove` too) or `unset`, at their terminal or on a Settings page they signed in from
+it, goes through at once. A run from anywhere else, an agent's among them, asks their
+approval of that exact change and writes nothing; after their yes, the same command with
+`--request ID` makes it once. A config file written by hand is not judged.
+
 A lifetime row, shipped or your own, names a harness (`codex` or `opencode`), a provider,
 its models, and either `seconds` with an `anchor` or `charge = "free"`. It also needs a
 `source` (the provider's documentation that promises the number) or a `basis` (why the

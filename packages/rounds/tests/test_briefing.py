@@ -96,7 +96,9 @@ def test_a_build_is_one_brief_holding_every_slice_in_order_sized_once(built, tmp
     assert "Your slice" not in text and "your slice" not in text
     assert "Build the slices below, in order, from the design's entry for this stage." in text
     assert ("After the last slice, close the report with any decision the design left "
-            "open, its weight, and whether it forecloses anything.\n") in text
+            "open, its weight, and whether it forecloses anything. End the report with a "
+            "`## Hand-in` section, whether the build is done or not, written as the "
+            "hand-off the stop below describes.\n") in text
     assert (f"{briefing.BUILD_STOP_LINE}\n\n{briefing.FOREGROUND_LINE} "
             f"{briefing.COMMIT_LINE}") in text
     assert briefing.STOP_LINE not in text and briefing.FIX_STOP_LINE not in text

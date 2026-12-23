@@ -162,9 +162,10 @@ def test_extra_args_password_store_follows_the_store():
 def test_an_agents_open_names_each_missing_piece(account_places, monkeypatch):
     monkeypatch.setattr(display, "status", lambda places=None, **_: SimpleNamespace(
         available=False, detail="no separate display"))
-    assert launch.agent_missing(account_places, None) == [
-        launch.NOT_BUILT["guard"], launch.NOT_BUILT["network"], launch.NOT_BUILT["watch"],
-        "no separate display"]
+    missing = launch.agent_missing(account_places, None)
+    assert "browsers has no guard for this harness" in missing[0]
+    assert missing[1:] == [launch.NOT_BUILT["network"], launch.NOT_BUILT["watch"],
+                           "no separate display"]
 
     def boom(places, session):
         raise RuntimeError("bad")

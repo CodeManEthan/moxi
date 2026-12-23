@@ -684,6 +684,24 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
     assert "--no-takes-policy-directors" in command
 
 
+def test_a_headless_grok_or_muse_form_drops_the_policy_switch_its_named_launch_takes(
+        work, monkeypatch):
+    # The switch is taken in a terminal, a slot and on acp; a headless form sends it on,
+    # its default, which says nothing; turned off it is refused.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n')
+    for harness in ("grok", "muse"):
+        body = {"seat": "", "values": {"harness": harness, "target": "headless",
+                                       "brief": "go", "takes_policy_directors": "true"},
+                "leave_out": []}
+        request, command = pagehandlers.launch_request(body, "r1")
+        assert "takes_policy_directors" not in request.typed, harness
+        assert "takes-policy-directors" not in " ".join(command), harness
+        with pytest.raises(catalog.NeedsModule, match="takes_policy_directors"):
+            pagehandlers.launch_request(
+                edited(body, {"takes_policy_directors": "false"}, []), "r2")
+
+
 def test_a_form_drawn_with_no_target_sends_a_terminal_antigravity_launch_its_policy_switch(
         work, monkeypatch):
     # The switch is taken on acp alone; a form with no target draws it on, as its default.

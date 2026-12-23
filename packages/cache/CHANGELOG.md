@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A change of `timer.subscriber`, the programs the watcher starts for you, is now the
+  operator's (`CONFIG_FENCE`): `moxi config set` (`--add` and `--remove` included) and
+  `unset` from a run that isn't theirs ask their approval and write nothing, and
+  `--request ID` after a yes makes that change once.
 - A new Codex 0.172.0 thread that has made no request yet reads `fresh`, its
   `additional_tools` line among those a new thread writes.
 - The watcher keeps a clock record for each Codex session turns' Codex host runs, on Linux

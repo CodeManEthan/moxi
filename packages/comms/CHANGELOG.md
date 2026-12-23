@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi comms wake set NAME --webhook URL`, `wake list` and `wake remove` give a
+  connector name a webhook to ring in place of `claude`, such as a Grok Bot routine's.
+  The key is read from a prompt, kept in the credential chain with its URL's hash, and
+  sent only to that URL; the route is kept in `wakes.json` in comms' state folder. A name
+  with a route rings only by it, only while a sign-in acts as it, and `ring_chat` from
+  another module answers `off` for it. `wake set` and `wake remove` refuse to run inside
+  an agent session's process tree. A `wakes.json` that can't be read holds every ring.
 - With a connector that offers provider interface 11, each other chat app signed in to
   the connector acts as a comms name of its own: `chatgpt-app`, `gemini-app`,
   `grok-app` or `other-app`, or the name its code or key gives with `--identity`. Such a

@@ -12,8 +12,11 @@ pass on (`passthrough`) and the environment names taken out of the child's
 2. **Rows it can't carry.** `identity`, `scope`, `director`, `posture`, `instructions` and
    `instructions_file`, when set, are refused (`not-carried`), never dropped with a
    warning: a plain launch gets no comms name, no start posture line and no standing
-   instructions. The launcher rows that need a module outside `links` are not offered
-   for the harness (`catalog.Row.unoffered`), so the resolver has left them out.
+   instructions. A Grok or Muse launch in a terminal or a slot carries an identity, and
+   with it the scope, directors, start posture and instructions (`NAMED_ROWS`); without
+   one those stay refused. The launcher rows that need a module outside `links` are not
+   offered for the harness (`catalog.Row.unoffered`), so the resolver has left them out;
+   a launch with no identity drops those that need comms when the file doesn't link it.
 3. **First turn.** `common.first_turn`, its header line first, so the text never reads as
    a flag. A mode with `prompt = "argv"` takes it as the first word after `args`; one
    with `prompt = "flag"` takes it as the word after `prompt_flag`; one with
@@ -62,9 +65,21 @@ pass on (`passthrough`) and the environment names taken out of the child's
     <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [control] [extra flags]
                                                                              prompt = file
 
-Nothing is owed after the start: no first turn is delivered, no session id is minted or
-learned, and no turns host or comms wrapper runs. A resume or a fork of a plain launch is
-refused (`catalog.PlainHarness`).
+A named Grok or Muse launch in a terminal or a slot runs behind comms' terminal wrapper,
+the tool's own command line above after its `--`:
+
+    <moxi> comms terminal --harness <h> --name <identity> [--scope S] [--director D]...
+        [--no-policy-directors] --cwd <dir> --instructions-file <runs>/<id>.opencode.md
+        -- <command> ...
+
+The instructions file holds the seat text: the identity block, the standing instructions
+and the start posture line. The target watches the wrapper's bind, as for Codex. The
+refusals the terminal host would make after the bind are made before the launch, when
+its context is read (`named_terminal.refuse`).
+
+Nothing else is owed after the start: no first turn is delivered and no session id is
+minted or learned. A resume or a fork of a plain launch is refused
+(`catalog.PlainHarness`).
 """
 
 from __future__ import annotations
@@ -74,6 +89,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .. import brief_text, catalog
+from .. import named_terminal
 from .. import own_key
 from . import common
 from .common import Composition, Context, NoBrief, PromptFile
@@ -95,6 +111,13 @@ NOT_CARRIED = {
     "skills": "no skills kept by name: the launcher switches skills off for Claude, "
               "Codex and OpenCode sessions only",
 }
+
+#: The rows of `NOT_CARRIED` a named Grok or Muse launch in its own terminal carries with
+#: its identity: comms' wrapper takes the scope and directors, and the seat text, given
+#: in the wrapper's instructions file, holds the instructions and the start posture.
+NAMED_ROWS = ("director", "instructions", "instructions_file", "posture", "scope")
+#: The wrapper that starts a named Grok or Muse launch in its own terminal.
+TERMINAL_WRAPPER = ("comms", "terminal")
 
 
 class NoMode(catalog.Refused):
@@ -156,25 +179,45 @@ def not_carried(harness: str, name: str, target: object = None
                 ) -> tuple[str, str] | None:
     """Why a `harness` launch on `target` (None when it is not known) can't carry the
     launcher row `name`, as a refusal's problem and hint; None when it can: the rows of
-    `NOT_CARRIED`, but those of `ACP_CARRIES` on the `acp` target. Where the harness has
-    an `acp` mode whose links take comms, the refusal of such a row says to launch there."""
+    `NOT_CARRIED`, but those of `ACP_CARRIES` on the `acp` target, and, on a target of
+    `named_terminal.TARGETS` for a harness of `named_terminal.HARNESSES`, `identity` and,
+    with it, the rows of `NAMED_ROWS` (`refuse_not_carried` refuses those without one).
+    Where the harness has an `acp` mode whose links take comms, the refusal of such a row
+    says to launch there, and for a harness of `named_terminal.HARNESSES` in a terminal
+    or a slot too."""
     why = NOT_CARRIED.get(name)
     if why is None or (target == "acp" and name in ACP_CARRIES):
         return None
+    named_row = harness in named_terminal.HARNESSES and (
+        name == "identity" or name in NAMED_ROWS)
+    if named_row and target in named_terminal.TARGETS:
+        return None
     if (name in ACP_CARRIES and "acp" in catalog.launch_targets(harness)
             and "comms" in (catalog.linked(harness, "acp") or ())):
-        return (f"{harness} launches take {why.split(':')[0]} here: only a "
-                "session on Moxi's own screen (--target acp) takes it",
-                f"leave {name} out, or launch with --target acp")
+        what = why.split(':')[0]
+        if not named_row:
+            return (f"{harness} launches take {what} here: only a session on Moxi's own "
+                    "screen (--target acp) takes it",
+                    f"leave {name} out, or launch with --target acp")
+        return (f"{harness} launches take {what} here: only a named session in a "
+                "terminal, a slot or Moxi's own screen (--target acp) takes it",
+                f"leave {name} out, or launch with --target terminal, slot or acp"
+                if name == "identity" else
+                f"leave {name} out, or name the launch (--identity) on --target "
+                "terminal, slot or acp")
     return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
 
 
 def refuse_not_carried(harness: str, values: Mapping[str, object],
                        target: object = None) -> None:
     """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set that a
-    `harness` launch on `target` can't carry (`not_carried`)."""
+    `harness` launch on `target` can't carry (`not_carried`). A row of `NAMED_ROWS` set
+    without an identity is refused as on a target not known."""
+    named = catalog.is_set(values.get("identity"))
     for name in NOT_CARRIED:
         why = not_carried(harness, name, target)
+        if why is None and not named and name in NAMED_ROWS:
+            why = not_carried(harness, name)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
 
@@ -316,6 +359,50 @@ def trust_env_line(cat: catalog.Catalog) -> str:
             "inherits it, and trusts its folder's project hooks and MCP servers too")
 
 
+def _unnamed(harness: str, values: Mapping[str, object]) -> dict[str, object]:
+    """A launch with no identity's `values` without the rows that need comms where the
+    harness's file doesn't link it: such a launch has the values it had before its
+    mode linked comms."""
+    links = catalog.linked(harness)
+    if links is None or "comms" in links:
+        return dict(values)
+    comms_rows = {row.name for row in catalog.launcher() if "comms" in row.required}
+    return {name: value for name, value in values.items() if name not in comms_rows}
+
+
+def _behind_wrapper(harness: str, values: Mapping[str, object], ctx: Context,
+                    cwd: str, argv: Sequence[str]) -> tuple[list[str], PromptFile | None]:
+    """A named Grok or Muse launch's command line: comms' terminal wrapper with the name,
+    the scope, the directors, the directory and the seat text's file, then `argv`, the
+    tool's own, after `--`. The seat text is the identity block, the standing
+    instructions and the start posture line, each when it has one. Refused when comms
+    doesn't offer the wrapper (`Context.comms_wrapper`)."""
+    title = named_terminal.TITLES[harness]
+    if not ctx.comms_wrapper or "comms" not in ctx.modules:
+        raise common.NotYet("identity", f"a named {title} launch in its own terminal "
+                            "needs comms' terminal wrapper (moxi comms terminal), which "
+                            "this comms does not offer",
+                            "update moxi-comms, or leave the identity out")
+    words = [ctx.moxi, *TERMINAL_WRAPPER, "--harness", harness,
+             "--name", str(values["identity"])]
+    scope = str(values.get("scope") or "")
+    if scope:
+        words += ["--scope", scope]
+    words += common.director_words(values, ctx)
+    words += ["--cwd", cwd]
+    block = common.identity_block(
+        cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
+        agent_role=common.agent_role(str(values.get("agent") or ""),
+                                     found=ctx.role_found))
+    seat = common.seat_text(block, ctx.instructions)
+    posture = ctx.posture_of(values)
+    if posture:
+        seat = f"{seat}\n\nstart posture: {posture}"
+    seat_file = PromptFile(common.instructions_path(ctx.runs_dir, ctx.request_id), seat)
+    words += ["--instructions-file", seat_file.path, "--", *argv]
+    return words, seat_file
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch of a plain harness. Pure: reads only `values`, `ctx` and the
     harness's catalog."""
@@ -335,6 +422,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 f"leave {name} out, or launch {harness} in another target")
     values = {**values, **fixed}
     refuse_not_carried(harness, values, target)
+    if not catalog.is_set(values.get("identity")):
+        values = _unnamed(harness, values)
     if ctx.resume:
         raise catalog.PlainHarness(harness, "resume")
     if ctx.fork_of:
@@ -441,6 +530,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         brief_file = PromptFile(brief_path(ctx.runs_dir, ctx.request_id), text)
         first_words = [str(mode.prompt_flag), brief_file.path]
     argv = [str(cat.command), *mode.args, *first_words, *trust_words, *flags, *extra]
+    seat_file = None
+    if named_terminal.runs_named(harness, values):
+        argv, seat_file = _behind_wrapper(harness, values, ctx, cwd, argv)
 
     env = common.stamps(ctx.request_id, turns=False, options=ctx.options(values))
     if control is not None:
@@ -469,7 +561,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        is_windows=ctx.windows)
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
-                       brief_file=brief_file, not_applied=fit.not_applied,
+                       brief_file=brief_file, instructions_file=seat_file,
+                       not_applied=fit.not_applied,
                        unset_env=tuple(name for name in cat.env_remove
                                        if name != ctx.own_key),
                        warnings=(*(() if ctx.own_key is None else (own_key.LINE,)),
@@ -481,6 +574,7 @@ __all__ = [
     "BRIEF_SUFFIX",
     "CONFIG",
     "MISSED_GUARD",
+    "NAMED_ROWS",
     "NOT_CARRIED",
     "NO_GUARDS",
     "CompactionKey",
@@ -488,6 +582,7 @@ __all__ = [
     "NoFirstTurn",
     "NoMode",
     "NotCarried",
+    "TERMINAL_WRAPPER",
     "brief_path",
     "compose",
     "config_items",

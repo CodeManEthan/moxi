@@ -12,11 +12,20 @@
   starts as the binary itself with browsers' own switches, the automation feature off, no
   proxy variable and no debugging port, and a small process of the open's own stays with
   it, so it outlives the command and its profile is released when it ends. An agent's
-  `open` is refused in this version, naming what it still waits for: the guard of its
-  session, the check of the network, the watch of its pages, and on macOS a separate
-  display. A `--password-store` in `extra_args` that the store can't use is refused at
+  `open` is refused in this version, naming what it still waits for: the profile-open
+  guard on and covering its session, the check of the network, the watch of its pages,
+  and on macOS a separate display. A `--password-store` in `extra_args` that the store can't use is refused at
   open. When an agent's session ends, turns tells browsers, which closes its browser.
   `repair-audit` closes every agent's browser first. The doctor gains an open row.
+- The profile-open guard, `browsers.profile-open`, which turns runs while
+  `guard.profile_open` is on (it ships off): it refuses an agent's Claude Code, Codex,
+  OpenCode or Pi tool call that would change browsers' config or state by hand, launch or
+  attach to a registered profile's browser outside `moxi browsers`, copy a signed-in store,
+  or send a profile's browser to a denied page or outside its sites. `moxi browsers`
+  itself passes, so its own gate decides a person act. `guard.ready` says whether an
+  agent's open in a session is covered, and the doctor gains a `guard` row. A removal
+  in a call too long to check whole is refused when only running it can say where it
+  points; run such a call in parts.
 - `moxi browsers`, the module's command: `add` registers a Google Chrome or Chromium store
   as a profile once it passes the copy checks (one `Default` user folder, no account also
   signed in to your own stores or another profile's) and records this computer's id;
