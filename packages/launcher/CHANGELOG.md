@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Once its lock is let go, a watch pass hands the models it found with estimated marks to
+  usage's `fetch_unknown_prices` (interface 22), which fetches the price table for them
+  at most once a day per model with usage's `prices.fetch_unknown` on. A fetch that
+  fetched, failed or was refused is one line of the pass's output; a dry run and an
+  older usage fetch nothing.
+
 - The watch tells a launch's directors, the policy's directors and `relaunch.fallback`
   (else the operator's comms copy, without a ring) once per launch and model when usage
   told the launch's newest session that its context marks are estimates for a model its

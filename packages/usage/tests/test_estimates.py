@@ -611,6 +611,29 @@ def test_the_remedy_for_several_models_asks_a_row_for_each():
     assert not estimates.names_config(UPDATE)
 
 
+@pytest.mark.parametrize("launcher", [True, False], ids=["launcher", "no-launcher"])
+def test_with_the_fetch_on_the_words_add_that_moxi_fetches_once_a_day(launcher,
+                                                                      monkeypatch):
+    from moxi import modules
+
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: launcher if name == "launcher" else available(name))
+    path = Layout("usage").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[prices]\nfetch_unknown = true\n", encoding="utf-8")
+    daily = f"; {estimates.DAILY}" if launcher else ""
+    assert estimates.fetches_daily() is launcher
+    assert estimates.remedy(table(), now=NOW) == UPDATE + daily
+    assert not estimates.names_config(UPDATE + daily)
+    fresh = estimates.remedy(table(snapshot=snapshot_on(TODAY)), now=NOW)
+    assert fresh.endswith(f"cache_read and window{daily}") and estimates.names_config(fresh)
+    assert estimates.words("claude-opus-5-6", "claude-opus-5-5", table=table(),
+                           now=NOW) == f"estimated from claude-opus-5-5; {UPDATE}{daily}"
+    path.write_text("[prices]\nfetch_unknown = false\n", encoding="utf-8")
+    assert estimates.remedy(table(), now=NOW) == UPDATE and not estimates.fetches_daily()
+
+
 # --- what a session was told ------------------------------------------------------------
 
 def test_session_estimates_reads_the_models_a_session_was_told(opus_table):

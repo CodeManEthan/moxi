@@ -42,7 +42,8 @@ the `moxi` command.
   under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
   the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
-  usage fetches from the web unless turns pulls a Codex reading (see Commands).
+  usage fetches from the web unless turns pulls a Codex reading, or `prices.fetch_unknown`
+  is on (see Commands).
 
 ## Where its files live
 
@@ -736,8 +737,9 @@ mark says so, what it rests on and how the real numbers get in:
 `estimated from standing ratios; ...`. When the fetched price table is from today or
 yesterday and still lacks the model, the second half names the `[[model]]` row to add
 (`id`, `input`, `output`, `cache_read` and `window`) and the config file to add it to.
-Once a row for the model is in the table, the next reading gives its exact mark and says
-nothing more. An estimate needs calls that state their cache read; with none, there is
+With `prices.fetch_unknown` on and the launcher installed, both halves add `; Moxi also
+fetches the price table once a day`. Once a row for the model is in the table, the next
+reading gives its exact mark and says nothing more. An estimate needs calls that state their cache read; with none, there is
 no mark.
 
 `moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
@@ -1115,6 +1117,7 @@ size.
 |---|---:|---|
 | `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
 | `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `prices.fetch_unknown` | `false` | Whether the launcher's watch has usage fetch the price table for a model it lacks, at most once a day per model |
 | `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
 
 ## Skill loads
@@ -1260,8 +1263,8 @@ answer as one object and exits the same way. `--no-pull` answers from the store 
 is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
-layers in effect. `prices update` is the only thing in usage that fetches from the web, and
-only when you run it. (With turns installed, `limits` and the API's `limits()` may also ask
+layers in effect. `prices update` fetches from the web only when you run it, and nothing
+else in usage does unless `prices.fetch_unknown` is on. (With turns installed, `limits` and the API's `limits()` may also ask
 Codex for a new limits reading through its app-server, which asks OpenAI; `--no-pull` stops
 that.) `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
 result with under half the shipped table's rows, prints which models were added or repriced,
@@ -1271,6 +1274,17 @@ it left out because its model is gone from LiteLLM, and which of the models in y
 index it reprices, prices for the first time or leaves unpriced, and writes the snapshot
 layer. `--dry-run` prints and writes nothing. `--revert` removes the snapshot layer, so the
 shipped table rules again. A fetch that fails exits 75.
+
+With `prices.fetch_unknown` on (it ships off), the launcher's five-minute watch has usage
+make the same update for the models its live launches' sessions were told have estimated
+marks (`fetch_unknown_prices`, interface 22), at most once a day per model: each try is
+written to `STATE/usage/price-fetches.json`, under a lock, before the fetch, so two passes
+or a crash never try a model twice in a day, and one fetch counts for every model asked
+about. The fetch and its conversion end after 60 seconds in all and write nothing past it,
+and it leaves out the token index's models. A failed or refused fetch changes nothing and
+tells nobody; the next try is a day later. The fetch brings the whole price table, so other
+models' costs can change too. Where the launcher or its watch timer isn't installed, nothing
+is fetched.
 
 `index` runs a pass, prints what it did in one line, then the index's status: each lane's
 state, its files, the requests it holds and how many are copies counted once, the rollouts
@@ -2002,9 +2016,12 @@ api.usage_point_jobs(work="check")             # work profiles by label and harn
 # interface 20: modules.load("usage", interface=20)
 api.is_mark("30%"), api.is_mark("2x")          # True, True
 api.is_mark("95%"), api.is_mark("3x")          # False, False
+
+# interface 22: modules.load("usage", interface=22)
+api.fetch_unknown_prices(["claude-opus-5-9"])  # PriceFetch: state, tried, priced, lacking
 ```
 
-usage offers interfaces 1 to 15 and 17 to 20. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15, 17 to 20 and 22. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2049,6 +2066,11 @@ and nothing outside usage loaded them.
 Interface 20 adds `is_mark`, the one test of a warning mark: one of `MARKS` or a percent
 mark `<n>%` of the context window (see The warn-at mark). `MARKS` stays the three named
 marks.
+This version doesn't offer interface 21.
+Interface 22 adds `fetch_unknown_prices` and its `PriceFetch`: with `prices.fetch_unknown`
+on, the price table fetched for models it lacks, at most once a day per model (see
+Commands). Its `state` is `off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
+`refused`; `text()` says it in one line.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

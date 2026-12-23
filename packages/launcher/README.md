@@ -4265,7 +4265,8 @@ policy's directors and `relaunch.fallback`, never to the launch itself; with non
 to the operator's comms copy without a ring (comms' interface 7; an older comms tells
 nobody). A relaunch is a new launch and is told again; a resume is not. A model whose
 prices came in by the time of the pass is not told, and nor is a session usage marks no
-estimate for (a harness usage doesn't mark, a launch with no mark). Each pass first retries
+estimate for (a harness usage doesn't mark, a launch with no mark, a launch whose marks are
+all percents). Each pass first retries
 the kept `unknown-model` tells comms couldn't send, with `watch.enabled` on or off and with
 a config it can't read; one whose model's prices came in meanwhile is dropped for good, and
 one usage can't be asked about (the launch has ended, its session changed, the read fails)
@@ -4273,6 +4274,17 @@ is sent. Without comms nothing is told or kept, so the tell goes out on the firs
 comms. A launch whose models can't be read is one line of the pass's output, and the other
 launches and checks go on; it changes neither the pass's exit nor `watch.json`. A dry run
 says each tell comms doesn't already hold, with the names it would go to or "the operator".
+
+**The real numbers.** Once a pass has let its lock go, it hands the models it found with
+estimated marks, told now or before, to usage's `fetch_unknown_prices` (usage's interface
+22). With usage's `prices.fetch_unknown` on (it ships off), usage fetches its price table
+for them as `moxi usage prices update` does, at most once a day per model, so a slow fetch
+holds up no other pass and no session or hook waits for it; usage's words then add that
+Moxi fetches the price table once a day. The fetch brings the whole table, so other models'
+costs can change too. The pass's output has one line when usage fetched, failed or refused
+the table, and none when it had nothing to do; a failed fetch changes nothing and tells
+nobody, and the next try is a day later. With an older usage, or no model found, nothing is
+fetched, and a dry run fetches nothing.
 
 ## In the UI shell
 

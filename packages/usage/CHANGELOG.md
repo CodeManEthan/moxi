@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `prices.fetch_unknown` (off by default): the launcher's watch has usage fetch the price
+  table, as `moxi usage prices update` does, for a model a session was told has
+  estimated marks, at most once a day per model. Interface 22 adds
+  `fetch_unknown_prices` and its `PriceFetch`: it keeps each try in
+  `STATE/usage/price-fetches.json` under a lock before it fetches, and ends after 60 s
+  in all. With the setting on and the launcher installed, the words of an estimated mark
+  add that Moxi fetches the price table once a day.
 - `finish_job` runs no index pass for a run with no session id: it has nothing to join,
   and the pass could wait up to `index.wait_s` for another one to end. Its result is
   the same, and the next pass indexes what the run wrote.

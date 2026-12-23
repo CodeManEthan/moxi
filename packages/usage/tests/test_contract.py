@@ -99,3 +99,25 @@ def test_interface_20_exports_the_test_of_a_warning_mark():
     assert found.api.is_mark("30%") and not found.api.is_mark("95%")
     assert found.api.MARKS == ("1x", "1.5x", "2x")
     assert not modules.load("usage", interface=16).ok
+
+
+def test_interface_22_exports_the_price_fetch_for_unknown_models():
+    from moxi import modules
+    from moxi_usage import module, prices
+
+    assert 22 in module.INTERFACES and 21 not in module.INTERFACES
+    found = modules.load("usage", interface=22)
+    assert found.ok, found.state
+    assert found.api.fetch_unknown_prices is prices.fetch_unknown_prices
+    assert found.api.PriceFetch is prices.PriceFetch
+    assert {"PriceFetch", "fetch_unknown_prices"} <= set(found.api.__all__)
+    assert not modules.load("usage", interface=21).ok
+    assert found.api.fetch_unknown_prices(["claude-nobody-9"]).state == prices.OFF
+
+
+def test_the_price_fetches_and_their_lock_are_declared_stores():
+    from moxi_usage import module, prices
+
+    assert module.STORES["price_fetches"]["path"] == prices.FETCHES_FILE
+    assert module.STORES["price_fetches_lock"]["path"] == prices.FETCHES_LOCK
+    assert prices.fetches_path().name == prices.FETCHES_FILE
