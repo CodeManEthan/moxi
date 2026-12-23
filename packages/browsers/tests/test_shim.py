@@ -174,6 +174,39 @@ def test_moxi_s_own_open_finds_the_engine_without_path(account_places, tmp_path,
         assert not str(found).startswith(str(shims))
 
 
+def test_the_open_launches_the_engine_binary_with_the_shims_first_on_path(
+        account_places, make_store, tmp_path, monkeypatch, capsys):
+    from moxi_browsers import launch, machine
+
+    real_dir = tmp_path / "bin"
+    real = _program(real_dir, "google-chrome")
+    shims = shim.shims_dir(account_places)
+    shim.install(account_places, path=os.pathsep.join([str(shims), str(real_dir)]))
+    assert (shims / ("google-chrome.exe" if sys.platform == "win32" else "google-chrome")
+            ).exists()
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(real_dir),
+                                                os.environ.get("PATH", "")]))
+    monkeypatch.setattr(engines, "usual_binaries", lambda *a, **k: (real,))
+    monkeypatch.setattr(cli, "act_places", lambda: account_places)
+    monkeypatch.setattr(cli, "read_places", lambda: account_places)
+    monkeypatch.setattr(cli, "_PERSON", lambda: True)
+    monkeypatch.setattr(cli, "_FIND", lambda: PERSON)
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId("0" * 32))
+    started = []
+
+    def stop(places, **spec):
+        started.append(list(spec["argv"]))
+        raise launch.LaunchFailed("stopped by the test")
+    monkeypatch.setattr(launch, "start_supervisor", stop)
+    store = make_store(account_places.home / "stores" / "work", {"Default": ["111"]})
+    assert cli.main(["add", "work", "--dir", str(store), "--engine", "chrome", "--site",
+                     "example.com"]) == 0
+    cli.main(["open", "work", "https://example.com/", "--person"])
+    capsys.readouterr()
+    assert started and started[0][0] == str(real)
+    assert not started[0][0].startswith(str(shims))
+
+
 # --- writing them ---------------------------------------------------------------------------
 
 @POSIX
