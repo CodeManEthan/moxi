@@ -40,6 +40,10 @@ browsers = "moxi_browsers.module"
 [project.entry-points."moxi.turns.guards"]
 browsers = "moxi_browsers.guards"
 
+# The session events turns hands browsers: an ending session's open is closed.
+[project.entry-points."moxi.turns.listeners"]
+browsers = "moxi_browsers.listeners"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 

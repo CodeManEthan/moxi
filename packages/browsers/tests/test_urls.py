@@ -28,7 +28,6 @@ def test_the_built_in_deny_list_refuses_account_and_mail_pages(url):
     "https://myaccount.google.com/profile",
     "https://outlook.live.com/calendar/",
     "https://mail.google.com.example.net/",
-    "https://mail.google.com@example.net/",
     "about:blank",
     "not a url",
 ])
@@ -45,6 +44,89 @@ def test_other_pages_pass_the_deny_list(url):
 ])
 def test_the_built_in_challenge_list_names_captchas_and_checks(url):
     assert urls.challenge_match(url)
+
+
+TWO_WAYS = [
+    "https://accounts.google.com\\@example.com/signin/challenge",
+    "https://accounts.google.com\\.example.com/",
+    "https://example.com/x\\..\\2fa",
+    "https://%61ccounts.google.com/x",
+    "https://\uff41ccounts.google.com/x",
+    "https:accounts.google.com/x",
+    "https:///accounts.google.com/x",
+    "https://accounts.google\t.com/x",
+    "https://accounts.google.com\u200b/x",
+    " https://example.com/x",
+    "https://user@example.com/",
+    "https://mail.google.com@example.net/",
+    "HTTPS://user:pw@example.com/",
+    "https://example.com:8o/",
+    "https://[::1]/",
+    "https://",
+]
+
+
+@pytest.mark.parametrize("url", TWO_WAYS)
+def test_an_address_read_in_two_ways_is_refused_by_the_deny_list(url):
+    with pytest.raises(urls.AddressError):
+        urls.read(url)
+    found = urls.deny_match(url)
+    assert found is not None
+    assert found.startswith("an address that can't be read in one way")
+    assert not urls.parse("example.com").matches(url)
+    assert urls.challenge_match(url) is None
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com/x/../2fa",
+    "https://example.com/%2e%2e/2fa",
+    "https://example.com/x/%2E./2fa",
+    "https://example.com/x/.%2e/2fa",
+    "https://example.com/./2fa",
+    "https://example.com/%2e/2fa/",
+    "https://example.com/a/b/../../2fa?x",
+])
+def test_dot_segments_are_resolved_before_a_pattern_is_compared(url):
+    assert urls.deny_match(url) == "/2fa"
+
+
+def test_the_path_keeps_its_double_slashes_and_its_last_slash():
+    assert urls.read("https://example.com/a//b/").path == "/a//b/"
+    assert urls.read("https://example.com/a/..").path == "/"
+    assert urls.read("https://example.com/a/.").path == "/a/"
+    assert urls.read("https://example.com/a/b/..").path == "/a/"
+    assert urls.read("https://example.com").path == "/"
+    assert urls.read("https://example.com?x=1").path == "/"
+    assert urls.challenge_match("https://example.com/x/../challenge") == "/challenge"
+
+
+@pytest.mark.parametrize(("url", "host", "path"), [
+    ("https://example.com:8443/x", "example.com", "/x"),
+    ("https://example.com:/x", "example.com", "/x"),
+    ("https://example.com./x", "example.com", "/x"),
+    ("https://xn--bcher-kva.example.com/x", "xn--bcher-kva.example.com", "/x"),
+    ("https://example.com/caf\u00e9", "example.com", "/caf\u00e9"),
+    ("https://example.com/a%20b", "example.com", "/a b"),
+    ("https://example.com/@me", "example.com", "/@me"),
+    ("https://example.com/x?to=a@b.com#@c", "example.com", "/x"),
+    ("https://example.com#@evil.test", "example.com", "/"),
+    ("HTTPS://Example.COM/X", "example.com", "/x"),
+    ("http://example.com/x", "example.com", "/x"),
+])
+def test_an_address_read_in_one_way_still_passes(url, host, path):
+    address = urls.read(url)
+    assert (address.host, address.path) == (host, path)
+    assert urls.deny_match(url) is None
+    assert urls.parse("example.com").matches(url)
+
+
+@pytest.mark.parametrize("url", ["about:blank", "data:text/html,<p>x</p>",
+                                 "blob:https://example.com/0f3c", "not a url",
+                                 "file:///etc/passwd", "javascript:alert(1)"])
+def test_an_address_of_another_scheme_matches_nothing(url):
+    assert urls.read(url) is None
+    assert urls.deny_match(url) is None
+    assert urls.challenge_match(url) is None
 
 
 def test_config_adds_to_the_lists_and_takes_nothing_away():
