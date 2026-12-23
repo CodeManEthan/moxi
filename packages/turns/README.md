@@ -523,6 +523,19 @@ session, `pid` walks up from a process to the nearest harness, and `harness_pid`
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
 the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
+A `Session` also says whether its session has a window and which guards it runs now
+(interface 13). `Session.window` is True only when Claude Code itself said a person is at
+the prompt (its `isInteractive` at the session's start, which turns' runner passes on at
+each start, resume, clear or compaction), False when it said nobody is (`claude -p`, the
+Agent SDK) and for a session of turns' Claude host, and None when turns can't tell:
+Codex, OpenCode, Pi, the ACP and terminal hosts, an endpoint or runner that doesn't give
+it, a session with no ready yet, or a word that was no boolean. None counts as no window.
+turns takes nothing for it from the process tree, the environment or a terminal.
+`Session.guards` is the set of ids of the guards the session runs now, or None where that
+isn't known (only a Claude Code session's own endpoint knows it). A session keeps the
+table it read at its last start, clear or compaction, so a guard switched on later is in
+`guards` only after the session's next start, clear or compaction, and does nothing there
+until then. Both read the last `session` answer; `refresh()` asks again.
 `moxi_turns.adapter_capabilities(harness)` reads the capability set declared by turns'
 adapter for that harness, or an empty set when turns has no adapter for it.
 
@@ -901,7 +914,9 @@ what that guard covers by the same rules and reasons.
 A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
 Code says the session isn't interactive) runs the full endpoint too, started with
 `--headless`: its listeners hear the session, a caller finds it as any other, its Stop is
-asked, and a reporting child's check runs there. In a `claude -p` run the start context
+asked, and a reporting child's check runs there. Its `Session.window` is False (None with
+a runner that doesn't pass `isInteractive` on), and `Session.guards` names its table as in
+any Claude Code session. In a `claude -p` run the start context
 comes too late to reach the agent, so a reporting child's duty line goes with its first
 prompt. With nobody watching, question mode is left out, and the removal,
 no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
@@ -916,6 +931,8 @@ the one exception: the host serves the session's endpoint itself, and each run's
 environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The `--headless` endpoint the
 runner spawns in a run whose Claude Code is that host's child serves the guards alone: no
 caller finds it, and it raises no listener event, holds no Stop and keeps no report duty.
+The host's session reads `Session.window` False and `Session.guards` None, since each of
+its runs loads a table of its own there.
 
 Text handed to that host — a delivery, a steer, or one carried to the next run — reaches
 Claude Code as plain text, whoever sent it. Each message the host writes carries a field
