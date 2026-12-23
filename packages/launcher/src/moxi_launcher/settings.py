@@ -72,6 +72,13 @@ def current() -> Settings:
     return found
 
 
+def unchecked() -> Settings:
+    """The settings now, without `current`'s check of the relaunch environment, so a guard
+    that reads its switch here is on or off as the switch says though a relaunch key is
+    wrong. Raises `moxi.config.ConfigError` on a file that cannot be read."""
+    return load(MODULE, schema())
+
+
 def names_problem(settings: Settings) -> None:
     """Raise `moxi.config.ConfigError` for the first `declare.names` pattern that is not
     one `name_patterns` reads."""

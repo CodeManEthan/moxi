@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_launcher import compose, queue, queue_foreground, rotation, tick
+from moxi_launcher import compose, queue, queue_foreground, rotation, settings, tick
 from moxi_launcher.compose import common
 from test_queue_marks import (brief, commit, git, quiet, run_tick, started,  # noqa: F401
                               usage, write_handoff)
@@ -75,6 +76,17 @@ def test_on_for_needs_the_stamp_and_the_setting():
     path = Layout("launcher").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[foreground_guard]\nenabled = false\n", encoding="utf-8")
+    assert queue_foreground.on_for(STAMPED) is False
+
+
+def test_a_wrong_relaunch_key_does_not_turn_it_back_on():
+    [wrong] = settings.FORBIDDEN_RELAUNCH_ENV
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[foreground_guard]\nenabled = false\n'
+                    f'[relaunch]\npass_env = ["{wrong}"]\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        settings.current()
     assert queue_foreground.on_for(STAMPED) is False
 
 
