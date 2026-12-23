@@ -31,6 +31,7 @@ from moxi_dev.testing import toml_string
 
 from moxi_launcher import (catalog, children, first, listing, names, page, pagehandlers, presets,
                            slots, store, targets)
+from moxi_launcher.compose import plain as plain_compose
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -455,6 +456,9 @@ def test_an_enum_value_this_install_does_not_offer_is_left_out_with_a_note(monke
                              "and a slot launch")
 
 
+#: The plain harnesses whose named launch runs in its own terminal behind comms' wrapper.
+NAMED_IN_TERMINAL = ("grok", "muse")
+
 #: Every module a row of a shipped catalog may need, as an install with all of them has.
 EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
@@ -464,7 +468,16 @@ def test_every_shipped_harness_answers_alike_on_each_target(monkeypatch, links):
     installed(monkeypatch, *links)
     answer = catalog_answer()
     for harness, fields in answer.items():
-        assert {name: f["targets"] for name, f in fields.items() if f["targets"]} == {}, harness
+        differs = {name: f["targets"] for name, f in fields.items() if f["targets"]}
+        if harness in NAMED_IN_TERMINAL:
+            # Comms' rows answer for a named launch in the tool's own terminal or a slot.
+            comms_rows = {row.name for row in catalog.launcher()
+                          if "comms" in row.required or row.name in ("identity",
+                                                                     *plain_compose.NAMED_ROWS)}
+            assert set(differs) <= comms_rows, harness
+            assert all(set(by) == {"slot", "terminal"} for by in differs.values()), harness
+            continue
+        assert differs == {}, harness
     assert all(not f["targets"] for child in catalog_children().values() if child
                for f in child["definition_fields"])
 

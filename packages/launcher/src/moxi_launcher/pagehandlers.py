@@ -2342,9 +2342,14 @@ def launch_request(body: Mapping[str, Any], request_id: str):
         sent[catalog.EXTRA] = list(parsed.extra)
 
     offered = catalog.offered(harness, available, target)
-    for name in sent:
+    for name in list(sent):
         row = catalog.row(harness, name)
         if name not in offered and row is not None and row.settable:
+            if sent[name] == row.default:
+                # The form's default for a row only other targets take, such as a box
+                # ticked by default: the same as not sent.
+                del sent[name]
+                continue
             raise catalog.NeedsModule(
                 row, *(row.unoffered(available, harness, target) or ()))
     unoffered = tuple(name for name in asked_out if name not in offered)

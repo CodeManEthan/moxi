@@ -292,7 +292,7 @@ def everything(module: str) -> bool:
     return True
 
 
-@pytest.mark.parametrize("harness", ["toy", "grok"])
+@pytest.mark.parametrize("harness", ["toy", "antigravity"])
 def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     # Home's options panel reads `/api/catalog`'s fields and drops a row marked
     # needs_absent.
@@ -307,6 +307,16 @@ def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
     assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
     assert catalog.describe(catalog.launcher()["posture"], everything,
                             harness)["unoffered"] == got["posture"]["note"]
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse"])
+def test_a_named_grok_or_muse_form_shows_comms_rows_on_terminal_and_slot(harness):
+    # A named launch in the tool's own terminal or a slot runs behind comms' wrapper.
+    got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
+    for name in ("identity", "scope", "posture", "instructions", "director"):
+        assert set(got[name]["targets"]) == {"slot", "terminal"}, name
+        assert got[name]["targets"]["terminal"]["shown"] is True, name
+    assert got["skills"]["needs_absent"] is True
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

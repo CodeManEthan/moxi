@@ -4253,13 +4253,17 @@ def offered_on(row_: Row, available: Callable[[str], bool] | None = None,
     take is offered on those: a launch on another is refused it once its target is
     settled. A row every target takes is described as a launch on them meets it: for a
     launcher row of a plain harness, the reason a plain launch can't carry it
-    (`not_offered`)."""
+    (`not_offered`), or the targets that carry it when only some do."""
     avail = _available(available)
     taken = row_.taken_on(avail, harness)
     if not taken:
         return (), row_.untaken(avail, harness)
     if len(taken) < len(launch_targets(harness)):
         return taken, None
+    carried = tuple(target for target in taken
+                    if not_offered(row_, avail, harness, target) is None)
+    if carried and len(carried) < len(taken):
+        return carried, None
     return taken, not_offered(row_, avail, harness, taken[0])
 
 

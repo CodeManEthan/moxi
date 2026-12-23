@@ -1005,29 +1005,44 @@ def test_catalog_json_for_one_harness(capsys):
     assert rows_["sandbox"]["option"] == "--sandbox"
 
 
-def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
+def _with_modules(monkeypatch, *names):
+    from moxi_launcher import slots
+
+    monkeypatch.setattr(slots, "links", lambda name: name in names)
+
+
+@pytest.mark.parametrize("with_comms", [False, True])
+def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(
+        monkeypatch, capsys, with_comms):
+    _with_modules(monkeypatch, "projects", "slots", *(("comms",) if with_comms else ()))
     assert cli.main(["catalog", "grok", "--json"]) == codes.OK
     rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
-    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
-        assert rows_[name]["offered"] is False
-        assert rows_[name]["unoffered"].startswith("grok launches take no ")
-    for name in ("director", "warn_at", "keep_warm", "headless_exit"):
+    named = ("identity", "scope", "posture", "instructions", "instructions_file")
+    for name in named:
+        # A named launch in Grok's own terminal or a slot carries them; without comms
+        # the launch is refused for want of comms' terminal wrapper.
+        assert (rows_[name]["offered"], rows_[name]["targets"]) == (
+            True, ["slot", "terminal"]), name
+    for name in ("warn_at", "keep_warm"):
         assert rows_[name]["offered"] is False
         assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
+    assert rows_["director"]["offered"] is with_comms
+    assert rows_["skills"]["offered"] is False
     assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "--identity" not in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--identity on slot, terminal" in lines["identity"]
+    assert "--warn-at" not in lines["warn_at"]
     assert "--brief" in lines["brief"]
 
 
-def test_catalog_ends_each_reason_before_the_description(capsys):
+def test_catalog_ends_each_reason_before_the_description(monkeypatch, capsys):
+    _with_modules(monkeypatch, "projects", "slots")
     assert cli.main(["catalog", "grok"]) == codes.OK
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
              if line.startswith("  ")}
-    assert "Claude and Codex sessions only. The comms name" in lines["identity"]
-    # A named launch in Grok's own terminal takes directors, through comms.
+    assert "OpenCode sessions only. The skills" in lines["skills"]
     assert "director needs comms. " in lines["director"]
     assert "retired." in lines["limit_at"]
     assert "needs None" not in lines["limit_at"]
@@ -1044,11 +1059,14 @@ def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, 
 def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out.splitlines()
-    left = out[out.index("grok") + 1]
+    left = out[out.index("antigravity") + 1]
     assert left.startswith(
-        "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
-        "memory_snapshot_sandboxed, memory_snapshot_session, identity, scope, ")
-    assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
+        "  antigravity launches leave out the launcher rows inbox, profile_dir, ")
+    assert "identity, scope, " in left and "warn_at" in left
+    assert left.endswith("moxi launcher catalog antigravity says why")
+    # A named Grok launch in its own terminal takes comms' rows there.
+    grok = out[out.index("grok") + 1]
+    assert "skills" in grok and "identity" not in grok and "scope" not in grok
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
 
