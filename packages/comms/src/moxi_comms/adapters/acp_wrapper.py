@@ -1,5 +1,7 @@
 """`moxi comms acp` (and `moxi-comms-acp`) -- the wrapper: one command starts an ACP
-session with a comms identity, through turns' ACP host (`moxi-turns-acp-host`).
+session with a comms identity, through turns' ACP host (`moxi-turns-acp-host`); and
+`moxi comms terminal` (and `moxi-comms-terminal`), the same wrapper with turns' terminal
+host (`moxi-turns-terminal-host`) behind it.
 
     moxi comms acp --harness H --name NAME [--scope SCOPE | --global]
                    [--project KEY] [--director NAME]... [--no-policy-directors]
@@ -7,15 +9,34 @@ session with a comms identity, through turns' ACP host (`moxi-turns-acp-host`).
                    [--mode MODE] [--keep-stricter] [--needs-guards]
                    [--agent-arg WORD]... [--dry-run]
 
-The person sits in the session through the Sessions page chat. comms binds the name with
-the daemon before `moxi-turns-acp-host` starts, forks `AcpAdapter` to deliver mail and
-handle stops through turns, and execs the host (on Windows, spawns the adapter and the
-host as the session's root). Unanswered binds end with `moxi.exit.TEMPFAIL` (75) and
-never start the host.
+    moxi comms terminal --harness H --name NAME [--scope SCOPE | --global]
+                        [--project KEY] [--director NAME]... [--no-policy-directors]
+                        [--cwd DIR] [--instructions-file F] [--dry-run]
+                        -- COMMAND...
+
+The host is a value of the launch (`Host`): its console script, the words the wrapper
+gives it, and, for the terminal host, the tool's own command line after `--`, passed on
+untouched. Both commands share the plan, the bind, the claim, the 15 s wait and the exit
+codes.
+
+On `acp` the person sits in the session through the Sessions page chat. comms binds the
+name with the daemon before `moxi-turns-acp-host` starts, forks `AcpAdapter` to deliver
+mail and handle stops through turns, and execs the host (on Windows, spawns the adapter
+and the host as the session's root). Unanswered binds end with `moxi.exit.TEMPFAIL` (75)
+and never start the host.
+
+On `terminal` the tool opens in the person's own terminal. The forked adapter is
+`terminal_session.TerminalAdapter`, which binds with `asks: true` and puts one message
+at a time into the conversation the terminal shows, asking the daemon before each step.
+A daemon that doesn't answer the bind with `asks: true` is older: the launch ends with
+75 before the host starts. The host adds no comms tools to the session, so the launch
+stamps no tools address and no token, and layer one is in its command line form. A
+flag, a version, a system or a sandbox profile the host refuses ends the launch with the
+host's own words and exit code, after the bind; the adapter then lets the name go.
 
 Layer one is written to a private instructions file (`0600`) for every harness but
-Claude Code, which receives layer one and per-prompt roster deltas from comms' turns
-listener (`moxi_comms.listener:answer`). Any caller `--instructions-file` is joined
+Claude Code on `acp`, which receives layer one and per-prompt roster deltas from comms'
+turns listener (`moxi_comms.listener:answer`). Any caller `--instructions-file` is joined
 after layer one so a seat's text never hides it.
 """
 
@@ -54,6 +75,11 @@ from .word import BOUND, FAILED, await_word, exit_of, teller
 PROG = "moxi-comms-acp"
 #: turns' ACP host, the console script this wrapper execs.
 HOST = "moxi-turns-acp-host"
+#: `moxi comms terminal`'s own command, and turns' terminal host, the script it execs.
+TERMINAL_PROG = "moxi-comms-terminal"
+TERMINAL_HOST = "moxi-turns-terminal-host"
+#: The turns interface the terminal host's calls (`Session.put_in`, `Session.shown`) need.
+TERMINAL_TURNS_INTERFACE = 12
 #: How long the wrapper waits for the adapter's word, in seconds.
 READY_WAIT_S = 15.0
 #: Layer one's file, in the session's runtime directory.
@@ -70,23 +96,50 @@ class Refused(Exception):
         self.code = code
 
 
+@dataclass(frozen=True)
+class Host:
+    """The turns host a launch runs behind: its console script (`script`), the name of
+    the launch's directory and log (`kind`), the wrapper's own command (`prog`), and
+    whether the tool's own command line follows the host's words after `--` (`tail`).
+    A host with a tail is the terminal host: its session asks the daemon before each
+    text it puts in."""
+
+    script: str
+    kind: str
+    prog: str
+    tail: bool = False
+
+
+#: The two hosts: turns' ACP host, and its terminal host.
+ACP = Host(HOST, "acp", PROG)
+TERMINAL = Host(TERMINAL_HOST, "terminal", TERMINAL_PROG, tail=True)
+
+
 @dataclass
 class Launch(hosted_wrapper.HostedLaunch):
-    """Everything one ACP launch needs, written down in one place."""
+    """Everything one ACP or terminal launch needs, written down in one place."""
 
     #: The caller's own instructions text, joined after layer one; None for none.
     caller_instructions: str | None = None
     #: The caller's instructions file path, kept when layer one is not written here.
     caller_instructions_path: str | None = None
+    #: The host the launch runs behind.
+    host: Host = ACP
+    #: The tool's own command line, passed to the terminal host after `--` untouched.
+    tail: list = dataclasses.field(default_factory=list)
 
     KIND = "acp"
     INSTRUCTIONS_NAME = INSTRUCTIONS_NAME
 
+    def __post_init__(self) -> None:
+        # The launch's directory and log are named for its host.
+        self.KIND = self.host.kind
+
     @property
     def writes_layer_one(self) -> bool:
-        """Claude Code sessions receive layer one through comms' turns listener; every
-        other ACP harness receives it in the host's instructions file."""
-        return self.agent.harness != "claude"
+        """Claude Code sessions on the ACP host receive layer one through comms' turns
+        listener; every other session receives it in the host's instructions file."""
+        return self.host.tail or self.agent.harness != "claude"
 
     def host_argv(self, host) -> list[str]:
         argv = [str(host), "--harness", self.agent.harness, "--cwd", self.cwd,
@@ -95,6 +148,8 @@ class Launch(hosted_wrapper.HostedLaunch):
             argv += ["--instructions-file", str(self.instructions)]
         elif self.caller_instructions_path is not None:
             argv += ["--instructions-file", self.caller_instructions_path]
+        if self.host.tail:
+            argv += ["--", *self.tail]
         return argv
 
     def env(self, base=None) -> dict:
@@ -147,6 +202,55 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     return ap
 
 
+def build_terminal_parser(prog: str = TERMINAL_PROG) -> argparse.ArgumentParser:
+    """`moxi comms terminal`'s options. Its `parse_args` takes the words before `--`;
+    `terminal_args` splits them off the tool's command line."""
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        usage=f"{prog} --harness H --name NAME [options] -- COMMAND...",
+        description="start a tool in this terminal with a comms identity, through turns' "
+                    "terminal host; the tool's own command line follows --",
+    )
+    ap.add_argument("--harness", required=True,
+                    help="the tool's harness name, as turns' terminal host knows it "
+                         "(e.g. grok)")
+    ap.add_argument("--name", required=True,
+                    help="claim this chosen (or standing) comms name")
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument("--scope", help="a project scope (default: global)")
+    where.add_argument("--global", dest="global_", action="store_true",
+                       help="the global scope (the default)")
+    ap.add_argument("--project", help="override the session's project key")
+    ap.add_argument("--director", action="append", default=[],
+                    help="declare a director for this session (repeatable)")
+    ap.add_argument("--no-policy-directors", action="store_true",
+                    help="take none of the box's policy directors for this session")
+    ap.add_argument("--cwd", help="working directory for the tool (default: here)")
+    ap.add_argument("--instructions-file", metavar="F",
+                    help="instructions file joined after comms layer one")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="prepare the session directory and print the launch line")
+    return ap
+
+
+def terminal_args(argv, prog: str = TERMINAL_PROG):
+    """`moxi comms terminal`'s words: the options before the first `--`, parsed, and
+    everything after it, the tool's own command line, as `command`, untouched. No
+    command after `--` is a usage error (exit 2)."""
+    ap = build_terminal_parser(prog)
+    words = list(argv)
+    if "--" in words:
+        at = words.index("--")
+        head, command = words[:at], words[at + 1:]
+    else:
+        head, command = words, []
+    args = ap.parse_args(head)
+    if not command:
+        ap.error("name the tool's command line after --")
+    args.command = command
+    return args
+
+
 def _check_profile(harness: str, mode: str | None) -> None:
     """Verify `harness` is a registered ACP profile and `mode`, when given, is one of
     its modes. Raises `Refused` before anything starts."""
@@ -161,24 +265,44 @@ def _check_profile(harness: str, mode: str | None) -> None:
                       f"(expected one of: {choices})")
 
 
+def _check_terminal(harness: str, mode: str | None) -> None:
+    """Verify comms has an adapter kind for `harness` and turns offers the terminal
+    host's calls (its interface `TERMINAL_TURNS_INTERFACE`). Which tools the host knows
+    is the host's to say: it refuses the rest itself. Raises `Refused` before anything
+    starts."""
+    from moxi import modules
+
+    if harness not in acp_mod.HARNESS_KINDS:
+        raise Refused(f"comms has no adapter for {harness!r}, so it can't start it in "
+                      "a terminal")
+    found = modules.load("turns", interface=TERMINAL_TURNS_INTERFACE)
+    if not found.ok:
+        raise Refused("turns' terminal host needs turns' interface "
+                      f"{TERMINAL_TURNS_INTERFACE}, and this turns doesn't offer it "
+                      f"({found.reason}). Update moxi-turns, then launch again.",
+                      code=moxi_exit.ERROR)
+
+
 def _host_flags(args) -> list[str]:
     flags: list[str] = []
-    if args.resume is not None:
+    if getattr(args, "resume", None) is not None:
         flags += ["--resume", args.resume]
-    if args.mode is not None:
+    if getattr(args, "mode", None) is not None:
         flags += ["--mode", args.mode]
-    if args.keep_stricter:
+    if getattr(args, "keep_stricter", False):
         flags.append("--keep-stricter")
-    if args.needs_guards:
+    if getattr(args, "needs_guards", False):
         flags.append("--needs-guards")
-    for word in args.agent_arg:
+    for word in getattr(args, "agent_arg", ()):
         flags += ["--agent-arg", word]
     return flags
 
 
 def plan(args, *, cwd: str | None = None, endpoint=None,
-         check_profile=_check_profile) -> Launch:
-    """Validate `args` and build one `Launch`. Raises `Refused` before anything starts."""
+         check_profile=_check_profile, host: Host = ACP) -> Launch:
+    """Validate `args` and build one `Launch` behind `host`. Raises `Refused` before
+    anything starts. A terminal launch (`host` with a tail) takes `args.command` as the
+    tool's command line and asks for no comms tools: `endpoint` is not asked."""
     from ..config import load
 
     if not NAME_RE.match(args.name):
@@ -189,7 +313,9 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         raise Refused(f"--scope {args.scope!r} is not a scope")
     if args.project is not None and not NAME_RE.match(args.project):
         raise Refused(f"--project {args.project!r} is not a project key")
-    check_profile(args.harness, args.mode)
+    mode = getattr(args, "mode", None)
+    resume = getattr(args, "resume", None) or None
+    check_profile(args.harness, mode)
     scope = GLOBAL if args.global_ or not args.scope else args.scope
     qualified = qualify(args.name, scope)
     takes = not args.no_policy_directors
@@ -213,16 +339,18 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         qualified=qualified, name=args.name, scope=scope, cwd=work_dir,
         harness=args.harness, directors=list(directors),
         policy_directors=list(policy), project=args.project,
-        resume=args.resume or None,
+        resume=resume,
     )
     comms_path = own_comms() or BARE_COMMS
-    tools_url, tools_why = (endpoint() if endpoint is not None else (None, ""))
+    tools_url, tools_why = (endpoint() if endpoint is not None and not host.tail
+                            else (None, ""))
     return Launch(
         agent=agent, source="cli", cwd=work_dir, flags=_host_flags(args),
-        options={"harness": args.harness, "mode": args.mode},
+        options={"harness": args.harness, "mode": mode},
         window=False, comms_path=comms_path, tools_url=tools_url,
-        tools_why=tools_why, resume=args.resume or None,
+        tools_why=tools_why, resume=resume,
         caller_instructions=caller_text, caller_instructions_path=caller_path,
+        host=host, tail=list(getattr(args, "command", None) or ()) if host.tail else [],
     )
 
 
@@ -239,12 +367,15 @@ def render_instructions(item: Launch, roster_info, *, form: str | None) -> str:
 
 
 def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
-    """Describe one ACP launch in the same lines the other hosted wrappers print."""
+    """Describe one ACP or terminal launch in the same lines the other hosted wrappers
+    print."""
     agent = item.agent
     session_note = (f"resumes session {item.resume}" if item.resume is not None
                     else "a new session at this launch")
+    if item.host.tail:
+        session_note = f"in this terminal, {session_note}"
     plan_head(agent, SimpleNamespace(source=item.source), say,
-              record=f"  acp        {agent.harness} ({session_note})")
+              record=f"  {item.host.kind:<10} {agent.harness} ({session_note})")
     plan_comms(item.comms_path, say)
     if item.tools_url is not None:
         say(f"  tools      {item.tools_url} (token in {TOKEN_ENV}, minted at launch)")
@@ -256,10 +387,11 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
 
 
 def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> dict:
-    """What the Windows adapter needs, as JSON with no environment or secrets."""
+    """What the Windows adapter needs, as JSON with no environment or secrets. A
+    terminal launch's spec says so (`terminal`); an ACP launch's has no such key."""
     spec_agent = dataclasses.asdict(agent)
     spec_agent.pop("base_env", None)
-    return {
+    spec = {
         "agent": spec_agent,
         "key": item.key,
         "comms_path": item.comms_path,
@@ -267,6 +399,9 @@ def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> 
         "writes_layer_one": item.writes_layer_one,
         "root": [root_pid, repr(root_started)],
     }
+    if item.host.tail:
+        spec["terminal"] = True
+    return spec
 
 
 def agent_of_spec(spec: dict, env: dict) -> AcpAgent:
@@ -276,21 +411,37 @@ def agent_of_spec(spec: dict, env: dict) -> AcpAgent:
     return AcpAgent(**data)
 
 
+def make_adapter(item: Launch, agent: AcpAgent, harness_pid: int, *, launched=None):
+    """The launch's adapter: `AcpAdapter` behind the ACP host, `TerminalAdapter` behind
+    the terminal host, which refuses a launch into a name another session holds."""
+    if item.host.tail:
+        from .terminal_session import TerminalAdapter
+
+        return TerminalAdapter(
+            agent, harness_pid=harness_pid, claim_socket=item.claim_socket,
+            comms_path=item.comms_path, comms_path_class=item.comms_path_class,
+            layer_one=item.writes_layer_one, launched=launched)
+    return AcpAdapter(
+        agent, harness_pid=harness_pid, claim_socket=item.claim_socket,
+        comms_path=item.comms_path, comms_path_class=item.comms_path_class,
+        layer_one=item.writes_layer_one, resume=item.resume, launched=launched,
+    )
+
+
 def _adapter_process(item: Launch, agent: AcpAgent, env: dict, harness_pid: int,
                      handle, ready_fd: int, *, launched=None,
                      stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
-    """The forked adapter: install stdio/log, bind through `AcpAdapter`, and serve."""
+    """The forked adapter: install stdio/log, bind through the launch's adapter
+    (`make_adapter`), and serve. Its standard streams are its log, and it runs in a
+    session of its own, so nothing it says reaches the person's terminal and a Ctrl-C
+    typed there doesn't reach it; it ends when the host it watches ends."""
     hosted_wrapper.adapter_stdio(env, item.log_path(), stdin_lifeline=stdin_lifeline)
     tell = teller(ready_fd)
 
     def say(code: str, reason: str = "") -> bool:
         return tell(code, reason)
 
-    adapter = AcpAdapter(
-        agent, harness_pid=harness_pid, claim_socket=item.claim_socket,
-        comms_path=item.comms_path, comms_path_class=item.comms_path_class,
-        layer_one=item.writes_layer_one, resume=item.resume, launched=launched,
-    )
+    adapter = make_adapter(item, agent, harness_pid, launched=launched)
     try:
         return acp_mod.serve(adapter, handle, say=say)
     finally:
@@ -322,7 +473,8 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     item = Launch(agent=agent, source="cli", cwd=agent.cwd, flags=[], options={},
                   window=False, comms_path=spec.get("comms_path"),
                   comms_path_class=spec.get("comms_path_class"),
-                  key=spec["key"], resume=agent.resume)
+                  key=spec["key"], resume=agent.resume,
+                  host=TERMINAL if spec.get("terminal") else ACP)
     line = LaunchedLine(0)
     pid, started = int(spec["root"][0]), spec["root"][1]
     try:
@@ -339,7 +491,7 @@ def _spawn_and_wait(item: Launch, agent: AcpAgent, host: str, argv: list[str],
                     ready_wait_s: float = READY_WAIT_S,
                     after_bind=None) -> int:  # pragma: no cover - Windows
     """Windows: the wrapper stays as the session's root, starting the adapter and then
-    `moxi-turns-acp-host` as its child."""
+    the launch's host as its child."""
     import signal
     import subprocess
 
@@ -406,8 +558,8 @@ def _spawn_and_wait(item: Launch, agent: AcpAgent, host: str, argv: list[str],
 
 def start(item: Launch, host: str, *, prog: str = PROG, ready_wait_s: float = READY_WAIT_S,
           exec_=os.execve, roster=None) -> int:
-    """Prepare the session directory, bind the comms name through `AcpAdapter`, write
-    layer one when needed, and start `moxi-turns-acp-host`."""
+    """Prepare the session directory, bind the comms name through the launch's adapter,
+    write layer one when needed, and start the launch's host (`host`, its script)."""
     item.write()
     env = item.env()
     stamp_tools(env, item.tools_url)
@@ -442,8 +594,24 @@ def main(argv=None, prog: str = PROG) -> int:
     except Refused as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return exc.code
-    host = moxi_paths.script(HOST)
-    host_str = str(host) if host is not None else HOST
+    return _run(item, args, prog)
+
+
+def terminal_main(argv=None, prog: str = TERMINAL_PROG) -> int:
+    """`moxi comms terminal` (and `moxi-comms-terminal`). See the module's docstring."""
+    args = terminal_args(sys.argv[1:] if argv is None else argv, prog)
+    try:
+        item = plan(args, check_profile=_check_terminal, host=TERMINAL)
+    except Refused as exc:
+        print(f"{prog}: {exc}", file=sys.stderr)
+        return exc.code
+    return _run(item, args, prog)
+
+
+def _run(item: Launch, args, prog: str) -> int:
+    """A planned launch: its dry run, or its start behind its host."""
+    host = moxi_paths.script(item.host.script)
+    host_str = str(host) if host is not None else item.host.script
     if args.dry_run:
         item.write()
         if item.writes_layer_one:
@@ -454,7 +622,7 @@ def main(argv=None, prog: str = PROG) -> int:
         print_plan(item, item.host_argv(host_str))
         return moxi_exit.OK
     if host is None:
-        print(f"{prog}: {HOST} is not installed in this Moxi environment",
+        print(f"{prog}: {item.host.script} is not installed in this Moxi environment",
               file=sys.stderr)
         return moxi_exit.ERROR
     print_plan(item, item.host_argv(host_str))
@@ -464,22 +632,32 @@ def main(argv=None, prog: str = PROG) -> int:
 
 
 __all__ = [
+    "ACP",
     "ADAPTER_CODE",
     "HOST",
+    "Host",
     "INSTRUCTIONS_NAME",
     "Launch",
     "PROG",
     "READY_WAIT_S",
     "Refused",
+    "TERMINAL",
+    "TERMINAL_HOST",
+    "TERMINAL_PROG",
+    "TERMINAL_TURNS_INTERFACE",
     "adapter_main",
     "adapter_spec",
     "agent_of_spec",
     "build_parser",
+    "build_terminal_parser",
     "main",
+    "make_adapter",
     "plan",
     "print_plan",
     "render_instructions",
     "start",
+    "terminal_args",
+    "terminal_main",
 ]
 
 

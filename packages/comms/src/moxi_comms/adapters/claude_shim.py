@@ -244,6 +244,11 @@ def frame_marks(author: dict, *, suppress_unverified: bool = False) -> str:
     return f" ({', '.join(marks)})" if marks else ""
 
 
+#: The frame line's mark on a payload with `sent_again: true`: a message sent into a
+#: terminal that hadn't shown it, which someone chose to send again.
+SENT_AGAIN_MARK = "sent again: it may be in this conversation or an earlier one already"
+
+
 def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False,
                now: float | None = None, steered: bool = False, policy=()) -> str:
     """ONE attributed frame line per message: who is speaking is never inferred.
@@ -259,6 +264,9 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
 
     `steered` is a digest handed into a running turn: a message whose sender asked to
     interrupt says so (`[interrupt]`), so the reader knows why mail came mid-turn.
+
+    A payload with `sent_again: true` carries `SENT_AGAIN_MARK` after the held mark,
+    on every harness; one without it renders as it always did.
     """
     a = payload["author"]
     standing = standing_of(a, directors, policy=policy)
@@ -288,6 +296,10 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
     # and how long it waited say how old it is: waiting mail has no age limit.
     if payload.get("held"):
         bits.append(held_mark(payload.get("timestamp"), now=now))
+    # The sent-again mark: someone chose to send again a message that hadn't shown in a
+    # terminal, so the reader may have it already.
+    if payload.get("sent_again"):
+        bits.append(SENT_AGAIN_MARK)
     # The thread mark on a reply in an open thread: one more reply closes it, or this
     # reply closed it.
     mark = machine_line.THREAD_MARKS.get(payload.get("thread_mark") or "")
@@ -1801,7 +1813,7 @@ __all__ = ["ClaudeShim", "frame_line", "frame_marks", "render_digest", "digest_h
            "replay_is_unverified",
            "backlog_frames", "seam_directors",
            "OFFLINE_MESSAGE", "DEFAULT_ROOM", "REPLAY_ATTRIBUTION_NOTE", "SILENT_TIERS",
-           "REFUSED_PREFIX",
+           "REFUSED_PREFIX", "SENT_AGAIN_MARK",
            "EXIT_REFUSED", "EXIT_OFFLINE",
            "TOLERATED_OFFLINE_MESSAGE", "ONLINE_MESSAGE",
            "REFUSED_WAITING", "REFUSED_TERMINAL", "REFUSED_RETRYING",

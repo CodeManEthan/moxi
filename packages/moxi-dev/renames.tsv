@@ -9449,3 +9449,14 @@ comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take 
 comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
 usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
 rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
+comms	packages/comms/src/moxi_comms/adapters/terminal_session.py	SHOWN, REFUSED, NEVER_HAD_IT, NOT_YET = "shown", "refused", "never-had-it", "not-yet"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/daemon.py	pushed = set(b.delivered - b.handled) if b is not None else set()	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	| (b.delivered - b.handled), key=_as_id)	keep	delivered	delivered
+comms	packages/comms/tests/test_terminal_session.py	"""turns' terminal host as comms sees it: harness `grok`, `put-in` and `environ`.	keep	environ	environ
+comms	packages/comms/tests/test_terminal_session.py	"ended_at": None, "ended_by": None, "refused": None, "withdrawn_at": None}	keep	refused	refused
+comms	packages/comms/tests/test_terminal_session.py	assert "ref is longer than 256 bytes" in hands_of(mid)[0].refused	keep	refused	refused
+comms	packages/comms/tests/test_terminal_session.py	assert all("delivered" not in line for line in result.lines())	keep	delivered	delivered
+comms	packages/comms/tests/test_terminal_session.py	assert hands_of(mid)[0].refused == "Grok says: not now"	keep	refused	refused
+comms	packages/comms/tests/test_terminal_session.py	assert words in out and "delivered" not in out, out	keep	delivered	delivered
+comms	packages/comms/tests/test_terminal_session.py	return bound is not None and mid in bound.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_terminal_session.py	super().__init__(session_id, capabilities={"put-in", "environ"})	keep	environ	environ

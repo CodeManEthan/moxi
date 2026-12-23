@@ -480,6 +480,15 @@ cwd  = "/home/me/src/my-project"
 On Windows, write a roster folder in single quotes (a TOML literal string) or with
 forward slashes. If its name contains an apostrophe, use forward slashes.
 
+- **A tool in your own terminal**: `moxi comms terminal --harness grok --name <name> --
+  grok [WORDS...]` starts Grok in the terminal you run it from, under a comms name,
+  through Moxi turns' terminal host, on Linux. Everything after `--` is Grok's own
+  command line. comms never types into the input box: one message at a time goes into the
+  conversation by Grok's own way in, and the next waits until it has shown there or
+  someone chose for it with `moxi comms unseen`. There are no comms tools in such a
+  session, and no `--resume`, `--mode` or `--agent-arg`. turns' README, under "The
+  terminal host", gives its limits; [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md) the detail.
+
 ### A headless session
 
 `moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and
