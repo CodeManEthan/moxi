@@ -4907,8 +4907,9 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.
   Meanwhile checks wait for the machines that fit. Then one check at a time tries the cloud,
-  in the order they stand in the line, and the others follow once it takes checks again. The
-  doctor's `check lock` row names each check that waits for that.
+  in the order they stand in the line, where no machine named ahead of the cloud can start
+  it, and the others follow once the cloud takes checks again. The doctor's `check lock` row
+  names each check that waits for that.
 - A build only the cloud fits waits for it, and exits 75 when it took nothing for
   `cloud_check.wait_s`.
 - A check first goes by the newest request at its tip. It waits for a session that may be
@@ -4927,7 +4928,7 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 | `--local`, `--lane NAME` | run the check at that place. `--lane` is refused beside `--again` and `--wait` |
 | `--urgent` | refused; `--local` does the same |
 | `--first` | goes ahead of the project's other checks that wait to be sent too |
-| `--no-wait` | for a check with no `--wait` or `--if-due`, asks each place once; beside either it is refused (exit 2), unless you name the place |
+| `--no-wait` | for a check with no `--wait` or `--if-due`, asks each place once; beside either it is refused (exit 2), unless you name the place with `--local` or `--lane`, or give `--early`, which runs no check |
 
 *When nothing can start it.* `--no-wait` asks each place once, in order, and is refused
 with every place's reason. It is also refused while another check of the build runs or

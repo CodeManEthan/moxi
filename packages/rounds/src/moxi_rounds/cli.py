@@ -2442,7 +2442,7 @@ def _declare_check(verbs) -> None:
                              "waiting in line; in a project that sets check_places, also "
                              "while another check of the same build runs or waits; where "
                              "the cloud is in that list it takes no --wait or --if-due, "
-                             "unless with --local or --lane")
+                             "unless with --local, --lane or --early")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--urgent", action="store_true",
                        help="run the check on this machine, waiting in its line, and "

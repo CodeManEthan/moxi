@@ -2415,7 +2415,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     all of its lane heads; a no-wait cycle asks headed lanes one at a time. With `ahead`,
     the choice among the machines named before the cloud, those are asked once and the
     check then goes to the cloud; where that takes nothing it goes on with every machine,
-    and to the cloud again once that may take checks."""
+    and to the cloud again once that may take checks and no machine named before it can
+    start the check."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -2525,6 +2526,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             for line in figures.note(limits):
                 say(line)
             if cloud is not None and cloud.is_next(choice, mine[0]):
+                # A machine named ahead of the cloud goes first. A lane there was asked
+                # all through the wait; this machine is asked now.
+                if choice.before_cloud().here and here_counts():
+                    local = here_now(limits)
+                    if local is not None:
+                        return local
                 close_all()
                 cloud.go(choice, mine[0], wait=False)
             tried_here = here_counts()

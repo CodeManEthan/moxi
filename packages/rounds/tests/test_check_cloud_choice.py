@@ -274,6 +274,27 @@ def test_a_machine_that_frees_during_an_outage_takes_the_check(place, holder):
     assert the_run(place)["place"] == "here" and len(place.cloud.fires) == 2
 
 
+@pytest.mark.parametrize("order, runs_at", [('["here", "cloud"]', "here"),
+                                            (CLOUD_FIRST, "cloud")])
+def test_a_machine_that_frees_as_the_cloud_is_open_again_runs_what_its_order_says(
+        place, holder, order, runs_at):
+    place.set(order)
+    held = holder(checking.lock_file())
+    place.cloud.answers = [answer(**AWAY), started()]
+    counted = cloud_send.Sessions("proj-a")
+
+    def frees():
+        # At the poll the note has run out by, and not before.
+        if held.poll() is None and counted.nothing_taken(wait_s=WAIT_S) is None:
+            held.communicate(timeout=30)
+
+    place.on_poll = frees
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().passed
+    assert the_run(place)["place"] == runs_at and nothing_held()
+    assert len(place.cloud.fires) == (1 if runs_at == "here" else 2)
+
+
 def test_a_lane_takes_the_check_the_cloud_put_off(place, holder):
     place.set('["cloud", "first", "here"]', lane="")
     holder(checking.lock_file())

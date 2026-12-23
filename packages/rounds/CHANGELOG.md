@@ -45,7 +45,8 @@
   makes no more than three requests there; `--again` goes past both. A plain check never
   sends: it reads once what a session left, or records the request. `--lane NAME` works for
   a cloud-checked build, `--first` counts in the cloud's line too, and `--no-wait` is
-  refused beside `--wait` and `--if-due`. A check with only the cloud left exits 75 when it
+  refused beside `--wait` and `--if-due`, unless with `--local`, `--lane` or `--early`. A
+  check with only the cloud left exits 75 when it
   took nothing for `cloud_check.wait_s`. A project without the list is checked as before.
 - A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
   the lander and a worktree of its own (`.queue-local`), so a check that waits for its
