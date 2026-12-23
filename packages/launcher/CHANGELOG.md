@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The sessions shown a request are known by their id and their comms name, never by the
+  OS user's name, which every session of that user shares: a yes typed in a session that
+  never showed the request doesn't count from another one's showing.
+- A module can ask the user with no agent behind the request (interface 14,
+  `ask_approval(no_agent=True)`): the module's words go under the launcher's send-only name,
+  marked as taking replies until the request ends, to the chat or the operator's lane, and a
+  plain yes there is read as any door's. Nobody is told of its answer, and a yes typed to an
+  agent counts only from when that agent's session was shown the request. An open request is
+  now found by module and digest whoever asks: a second asker gets the same request, an
+  `untold` one is sent then, and the reply mark comes off once the request is answered, used,
+  ended or expired. The store takes step 16.
+
 - A named Grok or Muse launch is taken on acp and, behind comms' terminal wrapper, in a
   terminal or a slot. Its own refusals there end `or start it with --target acp`, and a
   named headless launch's refusal names the terminal, slot and acp targets.

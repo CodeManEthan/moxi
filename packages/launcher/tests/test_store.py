@@ -58,7 +58,7 @@ def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -88,7 +88,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
     finally:
         conn.close()
 
@@ -742,14 +742,14 @@ def test_a_version_14_log_moves_to_15_keeping_every_declaration_and_its_answer(t
             old_conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == len(store.STEPS)
         after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
         width = len(before[0])
         assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
         assert all(set(row[width:]) == {None} for row in after)
         columns = [r[1] for r in conn.execute("PRAGMA table_info(declarations)")]
-        assert columns[-4:] == ["allow_module", "allow_digest", "allow_question",
-                                "allow_command"]
+        assert columns[-6:] == ["allow_module", "allow_digest", "allow_question",
+                                "allow_command", "allow_asker", "allow_shown"]
         assert store.get_declaration(conn, "d-change").allow_change == '[["on"]]'
         assert store.get_declaration(conn, "d-used").request_id == "r-away"
         assert not store.use_declaration(conn, "d-used", "r-again")
@@ -793,7 +793,7 @@ def test_a_version_13_log_moves_to_14_keeping_its_declarations_in_order(tmp_path
             old_conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
         after = conn.execute("SELECT rowid, * FROM declarations ORDER BY rowid").fetchall()
         width = len(before[0])
         assert [tuple(row[:width]) for row in after] == [tuple(row) for row in before]
