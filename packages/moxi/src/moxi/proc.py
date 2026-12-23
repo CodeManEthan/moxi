@@ -864,10 +864,13 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
     """What `_end_run` ends, as `moxi._watch.end` reads a set: every live process in the
     group `pgid` and, with a `tag`, every one whose environment carries it, this process
     left out. A process whose environment can't be read is in the set only by its
-    group."""
+    group, unless an earlier look found its tag: one found so stays in the set until it
+    has ended, as a process being killed can stop showing its environment while it still
+    runs (Linux reads it empty once the process has let go of its memory)."""
     import psutil
 
     me = os.getpid()
+    tagged: set = set()  # psutil compares processes by pid and start time
 
     def members() -> list:
         found = []
@@ -878,9 +881,10 @@ def _run_members(pgid: int, tag: str | None) -> Callable[[], list]:
                 in_group = os.getpgid(process.pid) == pgid
             except OSError:
                 continue  # gone
-            if not in_group and (tag is None or (process_env(process.pid) or {}).get(
-                    RUN_TAG_ENV) != tag):
-                continue
+            if not in_group and process not in tagged:
+                if tag is None or (process_env(process.pid) or {}).get(RUN_TAG_ENV) != tag:
+                    continue
+                tagged.add(process)
             try:
                 if process.status() == psutil.STATUS_ZOMBIE:
                     continue
