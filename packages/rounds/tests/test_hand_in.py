@@ -6,10 +6,12 @@ record is shown: `next`, the check brief and `show`."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from moxi_rounds import briefing, hand_in, log, next_step, opening, showing
+from moxi_rounds import briefing, hand_in, log, next_step, opening, places, showing
+from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.gitreads import Git
 
@@ -97,10 +99,11 @@ def test_numstat_names_a_binary_file_with_no_line_counts(git_repo):
 # -- the verb ----------------------------------------------------------------------------
 
 @pytest.fixture
-def built(git_repo, tmp_path, capsys):
+def built(git_repo, tmp_path, capsys, monkeypatch):
     """`proj-a` rooted at the test's git repo, `a-fix` opened in the fix flow, and B1
     commissioned on `work`, which holds one commit of three lines. Returns the round's
-    folder."""
+    folder. The home folder holds the worktrees, as on Windows, where rounds' data sits
+    under it, so the log records the worktree from `~`."""
     from moxi import cli
 
     assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
@@ -108,15 +111,23 @@ def built(git_repo, tmp_path, capsys):
                      str(tmp_path / "notes")]) == 0
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="fix", lead="planner")
+    home = places.worktree_dir(own.load())
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     assert main(["commission", ROUND, "--repo", "proj-a", "--branch", "work",
                  "--builder", "coder"]) == 0
-    worktree = next(one["worktree"] for one in log.read(log.round_log(
-        tmp_path / "notes" / "rounds" / "a-fix")) if one["type"] == "build.commissioned")
-    tree = type(git_repo)(worktree)
+    tree = type(git_repo)(_worktree(tmp_path / "notes" / "rounds" / "a-fix"))
     tree.commit("src/a.py", "one\ntwo\nthree")
     tree.commit("note.txt", "a")
     capsys.readouterr()
     return tmp_path / "notes" / "rounds" / "a-fix"
+
+
+def _worktree(round_dir) -> Path:
+    """B1's worktree as the log records it, read as rounds reads it: a place under the
+    home folder is recorded from `~`."""
+    return Path(places.expand_home(next(one["worktree"] for one in log.read(
+        log.round_log(round_dir)) if one["type"] == "build.commissioned")))
 
 
 def _handed(round_dir):
@@ -154,9 +165,7 @@ def test_a_hand_in_records_the_block_and_the_count_at_the_tip(built, git_repo, c
 
 def test_a_branch_git_cannot_find_is_recorded_with_no_count_and_the_reason(
         built, git_repo):
-    worktree = next(one["worktree"] for one in log.read(log.round_log(built))
-                    if one["type"] == "build.commissioned")
-    git_repo.git("worktree", "remove", "--force", worktree)
+    git_repo.git("worktree", "remove", "--force", str(_worktree(built)))
     git_repo.git("branch", "-q", "-D", "work")
     _report(built, "state: done")
 
@@ -226,9 +235,7 @@ def test_next_names_the_hand_in_command_until_one_is_on_record_at_the_tip(
     assert ("hand-in: done; 1 file (2 changed, 1 one-line); left: the README part; "
             "owed: none\n") in text
 
-    worktree = next(one["worktree"] for one in log.read(log.round_log(built))
-                    if one["type"] == "build.commissioned")
-    type(git_repo)(worktree).commit("src/b.py", "more")
+    type(git_repo)(_worktree(built)).commit("src/b.py", "more")
     group = _verify_group()
     assert group["hand_in"]["at_tip"] is False
     assert group["then"][0].startswith(f"moxi rounds hand-in {ROUND} B1")

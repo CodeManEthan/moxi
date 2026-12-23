@@ -2846,7 +2846,7 @@ def _precheck_words(done) -> str:
             f"{done.again}")
 
 
-# -- merge-target ------------------------------------------------------------------------
+# -- hand-in -----------------------------------------------------------------------------
 
 def _declare_hand_in(verbs) -> None:
     said = ("Record the hand-in of a build or fix pass: the block FILE holds (its first "
@@ -2888,6 +2888,8 @@ def _hand_in(args, out) -> int:
         print(f"warning: written, but an after-write step failed: {exc}", file=out)
     return 0
 
+
+# -- merge-target ------------------------------------------------------------------------
 
 def _declare_merge_target(verbs) -> None:
     said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
