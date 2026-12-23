@@ -471,7 +471,7 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         read.update(build=build, kind=kept_kind, placed=level_asks.placed(
             view.state, stage, level=target_level, configured=configured,
             kind=found_kind, rank=new_rank, base=base, reason=reason,
-            settings=settings, env=env))
+            settings=settings, env=env, rank_only=kind is None and level is None))
         return None
 
     def act(view):

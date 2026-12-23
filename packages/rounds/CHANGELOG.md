@@ -28,12 +28,15 @@
   and `--rank N`, with a required `--reason` and an optional `--record`: a lead or the
   operator, never the build's own builder, sets the open build's kind and the level it
   gives, its level, or its rank, after the kind's guards, with one `build.level` line.
-  A member waiting in the merge queue moves at once with a queue `level` event; one in a
-  running batch stays at its level until the batch ends. A level that asks puts one
+  `--rank N` alone keeps the urgent place in the merge queue of a build marked urgent
+  before levels. A member waiting in the merge queue moves at once with a queue `level`
+  event; one in a running batch stays at the level the batch was built with until the
+  batch ends, and the mark names that level. A level that asks puts one
   question for the round and level (tags `urgency`, `level-ask`, `kind:permission`;
   `about` `level:<name>`; options a and b, and the reason it has no recommendation), or
   names the open one, and the level's `unanswered` decides what the build takes until
-  the operator answers. The operator's answer sets the level of every build it was asked for
+  the operator answers; under `unanswered = "wait"` the mark says to mark again after a
+  yes. The operator's answer sets the level of every build it was asked for
   in the same append, and moves those waiting. `build.level` gains an optional `asked`.
 - `moxi rounds rule ROUND kind:KIND` opens a configured kind that declares
   `needs_ruling` to the round's builds; `revoke:` takes it back. `corrections.KINDS`

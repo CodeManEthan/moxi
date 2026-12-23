@@ -245,7 +245,8 @@ TYPES = _types(
     # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
     # level declared when it was set (`as_set`: `{runs, lands_while_paused, side}`, and
     # `keeps_urgent_place` true for a build marked urgent before levels raised to a level
-    # that asks, which keeps its place in the queue while the operator's answer is out),
+    # that asks, which keeps its place in the queue while the operator's answer is out, or
+    # given a rank alone, which keeps it),
     # its `rank` within the level (a whole number from -99 to 99, higher first), what the
     # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said

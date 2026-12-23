@@ -6,12 +6,14 @@ is the one the joins, the check line and the lander's order act on."""
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
 from test_queue_join import (  # noqa: F401 -- fixtures
     ROUND, configure, events, no_lander_process, read_state, ready, repo, round_log)
 
-from moxi_rounds import (checking, dropping, joining, levels, marking, queue_file,
-                         queue_log, ruling)
+from moxi_rounds import (checking, commissioning, dropping, joining, levels, log, marking,
+                         queue_file, queue_log, ruling, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -50,6 +52,24 @@ def lines(path) -> list[dict]:
 
 def member(stage: str = "B1") -> queue_file.Member:
     return queue_file.read("proj-a").member(ROUND, stage)
+
+
+@pytest.fixture
+def second_stage(round_log, _git_template, tmp_path):
+    """`second_stage()`: B2 of the round declared and commissioned beside B1, in a
+    second project's repo, since a round of the flow `fix` builds one stage in a repo."""
+    from moxi import cli
+
+    def make() -> None:
+        root = tmp_path / "repo-b"
+        shutil.copytree(_git_template, root, symlinks=True)
+        assert cli.main(["projects", "add", "proj-b", "--root", str(root)]) == 0
+        log.append(round_log, "stage.declared",
+                   {"id": "B2", "repo": "proj-b", "branch": "work-2", "after": []},
+                   by="planner")
+        commissioning.commission(ROUND, "B2", builder="coder", by="planner")
+
+    return make
 
 
 def refused(**given) -> list[str]:
@@ -170,6 +190,44 @@ def test_a_waiting_member_moves_at_once_and_its_next_join_carries_the_level(
     assert events(round_log, joining.JOINED)[-1]["level"] == "priority"
 
 
+def test_a_member_in_a_running_batch_is_told_the_level_the_batch_was_built_with(
+        ready, round_log, capsys):
+    ready()
+    assert main(["finish", ROUND, "B1"]) == 0
+    assert mark(level="priority").queue == "merge queue: moved at once to priority"
+    tip = member().tip
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.BUILT, "id": "abc-1", "n": 1,
+        "main": "m" * 40, "branch": "queue-abc-1",
+        "members": [{write.ROUND: ROUND, "stage": "B1", "tip": tip}], "candidate": "c" * 40})
+    assert member().state == queue_file.IN_BATCH
+    assert mark(level="low").queue == "merge queue: in batch abc-1 at priority until it ends"
+    assert mark(level="normal").queue == (
+        "merge queue: in batch abc-1 at priority until it ends")
+
+
+def test_a_rank_alone_on_a_build_finished_urgent_keeps_its_urgent_place(
+        ready, round_log, capsys):
+    ready()
+    ready("proj-a/b-round", branch="other", file="other.txt")
+    assert main(["finish", "proj-a/b-round", "B1"]) == 0
+    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    assert [one.name for one in queue_file.read("proj-a").waiting()] == [
+        ROUND, "proj-a/b-round"]
+    for rank in ("-5", "-6"):
+        assert main(["mark", ROUND, "B1", "--rank", rank, "--reason", "behind its kin",
+                     "--as", "lead"]) == 0
+        line = lines(round_log)[-1]
+        assert line["level"] == "normal" and line["as_set"]["keeps_urgent_place"] is True
+        queue = queue_file.read("proj-a")
+        assert queue.member(ROUND, "B1").band == queue_file.URGENT_BAND
+        assert [one.name for one in queue.waiting()] == [ROUND, "proj-a/b-round"]
+    mark(level="normal")
+    assert "keeps_urgent_place" not in lines(round_log)[-1]["as_set"]
+    assert [one.name for one in queue_file.read("proj-a").waiting()] == [
+        "proj-a/b-round", ROUND]
+
+
 def test_a_build_finished_urgent_and_set_normal_stands_among_the_normal_at_its_line(
         ready, round_log, capsys):
     ready()
@@ -260,6 +318,37 @@ def test_a_yes_sets_the_level_with_the_ruling_and_a_later_mark_asks_nothing(
     done = mark(level="critical")
     assert done.question is None and done.level == "critical"
     assert lines(round_log)[-1]["agreed"] == answer.id
+
+
+def test_a_second_stage_marked_names_the_open_question_and_the_yes_sets_both(
+        ready, round_log, second_stage, capsys):
+    ready()
+    second_stage()
+    capsys.readouterr()
+    first = mark(level="critical")
+    assert (first.question, first.asked, first.level) == ("Q1", True, "priority")
+    assert main(["mark", ROUND, "B2", "--level", "critical", "--reason", "x",
+                 "--as", "lead"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:2] == [f"{ROUND} B2: level priority (rank 0)",
+                       "the operator's question is open: Q1; until the operator answers "
+                       "it goes in at priority"]
+    assert len(events(round_log, "question.asked")) == 1
+    assert [(one["stage"], one["asked"]) for one in lines(round_log)] == [
+        ("B1", "Q1"), ("B2", "Q1")]
+    answer = ruling.rule(ROUND, item="Q1", chose="a", record="comms:34", by="operator")
+    assert [(one["stage"], one["level"], one["agreed"]) for one in lines(round_log)[2:]] == [
+        ("B1", "critical", answer.id), ("B2", "critical", answer.id)]
+
+
+def test_wait_says_to_mark_again_after_a_yes(ready, round_log, configure, capsys):
+    configure(LEVELS.format(unanswered="wait"))
+    ready()
+    assert main(["mark", ROUND, "B1", "--level", "critical", "--reason", "x",
+                 "--as", "lead"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{ROUND} B1: level unchanged",
+        "asked the operator as Q1; it waits for the answer; after a yes, mark it again"]
 
 
 def test_a_no_gives_the_level_option_b_names(ready, round_log, configure):

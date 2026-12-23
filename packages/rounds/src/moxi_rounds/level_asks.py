@@ -118,15 +118,21 @@ def origin_of(build: builds.Build, stage: str) -> str:
 
 def placed(state: states.State, stage: str, *, level: levels.Level,
            configured: tuple[levels.Level, ...], kind: kind_guards.Kind | None,
-           rank: int, base: dict, reason: str | None, settings, env=None) -> Placed:
+           rank: int, base: dict, reason: str | None, settings, env=None,
+           rank_only: bool = False) -> Placed:
     """The level line a level set on the stage's open build writes: `level` itself, or
     while the operator's answer to a level that asks is out, what its `unanswered`
     gives. `base` holds the line's other fields (stage, build, kind, rank, unblocks,
-    reason, record, by)."""
+    reason, record, by). A mark of the rank alone (`rank_only`) keeps the build's urgent
+    place where it holds one: an urgent mark with no level on record, or a level line
+    that keeps it."""
     record = levels.recorded(state, stage)
     line = {**base, "rank": rank}
     if not level.asks or (record is not None and record.get("level") == level.name):
-        return Placed({**line, "level": level.name, "as_set": as_set(configured, level)})
+        fields = {**line, "level": level.name, "as_set": as_set(configured, level)}
+        if rank_only and _keeps_urgent_place(state, stage, record):
+            fields["as_set"]["keeps_urgent_place"] = True
+        return Placed(fields)
     yes = agreed(state, level.name)
     if yes is not None:
         return Placed({**line, "level": level.name, "as_set": as_set(configured, level),
@@ -141,7 +147,8 @@ def placed(state: states.State, stage: str, *, level: levels.Level,
         return Placed({**line, "level": level.name, "as_set": as_set(configured, level)},
                       asked=level, why="a reason is recorded with it")
     if how == WAIT:
-        return Placed(None, asked=level, why="it waits for the answer")
+        return Placed(None, asked=level,
+                      why="it waits for the answer; after a yes, mark it again")
     below = levels.below(configured)
     if record is not None:
         kept = levels.placed(configured, record)
@@ -156,6 +163,14 @@ def placed(state: states.State, stage: str, *, level: levels.Level,
                   why=f"until the operator answers it goes in at {below.name}")
 
 
+def _keeps_urgent_place(state: states.State, stage: str, record: dict | None) -> bool:
+    """Whether the stage's build holds the urgent place in the merge queue: an urgent mark
+    and no level on record, or a level line whose `as_set` keeps it."""
+    if record is None:
+        return queue_log.urgent_by(state, stage) is not None
+    return (record.get("as_set") or {}).get("keeps_urgent_place") is True
+
+
 def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
                  configured: tuple[levels.Level, ...], env=None) -> str | None:
     """Move the stage's member waiting in `repo`'s merge queue to the level `line` sets,
@@ -168,12 +183,12 @@ def move_waiting(name: str, line: dict, *, repo: str, by: str, settings,
         member = queue.member(name, stage)
         if member is None or not member.waiting:
             return None
+        kept = member.batch_level or levels.plain(configured).name
         add({"event": queue_file.LEVEL, write.ROUND: name, "stage": stage,
              "level": line["level"], "as_set": line["as_set"], "rank": line["rank"],
              "by": by})
         if member.state == queue_file.IN_BATCH:
-            return (f"merge queue: in batch {member.batch} at "
-                    f"{member.level or levels.plain(configured).name} until it ends")
+            return f"merge queue: in batch {member.batch} at {kept} until it ends"
         return f"merge queue: moved at once to {line['level']}"
 
 

@@ -446,11 +446,15 @@ def test_the_flags_replace_takes_not_are_refused_naming_what_does_it(
     expected = {"--id": "--id", "--again": "queue add --again",
                 "--handoff-of": "queue add --handoff-of", "--chain": "--chain",
                 "--declaration": "declares each run", "--urgent": "queue first JOB",
-                "--level": "moxi rounds mark ROUND B<n> --level",
-                "--rank": "moxi rounds mark ROUND B<n> --level"}[words[0]]
+                "--level": "moxi rounds mark ROUND B<n> --level LEVEL --reason TEXT",
+                "--rank": "moxi rounds mark ROUND B<n> --rank N --reason TEXT"}[words[0]]
     assert expected in hint
     if words[0] in ("--level", "--rank"):
-        assert "this install lacks" in hint
+        assert "this install lacks" not in hint
+        assert "in a rounds that offers it (an older one lacks it)" in hint
+        again = "--level LEVEL" if words[0] == "--level" else "--level LEVEL --rank N"
+        assert (f"a job tied to no build takes its {words[0][2:]} at add: moxi launcher "
+                f"queue remove JOB, then add it again with {again}") in hint
 
 
 def test_an_after_that_names_the_job_itself_is_refused(brief, new_brief, capsys):

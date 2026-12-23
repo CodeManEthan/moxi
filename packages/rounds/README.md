@@ -5404,7 +5404,9 @@ end and records.
 **Setting a level.** `moxi rounds mark ROUND B<n> --kind KIND --reason TEXT` gives the
 stage's open build a kind, the level it gives and the rank it starts at; `--level LEVEL`
 sets the level alone and keeps the kind and rank, and `--rank N` sets the rank, alone or
-beside either. `--unblocks REF` goes with `--kind` and names
+beside either. `--rank N` alone keeps the build's urgent place in the merge queue where it
+holds one: a build marked urgent with no level on record, or one whose level line keeps
+it (`keeps_urgent_place`). `--unblocks REF` goes with `--kind` and names
 what a kind that names what it unblocks unblocks. `--reason` is required, and
 `--record PTR` names where it was given. The mark is a lead's or the operator's: it is
 refused to the build's own builder, for a round that ended, a stage with no open build
@@ -5414,7 +5416,7 @@ with `--level`, or with any other form of `mark`, is refused before anything is 
 It writes one `build.level` line. A member of the build waiting in the merge queue is
 moved in the same call with a queue `level` event, and the mark says `merge queue: moved
 at once to LEVEL`; a member inside a running batch stays at its level until that batch
-ends (`in batch N at LEVEL until it ends`). `--level parked` holds the build in every
+ends (`in batch N at LEVEL until it ends`, the level the batch was built with). `--level parked` holds the build in every
 line, and any other level releases it.
 
 **A level that asks.** A level that declares `asks` is given only once the operator says
@@ -5430,7 +5432,8 @@ that doesn't ask, at once, but never lower than the level it stands at, and a bu
 marked urgent before levels keeps its place in the merge queue (`keeps_urgent_place`);
 `target-red` the level itself, at once, when the kind needs its target red and the target
 reads red, else as `below`; `reason` the level itself when a reason is recorded with the
-mark; and `wait` nothing, so the mark says `level unchanged`. The `build.level` line
+mark; and `wait` nothing, so the mark says `level unchanged` and `it waits for the
+answer; after a yes, mark it again`. The `build.level` line
 written then names the question as `asked`. The answer, `moxi rounds rule ROUND Q<n>
 --chose a|b --record PTR`, writes in the same append a `build.level` line, with `agreed`
 the ruling, for every open build whose newest level line still names the question: the

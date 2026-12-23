@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `queue replace`'s refusal of `--level` and `--rank` names `moxi rounds mark ROUND B<n>
+  --level LEVEL` (or `--rank N`) `--reason TEXT` for a build, in a rounds that offers it,
+  and for a job tied to no build says to remove it and add it again with `--level`;
+  `queue add --level` of a level that asks says the build is marked instead, which puts
+  the operator's question.
 - A launch on `--target acp` with a comms name runs comms' ACP wrapper (`moxi comms acp`),
   for every harness with an `acp` mode: the launch waits for the bind before the session,
   and an exit 75 or 3 there ends the row unbound with no first turn. A comms without that
