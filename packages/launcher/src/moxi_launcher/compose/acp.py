@@ -17,9 +17,10 @@ the host's `--instructions-file`; the opening prompt is owed as the first turn o
 the session is ready (`Composition.first`), as a Codex or OpenCode host launch's is.
 
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
-(`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
-for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and, for now,
-a resume of a launch with a comms name. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
+(`Context.resume`) passes the stored one on `--resume`, also through comms' ACP wrapper
+for a launch with a comms name, which binds the name again and hands it on. What the host
+takes no flag for is refused, never dropped: a `model` row the harness's ACP mode doesn't
+take, flags passed on, and a fork. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
 host doesn't tell cache where the session is kept.
 Where the harness's catalog has an `acp` mode, its other rows are checked against
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
@@ -240,8 +241,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 def _named(values: Mapping[str, object], ctx: Context) -> str | None:
     """The comms name the launch runs under comms' ACP wrapper, None for a launch with
     none. A name the launch can't run under is refused (`NotYet`), never dropped: with no
-    comms among the launch's modules, with a comms that has no such wrapper
-    (`Context.comms_acp`), and, until it is composed, on a resume."""
+    comms among the launch's modules, or with a comms that has no such wrapper
+    (`Context.comms_acp`)."""
     identity = str(values.get("identity") or "") or None
     if identity is None:
         return None
@@ -254,21 +255,21 @@ def _named(values: Mapping[str, object], ctx: Context) -> str | None:
                         else "this launch can't use"),
                      ("upgrade moxi-comms" if "comms" in ctx.modules
                       else f"install {needed('comms')}") + ", or leave the identity out")
-    if ctx.resume:
-        raise NotYet("resume", "a resume of an ACP launch with a comms name is not composed "
-                     "yet", "start a new session with the name")
     return identity
 
 
 def _refuse_unhanded(needs: Mapping[str, str], ctx: Context) -> None:
     """Refuse (`NotYet`) a named launch that needs a host option comms' ACP wrapper doesn't
-    hand on (`Context.comms_acp`), naming the row that needs it."""
+    hand on (`Context.comms_acp`), naming the row that needs it. A resume it can't hand on
+    is told to start a new session instead."""
     taken = ctx.comms_acp or frozenset()
     for flag, row in needs.items():
         if flag not in taken:
+            other = ("start a new session with the name" if row == "resume"
+                     else f"leave {row} out")
             raise NotYet(row, f"comms' ACP wrapper here doesn't hand {flag} on to turns' "
                          f"ACP host, and this launch needs it for {row}",
-                         f"upgrade moxi-comms, or leave {row} out")
+                         f"upgrade moxi-comms, or {other}")
 
 
 def _mode_notes(harness: str, fit: catalog.Fit | None) -> tuple[str, ...]:
