@@ -57,7 +57,7 @@ def leg_entry(d: dict, harness: str, max_wait: int) -> dict | None:
     out = {k: d[k] for k in ("id", "who", "match", "match_flags", "judge", "deny", "wants",
                              "on_error")}
     return {**out, "calls": d["calls"][harness],
-            "deadline_ms": min(d["deadline_ms"], max_wait), "step": "call"}
+            "deadline_ms": min(d["deadline_ms"], max_wait), "step": "call", "log_only": False}
 
 
 # -- the shared cases --------------------------------------------------------------------
@@ -282,6 +282,60 @@ def test_a_break_lets_the_call_through_with_the_agents_line_and_a_record(rig, fn
     assert r.written() == [("record", f"guard t.b could not check a Bash call on claude "
                             f"({why}); the call ran unchecked", "guard:t.b",
                             "moxi config set turns guards.run --remove /g/t.py")]
+
+
+def module_pair(fn, **kw) -> tuple[Found, Found]:
+    """Two guards of one module's file, both judged by `fn`: `quiet`, which the file names
+    in `LOG_ONLY_BREAKS`, and `loud`, which it doesn't."""
+    quiet = Guard(name="quiet", calls={"claude": ("Bash",)}, judge=":j", **kw)
+    loud = Guard(name="loud", calls={"claude": ("Bash",)}, judge=":j", **kw)
+    space = SimpleNamespace(j=fn, GUARDS=(quiet, loud), LOG_ONLY_BREAKS=("quiet",))
+    return (Found("m.quiet", quiet, "module", module="m", space=space),
+            Found("m.loud", loud, "module", module="m", space=space))
+
+
+@pytest.mark.parametrize("fn, why", [
+    (_raise, "it raised Boom: judge fell over"),
+    (lambda c: 5, "it answered int, not None, Allow or Deny"),
+    ("late", "it took longer than 80 ms"),
+], ids=["raise", "nonsense", "late"])
+def test_a_log_only_guards_break_gives_no_line_and_keeps_its_record(rig, fn, why):
+    gate = rig.gate()
+    judge = (lambda c: gate.wait(5)) if fn == "late" else fn
+    r = rig(*module_pair(judge, deadline_ms=80))
+    assert [e["log_only"] for e in r.runner.table()] == [True, False]
+    got = r.ask()
+    assert got.deny is None and got.lines == ()
+    assert got.broken == (break_line("m.loud", why),)
+    assert [(b.id, b.why, b.denied, b.log_only) for b in got.breaks] == [
+        ("m.quiet", why, False, True), ("m.loud", why, False, False)]
+    records = [w for w in r.written() if w[0] == "record"]
+    assert [w[2] for w in records] == ["guard:m.quiet", "guard:m.loud"]
+    assert why in records[0][1] and records[0][1].endswith("the call ran unchecked")
+
+
+def test_a_log_only_guard_with_on_error_deny_still_refuses(rig):
+    for first in (0, 1):
+        pair = module_pair(_raise, on_error="deny")
+        r = rig(pair[first], pair[1 - first])
+        got = r.ask()
+        why = "it raised Boom: judge fell over"
+        assert got.deny == break_deny(pair[first].id, why) and got.broken == ()
+        assert [b.denied for b in got.breaks] == [True, True]
+
+
+def test_a_log_only_guards_clean_judge_clears_its_record(rig):
+    state = {"fail": True}
+
+    def fn(call):
+        if state["fail"]:
+            raise Boom("broken")
+
+    r = rig(module_pair(fn)[0])
+    assert r.ask().broken == ()
+    state["fail"] = False
+    assert r.ask() == Answer()
+    assert [w[0] for w in r.written()] == ["record", "clear"]
 
 
 def test_on_error_deny_refuses_with_the_guard_and_the_reason(rig):
@@ -638,10 +692,10 @@ def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     assert runner.first["guards"] == [
         {"id": "t.a", "calls": ["Bash"], "who": "any", "match": {"command": "rm"},
          "match_flags": "", "judge": True, "deny": "", "wants": [], "on_error": "allow",
-         "deadline_ms": 500, "step": "call"},
+         "deadline_ms": 500, "step": "call", "log_only": False},
         {"id": "t.b", "calls": ["Agent"], "who": "any", "match": None, "match_flags": "",
          "judge": False, "deny": "no", "wants": [], "on_error": "allow", "deadline_ms": 500,
-         "step": "call"}]
+         "step": "call", "log_only": False}]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
@@ -1782,3 +1836,52 @@ def test_the_shipped_guards_rows_on_opencode_are_their_own_patterns():
         if g.patterns("opencode"):
             on = On(Found(f"turns.{g.name}", g, "module"), ("switch",))
             assert entry_for(on, "opencode", 3000).calls == g.patterns("opencode")
+
+
+# -- log-only guards ---------------------------------------------------------------------
+
+def _named(log_only: object, *, source: str = "module") -> Found:
+    g = Guard(name="quiet", calls={"claude": ("Bash",)}, judge=":j")
+    other = Guard(name="loud", calls={"claude": ("Bash",)}, judge=":j")
+    space = SimpleNamespace(j=lambda c: None, GUARDS=(g, other), LOG_ONLY_BREAKS=log_only)
+    if source == "module":
+        return Found("m.quiet", g, "module", module="m", space=space)
+    return Found("file:m.quiet", g, "py", path="/g/m.py", space=space)
+
+
+@pytest.mark.parametrize("value, named", [
+    (("quiet",), True),
+    (["quiet", "loud"], True),
+    (("loud",), False),
+    ((), False),
+    ("quiet", False),
+    (("quiet", "gone"), False),
+    (("quiet", 3), False),
+    ({"quiet": True}, False),
+    (None, False),
+], ids=["tuple", "list", "other", "empty", "a-string", "a-stranger", "not-text", "dict",
+        "absent"])
+def test_log_only_reads_a_tuple_of_the_files_own_names(value, named):
+    from moxi_turns.guards import is_log_only
+
+    assert is_log_only(_named(value)) is named
+
+
+def test_a_custom_file_is_never_read_for_log_only():
+    from moxi_turns.guards import is_log_only
+
+    found = _named(("quiet",), source="py")
+    assert is_log_only(found) is False
+    on = On(found, ("list",))
+    assert entry_for(on, "claude", 3000).log_only is False
+
+
+def test_the_leg_form_carries_log_only_and_reads_its_absence_as_false():
+    on = On(_named(("quiet",)), ("list",))
+    e = entry_for(on, "claude", 3000)
+    leg_form = e.to_leg()
+    assert leg_form["log_only"] is True
+    assert Entry.of(e.id, leg_form).log_only is True
+    without = {k: v for k, v in leg_form.items() if k != "log_only"}
+    assert Entry.of(e.id, without).log_only is False
+    assert Entry.of(e.id, {**without, "log_only": "yes"}).log_only is False

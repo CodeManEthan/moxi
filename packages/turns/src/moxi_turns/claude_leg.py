@@ -48,14 +48,16 @@ in its own process (`moxi_turns.guards.run` states the rule). Each entry:
     {"id": "<module>.<name>", "calls": ["<pattern>", ...], "who": "any" | "main" | "agents",
      "match": {"<input field>": "<regex>"} | null, "match_flags": "" | "i",
      "judge": bool, "deny": "<text>", "wants": ["prompts"]?, "on_error": "allow" | "deny",
-     "deadline_ms": n, "step": "call" | "ask"}
+     "deadline_ms": n, "step": "call" | "ask", "log_only": bool}
 
 `guards_ok` says whether turns' config read when the table was made; a table made while
 it didn't holds no guard of the list, and the runner keeps refusing by the record of the
 last table. `stand_in` names the record's facts (`removal`, `no_nested_agents`,
 `ask_step`) whose stand-ins apply: a guard configured on that stands for the fact didn't
 load, so the runner refuses what that guard covers by its own copy of the cover rule. A
-runner that finds no `guards_ok` reads it as true, and no `stand_in` as empty.
+runner that finds no `guards_ok` reads it as true, no `stand_in` as empty, and no
+`log_only` as false. A `log_only` entry's break gives no line the model reads, whether the
+endpoint or the runner found it: its `broken` leaves it out, and so does the runner.
 
 `deadline_ms` is already clamped to `guards.max_wait_ms`. A covering entry with no judge
 refuses with its `deny` and no trip; covering judge entries are asked on `/ask/guard`.
@@ -385,7 +387,7 @@ per guard that broke and let the call through) go after the tool's result, in th
 A trip that fails or overruns breaks every entry it asked: the runner refuses with
 "turns could not check this call with guard <id> (<why>)" when one declared `on_error`
 `deny`, else adds the line "[turns] guard <id> could not check this call (<why>); it ran
-unchecked." per entry.
+unchecked." per entry that is not `log_only`.
 
 `/hook-times` — `{samples: [{event, ms}]}` from the runner or the gate, each at most
 once a minute: how long each of its hook handlers took, entry to return less the time in

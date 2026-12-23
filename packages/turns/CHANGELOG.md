@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A module's guard file may name guards in `LOG_ONLY_BREAKS`, beside `GUARDS`: when such a
+  guard can't check a call, the agent reads no line about it, on any harness and in a
+  cloud session, and the reason goes to turns' log and `moxi doctor turns`. The table's
+  entries carry `log_only`; a runner that gets none gives the line as before. Every other
+  guard, a file of your own among them, keeps its line, and `on_error = "deny"` still
+  refuses.
 - turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
   and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
   turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`
