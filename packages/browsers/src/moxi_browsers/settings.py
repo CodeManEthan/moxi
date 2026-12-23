@@ -4,7 +4,10 @@
 text, then the checks of the engines' and the profiles' tables, so `moxi config set`
 never leaves a file that `read` refuses. `read(path=, env=)` reads the whole config from
 the file and the environment its caller names, and returns a `Policy`; nothing here
-works out where that file is.
+works out where that file is. `read_at(places)` is that read at the account's places
+(`moxi_browsers.places.Places`): its config file with the environment made from the
+account alone. Each call reads the file afresh, and a file that breaks the schema or a
+check raises: no earlier read stands in for it.
 
 The profile checks refuse a profile with no site, an unknown engine, a store folder
 inside another profile's or shared with one, and an `extra_args` entry browsers never
@@ -19,8 +22,12 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from moxi import config
+
+if TYPE_CHECKING:
+    from .places import Places
 
 MODULE = "browsers"
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "settings.toml")
@@ -160,6 +167,13 @@ def read(*, path: str | os.PathLike, env: Mapping[str, str]) -> Policy:
     file reads every default. Raises `moxi.config.ConfigError`."""
     settings = config.load(MODULE, schema(), env=env, path=path)
     return _policy(settings, settings.file)
+
+
+def read_at(places: Places) -> Policy:
+    """The config at the account's places: `read` of `places.config_file` with
+    `places.env`, afresh at each call. Raises `moxi.config.ConfigError` for a file that
+    can't be read or breaks a check; no earlier read stands in for it."""
+    return read(path=places.config_file, env=places.env)
 
 
 def extra_arg_problem(arg: str) -> str | None:
@@ -401,5 +415,6 @@ __all__ = [
     "check_text",
     "extra_arg_problem",
     "read",
+    "read_at",
     "schema",
 ]

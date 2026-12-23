@@ -835,23 +835,25 @@ def test_the_config_check_takes_roots_from_home_and_word_lists():
     assert ceiling.rules().handoff_roots == (os.path.normpath(os.path.expanduser("~/notes")),)
 
 
-def test_a_config_that_cannot_be_read_allows_every_call(caplog):
+def test_a_config_that_cannot_be_read_makes_the_judge_raise(caplog):
     write_config(THRESHOLDS + "enabled = \"maybe\"\n")
     a = started()
     a.context(20_000 + HARD)
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
-        assert ceiling.judge(a.call()) is None
-    assert "the worker ceiling allows every call" in caplog.text
+        with pytest.raises(ceiling.Unchecked, match="usage's config can't be read"):
+            ceiling.judge(a.call())
+    assert "the worker ceiling can't check a subagent's calls" in caplog.text
 
 
-def test_every_error_fails_open(monkeypatch, caplog):
+def test_every_error_makes_the_judge_raise(monkeypatch, caplog):
     write_config(THRESHOLDS)
     a = started()
     a.context(20_000 + HARD)
     monkeypatch.setattr(ceiling, "_measure", lambda *a: 1 / 0)
     with caplog.at_level(logging.WARNING, logger="moxi.usage"):
-        assert ceiling.judge(a.call()) is None
-    assert "it was allowed" in caplog.text
+        with pytest.raises(ZeroDivisionError):
+            ceiling.judge(a.call())
+    assert "could not check a call" in caplog.text
 
 
 def test_an_agent_with_no_request_yet_is_allowed():
@@ -964,3 +966,350 @@ def test_an_opencode_child_session_past_the_ceiling_hands_off_by_opencodes_tools
     assert isinstance(got, turns.Deny) and "pytest is not a wrap-up command" in got.reason
     got = ceiling.judge(call("write", {"filePath": str(tmp_path / "r.md"), "content": "x"}))
     assert isinstance(got, turns.Deny)
+
+
+# --- what raises ------------------------------------------------------------------------
+# A judge that can't check a call raises; None means it looked. Each fault is raised
+# through `judge`, on the plain path (token thresholds) and the scoped one.
+
+def test_the_guard_declares_its_bound_for_a_new_process_reading_the_record():
+    from moxi_usage.guards import GUARDS
+
+    assert GUARDS[0].deadline_ms == 2000
+    assert GUARDS[1].deadline_ms == turns.Guard("x", {}).deadline_ms
+
+
+def unlisted(state, reason="the subagents folder cannot be listed: denied", *, parts=()):
+    """sessions' `subagents` answering `state` for every session."""
+    real = sessions.subagents
+
+    def listing(source):
+        found = real(source)
+        if state == "listed":
+            return type(found)(found.source, "listed", entries=found.entries,
+                               unreadable_parts=parts)
+        return type(found)(found.source, state, reason)
+    return listing
+
+
+def scoped_agent(tmp_path, *, model=MODEL, row=""):
+    """A scoped agent at four calls, below both its marks."""
+    root = tmp_path / "round"
+    root.mkdir(exist_ok=True)
+    write_config(scope_config() + row)
+    return scoped(root, model=model)
+
+
+@pytest.mark.parametrize("scope", [False, True])
+def test_a_session_whose_record_is_not_found_makes_the_judge_raise(tmp_path, scope):
+    write_config(scope_config() if scope else THRESHOLDS)
+    call = SimpleNamespace(harness="claude", session_id=SESSION, agent_id=AGENT, tool="Grep",
+                           tool_use_id="toolu_1", input={}, cwd="/work", record_path=None,
+                           env={}, prompts=())
+    with pytest.raises(ceiling.Unchecked, match=f"no session {SESSION} found"):
+        ceiling.judge(call)
+
+
+@pytest.mark.parametrize("scope", [False, True])
+@pytest.mark.parametrize("state", ["unreadable", "unsupported"])
+def test_a_listing_of_subagents_that_cannot_be_read_makes_the_judge_raise(
+        tmp_path, monkeypatch, scope, state):
+    write_config(scope_config() if scope else THRESHOLDS)
+    a = Agent()
+    a.t.write()
+    monkeypatch.setattr(sessions, "subagents", unlisted(state))
+    with pytest.raises(ceiling.Unchecked, match=f"{state}: the subagents folder"):
+        ceiling.judge(a.call())
+
+
+@pytest.mark.parametrize("scope", [False, True])
+def test_a_listing_with_a_part_that_cannot_be_read_makes_the_judge_raise(
+        tmp_path, monkeypatch, scope):
+    write_config(scope_config() if scope else THRESHOLDS)
+    a = Agent()
+    a.t.write()
+    monkeypatch.setattr(sessions, "subagents",
+                        unlisted("listed", parts=(("workflows/w1", "denied"),)))
+    with pytest.raises(ceiling.Unchecked, match="workflows/w1 can't be read: denied"):
+        ceiling.judge(a.call(agent_id="a-not-listed"))
+
+
+@pytest.mark.parametrize("scope", [False, True])
+def test_an_agent_read_before_that_is_no_longer_listed_makes_the_judge_raise(
+        tmp_path, scope):
+    if scope:
+        a = scoped_agent(tmp_path)
+    else:
+        write_config(THRESHOLDS)
+        a = started()
+        assert ceiling.judge(a.call()) is None
+    ceiling.reset()                              # a new process: the marker dir says it
+    ceiling.marker_dir(SESSION, AGENT).mkdir(parents=True)
+    os.remove(a.child.path)
+    with pytest.raises(ceiling.Unchecked, match="read before, is no longer among"):
+        ceiling.judge(a.call())
+
+
+@pytest.mark.parametrize("scope", [False, True])
+def test_an_agent_record_that_cannot_be_read_makes_the_judge_raise(tmp_path, monkeypatch,
+                                                                     scope):
+    a = scoped_agent(tmp_path) if scope else started()
+    if not scope:
+        write_config(THRESHOLDS)
+    ceiling.reset()
+
+    def unreadable(*args, **kwargs):
+        raise sessions.Unreadable("the file is locked")
+
+    monkeypatch.setattr(sessions, "records_since" if scope else "last_request", unreadable)
+    with pytest.raises(sessions.Unreadable, match="locked"):
+        ceiling.judge(a.call())
+
+
+def test_a_newest_request_further_back_than_a_read_goes_makes_the_judge_raise(monkeypatch):
+    write_config(THRESHOLDS)
+    a = started()
+    real = sessions.last_request
+    monkeypatch.setattr(sessions, "last_request", lambda source, **kw: type(real(source))(
+        None, "limit", real(source)._header))
+    with pytest.raises(ceiling.Unchecked, match="further back than a read goes"):
+        ceiling.judge(a.call())
+
+
+def test_a_codex_agent_whose_rollout_is_gone_makes_the_judge_raise(tmp_path):
+    write_config(THRESHOLDS)
+    call = SimpleNamespace(harness="codex", session_id="0190c000-parent", agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(tmp_path / "gone.jsonl"), env={})
+    with pytest.raises(sessions.Unreadable):
+        ceiling.judge(call)
+
+
+def no_reads(tokens):
+    made = usage(input_tokens=tokens - 10, cache_read=10, cache_write=0)
+    del made["cache_read_input_tokens"]
+    return made
+
+
+def test_a_scope_whose_model_has_no_price_and_no_estimate_makes_the_judge_raise(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = Agent(first_prompt=f"Brief for round example, stage N4, role build; round folder "
+                           f"{root}", model=NOBODY)
+    for _ in range(4):
+        a.child.user(a.first_prompt or "look")
+        a.first_prompt = None
+        a.child.assistant("found", usage=no_reads(40_000), model=NOBODY)
+    a.t.write()
+    with pytest.raises(ceiling.Unchecked, match="does not say its input tokens"):
+        ceiling.judge(a.call())
+
+
+ZERO_ROW = f'''
+[[model]]
+id = "{NOBODY}"
+input = 0.0
+output = 1.0
+cache_read = 0.0
+'''
+
+
+def test_a_scope_on_a_price_row_that_gives_no_mark_makes_the_judge_raise(tmp_path):
+    with pytest.raises(ceiling.Unchecked, match="can't be worked out"):
+        scoped_agent(tmp_path, model=NOBODY, row=ZERO_ROW)
+
+
+def test_a_scope_on_a_price_row_that_does_not_read_makes_the_judge_raise(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    Layout("usage").config_file().write_text(
+        scope_config() + f'\n[[model]]\nid = "{MODEL}"\ninput = "dear"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match=f"row 1 \\({MODEL}\\) has input 'dear'"):
+        ceiling.judge(a.call())
+
+
+def test_a_scope_on_an_estimate_does_not_raise(tmp_path, monkeypatch):
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    scoped_agent(tmp_path, model=NOBODY)          # judged None at four calls, below its marks
+
+
+def test_a_hard_marker_that_cannot_be_read_makes_the_judge_raise_unless_the_record_refuses():
+    write_config(THRESHOLDS)
+    a = started()
+    a.context(20_000 + WARN)
+    assert isinstance(ceiling.judge(a.call()), turns.Allow)
+    marker = ceiling.marker_dir(SESSION, AGENT) / f"hard-{HARD}"
+    marker.write_text("not json")
+    ceiling.reset()
+    with pytest.raises(ceiling.Unchecked, match=f"hard-{HARD} can't be read"):
+        ceiling.judge(a.call())
+    a.context(20_000 + HARD)                     # the record shows the refusal itself
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_a_scope_hard_marker_that_cannot_be_read_makes_the_judge_raise(tmp_path):
+    a = scoped_agent(tmp_path)
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    hard = thresholds.point(agent.fold, marks=("1.5x",)).marks["1.5x"].tokens
+    where = ceiling.marker_dir(SESSION, AGENT)
+    where.mkdir(parents=True)
+    (where / f"hard-{hard}").write_text("[1, 2]")
+    with pytest.raises(ceiling.Unchecked, match="holds no JSON object"):
+        ceiling.judge(a.call())
+
+
+@pytest.mark.parametrize("past", [WARN, HARD])
+def test_a_marker_that_cannot_be_written_leaves_the_verdict_as_it_is(monkeypatch, past):
+    from moxi import files
+
+    write_config(THRESHOLDS)
+    a = started()
+    a.context(20_000 + past)
+
+    def refused(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(files, "update", refused)
+    got = ceiling.judge(a.call())
+    assert isinstance(got, turns.Deny if past == HARD else turns.Allow)
+    a.context(25_000)
+    again = ceiling.judge(a.call())
+    assert isinstance(again, turns.Deny) if past == HARD else again is None
+
+
+# --- what stays None ---------------------------------------------------------------------
+
+def test_a_new_agent_whose_record_is_not_written_yet_is_allowed_on_claude(monkeypatch):
+    write_config(THRESHOLDS)
+    a = Agent()
+    a.t.write()                                  # no subagents folder yet
+    assert ceiling.judge(a.call(agent_id="a-new-one")) is None
+    other = a.t.subagent("a-other")              # a folder holding another agent only
+    other.user("look")
+    a.t.write()
+    assert ceiling.judge(a.call(agent_id="a-new-one")) is None
+    assert not ceiling.state_dir().exists()
+
+
+def test_a_codex_agent_with_no_request_yet_is_allowed():
+    write_config(THRESHOLDS)
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
+    r.turn()
+    r.user("go")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id="0190c000-parent", agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert ceiling.judge(call) is None
+
+
+def test_an_opencode_child_with_no_finished_step_yet_is_allowed():
+    write_config(THRESHOLDS)
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    main = db.session(model=("anthropic", MODEL))
+    kid = main.child(title="look")
+    kid.user("look", model=("anthropic", MODEL))
+    db.write()
+    call = SimpleNamespace(harness="opencode", session_id=kid.id, agent_id=kid.id,
+                           tool="bash", tool_use_id="call_1", input={"command": "ls"},
+                           cwd="/work", record_path=None, env={}, prompts=())
+    assert ceiling.judge(call) is None
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_the_rule_off_a_return_tool_and_the_main_loop_stay_none_on_each_harness(harness):
+    write_config("[ceiling]\nenabled = true\n")
+    call = SimpleNamespace(harness=harness, session_id=SESSION, agent_id=AGENT, tool="Grep",
+                           tool_use_id="t", input={}, cwd="/work", record_path=None, env={},
+                           prompts=())
+    assert ceiling.judge(call) is None           # off: no thresholds, no record read
+    write_config(THRESHOLDS)
+    assert ceiling.judge(SimpleNamespace(**{**vars(call), "tool": "StructuredOutput"})) is None
+    assert ceiling.judge(SimpleNamespace(**{**vars(call), "agent_id": None})) is None
+
+
+def test_a_scoped_agent_with_no_request_yet_is_allowed(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = Agent(first_prompt=f"Brief for round example, stage N4, role build; round folder "
+                           f"{root}")
+    a.t.write()
+    assert ceiling.judge(a.call()) is None
+    assert ceiling.judge(a.call(agent_id="a-new-one")) is None
+
+
+# --- a refusal already earned stands --------------------------------------------------------
+
+def test_a_latched_agent_stays_refused_with_its_record_gone():
+    write_config(THRESHOLDS)
+    a = started()
+    a.context(20_000 + HARD)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    os.remove(a.child.path)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)      # held in memory
+    ceiling.reset()                                             # read from its marker
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    os.remove(a.t.path)
+    ceiling.reset()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_a_latched_scoped_agent_stays_refused_while_its_record_cannot_be_read(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.context(scope_at("1.5x"))
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    os.remove(a.child.path)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+@pytest.mark.parametrize("new_process", [False, True])
+def test_an_agent_the_plain_rule_latched_stays_refused_with_scopes_set_and_its_record_gone(
+        new_process):
+    write_config(scope_config(default=True))
+    a = started()
+    a.context(20_000 + 600_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    os.remove(a.child.path)
+    if new_process:
+        ceiling.reset()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_an_agent_no_rule_latched_still_raises_with_scopes_set_and_its_record_gone():
+    write_config(scope_config(default=True))
+    a = started()
+    a.context(20_000)
+    assert ceiling.judge(a.call()) is None
+    os.remove(a.child.path)
+    with pytest.raises(Exception, match="cannot be read"):
+        ceiling.judge(a.call())
+
+
+# --- through turns' runner, as the user's machine has it -------------------------------------
+
+def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_one_line(monkeypatch):
+    run = importlib.import_module("moxi_turns.guards.run")
+
+    write_config(THRESHOLDS + "enabled = true\n")
+    a = started()
+    monkeypatch.setattr(ceiling, "decide", lambda call, **kw: 1 / 0)
+    runner = run.GuardRunner("claude", settings=lambda: ([], 3000),
+                             record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        got = runner.ask(a.call(turns_call=True), ["usage.ceiling"])
+    finally:
+        runner.close()
+    assert got.deny is None
+    assert got.broken == (run.break_line("usage.ceiling",
+                                         "it raised ZeroDivisionError: division by zero"),)

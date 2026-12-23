@@ -100,6 +100,16 @@ launches holding one id are both named. The first of these that holds:
 * `fail`: a live launch with either setting has an uncovered session: each launch by name
   or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
 * `ok`: none of these.
+
+`old-code.<session id>` (`old_code_rows`), a `warn`, names a live session the launcher
+started that runs Moxi code older than the installed copy and isn't asked to restart only
+because its launch doesn't relaunch itself: turns' `session` answer says `code` `old`
+with `asks` false, the launch's `recycle_at_limit` isn't `relaunch`, and the launcher's
+own test (`selfrecycle.missing`) finds nothing else missing as if it were. It names the
+setting, says a fresh launch takes it, and gives the way to restart this one by hand:
+exit it, then `moxi launcher resume SESSION_ID`, which keeps the conversation. It reads
+turns' live sessions and the launch log, takes no turn and writes nothing. Without turns,
+or with a launch log or an endpoint that can't be read, there is no row.
 """
 
 from __future__ import annotations
@@ -120,6 +130,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import harnesses as harness_table, modules, paths, proc, units
+from moxi import times
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -481,6 +492,77 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         if (clock_row := session_clock_row(cache_api_2())) is not None:
             yield clock_row
     yield from child_rows()
+    yield from old_code_rows()
+
+
+def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
+    """A `warn` row for each live session the launcher started that runs old Moxi code and
+    isn't asked to restart only because its launch doesn't relaunch itself. `turns` stands
+    in for turns' API (`first.turns_api`); nothing without it, and nothing when turns or
+    the launch log can't be read."""
+    from . import first
+
+    api = turns if turns is not None else first.turns_api(quiet=True)
+    if api is None:
+        return
+    try:
+        found = api.sessions()
+    except Exception:  # noqa: BLE001  (endpoints that can't be read: no row)
+        return
+    named: list[Row] = []
+    try:
+        with store.reading() as conn:
+            if conn is not None:
+                for session in found:
+                    if (row := _old_code_row(conn, session)) is not None:
+                        named.append(row)
+    except (StoreError, sqlite3.Error, OSError):
+        return
+    finally:
+        for session in found:
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001  (a session that won't close is left)
+                pass
+    yield from named
+
+
+def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
+    """The `old-code` row of one live turns session, or None."""
+    from . import selfrecycle
+
+    try:
+        info = session.info
+    except Exception:  # noqa: BLE001  (an endpoint that can't be read: no row)
+        return None
+    code = info.get("code") if isinstance(info, Mapping) else None
+    sid = info.get("session_id") if isinstance(info, Mapping) else None
+    if (not isinstance(code, Mapping) or code.get("state") != "old"
+            or code.get("asks") is True or not isinstance(sid, str) or not sid):
+        return None
+    row = store.resolve(conn, sid)
+    if row is None or row.values.get(selfrecycle.RECYCLE_AT_LIMIT) == selfrecycle.RELAUNCH:
+        return None
+    values = {**row.values, selfrecycle.RECYCLE_AT_LIMIT: selfrecycle.RELAUNCH}
+    if selfrecycle.missing(harness=row.harness, target=row.target,
+                           in_slot=row.target == "slot" and bool(row.slot), cwd=row.cwd,
+                           values=values, source=None) is not None:
+        return None
+    since = code.get("since")
+    when = (times.moment(since) if isinstance(since, (int, float))
+            and not isinstance(since, bool) else "an unknown time")
+    packages = code.get("packages")
+    names = [name for name in packages if isinstance(name, str)] \
+        if isinstance(packages, list) else []
+    changed = f" ({' and '.join(names)} changed)" if names else ""
+    who = f"{row.identity} (session {sid})" if row.identity else f"session {sid}"
+    return Row(MODULE, f"old-code.{sid}", "warn",
+               f"{who} runs Moxi from before the update at {when}{changed}, and isn't "
+               "asked to restart because its launch doesn't relaunch itself: set "
+               'recycle_at_limit = "relaunch" in its preset or in [defaults], which a '
+               "fresh launch takes",
+               f"exit the session, then moxi launcher resume {sid}, which keeps the "
+               "conversation")
 
 
 def scratch_row(*, env: Mapping[str, str] | None = None,

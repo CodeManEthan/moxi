@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15 and 18 to 20, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15 and 17 to 20, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -40,7 +40,10 @@ and their result types, which now have interface 19's shape.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
-This version doesn't offer interfaces 16 and 17.
+This version doesn't offer interface 16.
+Interface 17 is interface 15 plus `observed_account`, marked below: the account a
+launch's own sessions root belongs to. A caller that observes a run under the account
+its launch uses loads usage with `interface=17`.
 Interface 18 is interface 15 plus `session_estimates` and its `SessionEstimate`, marked
 below. A caller that reads which models a session was told have estimated marks loads
 usage with `interface=18`.
@@ -147,7 +150,8 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   normalized token vectors and usable window boundaries into the compact job tables.
   The returned `JobResult` names the session and telemetry states and row counts. A
   failed read remains a recorded end and an unavailable or error state; repeating the
-  same call retries safely.
+  same call retries safely. With no `session_id` there is nothing to join, and no index
+  pass runs.
 
 Usage points (under interface 19; `moxi_usage.points`):
 
@@ -175,6 +179,16 @@ Launcher account selection (under interface 12; `moxi_usage.client`):
 * `ACCOUNT_ENV`: the launch stamp that records the selected account id.
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
   selector.
+
+Launch account observation (under interface 17; `moxi_usage.client`):
+
+* `observed_account(harness, *, env=None, launch_env=None)`: the account whose
+  configured source root is the one sessions gives `harness` under `launch_env`, the
+  environment the harness is started with (None: `env`), as an `AccountHome` with no
+  variable and no value; the accounts are read under `env`. None when the root belongs
+  to no account or to several, when `launch_env` stamps another account
+  (`ACCOUNT_ENV`), and for a harness usage reads no sessions of. It never selects or
+  changes a home, and opens no store.
 
 Stored sign-in state (under interface 15; `moxi_usage.signin`):
 
@@ -394,6 +408,7 @@ _HOMES: dict[str, str] = {
     ), "points"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
+    "observed_account": "client",
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
     **dict.fromkeys(("session_estimates", "SessionEstimate"), "estimates"),
     **dict.fromkeys((

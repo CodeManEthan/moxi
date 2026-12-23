@@ -680,3 +680,47 @@ def test_an_opencode_session_is_forkable_and_one_with_no_id_is_refused():
     assert _fork.refusal(row, SID) is None
     assert _fork.refusal(row, None).code == "no-session-id"
     assert _catalog.traits("opencode").fork is True
+
+
+# -- the warn-at mark ----------------------------------------------------------------------
+
+#: Texts that name no warning mark.
+BAD_MARKS = ("0%", "91%", "30", "3x", "95%")
+
+
+def test_a_fork_warned_at_a_percent_records_and_stamps_it(work, harness, no_exec):
+    parent(work)
+    result = fork.fork(SID, request_id="r2", warn_at="30%")
+    assert result.exit_code == 0
+    assert row("r2").values["warn_at"] == "30%"
+    assert no_exec[-1]["env"]["MOXI_USAGE_WARN_AT"] == "30%"
+
+
+@pytest.mark.parametrize("mark", BAD_MARKS)
+def test_a_fork_warned_at_no_mark_is_refused_before_anything_starts(work, harness, no_exec,
+                                                                      mark):
+    parent(work)
+    started = len(no_exec)
+    with pytest.raises(catalog.WarnMark) as raised:
+        fork.fork(SID, request_id="r2", warn_at=mark)
+    assert raised.value.code == "warn-mark" and raised.value.row == "warn_at"
+    assert raised.value.problem == f"warn_at cannot be {mark!r}"
+    assert row_absent("r2") and len(no_exec) == started
+
+
+def test_a_fork_of_a_launch_recorded_at_no_mark_drops_it_and_says_nothing(work, harness,
+                                                                          no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "warn_at": "95%"}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    result = fork.fork(SID, request_id="r2")
+    assert result.exit_code == 0
+    assert row("r2").values["warn_at"] == ""
+    assert "MOXI_USAGE_WARN_AT" not in no_exec[-1]["env"]
+    assert not [line for line in result.lines if "warn_at" in line]

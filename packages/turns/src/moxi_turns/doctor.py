@@ -635,6 +635,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_text = "version not found"
         else:
             version_text = f"version {version}"
+        if profile.guard_list_tested is not None:
+            version_text += f"; guard tool list read from {profile.guard_list_tested}"
         yield moxi_doctor.Row(
             MODULE, f"ACP {name}", state,
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
@@ -706,6 +708,9 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
                   f"names no {profile.title} tool{unnamed} doesn't "
                   f"cover it, and one that names only ACP kinds of call {kinds}"
                   f"{profile.title} asks about; the launch names each one that is on")
+    elif here and profile.guard_note is not None:
+        # The hooks run here but don't see every call: the profile says which.
+        detail = profile.guard_note
     else:
         system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
             sys.platform, sys.platform)

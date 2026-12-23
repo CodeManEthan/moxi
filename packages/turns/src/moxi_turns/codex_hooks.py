@@ -1116,7 +1116,49 @@ def _unanswered(ping) -> str | None:
     `PreToolUse` ping carrying a table, for a call that table covers."""
     if ping.answered or ping.event != "PreToolUse" or ping.refuse is None:
         return None
-    return _deny(ping.event, CANNOT_CHECK) if refuses(ping.refuse, ping.data) else None
+    if not refuses(ping.refuse, ping.data):
+        return None
+    form = getattr(ping, "form", None)
+    return deny_antigravity(CANNOT_CHECK) if form == "antigravity" \
+        else _deny(ping.event, CANNOT_CHECK)
+
+
+def antigravity_input(data: dict) -> dict:
+    """An Antigravity hook's input in the fields `hook_fields` reads: the session is the
+    root conversation, a subagent's conversation its `agent_id`, and the tool's name, id
+    and own input come from `toolCall`, with the fields the guards read added
+    (`acp.antigravity.tool_input`), so the ping's own refusal reads them too."""
+    from .acp.antigravity import tool_input
+
+    out: dict = {}
+    root, own = data.get("rootConversationId"), data.get("conversationId")
+    session = root if isinstance(root, str) and root else own
+    if isinstance(session, str) and session:
+        out["session_id"] = session
+        if isinstance(own, str) and own and own != session:
+            out["agent_id"] = own
+    call = data.get("toolCall")
+    if isinstance(call, dict):
+        for given, key in (("name", "tool_name"), ("id", "tool_use_id")):
+            if isinstance(call.get(given), str) and call[given]:
+                out[key] = call[given]
+        if isinstance(call.get("args"), dict):
+            out["tool_input"] = dict(tool_input(str(out.get("tool_name", "")), call["args"]))
+    for given, key in (("cwd", "cwd"), ("transcriptPath", "transcript_path")):
+        if isinstance(data.get(given), str) and data[given]:
+            out[key] = data[given]
+    return out
+
+
+def deny_antigravity(reason: str) -> str:
+    """A `PreToolUse` refusal as Antigravity reads it; the model reads `reason`."""
+    if not isinstance(reason, str):
+        raise TypeError("a refusal's reason must be a string")
+    return json.dumps({"decision": "deny", "reason": reason}, separators=(",", ":"))
+
+
+#: How the ping reads a harness's own hook input (`--form`).
+FORMS = {"antigravity": antigravity_input}
 
 
 def _left(deadline: float) -> float:
@@ -1149,11 +1191,14 @@ class _IpcPing:
     line."""
 
     def __init__(self, name: str | None, event: str, source: str | None, wait_s: float,
-                 stamp: float | None = None, io_tools=(), refuse: str | None = None, *,
-                 address: str | None = None):
+                 stamp: float | None = None, io_tools=(), refuse: str | None = None,
+                 form: str | None = None, *, address: str | None = None):
         self.name = name
         #: The address given on the command line (`--socket`), or None to make it.
         self.address = address
+        #: The harness whose hook input form the ping reads (`FORMS`), or None for
+        #: Claude Code's.
+        self.form = form
         #: The deny guards' cover rule (`refuse_table`), on a `PreToolUse` ping only.
         self.refuse = refuse
         self.data: dict = {}
@@ -1171,6 +1216,8 @@ class _IpcPing:
         from moxi import ipc
 
         deadline = time.monotonic() + self.wait_s
+        if self.form is not None:
+            data = FORMS[self.form](data)
         self.data = data
         address = self.address if self.address is not None \
             else ipc.address("turns", self.name)
@@ -1378,7 +1425,10 @@ def main(argv=None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--refuse-unanswered", help=argparse.SUPPRESS)
     parser.add_argument("--io-tool", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--form", choices=sorted(FORMS), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.form is not None and args.hooks is None:
+        parser.error("--form needs --hooks")
     if args.wait_s <= 0:
         parser.error("--wait-s must be greater than zero")
 
@@ -1387,7 +1437,7 @@ def main(argv=None) -> int:
     if args.hooks is not None or is_pipe(args.socket):
         ipc_ping = _IpcPing(args.hooks, args.event, args.source, args.wait_s, _STARTED,
                             io_tools=args.io_tool, refuse=args.refuse_unanswered,
-                            address=args.socket)
+                            form=args.form, address=args.socket)
         run(args.event, ipc_ping.body, seconds=args.wait_s, on_error=ipc_ping.error,
             on_emitted=ipc_ping.on_emitted, render=ipc_ping.render)
         _refuse_unanswered(ipc_ping, emit)
@@ -1419,12 +1469,13 @@ __all__ = [
     "IO_ENVELOPE_BYTES", "IO_FIELDS", "IO_MAX_BYTES",
     "IpcHookServer", "PRINTED_METHOD", "RECEIVED_METHOD", "RECEIVED_WAIT_S",
     "UNSAFE_CHARS", "answer_hook", "answer_tool", "answers_over_ipc",
+    "antigravity_input", "deny_antigravity",
     "fit_io", "hook_command", "hooks_name", "io_fields", "render_claude",
     "render_opencode",
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
     "TOOL_EVENTS", "TOOL_EVENT_NAMES",
-    "CANNOT_CHECK", "HOLDS", "HOLDS_METHOD", "HOLDS_WAIT_S", "HOST_ENV",
+    "CANNOT_CHECK", "FORMS", "HOLDS", "HOLDS_METHOD", "HOLDS_WAIT_S", "HOST_ENV",
     "IPC_HOST_ENV", "PING_SCRIPT", "TRUSTED",
     "command", "handler", "hook_fields", "hook_key", "hooks_socket", "host_answers",
     "key_source", "main", "matcher", "names", "read_refuse_table", "refuse_table",

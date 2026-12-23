@@ -40,8 +40,15 @@ types into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, Powe
 `SendKeys` and the rest of `_typing`). The codes are read from services' store at the
 call, and only for such a command; any other command that holds a code passes.
 
-**What passes:** whatever only stops, disables, lists or reads, and every plain `moxi`
-command. A command word that is a relative path (`./batch`) is the agent's own program.
+**The approval watch.** The raw forms that stop, disable or take away services' approval
+watch, naming its unit: `systemctl` `stop`, `disable`, `mask`, `kill`, `edit`, `revert`
+or `set-property`; `launchctl` `unload`, `bootout`, `disable`, `remove` or `kill`;
+`schtasks /delete`, `/end` and `/change ... /disable`; `Disable-ScheduledTask`,
+`Unregister-ScheduledTask` and `Stop-ScheduledTask`. The watch's name is read from
+services' store at the call; with no store there is nothing to refuse.
+
+**What passes:** whatever else only stops, disables, lists or reads, and every plain
+`moxi` command. A command word that is a relative path (`./batch`) is the agent's own program.
 
 **What it reads.** turns' shell reader reads the command, as PowerShell for Claude's
 `PowerShell`, Pi's `powershell` and Codex's `Bash` on Windows, as `sh` otherwise. Every
@@ -112,6 +119,10 @@ BATCH_FIX = AT_FIX + " If it's your own script, run it by path (./batch)."
 #: The refusal of an approval aim.
 AIM = ("Refused before it ran (schedule guard): this would answer an approval request, "
        "and only the operator answers those. Put the block to them and wait.")
+#: The refusal of a raw stop of the approval watch.
+WATCH_REFUSAL = ("Refused before it ran (schedule guard): services keeps this timer, its "
+                 "approval watch, while something is approved, and only the operator "
+                 "stops it.")
 #: The `moxi services` commands the fixes name.
 ADD_TIMER = "moxi services add NAME --timer --every N|--at TIME -- PROGRAM ARGS"
 ADD_DAEMON = "moxi services add NAME --enable -- PROGRAM ARGS"
@@ -216,6 +227,11 @@ MATCH_PARTS = (
     _all(["xdotool", "ydotool"], ["type"]),
     _all(["osascript"], ["keystroke"]),
     _word("wtype", "sendkeys"),
+    # A stop of the approval watch, which only a text naming its unit can be.
+    r"^(?=[\s\S]*" + _spelled("services") + _DROPS + r"[.\-]" + _DROPS
+    + _spelled("approvals") + r")[\s\S]*" + _word(
+        "systemctl", "launchctl", "schtasks", "disable-scheduledtask",
+        "unregister-scheduledtask", "stop-scheduledtask"),
 )
 MATCH = "|".join(MATCH_PARTS)
 #: The second guard's pre-filter, read case-blind: a word ending in `sh` (`bash`, `x.sh`,
@@ -282,11 +298,17 @@ def shell_dialect(harness: str, tool: str, *, system: str | None = None) -> str:
 
 
 def refusal(command: str, *, dialect: str = "sh", cwd: str | None = None,
-            codes: set[str] | None = None, rows: list | None = None) -> str | None:
+            codes: set[str] | None = None, rows: list | None = None,
+            watch: str | None = None) -> str | None:
     """The refusal for `command` read in `dialect`, or None. `cwd` is the folder a
-    relative path is opened from (none: such a file isn't opened). `codes` and `rows`
-    stand in for the waiting codes and the user rows in services' store."""
-    return _Reader(cwd, codes, rows).read(command, dialect, SCRIPT_DEPTH)
+    relative path is opened from (none: such a file isn't opened). `codes`, `rows` and
+    `watch` stand in for the waiting codes, the user rows and the approval watch's name
+    in services' store."""
+    return _Reader(cwd, codes, rows, watch).read(command, dialect, SCRIPT_DEPTH)
+
+
+#: A read of the store not made yet.
+_UNSET = object()
 
 
 def _turns() -> Any:
@@ -345,10 +367,11 @@ class _Reader:
     """One call's read: its folder, and the store's codes and rows once asked for."""
 
     def __init__(self, cwd: str | None, codes: set[str] | None,
-                 rows: list | None) -> None:
+                 rows: list | None, watch: object = None) -> None:
         self.cwd = cwd
         self._codes = codes
         self._rows = rows
+        self._watch = _UNSET if watch is None else watch
 
     # -- the store -----------------------------------------------------------------------
 
@@ -372,6 +395,35 @@ class _Reader:
             except Exception:  # noqa: BLE001 - a lookup that fails finds nothing
                 self._rows = []
         return self._rows
+
+    def watch_name(self) -> str | None:
+        """The approval watch's name, read from the store now; None with no store, one
+        that can't be read, or one that holds none."""
+        if self._watch is _UNSET:
+            try:
+                from . import store
+
+                found = store.read_watch()
+                self._watch = None if found is None else found.name
+            except Exception:  # noqa: BLE001 - a store that can't be read refuses nothing
+                self._watch = None
+        return self._watch
+
+    def names_watch(self, word: str) -> bool:
+        """Whether `word` names the approval watch's unit: its systemd unit, launchd
+        label (or plist), or Task Scheduler task, with or without this home's tag."""
+        name = self.watch_name()
+        if not name or _unread(word):
+            return False
+        last = re.split(r"[\\/]", word.casefold().rstrip("\\/"))[-1]
+        for suffix in (".timer", ".service", ".plist"):
+            last = last.removesuffix(suffix)
+        return re.fullmatch(rf"(?:moxi[-.](?:\S+[-.])?)?services[-.]{re.escape(name.casefold())}",
+                            last) is not None
+
+    def watch_stop(self, words: Sequence[str]) -> str | None:
+        """`WATCH_REFUSAL` when one of `words` names the approval watch's unit."""
+        return WATCH_REFUSAL if any(self.names_watch(w) for w in words) else None
 
     def held(self, unit: str, *, windows: bool = False) -> str | None:
         """The name of the user row that holds `unit`, or None."""
@@ -496,6 +548,8 @@ class _Reader:
         if not operands:
             return None
         verb, units = operands[0], operands[1:]
+        if verb in _WATCH_SYSTEMCTL and (reason := self.watch_stop(units)) is not None:
+            return reason
         if _unread(verb):
             kind, unit = TIMER, None
         elif verb in _TIMER_VERBS or verb in _EDIT_VERBS:
@@ -613,6 +667,8 @@ class _Reader:
         if not operands:
             return None
         verb = operands[0]
+        if verb in _WATCH_LAUNCHCTL and (reason := self.watch_stop(operands[1:])) is not None:
+            return reason
         if verb == "submit":
             return text(TIMER, services_fix(ADD_TIMER))
         if verb == "enable":
@@ -695,6 +751,10 @@ class _Reader:
             if word[:1] in ("/", "-") and len(word) > 1 and word.lstrip("/-")[:1].isalpha():
                 value = rest[index + 1] if index + 1 < len(rest) else None
                 options[word.lstrip("/-").casefold()] = value
+        stops = ("delete" in options or "end" in options
+                 or ("change" in options and "disable" in options))
+        if stops and options.get("tn") and self.names_watch(options["tn"]):
+            return WATCH_REFUSAL
         if "create" in options:
             kind = TIMER
         elif "change" in options:
@@ -723,6 +783,12 @@ class _Reader:
         if _other_account(params.get("user")):
             return text(TIMER, OPERATOR)
         return text(TIMER, services_fix(self._task_fix(params.get("taskname"))))
+
+    def scheduled_task_off(self, cmd: _Command) -> str | None:
+        """`Disable-`, `Unregister-` and `Stop-ScheduledTask` of the approval watch."""
+        params = _ps_params(cmd.rest)
+        task = params.get("taskname") or params.get("")
+        return self.watch_stop([task]) if task else None
 
     def reg(self, cmd: _Command) -> str | None:
         operands = [w for w in cmd.rest if not w.startswith(("/", "-"))]
@@ -788,6 +854,7 @@ _FORMS = {
     "busctl": _Reader.dbus,
     "crontab": _Reader.crontab,
     "dbus-send": _Reader.dbus,
+    "disable-scheduledtask": _Reader.scheduled_task_off,
     "enable-scheduledtask": _Reader.scheduled_task,
     "gdbus": _Reader.dbus,
     "launchctl": _Reader.launchctl,
@@ -803,9 +870,15 @@ _FORMS = {
     "set-itemproperty": _Reader.item_property,
     "set-scheduledtask": _Reader.scheduled_task,
     "set-service": _Reader.set_service,
+    "stop-scheduledtask": _Reader.scheduled_task_off,
     "systemctl": _Reader.systemctl,
     "systemd-run": _Reader.systemd_run,
+    "unregister-scheduledtask": _Reader.scheduled_task_off,
 }
+#: The verbs whose naming of the approval watch's unit is refused.
+_WATCH_SYSTEMCTL = frozenset({"disable", "edit", "kill", "mask", "revert", "set-property",
+                              "stop"})
+_WATCH_LAUNCHCTL = frozenset({"bootout", "disable", "kill", "remove", "unload"})
 
 #: systemctl's verbs that turn a unit on or add it to what starts; those of them that
 #: make a unit start at login; and those that change a unit's definition.

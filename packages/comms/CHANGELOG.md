@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- A chat is rung at most once every ten seconds, where it was once a minute, so an answer
+  that comes soon after the last ring wakes the chat in seconds. A ring still running
+  holds the next until it ends, and one ring still carries all the mail that waits. The
+  backoff after a refused ring keeps its minute's base (2, 4, 8 and 16 minutes, then
+  every 30), and the ringer still waits a minute before it looks again after a look that
+  failed, an alert it couldn't post, or a `claude` that couldn't be started. `ring` adds
+  `RING_BACKOFF_S`.
+- With the launcher installed, the daemon refuses a seat preset's name to a session the
+  launcher started as something else. Each adapter sends its session's launch id
+  (`MOXI_LAUNCHER_REQUEST`) with `bind` as `launch`, read once at its first bind: "" when
+  the variable isn't set, and nothing when the launcher's API can't be loaded. Before it
+  binds a name, the daemon asks the launcher's `seat_name` (interface 10). A session
+  launched under another name, or with no comms name, is refused `name-reserved` with
+  the seat's command. A session started outside the launcher binds with a mark, and so
+  does one whose wrapper sent no launch, or whose launch the log doesn't have or can't
+  read. `agents`' `seat_mark`, `api.Agent.seat_mark`, `api.RosterRow.seat_mark` and
+  `--json` carry the mark. `moxi comms agents` prints `not launched as seat NAME: REASON`
+  after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
+  kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
+  presets that can't be read, the bind goes on as before.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and
@@ -12,6 +32,9 @@
   launch's, takes the copy the new binding is handed into a digest of its own, and acks it
   by that turn's end; a turn that did not answer still gets the mail again. Sessions
   already running when this is installed repeat as before until launched again.
+- A session with a comms name loads comms' wire module in its turns process at its
+  `start`, so a later change to that file makes the session read as running old code. A
+  session with no comms name loads none of it.
 - While the connector module is installed, only a binding of adapter kind `connector`
   binds the names `[connector] identity` and `identities` list: the daemon refuses
   another kind `name-reserved`, reading the names at each bind, and mail for such a name

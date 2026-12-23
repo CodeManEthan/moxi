@@ -548,8 +548,10 @@ def test_config_set_with_a_failing_units_from_says_the_key_was_not_checked(w, ca
             "once it is fixed") in out
 
 
-def test_the_config_verb_exits_1_when_the_units_fail(w, capsys):
+def test_the_config_verb_exits_1_when_the_units_fail(w, capsys, monkeypatch):
     from moxi import cli
+
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
 
     w.script("moxi-demo-relay")
     w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}}")
@@ -561,10 +563,13 @@ def test_the_config_verb_exits_1_when_the_units_fail(w, capsys):
         "demo")))["relay.enabled"] is True
 
 
-def test_the_config_verb_with_json_puts_the_units_lines_in_its_one_object(w, capsys):
+def test_the_config_verb_with_json_puts_the_units_lines_in_its_one_object(
+        w, capsys, monkeypatch):
     import json
 
     from moxi import cli
+
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
 
     w.script("moxi-demo-relay")
     w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}}")

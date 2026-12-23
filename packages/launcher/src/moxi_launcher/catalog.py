@@ -167,9 +167,10 @@ What this module gives the rest of the launcher:
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
   `when` and `offered_with` state, each refused with its own words, and the rules no row
-  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), a
-  `stop_at` is a multiple `<k>x` past a `warn_at` mark (`refuse_stop_mark`), and a
-  `hand_in_root` names an existing folder (`refuse_hand_in_root`).
+  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), a set
+  `warn_at` is `off` or a warning mark (`refuse_warn_mark`), a `stop_at` is a multiple
+  `<k>x` past a `warn_at` multiple (`refuse_stop_mark`), and a `hand_in_root` names an
+  existing folder (`refuse_hand_in_root`).
 - `Row.check(value)` and `Row.tokens(mode, value, cwd=...)`: a value checked against its
   row, and the tokens one mode spells it as.
 - `fit(harness, mode, values, chosen)`: the modes rule. A composed command carries only
@@ -2712,12 +2713,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
       `offered_with` row is at its default, which leaves it nothing to do.
 
     A row not in `values` is not offered here and is not looked at. First come
-    `refuse_scratch_recycle`, `refuse_stop_mark` and `refuse_hand_in_root`, so a launch,
-    its preview and `presets check` all refuse those in their own words. Run limits are checked
+    `refuse_scratch_recycle`, `refuse_warn_mark`, `refuse_stop_mark` and
+    `refuse_hand_in_root`, so a launch, its preview, `presets check` and a preset's save
+    all refuse those in their own words. Run limits are checked
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
     refuse_compact_recycle(values)
+    refuse_warn_mark(values)
     refuse_stop_mark(values)
     refuse_hand_in_root(values)
     from . import run_limit
@@ -2782,10 +2785,17 @@ def refuse_compact_recycle(values: Mapping[str, object]) -> None:
 
 class StopMark(Refused):
     """A `stop_at` a launch can't take: not a multiple `<k>x`, on a launch that warns at
-    no mark, not past its `warn_at` mark, or on a launch whose session can't relaunch
-    itself, the stop's one way out (`presets.resolve` refuses that last)."""
+    no mark or at a percent of the context window, not past its `warn_at` mark, or on a
+    launch whose session can't relaunch itself, the stop's one way out
+    (`presets.resolve` refuses that last)."""
 
     code = "stop-mark"
+
+
+class WarnMark(Refused):
+    """A set `warn_at` that is neither `off` nor a warning mark (`selfrecycle.is_mark`)."""
+
+    code = "warn-mark"
 
 
 #: The row holding the mark past which a session may only wrap up.
@@ -2796,6 +2806,12 @@ STOP_USAGE_INTERFACE = 3
 USAGE_CLI = "usage_cli"
 #: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.
 CLI_USAGE_INTERFACE = 16
+#: usage's interface that has `is_mark`: a warning mark is a named mark or a percent of
+#: the context window.
+MARK_USAGE_INTERFACE = 20
+#: The hint of a `warn_at` that names no mark, where usage takes a percent.
+WARN_MARK_HINT = ("set it to 1x, 1.5x or 2x, to a whole percent of the context window "
+                  "from 1% to 90% such as 30%, or to off")
 #: The hint of a `stop_at` on a launch that warns at no mark.
 STOP_WARN_HINT = "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
 #: The hint of a `stop_at` that is not a multiple `<k>x`.
@@ -2805,10 +2821,13 @@ STOP_FORM_HINT = ("set it to a multiple <k>x past warn_at, k a number of at most
 
 def refuse_stop_mark(values: Mapping[str, object]) -> None:
     """Refuse `StopMark` when `values` set a `stop_at` that is not a multiple `<k>x` (by
-    usage's `cost_multiple`), or set one on a launch whose `warn_at` is not a mark (with
-    the hint to set `warn_at` first, so the warning always comes before the stop), or
-    whose k is not above `warn_at`'s, naming that mark. A usage without the stop
-    (`STOP_USAGE_INTERFACE`) refuses any `stop_at`."""
+    usage's `cost_multiple`), or set one on a launch whose `warn_at` is not one of the
+    named marks (with the hint to set `warn_at` first, so the warning always comes
+    before the stop), or whose k is not above `warn_at`'s, naming that mark. Where
+    `warn_at` is no named mark, a value that is no mark at all meets `refuse_warn_mark`
+    first; a percent of the context window is refused in words of its own, since which
+    of the two comes first isn't known before the session runs. A usage without the
+    stop (`STOP_USAGE_INTERFACE`) refuses any `stop_at`."""
     stop = values.get(STOP_AT)
     if not is_set(stop):
         return
@@ -2825,12 +2844,37 @@ def refuse_stop_mark(values: Mapping[str, object]) -> None:
         raise StopMark(STOP_AT, f"stop_at cannot be {stop!r}", STOP_FORM_HINT)
     warn = values.get(selfrecycle.WARN_AT)
     if warn not in selfrecycle.MARKS:
+        refuse_warn_mark(values)
+        if selfrecycle.is_mark(warn):
+            raise StopMark(STOP_AT, f"stop_at needs a warn_at multiple before it, and "
+                                    f"warn_at {warn} is a percent of the context window: "
+                                    "which comes first isn't known before the session runs",
+                           STOP_WARN_HINT)
         raise StopMark(STOP_AT, f"stop_at needs a warn_at mark before it, and this launch "
                                 f"warns at none (warn_at {warn or 'unset'})", STOP_WARN_HINT)
     below = found.api.cost_multiple(warn)
     if k <= below:
         raise StopMark(STOP_AT, f"stop_at {stop} is not past warn_at {warn}",
                        f"set stop_at past {warn}, such as {below + 0.5:g}x")
+
+
+def refuse_warn_mark(values: Mapping[str, object]) -> None:
+    """Refuse `WarnMark` when `values` set a `warn_at` (`is_set`) that is neither `off`
+    nor a warning mark (`selfrecycle.is_mark`), the text as it is written: no trimming.
+    The hint offers a percent only where the usage here takes one
+    (`MARK_USAGE_INTERFACE`)."""
+    from . import selfrecycle
+
+    warn = values.get(selfrecycle.WARN_AT)
+    if not is_set(warn) or warn == "off" or selfrecycle.is_mark(warn):
+        return
+    from moxi import modules
+
+    found = modules.load("usage", interface=MARK_USAGE_INTERFACE)
+    hint = WARN_MARK_HINT if found.ok and found.api is not None else (
+        "set it to 1x, 1.5x, 2x or off; a percent of the context window needs a newer "
+        f"usage: upgrade {names.distribution('usage')}")
+    raise WarnMark(selfrecycle.WARN_AT, f"warn_at cannot be {warn!r}", hint)
 
 
 class HandInRoot(Refused):
@@ -3038,7 +3082,9 @@ def build_parser(harness: str, *, available: Callable[[str], bool] | None = None
 
 
 def _add_option(parser: argparse.ArgumentParser, row_: Row) -> None:
-    common = {"dest": row_.name, "default": None, "help": row_.doc}
+    # argparse reads a help text as a format: a bare percent sign in it fails, on some
+    # Python versions as soon as the option is added.
+    common = {"dest": row_.name, "default": None, "help": row_.doc.replace("%", "%%")}
     if row_.type == "bool":
         parser.add_argument(row_.option, action=argparse.BooleanOptionalAction, **common)
     elif row_.optional_value:
