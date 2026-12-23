@@ -515,6 +515,19 @@ def hanging_test_name(package: Path, n: int, beside: str) -> tuple[str, int, int
     raise AssertionError("no name found")
 
 
+def bound_for_stacks_after(start_s: float) -> float:
+    """The shortest part bound, 12 s at least, whose run writes its stacks twice
+    `start_s` after it starts: the part keeps back part of its bound to cut the run, and
+    the kit writes the stacks a lead or half the run's bound before that bound
+    (`_Steps.stacks_env` in check.py)."""
+    bound_s = 12.0
+    while True:
+        suite_s = bound_s - min(precheck.CUT_MARGIN_S, bound_s / 4)
+        if max(suite_s - check.STACKS_LEAD_S, suite_s / 2) >= 2 * start_s:
+            return bound_s
+        bound_s += 1
+
+
 def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, monkeypatch):
     """The real part: a pytest run of a shard holding one test that never ends."""
     package = repo / "packages/sessions"
@@ -544,17 +557,24 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
         deadline = None if bound_s is None else time.time() + bound_s
         return precheck._execute(context, deadline)
 
-    cut = execute(f"{k}/4", bound_s=12)
+    # The stacks show the hung test only once it runs, so they are written well after
+    # the time a run of this shard takes to start here: a run of the empty shard, which
+    # starts and collects the same, tells it.
+    nothing = execute(f"{empty}/4", bound_s=60)
+    assert nothing["ok"] is True and nothing["selected"] == 0 and nothing["cut"] is False
+    bound_s = bound_for_stacks_after(nothing["duration_s"])
+
+    cut = execute(f"{k}/4", bound_s=bound_s)
     assert cut["cut"] is True and cut["ok"] is False
-    assert cut["selected"] == 1 and cut["duration_s"] < 12
+    assert cut["selected"] == 1 and cut["duration_s"] < bound_s
     said = Path(cut["log"]).read_text()
     stacks = repo / precheck.RUN_DIR / f"tests.sessions.{k}of4.stacks"
     assert f"tests:sessions:{k}/4: its tests ran past their" in said
     assert str(stacks) in said
-    assert any(name in one.read_text() for one in stacks.iterdir())
-
-    nothing = execute(f"{empty}/4", bound_s=60)
-    assert nothing["ok"] is True and nothing["selected"] == 0 and nothing["cut"] is False
+    written = {one.name: one.read_text() for one in stacks.iterdir()}
+    assert any(name in text for text in written.values()), (
+        f"no stacks name {name}; the empty shard ran {nothing['duration_s']} s, the bound"
+        f" was {bound_s} s; the stacks: {written}")
 
     given = handed(repo, ("sessions",))
     given += [part(repo, f"tests:sessions:{k}/4", cut),
