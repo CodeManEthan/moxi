@@ -810,10 +810,11 @@ def _shortcut(argv: list[str]) -> int:
 
 _CONFIG_USAGE = """\
 usage: moxi config <module> [show [--json]|path|check|init]
-       moxi config set <module> <key> <value> [--by WHO] [--json]
+       moxi config set <module> <key> <value> [--by WHO] [--json] [--request ID]
        moxi config set <module> <key> (--add VALUE | --remove VALUE) [--by WHO] [--json]
-       moxi config unset <module> <key> [--by WHO] [--json]
-       moxi config answer <module> <key> on|off [--by WHO] [--json]
+                                                                      [--request ID]
+       moxi config unset <module> <key> [--by WHO] [--json] [--request ID]
+       moxi config answer <module> <key> on|off [--by WHO] [--json] [--request ID]
 """
 
 
@@ -1288,6 +1289,7 @@ def _config_change(op: str, argv: list[str]) -> int:
                            help="remove one item from a list")
     parser.add_argument("--by", default="cli", metavar="WHO",
                         help="who makes the change, for the history (default: cli)")
+    _request_argument(parser)
     parser.add_argument("--json", action="store_true",
                         help="print one JSON object, {changed, problem, fix, units}, and "
                              "nothing else on stdout; the exit code is the same")
@@ -1307,22 +1309,19 @@ def _config_change(op: str, argv: list[str]) -> int:
     from . import config
     from .units import unwritten_timers
 
-    if config.table_of(args.module, args.key) is not None:
-        return _table_change(args, op, value)
-    refused = _person_fence(args.module, args.key, op, value)
-    if refused is not None:
-        if args.json:
-            _change_json(changed=False, problem=refused, fix=None, units=[])
-        else:
-            _error(f"config {op} {args.module} {args.key}: {refused}")
-        from . import exit as codes
-
-        return codes.REFUSED
+    verb = "set" if op in ("add", "remove") else op
+    table = config.table_of(args.module, args.key) is not None
+    passed = _person_fence(args, verb, op, value, table=table)
+    if not passed.go:
+        return _fence_refused(args, verb, passed)
+    if table:
+        return _table_change(args, op, value, passed)
     _record_module_keys(args.module)
     try:
-        changed = config._change(args.module, args.key, op, value, by=args.by, text=True)
+        changed = config._change(args.module, args.key, op, value, by=args.by, text=True,
+                                 base=passed.base)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         units: list[str] = []
         failed = op in ("set", "unset") and any(
@@ -1367,6 +1366,7 @@ def _config_answer(argv: list[str]) -> int:
     parser.add_argument("answer", choices=("on", "off"), help="the answer")
     parser.add_argument("--by", default="cli", metavar="WHO",
                         help="who answers, for the history (default: cli)")
+    _request_argument(parser)
     parser.add_argument("--json", action="store_true",
                         help="print one JSON object, {changed, problem, fix, units}, and "
                              "nothing else on stdout; the exit code is the same")
@@ -1387,22 +1387,23 @@ def _config_answer(argv: list[str]) -> int:
             refused = found.reason
     if refused is None and (found is None or args.key not in found.questions):
         refused = f"{args.key} is not one of {args.module}'s install questions"
-    if refused is None:
-        refused = _person_fence(args.module, args.key, "set", value)
     if refused is not None:
         if args.json:
             _change_json(changed=False, problem=refused, fix=None, units=[])
         else:
             _error(f"config answer {args.module} {args.key}: {refused}")
         return codes.REFUSED
+    passed = _person_fence(args, "answer", "set", value, table=False)
+    if not passed.go:
+        return _fence_refused(args, "answer", passed)
     _record_module_keys(args.module)
     try:
         with held():
             changed = config._change(args.module, args.key, "set", value, by=args.by,
-                                     text=True)
+                                     text=True, base=passed.base)
             _questions.record(args.module, args.key)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         units: list[str] = []
         failed = any(not a.ok for a in config.apply_units(args.module, args.key,
@@ -1417,57 +1418,89 @@ def _config_answer(argv: list[str]) -> int:
     return 1 if any(not a.ok for a in applied) else 0
 
 
-#: The refusal of a change only the person may make, run inside an agent's session:
-#: `what` is the words of the module's `CONFIG_FENCE`.
-PERSON_ONLY_REFUSED = ("{what} is for the person at the keyboard, and this command runs "
-                       "inside an agent session ({harness}). Ask them to run it.")
+def _request_argument(parser) -> None:
+    parser.add_argument("--request", metavar="ID",
+                        help="make a change the operator approved, once: the request id "
+                             "that asking for it printed")
 
 
-def _person_fence(module: str, key: str, op: str, value) -> str | None:
-    """The refusal of a `set` or `unset` that only the person at the keyboard may make,
-    else None: one that would turn one of the module's timers or daemons on, from a run
-    that isn't the person's own (`moxi.units._turn_on`), and one the module's own
-    `CONFIG_FENCE` names (`moxi.config.person_only`), from inside an agent's session
-    (`moxi.terminal.agent()`). A change the key refuses, or one that does neither, is
-    left to the change itself."""
-    from . import config, terminal
+def _person_fence(args, verb: str, op: str, value, *, table: bool):
+    """Whether the change `args` names may be written now, as a `moxi._operator_change.Gate`:
+    one that would turn one of the module's timers or daemons on is refused from a run
+    that isn't the person's own (`moxi.units._turn_on`); one the module keeps for the
+    operator (its `CONFIG_FENCE`, or a table hook's `person_only`) is judged and, from
+    anyone else's run, asked or, with `--request`, written once over the file that was
+    judged (`moxi._operator_change.gate`). A change the key refuses, or one that does
+    neither, is left to the change itself."""
+    from . import _operator_change
+    from . import exit as codes
     from .units import _turn_on
 
-    refused = _turn_on.refusal(module, key, op, value)
-    if refused is not None:
-        return refused
-    try:
-        what = config.person_only(module, key, op, value)
-    except config.ConfigError:
-        return None
-    harness = None if what is None else terminal.agent()
-    if harness is None:
-        return None
-    return PERSON_ONLY_REFUSED.format(what=what, harness=harness)
+    if not table and op in ("set", "unset"):
+        refused = _turn_on.refusal(args.module, args.key, op, value)
+        if refused is not None:
+            return _operator_change.Gate(go=False, code=codes.REFUSED, text=refused)
+    return _operator_change.gate(args.module, args.key, op, value,
+                                 argv=_shown_command(args, verb, op, value),
+                                 request=args.request)
 
 
-def _change_refused(args, exc) -> int:
-    """Say the refusal `exc` of `moxi config set` or `unset`, and return its exit."""
+def _shown_command(args, verb: str, op: str, value) -> list[str]:
+    """The `moxi config` command `args` ran, as a refusal shows it to the operator and a
+    request holds it: no `--json` or `--request`, an item as `--add=VALUE` or
+    `--remove=VALUE`, and `--by=WHO` when it isn't the default."""
+    argv = ["moxi", "config", verb, args.module, args.key]
+    if verb == "answer":
+        argv.append(args.answer)
+    elif op in ("add", "remove"):
+        argv.append(f"--{op}={value}")
+    elif op == "set":
+        argv.append(value)
+    if args.by != "cli":
+        argv.append(f"--by={args.by}")
+    return argv
+
+
+def _fence_refused(args, verb: str, passed) -> int:
+    """Say the fence's refusal `passed` of `moxi config set`, `unset` or `answer`, and
+    return its exit."""
     if args.json:
+        _change_json(changed=False, problem=passed.text, fix=passed.fix, units=[])
+    else:
+        _error(f"config {verb} {args.module} {args.key}: {passed.text}")
+    return passed.code
+
+
+def _change_refused(args, exc, request: str | None = None) -> int:
+    """Say the refusal `exc` of `moxi config set` or `unset`, and return its exit. A write
+    that used the operator's yes of `request` gives it back first, and says so."""
+    from . import _operator_change
+
+    freed = _operator_change.release(request)
+    if args.json:
+        if freed:
+            print(freed, file=sys.stderr)
         _change_json(changed=False, problem=_json_problem(exc, args.module, args.key),
                      fix=exc.fix, units=[])
     else:
         _error(str(exc))
+        if freed:
+            _error(freed)
     return exc.exit_code
 
 
-def _table_change(args, op: str, value) -> int:
+def _table_change(args, op: str, value, passed) -> int:
     """`moxi config set` and `unset` of a row of a table the module declares
-    (`moxi.config.change_table`): the same lines, exits and `--json` object as a config
-    key's, then the module's warning lines, `warning: <line>` each, on stdout (on stderr
-    with `--json`). A row applies no units."""
+    (`moxi.config.change_table`), over the file the fence judged (`passed.base`): the same
+    lines, exits and `--json` object as a config key's, then the module's warning lines,
+    `warning: <line>` each, on stdout (on stderr with `--json`). A row applies no units."""
     from . import config
 
     try:
         changed, warnings = config.change_table(args.module, args.key, op, value,
-                                                by=args.by)
+                                                by=args.by, base=passed.base)
     except config.ConfigError as exc:
-        return _change_refused(args, exc)
+        return _change_refused(args, exc, passed.request)
     if args.json:
         for line in warnings:
             print(f"warning: {line}", file=sys.stderr)

@@ -2773,6 +2773,56 @@ moxi	packages/moxi/src/moxi/_guard_impl.py	return "HOME" if env.get("HOME") else
 moxi	packages/moxi/src/moxi/_guard_impl.py	if env.get(f"{prefix}HOME"):	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/_guard_impl.py	return f"{prefix}HOME"	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/paths.py	the account's home in the user database (never `HOME`) and, on Linux, logind's	keep	HOME	HOME
+moxi	packages/moxi/tests/test_config_fence.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+moxi	packages/moxi/tests/test_config_fence.py	"set": (("set", "demo", "name", "x"), "name"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"add": (("set", "demo", "programs", "--add", "x"), "programs"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"remove": (("set", "demo", "programs", "--remove", "y"), "programs"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	"row-set": (("set", "demo", "rows.backup", "tar"), "rows.backup"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "name", "first")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "programs", "--add", "y")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(d, capsys, "set", "demo", "rows.backup", "old")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "a b")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, out, _ = run(capsys, "config", "set", "demo", "name", "x", "--json")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert answer["fix"] == shown("moxi", "config", "set", "demo", "name", "x",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x")[0] == 75	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_, _, err = run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_, _, err = run(capsys, "config", "set", "demo", "name", "y")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--by", "ui")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert shown("moxi", "config", "set", "demo", "name", "x", "--by=ui") in err	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x", "--by", "ui")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "other", "x")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "rows.mode", "a")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "other", "x", "--request", "R9")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "local.retain_days", "many")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "rows.backup", "tar")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "x", "--request", "R1")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "back")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--request", "R1")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	(("set", "demo", "name", "y"), "it was for another change"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	(("set", "demo", "programs", "--add", "x"), "it was for another change"),	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "moved")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "tar",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x", "--request", "R7")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	run(capsys, "config", "set", "demo", "name", "refused")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "refused",	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	_not_asked(err, "moxi", "config", "set", "demo", "name", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "--", "-x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "programs", "--add=-x")[0] == 75	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "boom")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert run(capsys, "config", "set", "demo", "name", "boom")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	seed(demo, capsys, "set", "demo", "name", "first")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	found = config.judged("demo", "name", "set", "x")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert config.judged("demo", "other", "set", "x").words is None	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	row = config.judged("demo", "rows.backup", "set", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	argv = ["moxi", "config", "set", "demo", "name", "it's \"q\" $HOME"]	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	plain = ["moxi", "config", "set", "demo", "name", "it's $HOME", "--add=a b"]	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	quoted = ["moxi", "config", "set", "demo", "name", 'say "hi" \\']	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "name", "a 'b'", "--by", "me")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	assert err.rstrip().endswith(shown("moxi", "config", "set", "demo", "name", "a 'b'",	keep	set	set
 moxi	packages/moxi/tests/test_unfenced.py	DROPPED = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE",	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	return {"HOME": str(home), paths.ANCHOR_HOME_ENV: str(home)}	keep	HOME	HOME
 moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(home)}, account=False)	keep	HOME	HOME
@@ -9453,7 +9503,13 @@ rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.round is None and stag
 rounds	packages/rounds/src/moxi_rounds/exists.py	if stage.id in row.stages and stage.round is None and stage.repo]	keep	round	round
 rounds	packages/rounds/tests/design_kit.py	if isinstance(one, dict) and "repo" in one and "round" not in one	keep	round	round
 moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that only the person at the keyboard may make,	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	verb = "set" if op in ("add", "remove") else op	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	passed = _person_fence(args, "answer", "set", value, table=False)	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	if not table and op in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	elif op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/config.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/config.py	if op not in ("set", "unset", "add", "remove"):	keep	set	set
+moxi	packages/moxi/src/moxi/config.py	if found.state != modules.PRESENT or op not in ("set", "unset") or not row:	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	@pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	ids=["set", "unset"])	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0	keep	set	set
