@@ -62,7 +62,9 @@ edit of the file still change the key, and the variable holds no value for it.
 `MOXI_UI_PERSON` is an internal hand-off, not a setting. Settings removes any inherited
 value from an unmarked write child and sets it to `1` only on its own `moxi config set`,
 `unset` or `answer` child for a request from a person-marked session. Read children never
-receive a value added by Settings.
+receive a value added by Settings. Turning a module's timer or daemon on needs that mark:
+from a page not signed in with `moxi ui open` at the operator's own terminal, that change is
+refused and says why, and every other change of the same save is still made.
 
 ## The Settings page
 
@@ -651,7 +653,7 @@ code. No domain, no key to type.
 | `devices` | lists the paired devices |
 | `revoke <id>` | deletes a device; its sessions end within 2 s |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
-| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry |
+| `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
 | `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 Each verb works on files: none calls the shell, so none needs a browser session.

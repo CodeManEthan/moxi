@@ -128,9 +128,10 @@ def _row(row: api.RosterRow) -> dict:
     out["harness"] = _harness(row)
     for key in ("directors", "policy_directors", "awaiting"):
         out[key] = list(out[key] or ())
-    if out["cache"] is not None:
-        out["cache"] = {key: getattr(out["cache"], key, None)
-                        for key in ROW.items["cache"].items}
+    for key in ("cache", "seat_mark"):
+        if out[key] is not None:
+            out[key] = {field: getattr(out[key], field, None)
+                        for field in ROW.items[key].items}
     for key, value in out.items():
         if not _fits(value, ROW.items[key]):
             raise ValueError(f"a roster row's {key} is not of its declared type")

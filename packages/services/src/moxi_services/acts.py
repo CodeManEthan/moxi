@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -91,6 +92,14 @@ BY = approvals.BY_ACTS
 LOCK_TIMEOUT = 30.0
 #: The kinds of plan the core may make for a unit that it will write.
 _WRITES = ("add", "change", "keep")
+#: Who a turn-off or hold for a changed row is recorded as made by.
+BY_CHANGE = "moxi services, for a changed row"
+#: What a command prints when it turned off a changed row the operator approved.
+TURNED_OFF = ("This changed a timer the operator approved, so it is off now, and they are "
+              "being told. Run `moxi services enable {id}` to ask for approval of the new "
+              "version.")
+#: Who a `remove` is for, while it runs.
+_remover = threading.local()
 
 Row = UserRow | ModuleRow
 
@@ -193,8 +202,31 @@ def _refuse_own_name(name: str) -> None:
     """`Refused` (exit 3) when `name` is one of services' own units, which no user row
     may take."""
     kind = rows.own_units().get(name)
+    if kind is None and name == _reserved_watch_name():
+        kind = "timer"
     if kind is not None:
         raise Refused(f"{name} is services' own {kind}; choose another name", None)
+
+
+def _reserved_watch_name() -> str | None:
+    """The approval watch's name, which no user row may take: the store's, or the name
+    it would take when the store holds none yet."""
+    from . import watch
+
+    try:
+        return watch.reserved_name()
+    except ServicesError:
+        return None
+
+
+def _refuse_watch(row: Row, act: str) -> None:
+    """`Refused` (exit 3) when `row` is the approval watch and this run is not the
+    person's: services keeps it while something is approved."""
+    from . import watch
+
+    if watch.is_watch(row) and not approvals.is_person():
+        raise Refused(f"{row.id}: {watch.KEEPS}; only the operator at their own terminal "
+                      f"can {act} it", None)
 
 
 def adopted_kind(ref: str, *, is_timer: bool = False) -> str | None:
@@ -401,6 +433,8 @@ def _run(act: str, ident: str, *, by: str) -> Outcome:
 
 def _run_body(ident: str, act: str, *, by: str, lines: list[str]):
     row = resolve(ident)
+    if act != "start":
+        _refuse_watch(row, act)
     _refuse_unless_actable(row)
     call = getattr(units, act)
     if isinstance(row, ModuleRow) and row.kind == "daemon":
@@ -488,6 +522,8 @@ def _switch_body(ident: str, *, enabled: bool, by: str,
                  caller: approvals.Caller | None, lines: list[str]):
     caller = approvals.other() if caller is None else caller
     row = resolve(ident)
+    if not enabled:
+        _refuse_watch(row, "disable")
     _refuse_unless_actable(row)
     if isinstance(row, UserRow) and row.kind == "triggered":
         raise Refused(f"{row.id} runs when another unit's run ends; turn that unit's "
@@ -503,13 +539,97 @@ def _switch_body(ident: str, *, enabled: bool, by: str,
     return _other_on(ident, caller, by=by, lines=lines)
 
 
-def _settle(row: Row, *, by: str = approvals.BY_OUTSIDE) -> None:
+def _settle(row: Row, *, by: str = approvals.BY_OUTSIDE,
+            lines: list[str] | None = None) -> None:
     """Record what a read works out of `row`'s standing approval now
-    (`approvals.settle`). The caller holds the core lock."""
+    (`approvals.settle`), and finish the mark that leaves. The caller holds the core
+    lock."""
     ledger = store.read_ledger()
     if ledger.standing(row.id) is not None:
-        approvals.settle(row, ledger, approvals.read_digest(row), flag=state.flag(row),
-                         st=state.read_one(row), by=by)
+        _settle_read(row, ledger, approvals.read_digest(row), flag=state.flag(row),
+                     st=state.read_one(row), by=by, lines=lines)
+
+
+def _settle_read(row: Row, ledger: store.Ledger, digest: approvals.Digest, *,
+                 flag: bool | None, st, by: str = approvals.BY_OUTSIDE,
+                 lines: list[str] | None = None) -> store.Approval | None:
+    """`approvals.settle`, then the mark it left finished at once (the order of
+    `finish_marks`). The caller holds the core lock."""
+    standing = approvals.settle(row, ledger, digest, flag=flag, st=st, by=by)
+    if standing is None and ledger.standing(row.id) is not None:
+        mark = store.read_ledger().mark(row.id)
+        said = _Lines()
+        if mark is not None and _finish_mark(mark, said) and mark.mark == "to turn off" \
+                and lines is not None:
+            said.append(TURNED_OFF.format(id=approvals.arg(row)))
+        if lines is not None:
+            lines.extend(said)
+    return standing
+
+
+def finish_marks(lines: list[str] | None = None) -> int:
+    """Finish every mark on record, under the core lock: a changed row turned off, an
+    adopted daemon's new version held back, and the mark cleared. A mark whose step fails
+    stays for the next run. Returns how many are left. Never raises for a step that
+    failed."""
+    lines = [] if lines is None else lines
+    said = _Lines()
+    try:
+        marks = store.read_ledger().marks
+        if not marks:
+            return 0
+        with _locked():
+            for mark in store.read_ledger().marks:
+                _finish_mark(mark, said)
+        return len(store.read_ledger().marks)
+    except ServicesError as exc:
+        said.append(f"a turn-off still to finish was left for the next run: {exc.reason}")
+        return -1
+    finally:
+        lines.extend(said)
+
+
+def _finish_mark(mark: store.Mark, lines: list[str]) -> bool:
+    """Do what `mark` says is left, and clear it; whether it is done."""
+    try:
+        row = resolve(mark.row)
+    except Refused:
+        store.write(lambda c: store.clear_mark(c, mark.row))
+        return True
+    done = True
+    if mark.mark == "to turn off":
+        if not approvals.reads_off(row, state.read_one(row), flag=state.flag(row)):
+            try:
+                code, _fix = _switch_row(row, enabled=False, by=BY_CHANGE, lines=lines)
+            except ServicesError as exc:
+                lines.append(f"{row.id}: {exc.reason}")
+                code = moxi.exit.ERROR
+            done = code == moxi.exit.OK
+    elif isinstance(row, UserRow) and row.form == "adopted" and row.kind == "daemon":
+        acted = units.hold(row.unit)
+        lines.extend(getattr(acted, "lines", ()) or ())
+        done = bool(getattr(acted, "ok", False))
+        if done:
+            store.write(lambda c: store.set_hold(c, row.id, row.unit))
+    if done:
+        store.write(lambda c: store.clear_mark(c, mark.row))
+    return done
+
+
+def _release(row: Row, lines: list[str]) -> None:
+    """Release the hold of an adopted daemon's earlier version, once its new one is
+    approved and on, or the row removed."""
+    try:
+        held = store.read_ledger().hold(row.id)
+    except ServicesError:
+        return
+    if held is None:
+        return
+    acted = units.release(held.unit)
+    if getattr(acted, "ok", False):
+        store.write(lambda c: store.clear_hold(c, row.id))
+    else:
+        lines.extend(getattr(acted, "lines", ()) or ())
 
 
 def settle_seen(views: Sequence[verdict.View]) -> None:
@@ -523,7 +643,7 @@ def settle_seen(views: Sequence[verdict.View]) -> None:
             if approvals.applies(view.row) and approvals.moved(
                     view.row, ledger, flag=view.flag, st=view.st):
                 with between_acts(LOCK_TIMEOUT):
-                    _settle(resolve(view.row.id))
+                    _settle(resolve(view.row.id), lines=[])
     except ServicesError:
         return
 
@@ -536,7 +656,7 @@ def _turn_off(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
     with _locked():
         row = resolve(ident)
         if caller.kind == approvals.OTHER_KIND:
-            _settle(row)
+            _settle(row, lines=lines)
         code, fix = _switch_row(row, enabled=False, by=by, lines=lines)
         if code == moxi.exit.OK:
             approvals.turned_off(row, caller)
@@ -560,10 +680,10 @@ def _page_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str])
     (approvals' rule), all under the core lock."""
     with _locked():
         row = resolve(ident)
-        _settle(row)
+        _settle(row, lines=lines)
         code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
         if code == moxi.exit.OK:
-            _settle(resolve(ident), by=caller.name or by)
+            _settle(resolve(ident), by=caller.name or by, lines=lines)
     return code, fix
 
 
@@ -578,8 +698,17 @@ def _person_on(ident: str, *, by: str, lines: list[str]):
     if code == moxi.exit.OK and digest.value is not None:
         with _locked():
             approvals.record(row, digest.value, way="terminal", pointer=None,
-                             by=approvals.BY_PERSON, used_by=approvals.BY_PERSON)
+                             by=approvals.BY_PERSON, used_by=approvals.BY_PERSON,
+                             block=digest.block)
+            _clear_mark(row)
+            _release(row, lines)
     return code, fix
+
+
+def _clear_mark(row: Row) -> None:
+    """The operator's own turn-on of a marked row: what the mark left is theirs now."""
+    if store.read_ledger().mark(row.id) is not None:
+        store.write(lambda c: store.clear_mark(c, row.id))
 
 
 def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
@@ -609,8 +738,16 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
         if digest.value is None:
             raise Refused(f"{digest.problem}; no request is recorded and nothing is "
                           "turned on", None)
-        standing = approvals.settle(row, ledger, digest, flag=state.flag(row),
-                                    st=state.read_one(row))
+        standing = _settle_read(row, ledger, digest, flag=state.flag(row),
+                                st=state.read_one(row), lines=lines)
+        if standing is None and not ledger.mark(row.id) and approvals.install_yes(row):
+            # A yes typed at `moxi install` for exactly this version: recorded now.
+            taken = store.read_ledger().taken
+            if (row.id, digest.value) not in taken:
+                approvals.record(row, digest.value, way="install", pointer=None,
+                                 by=approvals.BY_INSTALL, block=digest.block)
+                standing = store.read_ledger().standing(row.id)
+        ledger = store.read_ledger()
         waiting = ledger.waiting(row.id)
         if caller.message is not None:
             refused = approvals.message_refusal(message, waiting, connector,
@@ -620,15 +757,17 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
             if refused is None:
                 approvals.record(row, digest.value, way="comms",
                                  pointer=f"comms:{caller.message}",
-                                 by=str(message["author"].get("name")))
+                                 by=str(message["author"].get("name")),
+                                 block=digest.block)
                 standing = store.read_ledger().standing(row.id)
         if refused is None and standing is not None and standing.digest == digest.value:
             code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
         elif refused is None:
             if decline is not None and decline.live and decline.digest == digest.value:
                 raise Refused(approvals.declined_text(row, decline), None)
-            request = approvals.ask(row, digest,
-                                    asked_by=caller.name or approvals.asker_name())
+            name, kind = ((caller.name, caller.asker) if caller.name
+                          else approvals.asker())
+            request = approvals.ask(row, digest, asked_by=name, asker=kind)
     # The ways are read after the lock: each is a read of comms.
     if refused is not None:
         lines.append(f"{row.id}: comms:{caller.message} does not approve it: {refused}. "
@@ -644,6 +783,7 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
     if code == moxi.exit.OK:
         with _locked():
             approvals.mark_used(row, by=caller.name or approvals.NO_SESSION)
+            _release(row, lines)
     return code, fix
 
 
@@ -815,7 +955,8 @@ def _after_add(added: Outcome, name: str, *, enable: bool | None,
         if digest.value is not None:
             with _locked():
                 approvals.record(row, digest.value, way="terminal", pointer=None,
-                                 by=approvals.BY_PERSON, used_by=approvals.BY_PERSON)
+                                 by=approvals.BY_PERSON, used_by=approvals.BY_PERSON,
+                                 block=digest.block)
         return added
     if row.enabled:
         # An adopted unit that was on already: registered on, without approval.
@@ -878,10 +1019,19 @@ def _list(value) -> list | None:
 
 def _forget(name: str) -> None:
     """Delete row `name`, ending its approval and its waiting request in the same write;
-    its decline stays on record, to show."""
+    its decline stays on record, to show. A removal by a run that isn't the person's or
+    the page's of a row the operator approved records the message in the same write."""
+    caller = getattr(_remover, "caller", None)
+    row = store.get(name)
+    if row is not None:
+        _release(row, [])
+
     def change(conn):
         store.delete(conn, name)
-        store.forget_approvals(conn, rows.row_id(MODULE, name))
+        if row is not None:
+            approvals.forget(conn, row, caller=caller)
+        else:
+            store.forget_approvals(conn, rows.row_id(MODULE, name))
     store.write(change)
 
 
@@ -1006,10 +1156,20 @@ def _add_adopted(name, ref, *, enable, is_timer, triggered, every, at, days, hea
             return moxi.exit.OK, None
         lines.append(f"{ident} adopts {ref} as a {kind}, on: it was on already, and it "
                      "runs without approval until the operator approves it")
+        _tell_registered(store.get(name))
         return _check_enabled(store.get(name), enabled=True, lines=lines,
                               wrapped=wrapped), None
     lines.append(f"{rows.row_id(MODULE, name)} adopts {ref} as a {kind}, {_word(enabled=enable)}")
     return _check_enabled(store.get(name), enabled=enable, lines=lines, wrapped=wrapped), None
+
+
+def _tell_registered(row: UserRow | None) -> None:
+    """A unit registered on while running with no approval: the operator is told,
+    once."""
+    from . import watch
+
+    if row is not None:
+        watch.tell_found([row], [])
 
 
 def _held(name: str, ref: str, st: units.UnitState | None = None,
@@ -1234,6 +1394,22 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
     return moxi.exit.OK, None
 
 
+def note(ident: str, pointer: str, *, by: str) -> Outcome:
+    """Put `pointer`, where a record of the operator's yes is, beside row `ident`, as
+    `by` wrote it. It approves nothing."""
+    return _outcome("note")(_note_body)(ident, pointer, by=by)
+
+
+def _note_body(ident: str, pointer: str, *, by: str, lines: list[str]):
+    row = resolve(ident)
+    text = str(pointer).strip()
+    if not text or "\n" in text or "\r" in text:
+        raise Usage("--approval takes a pointer on one line, such as comms:<id>", None)
+    store.write(lambda c: store.set_note(c, row.id, text, by=by))
+    lines.append(f"{row.id}: noted {approvals.escape(text)}; it approves nothing")
+    return moxi.exit.OK, None
+
+
 def revoke(ident: str, *, by: str = BY) -> Outcome:
     """End a row's approval and its waiting request, for any caller. The row stays on or
     off as it is, and the outcome says which, naming `disable`."""
@@ -1268,13 +1444,21 @@ def _revoke_body(ident: str, *, by: str, lines: list[str]):
 
 # --- remove -----------------------------------------------------------------------------
 
-def remove(ident: str, *, by: str = BY) -> Outcome:
+def remove(ident: str, *, by: str = BY,
+           caller: approvals.Caller | None = None) -> Outcome:
     """Remove a user row: a written row's unit, then the row; an adopted row with its unit
     left as it was (a Linux timer unwrapped, and disabled first when its key was off,
     since without the gate it would run). A module row is refused: it goes with its
     module. A user row stored under the name of one of services' own units, which every
-    other act and read leaves hidden, is removed here."""
-    return _outcome("remove")(_remove_body)(ident, by=by)
+    other act and read leaves hidden, is removed here. `caller` is who it is for: a
+    removal by a run that isn't the person's or the page's of a row the operator
+    approved tells them (None: no one is told)."""
+    before = getattr(_remover, "caller", None)
+    _remover.caller = caller
+    try:
+        return _outcome("remove")(_remove_body)(ident, by=by)
+    finally:
+        _remover.caller = before
 
 
 def _remove_body(ident: str, *, by: str, lines: list[str]):
@@ -1284,6 +1468,7 @@ def _remove_body(ident: str, *, by: str, lines: list[str]):
     if row is None:
         row = resolve(ident)
     if isinstance(row, ModuleRow):
+        _refuse_watch(row, "remove")
         raise Refused(f"{row.id} comes with its module", f"moxi uninstall {row.module}")
     if row.form == "written":
         return _remove_written(row, by, lines)
@@ -1393,4 +1578,11 @@ def _remove_wrapped(row: UserRow, by: str, lines: list[str]):
 __all__ = [
     "BY", "LOCK_TIMEOUT", "Outcome", "PERSON_ONLY", "resolve", "start", "stop", "restart",
     "enable", "disable", "add_written", "add_adopted", "remove", "between_acts",
-    "approve", "decline", "revoke", "settle_seen"]
+    "approve", "decline", "revoke", "settle_seen",
+    # keep-sorted start
+    "BY_CHANGE",
+    "TURNED_OFF",
+    "finish_marks",
+    "note",
+    # keep-sorted end
+]

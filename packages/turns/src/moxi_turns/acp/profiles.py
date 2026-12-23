@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -79,6 +80,8 @@ class HookLaunch:
     hooks_name: str | None = None
     #: The tools the process's own pre-tool hook judges; None places no such hook.
     pre_matcher: str | None = None
+    #: A value made new for each launch, for a hook path that names its hooks per launch.
+    token: str = field(default_factory=lambda: secrets.token_hex(8))
 
     @property
     def state_dir(self) -> str:
@@ -93,7 +96,9 @@ class HookPath:
     they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
     `events` the hooks to place, `check` why the placed hooks would not run now,
     `render` their harness-specific output, and `snapshot`, where present, the placed file
-    the host compares after launch."""
+    the host compares after launch. `remove` takes away what `place` made, when the
+    launch ends; `protects` says why a call is refused for reaching what `place` made,
+    from the call's tool and its input as the guards read it."""
 
     systems: tuple[str, ...]
     place: Callable[[HookLaunch], tuple[str, ...]]
@@ -104,6 +109,8 @@ class HookPath:
     check: Callable[[HookLaunch], str | None] | None = None
     render: Callable[[str, dict], str | None] | None = None
     snapshot: Callable[[HookLaunch], bytes] | None = None
+    remove: Callable[[HookLaunch], None] | None = None
+    protects: Callable[[HookLaunch, str, Mapping[str, object]], str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +126,8 @@ class ProcessLaunch:
     runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
+    #: The mode the session is judged in, where it is not the one the launch opens in.
+    mode: str | None = None
     #: The profile command before the launch's agent arguments were appended.
     command: tuple[str, ...] = ()
 
@@ -187,8 +196,13 @@ class Profile:
     sign_in_with: str | None = None
     #: The variables the agent reads an API key from, the one to name first.
     key_env: tuple[str, ...] = ()
-    #: Variables the host sets in the agent's environment, over the launch's own.
+    #: Variables the host sets in the agent's environment, over the launch's own, and in
+    #: the doctor's version command's.
     spawn_env: Mapping[str, str] = field(default_factory=dict)
+    #: The flag that names the agent's own log file, which goes in turns' state folder.
+    log_flag: str | None = None
+    #: The flag that adds one more folder the session's tools may reach.
+    add_dir_flag: str | None = None
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
     #: Whether a permission request is one `process_config` forced, from its answer, the
@@ -221,7 +235,8 @@ class Profile:
     prompts_off_gap: str | None = None
     #: Whether this agent takes systemPrompt.content as ACP content blocks rather than text.
     system_prompt_blocks: bool = False
-    #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.
+    #: Where the instructions file goes: `session`, `first-prompt`, `process-config`, or
+    #: `none`, where the harness has no channel and a launch that brings some is refused.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
@@ -230,6 +245,16 @@ class Profile:
     idle_signal: str | None = None
     #: The notification `idle_signal` comes in, when it is not `session/update`.
     idle_method: str | None = None
+    #: A plain prompt sent while a turn runs joins it: the running prompt returns first,
+    #: and the steer's own request when the work ends.
+    steer_prompt: bool = False
+    #: The prompt text that compacts the conversation, where the harness takes one.
+    compact_prompt: str | None = None
+    #: The mode a launch that names none is set to.
+    default_mode: str | None = None
+    #: A load, a resume or a clear puts the options back to the harness's defaults, so the
+    #: host sets the person's picks again after each.
+    keeps_options: bool = False
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
@@ -248,10 +273,14 @@ class Profile:
     #: A call's input as the guards read it, from its tool name and what the harness gave
     #: in its permission request or in turns' own hook. A plugin's call is read as it is.
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a call belongs to, where the harness sends it under its parent's session.
+    call_agent: Callable[[Mapping[str, object]], str | None] | None = None
     #: The ACP kind of a call by the harness's tool name, for the guards matched by kind.
     tool_kind: Callable[[str], str] | None = None
     #: What the doctor says about the calls the guards don't see.
     guard_note: str | None = None
+    #: The harness version whose tool names and permission behavior the guard note lists.
+    guard_list_tested: str | None = None
     #: A pre-launch guard refusal the doctor can read in its own environment.
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
     #: The line naming the guards whose tools turns doesn't know on the harness, or None.
@@ -404,10 +433,10 @@ def register(profile: Profile) -> None:
 
 def _load() -> None:
     """Register the profiles turns ships, once."""
-    from . import codex, copilot, grok, muse, opencode
+    from . import antigravity, codex, copilot, grok, muse, opencode
 
-    for profile in (codex.PROFILE, copilot.PROFILE, grok.PROFILE, muse.PROFILE,
-                    opencode.PROFILE):
+    for profile in (antigravity.PROFILE, codex.PROFILE, copilot.PROFILE, grok.PROFILE,
+                    muse.PROFILE, opencode.PROFILE):
         _PROFILES.setdefault(profile.name, profile)
 
 

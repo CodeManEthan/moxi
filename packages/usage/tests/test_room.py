@@ -520,7 +520,7 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19,
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19,
                                  20}
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
@@ -532,6 +532,7 @@ def test_room_is_on_usage_interface_6():
     assert modules.load("usage", interface=12).ok
     assert modules.load("usage", interface=13).ok
     assert modules.load("usage", interface=15).ok
+    assert modules.load("usage", interface=17).ok
     assert modules.load("usage", interface=19).ok
     assert modules.load("usage", interface=20).ok
     assert api.room is limits.room

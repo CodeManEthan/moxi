@@ -92,6 +92,8 @@ RECORDED, CREDENTIAL = "recorded", "credential"
 
 #: The turns interface that exports its fork-parent session stamp.
 _TURNS_FORK_INTERFACE = 3
+#: The turns interface that gives a session the old-code line its launch stamped.
+_TURNS_OLD_CODE_INTERFACE = 10
 
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
@@ -315,6 +317,9 @@ class Context:
     queue_dirs: tuple[str, ...] = ()
     queue_dirs_line: str | None = None
     compaction_enabled: bool = True
+    #: `relaunch.after_update` as the launch read it: off, no launch is asked to restart
+    #: after an update (`option_stamps`).
+    relaunch_after_update: bool = True
     own_key: str | None = None
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
@@ -375,8 +380,9 @@ class Context:
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
-        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **seat, **job, **scratch}
+        return {**option_stamps(values, queue_stop=self.queue_stop,
+                                after_update=self.relaunch_after_update),
+                **self.extra_stamps, **seat, **job, **scratch}
 
 
 @dataclass(frozen=True)
@@ -925,7 +931,8 @@ def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
 
 
 def option_stamps(values: Mapping[str, object], *,
-                  queue_stop: str | None = None) -> dict[str, str]:
+                  queue_stop: str | None = None,
+                  after_update: bool = True) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
@@ -936,7 +943,9 @@ def option_stamps(values: Mapping[str, object], *,
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
     variable, which makes the session the fleet lead. The usage_cli row's level, `off`
     included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
-    offers it."""
+    offers it. With `after_update` (`relaunch.after_update`), a launch that may relaunch
+    itself (`relaunch_armed`) stamps the old-code line (`selfrecycle.OLD_CODE_LINE`) under
+    turns' `OLD_CODE_LINE_ENV`, where turns offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -947,6 +956,11 @@ def option_stamps(values: Mapping[str, object], *,
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
+    if after_update and relaunch_armed(values):
+        from .. import selfrecycle
+
+        _stamp(env, "turns", _TURNS_OLD_CODE_INTERFACE, "OLD_CODE_LINE_ENV",
+               selfrecycle.OLD_CODE_LINE)
     if queue_stop_holds(values, queue_stop):
         found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
         if found.ok and found.api is not None:
@@ -989,6 +1003,20 @@ def relaunch_holds(values: Mapping[str, object]) -> bool:
         harness=str(values.get("harness") or "claude"), target=str(target or ""),
         in_slot=target == "slot", cwd=str(values.get("cwd") or "") or None,
         values=values, source=None, told=True) is None
+
+
+def relaunch_armed(values: Mapping[str, object]) -> bool:
+    """Whether a launch of `values` may relaunch itself, by `selfrecycle.missing` without
+    `told`: set to relaunch, a Claude slot launch where slots run, not in a scratch folder,
+    with a handoff folder, with or without a warn-at mark. A launch not yet placed in a
+    slot counts as in one when its target is a slot."""
+    from .. import selfrecycle
+
+    target = values.get("target")
+    return selfrecycle.missing(
+        harness=str(values.get("harness") or "claude"), target=str(target or ""),
+        in_slot=target == "slot", cwd=str(values.get("cwd") or "") or None,
+        values=values, source=None) is None
 
 
 def stop_holds(values: Mapping[str, object]) -> bool:
@@ -1251,7 +1279,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
-           "options_path", "prompt_path", "relaunch_holds", "stop_holds",
+           "options_path", "prompt_path", "relaunch_armed", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "SCRATCH_ADD_DIR", "with_launch_scratch",
            "scratch_root_problem", "scrub", "seat_text",

@@ -18,6 +18,10 @@ services knows, and repeat none of those:
   command that registers it without turning it off.
 - `timer inventory`, only when the armed timers were not all read: `warn`, with why. The
   timers that were read keep their rows.
+- `message:<id>`, one per message the operator hasn't heard: `fail`, "the operator
+  hasn't been told that ..." with what it tells of.
+- `approval watch`, while something is approved and the approval watch's unit is off or
+  missing: `fail`.
 - `alerts`, the alert pass, read from its record and comms' settings (it never rings):
   `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner (or a comms
   config that doesn't read, with its own fix), a record that doesn't read, or a ring of
@@ -81,6 +85,7 @@ def rows() -> Iterator[Row]:
     yield from _store_rows()
     yield from _unregistered_timer_rows()
     yield from _approval_rows()
+    yield from _told_rows()
     yield alerts_row()
     yield schedule_guard_row()
 
@@ -135,10 +140,51 @@ def _approval_rows() -> Iterator[Row]:
     for ident, seen in found:
         if seen.state == approvals.CHANGED:
             yield Row(MODULE, f"approval:{ident}", "warn",
-                      f"{ident} changed since it was approved; it stays as it is, and a "
-                      "turn-on from any run but the operator's asks again",
+                      f"{ident} changed since it was approved; a changed timer is turned "
+                      "off and its approval ended at the approval watch's next pass, a "
+                      "changed daemon's new version is held back, and the operator is "
+                      "told; a module's own daemon stays as it is, and a turn-on from any "
+                      "run but the operator's asks again",
                       f"moxi services show {ident} shows it; moxi services approve "
                       f"{ident} approves it as it is now")
+
+
+#: The row for the approval watch.
+WATCH_ROW = "approval watch"
+
+
+def _told_rows() -> Iterator[Row]:
+    """A `fail` row for each message the operator hasn't heard, and one while something
+    is approved and the approval watch is off or missing."""
+    from . import told, watch
+
+    try:
+        unheard = told.unheard()
+        record = store.read_watch()
+        name = watch.declared_name()
+    except ServicesError:
+        return
+    for message in unheard:
+        yield Row(MODULE, f"message:{message.id}", "fail",
+                  f"the operator hasn't been told that {message.subject}",
+                  "the next moxi services command or pass of the approval watch delivers "
+                  "it through comms; moxi doctor comms shows whether comms can")
+    if record is None or name is None or units.backend() is None:
+        return
+    try:
+        done, found = within(lambda: state.read_one(watch.watch_row(name)), STATUS_SECONDS)
+    except Exception:  # noqa: BLE001 - a read that fails tells nothing here
+        return
+    if not done or found is None or found.state == "unknown":
+        return
+    how = ("missing" if found.state in ("missing", "nobackend")
+           else "off" if watch.is_off(found) else None)
+    if how is not None:
+        yield Row(MODULE, WATCH_ROW, "fail",
+                  f"the approval watch {rows_.row_id(MODULE, name)} is {how} while "
+                  "something is approved, so nothing is checked or delivered",
+                  "any moxi services command that changes something puts it back, or "
+                  "moxi install services")
 
 
 def _approval_states() -> list[tuple[str, approvals.State]]:

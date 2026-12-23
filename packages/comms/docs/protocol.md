@@ -725,7 +725,11 @@ absolute path of the folder its session was launched in (a Claude adapter's own 
 folder, a Codex or OpenCode roster row's `cwd`, a module's own process's). The daemon
 keeps it on the binding, taken only from the `bind` that made it, and a relative path is
 dropped; comms' tools hand it to a module that keeps questions as the sender's folder,
-and it is never answered to anyone. A turn's start sends an `activity` at once, so the daemon learns
+and it is never answered to anyone. Every adapter's `bind` names `launch` too: the
+launcher's request id stamped in its session's environment (`MOXI_LAUNCHER_REQUEST`), read
+at its first bind and sent the same on every bind after. It is an empty string when no
+launch stamped the session, and is left out when the adapter can't load the launcher's
+API. A turn's start sends an `activity` at once, so the daemon learns
 `turned` before the turn ends; it releases nothing. The daemon reads a missing transcript
 as `fresh` only on that evidence. A bound name whose adapter reports `endpoint: false`
 reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `agents`
@@ -940,7 +944,8 @@ seconds>}}`, read from the queue, and `pending: {}`, always empty. Each of its
 `bindings` carries `handed`, the number of messages the daemon handed that binding and
 has not had acked: pushed, waiting in its overflow, or in a digest not yet settled.
 `waiting` leaves those out, so a name's unread mail is its `waiting` count plus its
-binding's `handed`.
+binding's `handed`. A binding of a seat's name whose bind showed no launch of that seat
+carries `seat_mark`, `{"seat": <seat>, "reason": <why>}`; every other binding's is null.
 
 ## Data layout
 

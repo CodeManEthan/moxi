@@ -82,6 +82,36 @@ def account_checker(api: Any = ..., *,
     return check
 
 
+def observe(harness: str, *, api: Any = ..., env: Mapping[str, str] | None = None,
+            launch_env: Mapping[str, str] | None = None) -> Selected | None:
+    """The account usage observes a launch of ``harness`` under, by the sessions root of
+    ``launch_env`` (None: ``env``, the queue's), with no home variable: it never changes
+    the launch. usage's stamp is taken out of ``launch_env`` first, as the composer takes
+    it out of the child. None without usage's `observed_account`, for a harness usage
+    names no session reader of, and when the root is no one account's. Passes on what
+    usage raises."""
+    if api is ...:
+        api = globals()["api"]()
+    call = getattr(api, "observed_account", None) if api is not None else None
+    if call is None:
+        return None
+    readers = getattr(api, "session_readers", None)
+    if readers is not None and harness not in readers():
+        return None
+    stamp = str(api.ACCOUNT_ENV)
+    if launch_env is not None:
+        launch_env = {name: value for name, value in launch_env.items() if name != stamp}
+    found = call(harness, env=env, launch_env=launch_env)
+    if found is None:
+        return None
+    get = (found.get if isinstance(found, Mapping)
+           else (lambda name, default=None: getattr(found, name, default)))
+    ident = str(get("usage_account_id") or "")
+    if not ident:
+        raise ValueError("usage returned an observed account with no id")
+    return Selected(ident, harness, None, None, str(get("source_root") or ""), stamp)
+
+
 def limit_rows(harness: str, usage_account: str | None, *, api: Any = ...,
                env: Mapping[str, str] | None = None) -> tuple[Any, ...]:
     """usage's limit rows for a run's recorded account, read once with its pull on.
@@ -164,5 +194,5 @@ def recorded_state_home(env: Mapping[str, str] | None = None) -> str | None:
 
 
 __all__ = ["STORE_FILE", "USAGE_INTERFACE", "Selected", "UsageMissing", "account_checker",
-           "api", "begin", "finish", "launch_env", "limit_rows", "record_path",
+           "api", "begin", "finish", "launch_env", "limit_rows", "observe", "record_path",
            "record_state_home", "recorded_state_home", "select"]

@@ -33,9 +33,9 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 def claude(turns_env):
     made = []
 
-    def make(*, registry=None, session="s-1", pid=None):
+    def make(*, registry=None, session="s-1", pid=None, watched=True):
         r, w = pipe_pair()
-        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid)
+        harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid, watched=watched)
         ep = Endpoint(harness, registry=registry or Registry())
         ep.prepare()
         harness.serve(str(ep.dir / protocol.MOD_SOCK))
@@ -809,6 +809,85 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     assert turns.find(session_id="s-2").dir == ep.dir
     assert [(type(e).__name__, e.source) for e in drain(events)] == [
         ("Ready", "startup"), ("Ready", "clear")]
+
+
+def _ready(runner, source="startup", session_id="s-1", **fields):
+    return runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": source,
+                                          "session_id": session_id, **fields})
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_the_window_is_what_the_ready_said_when_it_says_true_or_false(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert ep.session()["window"] is said
+    assert turns.find(session_id="s-1").window is said
+
+
+@pytest.mark.parametrize("said", [1, 0, "true", "yes", None, [True], {"is": True}],
+                         ids=repr)
+def test_a_ready_whose_word_is_no_boolean_leaves_the_window_unknown(claude, said):
+    ep, runner = claude()
+    _ready(runner, is_interactive=said)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    # The guards run as in a session with a window.
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_a_ready_that_says_nothing_leaves_the_window_unknown(claude):
+    ep, runner = claude()
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.watched is True and ep.harness.guards.watched is True
+
+
+def test_the_window_is_unknown_before_the_first_ready(claude):
+    ep, _ = claude()
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+
+
+def test_each_ready_sets_the_window_again_from_what_it_said(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    _ready(runner, is_interactive=True)
+    assert s.refresh()["window"] is True and s.window is True
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert s.refresh()["window"] is False and s.window is False
+    _ready(runner, "compact", "s-2")
+    assert "window" not in s.refresh() and s.window is None
+    _ready(runner, "resume", "s-2", is_interactive="no")
+    assert s.refresh().get("window") is None and s.window is None
+
+
+def test_a_headless_endpoint_takes_no_window_from_its_flag(claude):
+    ep, runner = claude(watched=False)
+    _ready(runner)
+    assert "window" not in ep.session()
+    assert turns.find(session_id="s-1").window is None
+    assert ep.harness.guards.watched is False
+    _ready(runner, "clear", "s-2", is_interactive=False)
+    assert ep.session()["window"] is False
+
+
+def test_hello_json_leaves_out_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    # A clear names a new id, so the file is written with both known.
+    _ready(runner, "clear", "s-2", is_interactive=True)
+    assert {"window", "guards"} <= set(ep.session())
+    hello = protocol.read_hello(ep.dir)
+    assert hello["session_id"] == "s-2"
+    assert "window" not in hello and "guards" not in hello
+
+
+def test_find_by_session_id_gives_a_session_with_the_window_and_the_guards(claude):
+    ep, runner = claude()
+    _ready(runner, is_interactive=True)
+    s = turns.find(session_id="s-1")
+    assert s.window is True
+    assert s.guards == frozenset(entry["id"] for entry in runner.tables.get(timeout=2))
 
 
 def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, monkeypatch):

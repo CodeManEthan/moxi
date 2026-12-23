@@ -52,7 +52,7 @@ from .. import claimfile
 from .. import owed as owed_mod
 from ..claimhold import CLAIM_SOCKET_ENV, ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays, own_work_dir)
+                      LauncherRequest, backoff_delays, own_work_dir)
 from ..config import ConfigError
 from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
@@ -266,6 +266,8 @@ class HarnessAdapter:
         self.injected: list = []           # digest texts, for the tests and the smoke
 
         self._daemon: DaemonClient | None = None
+        #: The launch this session belongs to, which each bind names.
+        self.launcher_request = LauncherRequest()
         self._lock = threading.RLock()
         #: What this launch has in hand, kept across binds (`binding.InHand`).
         self.in_hand = binding.InHand(self._lock)
@@ -409,7 +411,8 @@ class HarnessAdapter:
                                global_=self.agent.scope == "global",
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
-                               claim=self.claims.key, work_dir=self.work_dir())
+                               claim=self.claims.key, work_dir=self.work_dir(),
+                               launch=self.launcher_request.value())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]

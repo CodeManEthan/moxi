@@ -157,6 +157,9 @@ AWAIT_MARGIN_S = 0.5
 #: How much longer than the session's Stop bound (`Endpoint.stop_bound_s`) each layer
 #: that carries a Stop to the endpoint waits for its answer.
 STOP_MARGIN_S = 1.0
+#: The `session` answer's keys `hello.json` leaves out: they can change at any ready, and
+#: the file is written again only when the session id changes.
+NOT_IN_HELLO = ("guards", "window")
 #: How often a reporting child's wait for its awaited steer reads the run limit again:
 #: the limit signals nothing, so the wait ends within this of it.
 AWAIT_STEP_S = 0.5
@@ -806,7 +809,8 @@ class Endpoint:
         `cache_source` and `agent_model` are the host's report on its prompt cache (the
         OpenCode host's both, the Codex host's the first), each only when it has one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
-        tool it names whose input and result would not fit a message."""
+        tool it names whose input and result would not fit a message. `window` and
+        `guards` are the harness's `has_window` and `held_guards`, each only when known."""
         code = self.refresh_code()
         with self._lock:
             answer = {
@@ -832,6 +836,12 @@ class Endpoint:
                 value = getattr(self.harness, key, None)
                 if value is not None:
                     answer[key] = value
+        window = self.harness.has_window()
+        if window is not None:
+            answer["window"] = window
+        held = self.harness.held_guards()
+        if held is not None:
+            answer["guards"] = list(held)
         dropped = self._after_tool.dropped()
         if dropped:
             answer["after_tool_dropped"] = dropped
@@ -862,6 +872,8 @@ class Endpoint:
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
+        for key in NOT_IN_HELLO:
+            hello.pop(key, None)
         data = json.dumps(hello, indent=1, sort_keys=True) + "\n"
         tmp = self.dir / protocol.HELLO_TMP
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

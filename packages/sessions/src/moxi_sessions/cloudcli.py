@@ -7,6 +7,7 @@ pulls, and `moxi-sessions-cloud`, the timer's console script.
     moxi sessions cloud enable
     moxi sessions cloud remove SESSION
     moxi-sessions-cloud --due
+    moxi-sessions-cloud --took SESSION --at TIME
 
 `add` records a session by its `session_` or `cse_` id or its claude.ai/code link, and
 refuses any other form, exit 2. `list` shows each session's key and store id, state,
@@ -23,6 +24,16 @@ a yes. Without a terminal of a person's own it changes nothing and exits 3.
 
 `moxi-sessions-cloud --due` is the `cloud` timer's run, not a command a person types. While
 pulls are stopped it logs the words and exits 0.
+
+`moxi-sessions-cloud --took SESSION --at TIME` is the child the connector's `startup` hand-off
+starts (`moxi_sessions.cloudtook`), not a command a person types either. `TIME` is the
+hand-over's, UTC (`cloud.handover_stamp`). It records the session (source `startup`) and
+its hand-over under one write of the list (`cloud.record_handover`), and pulls the session
+that hand-over made the previous one, if any (`cloudtook.pull_previous`). While pulls are
+stopped it records the id, logs the stop's words, starts no `claude` and exits 0; with
+`cloud.enabled` off it records and pulls nothing and exits 0. A bad form or time, or a
+config that can't be read, logs one line and exits 2; a list that can't be written, or a
+pull that failed, logs one line and exits 1.
 """
 
 from __future__ import annotations
@@ -204,14 +215,24 @@ def _failed(pulled: cloudpull.Pulled) -> bool:
 
 
 def timer_main(argv: Sequence[str] | None = None) -> int:
-    """`moxi-sessions-cloud`: the `cloud` timer's run."""
+    """`moxi-sessions-cloud`: the `cloud` timer's run, or the child of a hand-over."""
     parser = argparse.ArgumentParser(prog="moxi-sessions-cloud",
                                      description="Pull every due cloud session (the cloud "
-                                                 "timer's run).")
-    parser.add_argument("--due", action="store_true", required=True,
-                        help="pull every due session")
-    parser.parse_args(argv)
+                                                 "timer's run), or record a session "
+                                                 "startup handed over and pull the one "
+                                                 "before it.")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--due", action="store_true", help="pull every due session")
+    which.add_argument("--took", metavar="SESSION",
+                       help="record a session startup handed over (with --at)")
+    parser.add_argument("--at", metavar="TIME",
+                        help="when startup handed it over, UTC (with --took)")
+    args = parser.parse_args(argv)
+    if (args.took is None) != (args.at is None):
+        parser.error("--took and --at go together")
     logger = log.setup("sessions", logging.INFO)
+    if args.took is not None:
+        return _took(args.took, args.at, logger)
     try:
         results = cloudpull.cloud_pull(None)
     except cloudpull.Off as exc:
@@ -226,6 +247,55 @@ def timer_main(argv: Sequence[str] | None = None) -> int:
     for pulled in results:
         logger.info("cloud pull %s: %s %s", pulled.key, pulled.answer, pulled.line or "")
     return 1 if any(_failed(p) for p in results) else 0
+
+
+def _took(session: str, at_text: str, logger: logging.Logger) -> int:
+    """`--took SESSION --at TIME`: record the hand-over and pull the previous session."""
+    from . import cloudtook
+
+    at = cloud.handover_moment(at_text)
+    if at is None:
+        logger.error("cloud: %r is not a hand-over time; %s was not recorded", at_text,
+                     session)
+        return 2
+    try:
+        recorded = cloud.record_handover(session, at=at)
+        if recorded is None:
+            logger.info("cloud: %s was not recorded: %s", session, cloudpull.OFF_LINE)
+            return 0
+        entry, previous = recorded
+        logger.info("cloud: recorded %s from startup", entry["key"])
+        if previous is None:
+            return 0
+        stop = cloudstop.stopped()
+        if stop is not None:
+            logger.warning("%s", cloudstop.words(stop))
+            return 0
+        if not settings.cloud_enabled():
+            logger.info("cloud: %s was not pulled: %s", previous, cloudpull.OFF_LINE)
+            return 0
+        wait_s, _, _ = settings.cloud_limits()
+        pulled = cloudtook.pull_previous(previous, wait_s=wait_s)
+    except cloud.Refused as exc:
+        logger.error("cloud: %s", exc)
+        return 2
+    except cloudstop.Stopped as exc:
+        logger.warning("%s", exc)
+        return 0
+    except ConfigError as exc:
+        logger.error("cloud: %s was not handled: %s", session, exc)
+        return 2
+    except OSError as exc:
+        logger.error("cloud: %s was not handled: %s", session, exc)
+        return 1
+    if pulled.line == cloudpull.NOT_LISTED:
+        logger.info("cloud: %s was removed before its pull began; nothing was copied",
+                    previous)
+        return 0
+    is_failed = _failed(pulled)
+    logger.log(logging.WARNING if is_failed else logging.INFO, "cloud pull %s: %s %s",
+               pulled.key, pulled.answer, pulled.line or "")
+    return 1 if is_failed else 0
 
 
 __all__ = ["NOT_STOPPED_LINE", "PERSON_LINE", "REMOVED_LINE", "add_parser", "run", "timer_main"]
