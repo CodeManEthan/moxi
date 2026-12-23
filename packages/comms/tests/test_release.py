@@ -201,7 +201,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
     assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset(
-        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13})
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 

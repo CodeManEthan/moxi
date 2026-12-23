@@ -624,6 +624,17 @@ def _reply_targets(ctx: Context, sender, author, referent):
                   f"recipients: {names} in {NAMES}")
 
 
+def _resolve_frame(tag: str, reply_to, sender, operator_id) -> dict:
+    """The `resolve` frame for one recipient: a reply also names its referent and its
+    sender, so the daemon can say whether a send-only name's message takes it. A daemon
+    without marks reads the name alone."""
+    frame = {"name": tag}
+    if reply_to is not None and sender is not None:
+        frame.update(reply_to=str(reply_to), sender=sender.qualified,
+                     operator=operator_id is not None)
+    return frame
+
+
 def send_only_refusal(qualified: str, env=None) -> str:
     """The send and reply verbs' refusal of a send-only recipient, in the words the
     config file's `[policy] labels` gives that identity (else "a send-only identity")."""
@@ -1048,7 +1059,8 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     (body,) = bodies
     if operator_id is None:
         posted = (_post_bound(ctx, sender, bound, body) if bound is not None else
-                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped)
+                  _post_reserved(ctx, sender, reserved_token, body, scoped=scoped,
+                                 replies_until=getattr(args, "replies_until", None))
                   if reserved_token is not None else
                   _post_from_claim(ctx, claim_path, sender, claim_answer["token"], body))
     else:
@@ -1214,16 +1226,28 @@ def _no_answer(ctx) -> str:
 
 #: The daemon's capability a send under a scoped sender needs.
 SCOPED_CAPABILITY = "scoped-senders"
+#: The daemon capability that keeps a send-only name's message that takes replies.
+REPLY_MARKS_CAPABILITY = "reply-marks"
 
 
 def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: str, *,
-                   scoped: bool = False):
+                   scoped: bool = False, replies_until: float | None = None):
     """A post under a reserved name, with its token, or, with `scoped`, under a scoped
-    sender, refused before the post when the daemon running has no scoped senders.
-    Returns the message id, or a step code once the refusal is said."""
+    sender, refused before the post when the daemon running has no scoped senders. With
+    `replies_until`, the message takes replies until then, refused before the post when
+    the daemon running keeps no such marks. Returns the message id, or a step code once
+    the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
+        if replies_until is not None and REPLY_MARKS_CAPABILITY not in (
+                getattr(client, "capabilities", None) or ()):
+            from .checks import restart
+
+            _refuse(ctx, "protocol-mismatch", "the comms daemon running is older than this "
+                    f"comms and keeps no replies to a send-only name. Restart it "
+                    f"({restart()}), then send again. Nothing was sent.")
+            return _FAILED
         if scoped and SCOPED_CAPABILITY not in (getattr(client, "capabilities", None)
                                                 or ()):
             from .checks import restart
@@ -1233,7 +1257,8 @@ def _post_reserved(ctx: Context, sender: SenderIdentity, token: str, content: st
                     "again. Nothing was sent.")
             return _FAILED
         try:
-            answer = client.send(sender.qualified, token, content)
+            answer = client.send(as_=sender.qualified, token=token, content=content,
+                                 replies_until=replies_until)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"comms refused the token for "
@@ -1587,14 +1612,16 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
         resolved, deferred = [], []
         for tag in tags:
             try:
-                r = client.call("resolve", {"name": tag})
+                r = client.call("resolve", _resolve_frame(tag, reply_to, sender,
+                                                          operator_id))
             except DaemonError as exc:
                 _refuse(ctx, "resolve-refused", _refused_tag(tag, exc))
                 return _REFUSED, None
-            if r.get("send_only"):
+            if r.get("send_only") and r.get("takes_reply") is not True:
                 # The whole post, before anything is posted: a send-only identity
                 # receives nothing, bound or not, and a reply to one of its messages
-                # resolves to it and is refused the same way.
+                # resolves to it and is refused the same way, unless that message takes
+                # this sender's reply (`reply_marks`).
                 _refuse(ctx, "send-only", send_only_refusal(r["qualified"]))
 
                 return _REFUSED, None

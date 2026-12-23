@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_11():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+def test_the_announcement_offers_interfaces_2_through_11_and_13():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 11
+    assert api.INTERFACE == 13
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -219,7 +219,7 @@ def test_interface_2_holds_its_names():
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
-        "keeps_person_mark"}
+        "keeps_person_mark", "end_replies", "keeps_marked_replies"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -254,6 +254,20 @@ def test_interface_11_is_the_person_mark():
     assert "person" not in inspect.signature(api.check).parameters
 
 
+def test_interface_13_is_a_send_only_names_message_that_takes_replies():
+    for fn in (api.send_as, api.send_under):
+        params = inspect.signature(fn).parameters
+        assert params["replies_until"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert params["replies_until"].default is None
+    params = inspect.signature(api.end_replies).parameters
+    assert list(params) == ["module", "name", "message_id", "timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    params = inspect.signature(api.keeps_marked_replies).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    assert "replies_until" not in inspect.signature(api.send).parameters
+
+
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
     """The teller's calls, their keyword-only options and their defaults."""
     params = inspect.signature(api.tell).parameters
@@ -264,7 +278,7 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
         "split": False, "expires": None,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
-        "dry_run": False}
+        "dry_run": False, "replies_until": None}
     params = inspect.signature(api.retry_told).parameters
     assert list(params) == ["module", "prefix", "recheck", "hold_s"]
     assert list(inspect.signature(api.told_records).parameters) == ["module", "key",

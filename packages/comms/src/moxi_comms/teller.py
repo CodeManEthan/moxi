@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
 import os
 import re
 import threading
@@ -1038,11 +1039,20 @@ def _new_line(kind: str, key: tuple, **fields) -> dict:
 
 # --------------------------------------------------------------------------- comms' side
 
-def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
+             replies_until: float | None = None):
     """One send under `module`'s reserved `name` (`api.send_as`)."""
     from . import api
 
-    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt)
+    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt,
+                       replies_until=replies_until)
+
+
+def _marked(head) -> dict:
+    """The keywords that mark one send as taking replies: `replies_until` when the key's
+    `head` has one, else none."""
+    until = None if head is None else head.get("replies_until")
+    return {} if until is None else {"replies_until": until}
 
 
 def _live_agents() -> list:
@@ -1281,7 +1291,8 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                             str(head.get("text")),
                             expires=("never" if index in fold.owner_sends
                                      else head.get("expires")),
-                            interrupt=head.get("interrupt") is True)
+                            interrupt=head.get("interrupt") is True,
+                            **_marked(None if index in fold.owner_sends else head))
         except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
             result = _new_line("outcome", key, send=index, n=n, outcome="error", code=None,
                                why=_words(exc), message_id=None, deliveries=None)
@@ -1327,7 +1338,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
+         replies_until: float | None = None) -> Told:
     """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`), and
     the heads-up its key owes (`heads_up`)."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
@@ -1335,7 +1347,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                        split=split, expires=expires,
                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                        retry_reserved=retry_reserved, keep_days=keep_days,
-                       fields=fields, why_nobody=why_nobody, heads_up=heads_up)
+                       fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                       replies_until=replies_until)
     key = as_key(key)
     if dry_run:
         return _dry_run(module, key, head)
@@ -1376,7 +1389,8 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
 
 def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
                 to_queue_owner, split, expires, interrupt, bound_s, hold_s,
-                retry_reserved, keep_days, fields, why_nobody, heads_up=None) -> dict:
+                retry_reserved, keep_days, fields, why_nobody, heads_up=None,
+                replies_until=None) -> dict:
     """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
     check_module(module)
     as_key(key)
@@ -1415,6 +1429,11 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
     except (TypeError, ValueError) as exc:
         raise ValueError(f"fields must be JSON: {exc}") from None
     extra = {}
+    if replies_until is not None:
+        if (isinstance(replies_until, bool) or not isinstance(replies_until, (int, float))
+                or not math.isfinite(replies_until)):
+            raise ValueError(f"replies_until must be a Unix time, not {replies_until!r}")
+        extra["replies_until"] = float(replies_until)
     if heads_up is not None:
         extra["heads_up"] = _subject(heads_up)
         for each in named:
@@ -1602,13 +1621,15 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
 
 # --------------------------------------------------------------------------- the dry run
 
-def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool,
+              replies_until: float | None = None):
     """comms' own check of one send under `module`'s reserved `name`, stopping before the
     post (the path `moxi comms send --check` runs)."""
     from . import api
 
     return api._send_only("tell", module, name, to, text, expires=expires,
-                          interrupt=interrupt, timeout_s=30.0, check=True)
+                          interrupt=interrupt, timeout_s=30.0,
+                          replies_until=replies_until, check=True)
 
 
 def _dry_run(module: str, key: tuple, head: dict) -> Told:
@@ -1648,7 +1669,7 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
     try:
         result = _check_as(module, head["name"], group, head["text"],
                            expires="never" if owner else head["expires"],
-                           interrupt=head["interrupt"])
+                           interrupt=head["interrupt"], **_marked(None if owner else head))
     except Exception as exc:  # noqa: BLE001  (a check that raises is said)
         return Send(to=tuple(group), state="error", why=_words(exc))
     refusal = getattr(result, "refusal", None)
