@@ -786,11 +786,11 @@ def _sandbox_lists(run_id: str, run_dir: Path, read, labels, shells: int, seat: 
         return
     for line in launched:
         work = line.get("work")
-        if not _same_folder(work, own):
+        if not _same_work_dir(work, own):
             out.sandbox.append(f"run {run_id}: a launch probe line names the clone {work}, "
                                f"not the run's own {own}, so its settings files can't be "
                                "compared")
-    if not _same_folder(launched[0].get("work"), own):
+    if not _same_work_dir(launched[0].get("work"), own):
         return
     for path, was in launched[0]["settings"].items():
         if isinstance(path, str) and sandbox.digest(path) != was:
@@ -798,7 +798,7 @@ def _sandbox_lists(run_id: str, run_dir: Path, read, labels, shells: int, seat: 
                                "the launch found")
 
 
-def _same_folder(path: object, top: str) -> bool:
+def _same_work_dir(path: object, top: str) -> bool:
     """Whether `path` names the folder `top`, as written or by real path."""
     if not isinstance(path, str) or not path or not top:
         return False

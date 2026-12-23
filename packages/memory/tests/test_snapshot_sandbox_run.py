@@ -161,15 +161,15 @@ def _bwrap(rules, start: str, scratch: Path) -> list[str]:
         args += ["--ro-bind", path, path]
     for path in _real([*rules.read_write, start, os.environ["TMPDIR"]]):
         args += ["--bind", path, path]
-    for folder in _real(rules.settings_dirs):
+    for settings_dir in _real(rules.settings_dirs):
         names = snapshot_sandbox.SETTINGS_FILES
-        if any(os.path.lexists(os.path.join(folder, name)) for name in names):
-            args += ["--ro-bind", folder, folder]
+        if any(os.path.lexists(os.path.join(settings_dir, name)) for name in names):
+            args += ["--ro-bind", settings_dir, settings_dir]
             continue
-        args += ["--tmpfs", folder]
+        args += ["--tmpfs", settings_dir]
         for name in names:
-            args += ["--ro-bind", str(empty), os.path.join(folder, name)]
-        args += ["--remount-ro", folder]
+            args += ["--ro-bind", str(empty), os.path.join(settings_dir, name)]
+        args += ["--remount-ro", settings_dir]
     return [*args, "--"]
 
 
@@ -290,8 +290,8 @@ def test_the_sandbox_is_real_and_the_probe_names_the_runs_own_clone(system, l1, 
     for path, found in line["settings"].items():
         assert snapshot_sandbox.digest(path) == found, path
     # each settings folder is empty outside: the empty file bound in its place is absent.
-    bound = [os.path.join(folder, name)
-             for folder in snapshot_sandbox.sandbox_rules(l1.run_dir).settings_dirs
+    bound = [os.path.join(settings_dir, name)
+             for settings_dir in snapshot_sandbox.sandbox_rules(l1.run_dir).settings_dirs
              for name in snapshot_sandbox.SETTINGS_FILES]
     assert str(l1.run_dir / "work" / ".claude" / "settings.json") in bound
     assert [line["settings"][path] for path in bound if path in line["settings"]] == [

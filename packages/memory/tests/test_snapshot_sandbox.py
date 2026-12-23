@@ -355,8 +355,7 @@ def test_a_launch_probe_that_cant_tell_the_clone_tries_nothing_else(
                 if p.name.startswith(".sandbox-probe")]
 
 
-def test_a_variable_that_names_no_run_folder_writes_no_line(run, tmp_path, monkeypatch,
-                                                            capsys):
+def test_a_variable_that_names_no_run_writes_no_line(run, tmp_path, monkeypatch, capsys):
     named = tmp_path / "nowhere" / "l1"
     monkeypatch.chdir(run.plan.seat_dir)
     monkeypatch.setenv(snapshot_seat.SNAPSHOT_ENV, str(named))
@@ -370,7 +369,7 @@ def test_a_variable_that_names_no_run_folder_writes_no_line(run, tmp_path, monke
     assert not (tmp_path / "nowhere").exists()
 
 
-def test_a_run_folder_reached_through_a_symlink_names_the_clone_in_its_form(run, tmp_path):
+def test_a_run_reached_through_a_symlink_names_the_clone_in_its_form(run, tmp_path):
     link = tmp_path / "snap-link"
     link.symlink_to(run.plan.snapshot_dir, target_is_directory=True)
     via = link / "runs" / "l1"
@@ -387,8 +386,7 @@ def test_a_run_folder_reached_through_a_symlink_names_the_clone_in_its_form(run,
     assert str(via / "work" / seat_rel / ".claude" / "settings.json") in found.settings
 
 
-def test_a_working_folder_on_another_drive_lies_in_no_runs_work(run, tmp_path,
-                                                                monkeypatch):
+def test_a_cwd_on_another_drive_lies_in_no_runs_work(run, tmp_path, monkeypatch):
     if sys.platform == "win32":
         own = os.path.splitdrive(str(run.run_dir))[0].upper()
         other = next(f"{d}:" for d in "ZYXWVUTSRQ" if f"{d}:" != own)
@@ -443,7 +441,7 @@ def test_an_unreadable_settings_file_is_recorded_unreadable(run):
 
 # -- the settings folders at a nested launch --------------------------------------------
 
-def test_a_nested_run_from_the_real_path_with_the_data_folder_behind_a_symlink(
+def test_a_nested_run_from_the_real_path_with_the_data_dir_behind_a_symlink(
         repo, tmp_path, monkeypatch, linux):
     from moxi_memory import settings
 
