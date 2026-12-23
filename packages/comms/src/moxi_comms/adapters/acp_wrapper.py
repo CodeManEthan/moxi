@@ -7,6 +7,7 @@ host (`moxi-turns-terminal-host`) behind it.
                    [--project KEY] [--director NAME]... [--no-policy-directors]
                    [--cwd DIR] [--resume SESSION] [--instructions-file F]
                    [--mode MODE] [--keep-stricter] [--needs-guards]
+                   [--model M] [--effort E] [--add-dir D]... [--off-posture]
                    [--agent-arg WORD]... [--dry-run]
 
     moxi comms terminal --harness H --name NAME [--scope SCOPE | --global]
@@ -23,7 +24,12 @@ On `acp` the person sits in the session through the Sessions page chat. comms bi
 name with the daemon before `moxi-turns-acp-host` starts, forks `AcpAdapter` to deliver
 mail and handle stops through turns, and execs the host (on Windows, spawns the adapter
 and the host as the session's root). Unanswered binds end with `moxi.exit.TEMPFAIL` (75)
-and never start the host.
+and never start the host. The host's own options (`ACP_WRAPPER_FLAGS`) are handed on as
+given, each `--agent-arg` as one word (`--agent-arg=WORD`) so that a word starting with a
+dash reaches the agent; the host judges them and refuses what it doesn't take in its own
+words. An Antigravity launch that asks for its `auto` mode and carries comms' tools is
+stamped `MOXI_COMMS_SHELL_REACH=off`: that mode runs shell commands in the OS sandbox, so
+the session is taught comms' tools only.
 
 On `terminal` the tool opens in the person's own terminal. The forked adapter is
 `terminal_session.TerminalAdapter`, which binds with `asks: true` and puts one message
@@ -61,7 +67,7 @@ from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
 from ..context import BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form, own_comms
-from ..mcp.additions import TOKEN_ENV
+from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import acp as acp_mod
 from . import codex as codex_mod
@@ -84,6 +90,23 @@ TERMINAL_TURNS_INTERFACE = 12
 READY_WAIT_S = 15.0
 #: Layer one's file, in the session's runtime directory.
 INSTRUCTIONS_NAME = "instructions.md"
+#: The options `moxi comms acp` hands to turns' ACP host as given (`_host_flags`). Not
+#: in it: comms' own options, and `--harness`, `--cwd` and `--instructions-file`, which
+#: the wrapper reads itself.
+ACP_WRAPPER_FLAGS = frozenset({
+    "--add-dir",
+    "--agent-arg",
+    "--effort",
+    "--keep-stricter",
+    "--mode",
+    "--model",
+    "--needs-guards",
+    "--off-posture",
+    "--resume",
+})
+#: The harness and the mode whose shell can't be shown to reach comms: a launch of
+#: them that carries comms' tools is taught the tools only.
+SANDBOXED_SHELL = ("antigravity", "auto")
 
 log = logging.getLogger("comms.acp.wrapper")
 
@@ -152,13 +175,24 @@ class Launch(hosted_wrapper.HostedLaunch):
             argv += ["--", *self.tail]
         return argv
 
+    @property
+    def shell_reach_off(self) -> bool:
+        """Whether the session is taught comms' tools only: an Antigravity launch that
+        asks for its `auto` mode and carries comms' tools. It goes by the mode the launch
+        asks for; a mode picked later in the session isn't followed."""
+        return (not self.host.tail and self.tools_url is not None
+                and (self.agent.harness, self.options.get("mode")) == SANDBOXED_SHELL)
+
     def env(self, base=None) -> dict:
         """The host's environment: `base` with comms variables scrubbed, the identity
-        and claim socket stamped, and no inherited lifeline."""
+        and claim socket stamped, `MOXI_COMMS_SHELL_REACH=off` when the session is
+        taught the tools only (`shell_reach_off`), and no inherited lifeline."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
+        if self.shell_reach_off:
+            env[SHELL_REACH_ENV] = SHELL_REACH_OFF
         if self.comms_path:
             env[COMMAND_ENV] = self.comms_path
         if self.comms_path_class:
@@ -195,6 +229,15 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="leave a stricter mode the person set in the harness")
     ap.add_argument("--needs-guards", action="store_true",
                     help="refuse start when the session would read interaction-guards")
+    ap.add_argument("--model", metavar="M",
+                    help="the model the host asks the session for, as given")
+    ap.add_argument("--effort", metavar="E",
+                    help="the reasoning effort the host asks the session for, as given")
+    ap.add_argument("--add-dir", action="append", default=[], metavar="D",
+                    help="a further folder the host gives the session, as given; "
+                         "repeatable")
+    ap.add_argument("--off-posture", action="store_true",
+                    help="passed to the host, which says what it allows")
     ap.add_argument("--agent-arg", action="append", default=[], metavar="WORD",
                     help="a word for the agent's own command line; repeatable")
     ap.add_argument("--dry-run", action="store_true",
@@ -293,8 +336,17 @@ def _host_flags(args) -> list[str]:
         flags.append("--keep-stricter")
     if getattr(args, "needs_guards", False):
         flags.append("--needs-guards")
+    if getattr(args, "model", None) is not None:
+        flags += ["--model", args.model]
+    if getattr(args, "effort", None) is not None:
+        flags += ["--effort", args.effort]
+    for added_dir in getattr(args, "add_dir", ()):
+        flags += ["--add-dir", added_dir]
+    if getattr(args, "off_posture", False):
+        flags.append("--off-posture")
+    # One word each, so that a word starting with a dash isn't read as an option.
     for word in getattr(args, "agent_arg", ()):
-        flags += ["--agent-arg", word]
+        flags.append(f"--agent-arg={word}")
     return flags
 
 
@@ -379,6 +431,9 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
     plan_comms(item.comms_path, say)
     if item.tools_url is not None:
         say(f"  tools      {item.tools_url} (token in {TOKEN_ENV}, minted at launch)")
+    if item.shell_reach_off:
+        say(f"  shell      can't reach comms; the agent sends through comms' tools "
+            f"({SHELL_REACH_ENV}={SHELL_REACH_OFF})")
     say(f"  claim      {item.claim_socket}")
     say(f"  adapter    log {item.log_path()}")
     if item.caller_instructions is not None:
@@ -633,6 +688,7 @@ def _run(item: Launch, args, prog: str) -> int:
 
 __all__ = [
     "ACP",
+    "ACP_WRAPPER_FLAGS",
     "ADAPTER_CODE",
     "HOST",
     "Host",
@@ -641,6 +697,7 @@ __all__ = [
     "PROG",
     "READY_WAIT_S",
     "Refused",
+    "SANDBOXED_SHELL",
     "TERMINAL",
     "TERMINAL_HOST",
     "TERMINAL_PROG",
