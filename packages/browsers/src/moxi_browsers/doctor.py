@@ -10,7 +10,8 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   copy signal or a store that can't be read; `off` with no profile.
 - stores: the browser stores beside the engines' own (each folder holding a `Local
   State` in the folder above an own store) and in `doctor.scan_dirs`, and those folders
-  themselves, that hold a sign-in and are neither registered nor the person's own. `warn`
+  themselves, that hold a sign-in and are neither registered nor the person's own
+  (`guard.signed_in_stores`, which the guard's copy rule reads too). `warn`
   naming each, `ok` with none.
 - holds: `ok` with no hold waiting; `warn` naming each held profile and its reasons,
   with the command the person runs at their own terminal, over SSH too; `fail` naming a
@@ -30,6 +31,11 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   each open's display in use; `warn` when it can't, saying why and what would let it,
   for a recorded display that no longer runs or stays separate, and for a display
   folder no open record keeps, which nothing serves once its display has ended.
+- guard: the profile-open guard (`guard`). `off` with neither its switch nor turns'
+  `guards.run` turning it on, naming the command the person runs; `fail` when it is on
+  but turns is not installed, its loader reports a problem with it, or doesn't run it;
+  `ok` naming the harnesses it covers, and that an agent on any other, or on a Codex
+  session Moxi's launcher didn't start, can't open a profile.
 - places: `ok` naming the account's config, state and data folders; `warn` naming each
   one this process's environment moves, with the fact that browsers doesn't use moved
   folders in this version and refuses acts and opens until the variables are unset.
@@ -41,14 +47,12 @@ profile stays shut while the person can't reach a terminal of their own on this 
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
-from pathlib import Path
 
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, engines, holds, lock, stores
+from . import audit, display, engines, guard, holds, lock, stores
 from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
@@ -253,27 +257,8 @@ def check_profiles(places: Places, policy) -> Row:
 
 
 def check_stores(places: Places, policy) -> Row:
-    own = {_folded(path) for _, path in engines.own_stores(places)}
-    registered = {_folded(Path(one.store_dir)) for one in policy.profiles}
-    roots = {path.parent for _, path in engines.own_stores(places)}
-    scan = [places.home / one[2:] if one.startswith("~") else Path(one)
-            for one in policy.scan_dirs]
-    candidates = set()
-    for candidate_dir in [*roots, *scan]:
-        if (candidate_dir / stores.LOCAL_STATE).is_file():
-            candidates.add(candidate_dir)
-        try:
-            children = [one for one in candidate_dir.iterdir() if one.is_dir()]
-        except OSError:
-            continue
-        candidates.update(one for one in children if (one / stores.LOCAL_STATE).is_file())
-    found = []
-    for store in sorted(candidates):
-        if _folded(store) in own or _folded(store) in registered:
-            continue
-        accounts, _ = stores.signed_in(store)
-        if accounts:
-            found.append(f"{store} ({', '.join(one.shown() for one in accounts)})")
+    found = [f"{store} ({', '.join(one.shown() for one in accounts)})"
+             for store, accounts in guard.signed_in_stores(places, policy)]
     if found:
         return Row(MODULE, "stores", "warn", "signed-in stores no profile registers: "
                    + "; ".join(found),
@@ -281,6 +266,37 @@ def check_stores(places: Places, policy) -> Row:
                    "made, or leave a store of your own as it is")
     return Row(MODULE, "stores", "ok", "no unregistered signed-in store beside the "
                "engines' own or in doctor.scan_dirs")
+
+
+def check_guard(places: Places, policy) -> Row:
+    from moxi import modules
+
+    by = ["browsers' guard.profile_open"] if policy.guard_profile_open else []
+    turns = modules.available("turns")
+    found, problem = guard.guard_state() if turns else (None, None)
+    if found is not None and "list" in found.by:
+        by.append("turns' guards.run")
+    if not by:
+        return Row(MODULE, "guard", "off",
+                   "the profile-open guard is off, so no agent can open a profile; the "
+                   "person turns it on",
+                   f"moxi config set browsers {guard.SWITCH} true: {PERSON_RUNS}")
+    on = " and ".join(by)
+    if not turns:
+        return Row(MODULE, "guard", "fail",
+                   f"the profile-open guard is on ({on}) but turns is not installed, so "
+                   "nothing enforces it", "moxi install turns")
+    if problem is not None:
+        return Row(MODULE, "guard", "fail",
+                   f"the profile-open guard is on ({on}) but turns' guard loader reports: "
+                   f"{problem}")
+    if found is None:
+        return Row(MODULE, "guard", "fail",
+                   f"the profile-open guard is on ({on}) but turns doesn't run it")
+    return Row(MODULE, "guard", "ok",
+               f"the profile-open guard is on ({on}); turns judges "
+               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, or "
+               "on Codex not started by Moxi's launcher, can't open a profile")
 
 
 def check_places(places: Places, policy) -> Row:
@@ -296,10 +312,6 @@ def check_places(places: Places, policy) -> Row:
                f"{places.state_dir}, data {places.data_dir}")
 
 
-def _folded(path: Path) -> str:
-    return os.path.normcase(os.path.normpath(str(path)))
-
-
 #: The checks, in the order their rows show.
 CHECKS = (
     ("profiles", check_profiles),
@@ -308,6 +320,7 @@ CHECKS = (
     ("locks", check_locks),
     ("audit", check_audit),
     ("display", check_display),
+    ("guard", check_guard),
     ("places", check_places),
 )
 
@@ -316,6 +329,7 @@ __all__ = [
     "CHECKS",
     "check_audit",
     "check_display",
+    "check_guard",
     "check_holds",
     "check_locks",
     "check_places",
