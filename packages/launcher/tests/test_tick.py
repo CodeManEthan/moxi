@@ -1622,8 +1622,8 @@ def test_one_tick_asks_a_floor_entry_once_for_each_work_label(brief, tmp_path):
 
     usage = FloorUsage()
     write_rotation(("a1", HARNESS_A, 3), rules=False)
-    with presets.path().open("a", encoding="utf-8") as file:
-        file.write("\n[rotation.a1.limit]\nmin_usage_points_left = 5\n")
+    with presets.path().open("a", encoding="utf-8") as fh:
+        fh.write("\n[rotation.a1.limit]\nmin_usage_points_left = 5\n")
     add(brief, tmp_path, "--id", "large", "--work", "build")
     add(brief, tmp_path, "--id", "alike", "--work", "build")
     add(brief, tmp_path, "--id", "small", "--work", "check")
