@@ -1,0 +1,26 @@
+{
+  "tip": "641f6530ec956683a095a8deed2f8930e33b04a6",
+  "base": "82e6e217b43fbc88a9ab13f7d54297802480d81d",
+  "command": "uv run --locked moxi-dev check --base 82e6e217b43fbc88a9ab13f7d54297802480d81d",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_waits_for_the_lock"
+  ],
+  "failure_text": {
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window": "\ntests/test_launch_shell_hook.py:149: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_a_slot_whose_run_ends_shows_its_shell_window.<locals>.<lambda> at 0x7faadbc2b420>\ntimeout = 20.0, what = \"slot 1's shell window again\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's shell window again",
+    "packages/slots/tests/test_live_runs.py::test_the_hook_waits_for_the_lock": "tests/test_live_runs.py:46: in ended_of\n    return wait_for(lambda: registry.read().rows[number].last.ended, timeout=timeout,\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7efec0226980>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record"
+  },
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1,
+    "slots": 0
+  },
+  "duration_s": 1459,
+  "notes": "Check exit 1 only from two slots tests that each passed alone on rerun (flaky); all static steps and launcher passed. Sandbox git is 2.43.0 (git-core PPA blocked), older than 2.54; Chromium 1243 symlinked as 1248."
+}
