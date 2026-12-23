@@ -448,6 +448,17 @@ responses, credentials, environment values, or configured home paths. Repeating 
 call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
 launcher last observed another one.
 
+A queued run whose launch selects no account (its harness has no row in the core
+accounts list, or its preset names a home no account holds) is bracketed too, under the
+account whose configured source root is the one its launch's own environment gives
+(`observed_account`); when that root is no one account's, the run is not observed. This
+only watches: the launch's environment, account and stamps are what they would be
+without usage, and a fault in usage's begin or finish call is kept on the run as
+`usage_error`. A run whose session the launcher learns is joined to it. A run that learns
+none (a headless Grok or Muse run, an Antigravity slot run) is logged with its rotation
+entry, work label and outcome and its session unknown, and its tokens stay in the row
+usage makes for that unqueued source session.
+
 ### Usage points
 
 `moxi usage points` counts each usage account's plan windows in usage points. A usage
@@ -1973,6 +1984,10 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
+# interface 17: modules.load("usage", interface=17)
+child_env = {**os.environ, "CODEX_HOME": str(Path.home() / ".codex-spare")}
+api.observed_account("codex", launch_env=child_env)  # AccountHome, or None
+
 # interface 18: modules.load("usage", interface=18)
 for told in api.session_estimates(session_id):   # harness="claude"
     told.model, told.row, told.provider, told.at, told.words
@@ -1989,7 +2004,7 @@ api.is_mark("30%"), api.is_mark("2x")          # True, True
 api.is_mark("95%"), api.is_mark("3x")          # False, False
 ```
 
-usage offers interfaces 1 to 15 and 18 to 20. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 17 to 20. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2017,7 +2032,9 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
 and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
-This version doesn't offer interfaces 16 and 17.
+This version doesn't offer interface 16.
+Interface 17 is interface 15 plus `observed_account`, the account a launch's own
+sessions root belongs to (see Accounts and queued jobs).
 Interface 18 adds `session_estimates`, the models a session was told have estimated
 marks, oldest first, from its marks file, each a `SessionEstimate` (see The warn-at mark);
 a model the table prices now is left out.

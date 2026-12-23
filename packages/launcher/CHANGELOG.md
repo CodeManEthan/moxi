@@ -29,6 +29,11 @@
   written, when the cut list holds no entry for ID, a file of it changed since the
   snapshot, the launcher can't resume a session in the seat's harness, or sessions doesn't
   publish the copy. With the row empty the launch is as before.
+- A queued run whose launch selects no account (its harness has no row in the core
+  accounts list, or its preset names a home no account holds) is now logged in usage's
+  job log too, under the account whose source root its launch's own environment gives
+  (usage's `observed_account`, interface 17). This only watches: the launch is what it
+  would be without usage, and a usage fault is kept on the run as `usage_error`.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `finish_job` runs no index pass for a run with no session id: it has nothing to join,
+  and the pass could wait up to `index.wait_s` for another one to end. Its result is
+  the same, and the next pass indexes what the run wrote.
+- Interface 17 is interface 15 plus `observed_account`: the account a launch's own
+  sessions root belongs to, with no home variable, or None when the root is no one
+  account's or the launch stamps another account. The launcher uses it to log a queued
+  run that selects no account under that account, so every queued run of a harness
+  usage reads has a job row. This version does not offer interface 16.
 - `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
   `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
   context` reads that percent, for the main session only (an agent's notice is then at
