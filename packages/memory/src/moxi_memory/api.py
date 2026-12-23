@@ -61,8 +61,9 @@ snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   `SandboxProbe.ok` says the canary was refused and the run written and read. A `launch`
   probe first tells the seat's clone from `run_dir` and the working folder `cwd`, and
   its line holds it as `work`; where it can't tell the clone, the line holds only the
-  sentence that says why, as `refused`, and `ok` is False. `moxi memory snapshot probe`
-  runs it, kind `launch`.
+  sentence that says why, as `refused`, and `ok` is False. A `launch` probe whose
+  `run_dir` is no run folder writes no line and raises `ValueError`, its message the
+  sentence. `moxi memory snapshot probe` runs it, kind `launch`.
 * `record_sandbox_launch(run_dir, *, harness, version)`: note the harness version the
   launch read, which the after-run check sets beside the transcripts'.
 * `SNAPSHOT_SANDBOXED_ENV`: the variable a launch sets to `1` in a sandboxed seat; every

@@ -109,10 +109,10 @@ SYSTEMS = ("darwin", "linux")
 UNTOLD = "the seat's clone can't be told"
 
 
-class Untold(Exception):
+class Untold(ValueError):
     """The seat's clone can't be told (`seat_clone`): `sentence` says why, starting with
     `UNTOLD`. `no_run` is set when the run folder named is no run folder, so there is no
-    run to write a line in."""
+    run to write a line in. A `ValueError`, as the public `probe_sandbox` documents it."""
 
     def __init__(self, sentence: str, *, no_run: bool = False) -> None:
         super().__init__(sentence)
@@ -358,8 +358,8 @@ def probe_sandbox(run_dir: str | os.PathLike, *, kind: str,
     harness settings file the seat reads (None for one that is absent), found with `env`
     (`os.environ` when None). Where it can't tell the clone it tries nothing else, and its
     line holds the sentence under `refused`. Raises `ValueError` for another kind, `Untold`
-    when `run_dir` is no run folder (no line is written), and `OSError` only when the line
-    can't be written."""
+    (a `ValueError`) when `run_dir` is no run folder (no line is written), and `OSError`
+    only when the line can't be written."""
     from moxi import files
 
     if kind not in PROBE_KINDS:

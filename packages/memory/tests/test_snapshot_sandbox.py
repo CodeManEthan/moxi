@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from moxi_sessions import api as sessions
 
-from moxi_memory import cli, index, links, snapshot, snapshot_sandbox, snapshot_seat
+from moxi_memory import api, cli, index, links, snapshot, snapshot_sandbox, snapshot_seat
 
 START = float(int(time.time()) - 86_400)
 AT = START + 100
@@ -364,6 +364,9 @@ def test_a_variable_that_names_no_run_folder_writes_no_line(run, tmp_path, monke
     err = capsys.readouterr().err
     assert "the seat's clone can't be told: `MOXI_MEMORY_SNAPSHOT` names no run folder" in err
     assert "can't be written" not in err
+    # the public probe raises the ValueError its interface names, with the same sentence
+    with pytest.raises(ValueError, match="names no run folder"):
+        api.probe_sandbox(named, kind="launch", cwd=str(run.plan.seat_dir))
     assert not (tmp_path / "nowhere").exists()
 
 
