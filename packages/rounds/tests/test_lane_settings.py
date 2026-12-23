@@ -259,3 +259,81 @@ def test_no_lane_line_in_use_names_a_key_the_record_now_keeps():
         for number, line in enumerate(inspect.getsource(module).splitlines(), 1):
             if "[lanes." in line:
                 assert "shared_lock" in line, f"{module.__name__}:{number}: {line}"
+
+
+def placed(places: str, *, more: str = "", lanes: tuple[str, ...] = ("far",)) -> str:
+    """The config of a project with `places` as its `check_places`, its own lines `more`
+    beside it, and a table for each of `lanes`."""
+    return (PROJECT + f"check_places = {places}\n" + more
+            + "".join(f"[projects.proj-a.lanes.{one}]\ntimeout_s = 5\n" for one in lanes))
+
+
+#: What a project checked by CI and one checked in the cloud set beside their check.
+BY_CI = ('land = "queue"\ncheck_by = "ci"\nci = { workflows = ["a.yml"], '
+         'build_workflows = ["b.yml"], '
+         'local = { command = "make local" }, remote = "origin", '
+         'ref = "ci/{branch}" }\n')
+BY_CLOUD = 'land = "queue"\ncheck_by = "cloud"\n'
+
+
+def test_check_places_reads_in_its_order_and_is_none_when_unset(write_config):
+    write_config(placed('["far", "here", "near"]', lanes=("near", "far")))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "check_places") == ["far", "here", "near"]
+    assert settings.build_setting(read, "proj-b", "check_places") is None
+
+
+@pytest.mark.parametrize("places", ['["here"]', '["far"]', '["here", "far"]'])
+def test_a_list_of_this_machine_and_lanes_with_tables_is_accepted(places, machines_record):
+    assert settings.check_text(placed(places)) is None
+
+
+@pytest.mark.parametrize("places, problem, fix", [
+    ("[]", "is empty", "remove it"),
+    ('"here"', "is not a list", 'check_places = ["<lane>", "here"]'),
+    ("[1]", "is not a list", 'check_places = ["<lane>", "here"]'),
+    ('["here", " "]', "is not a list", 'check_places = ["<lane>", "here"]'),
+    ('["far", "here", "far"]', "names far twice", "name far once"),
+    ('["near", "here"]', 'names "near"', "[projects.proj-a.lanes.near]"),
+    ('["Far"]', 'names "Far"', "[projects.proj-a.lanes.Far]"),
+    ('["cloud", "here"]', 'names "cloud"', 'take "cloud" out')])
+def test_a_list_that_names_no_place_to_run_is_refused(places, problem, fix):
+    error = refusal(placed(places))
+    assert error.key == "projects.proj-a.check_places"
+    assert problem in error.problem
+    assert fix in error.fix
+
+
+@pytest.mark.parametrize("more, by", [(BY_CI, "ci"), (BY_CLOUD, "cloud")])
+def test_a_list_beside_a_check_run_elsewhere_is_refused(more, by):
+    error = refusal(placed('["far", "here"]', more=more))
+    assert error.key == "projects.proj-a.check_places"
+    assert f'check_by is "{by}"' in error.problem
+    assert 'check_by = "local"' in error.fix
+
+
+@pytest.mark.parametrize("name", ["here", "cloud", "Here"])
+def test_a_lane_with_a_places_own_name_is_refused_only_beside_the_list(
+        name, machines_record):
+    error = refusal(placed('["here"]', lanes=(name,)))
+    assert error.key == f"projects.proj-a.lanes.{name}"
+    assert "check_places" in error.fix
+    assert settings.check_text(
+        PROJECT + f"[projects.proj-a.lanes.{name}]\ntimeout_s = 5\n") is None
+
+
+def test_a_lanes_limits_are_read_and_default_to_none(write_config, machines_record):
+    text = placed('["far", "here"]') + 'packages_max = 3\nnot_packages = ["core", "ui"]\n'
+    assert settings.check_text(text) is None
+    write_config(text)
+    assert settings.project_lanes(settings.load(), "proj-a")["far"] == {
+        "timeout_s": 5, "packages_max": 3, "not_packages": ["core", "ui"]}
+
+
+@pytest.mark.parametrize("key, value", [
+    ("packages_max", "-1"), ("packages_max", "true"), ("packages_max", "1.5"),
+    ("not_packages", '"core"'), ("not_packages", "[1]"), ("not_packages", '[""]')])
+def test_a_lanes_limit_that_limits_nothing_is_refused(key, value):
+    error = refusal(PROJECT + f"[projects.proj-a.lanes.far]\n{key} = {value}\n")
+    assert error.key == f"projects.proj-a.lanes.far.{key}"
+    assert error.fix

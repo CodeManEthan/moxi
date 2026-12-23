@@ -1594,6 +1594,22 @@ def test_a_check_reads_the_jobs_named_and_records_each(setup, stub):
     assert "the workflows named now are" in check_step(path).owes[1]
 
 
+def test_a_check_by_ci_asks_no_place_of_a_project_that_names_them(setup, stub):
+    """It runs here, though no place of the list can be used; the full check reads it."""
+    path, tree, _made = setup(extra='check_places = ["far"]\nlanes = { far = {} }\n')
+    green_at(stub, tree.rev())
+    said: list[str] = []
+
+    assert checking.check(ROUND, "B1", by="coder", say=said.append).passed
+
+    assert not any("place" in line for line in said)
+    [local] = events(path, "check.ran")
+    assert "passed_over" not in local
+    checking.check(ROUND, "B1", by="coder", full=True, say=said.append)
+    assert any(line.startswith("passed over lane far: ") for line in said)
+    assert [one["place"] for one in events(path, "check.ran")[1]["passed_over"]] == ["far"]
+
+
 def test_with_no_run_at_the_tip_a_workflow_read_by_its_jobs_owes_ci_reading_absent(
         setup, stub):
     path, tree, _made = setup(ci.NONE, workflows=[(FLOW, ("linux", "web (ubuntu-latest)"))])

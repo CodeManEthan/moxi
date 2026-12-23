@@ -44,7 +44,10 @@ role of a machine: a project lane runs on any machine reached by ssh.
 A project sends checks only to the lanes its own `[projects.<key>.lanes.<name>]` tables
 name, in the order it names them (`project_lanes`), each needing no `[lanes.<name>]`: each
 may give the words the check runs there (`command`, `scoped`), its time limit,
-`memory_mib` and `workers` there, and the `preflight` lines run there before each run.
+`memory_mib` and `workers` there, the `preflight` lines run there before each run, and
+which builds stay off it by what they pick: more than `packages_max` packages (0 is no
+limit), or one of `not_packages`. A project's `check_places` names the machines its whole
+check may run on, in order: `PLACE_HERE` and its lanes' names.
 `check_text` prints, after its check, a note for each lane table that gives its own
 words, with the project's words beside them (`lane_notes`): the two copies can drift; and
 a note for each project lane whose machine can't be used, or one when machines isn't
@@ -261,7 +264,7 @@ STAGE_CAPS = (
 SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
                       "small_fixes_least": 1, "small_fixes_days": 0}
 #: The keys read for a build, from the build's repo.
-BUILD_KEYS = ("into", "land", "check", "check_by", "cloud_check", "ci", "finish", "check_on",
+BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
@@ -288,7 +291,8 @@ RENDER_PROJECT_KEYS = {"brief": (), "command": None}
 PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
 LANE_KEYS = ("shared_lock",)
-PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "workers", "preflight")
+PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "workers", "preflight",
+                     "packages_max", "not_packages")
 #: A machine's details, which the machines record keeps: a `[lanes.<name>]` holding one
 #: is refused with the commands that move it there (`move_fix`). Each is
 #: `moxi machines add`'s flag for it.
@@ -314,6 +318,9 @@ LAND_QUEUE = "queue"
 CHECK_BY_LOCAL = "local"
 CHECK_BY_CI = "ci"
 CHECK_BY_CLOUD = "cloud"
+#: The names of `check_places` that are no lane's: this machine, and a cloud session.
+PLACE_HERE = "here"
+PLACE_CLOUD = "cloud"
 #: The keys of a queue project's `cloud_check` table, each with what it reads when left
 #: out: the template of the branch a check's code and result are pushed to, how long
 #: `moxi rounds check --wait` reads it for, in seconds, the remote it is fetched from, and
@@ -365,8 +372,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None,
-                 "check_by": CHECK_BY_LOCAL, "cloud_check": None, "ci": None,
-                 "finish": DEFAULT_FINISH,
+                 "check_by": CHECK_BY_LOCAL, "check_places": None, "cloud_check": None,
+                 "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None,
                  "private_files": (), "generated_files": None, "bookkeeping": None}
@@ -760,6 +767,8 @@ def _check_project(file, name, table) -> None:
             file, f"{key}.cloud_check", f'is set in a project whose check_by is not '
             f'"{CHECK_BY_CLOUD}", so nothing reads it',
             f'set check_by = "{CHECK_BY_CLOUD}" in [{key}], or remove cloud_check')
+    if "check_places" in table:
+        _check_places_with(file, key, table)
     if (table.get("drift_merge") == DRIFT_MERGE_ON_CONFLICT
             and table.get("land") != LAND_QUEUE):
         raise ConfigError(
@@ -992,19 +1001,10 @@ def _check_cloud_check(file, where, value) -> None:
     if "remote" in value:
         _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
     if "packages_max" in value:
-        found = value["packages_max"]
-        if isinstance(found, bool) or not isinstance(found, int) or found < 0:
-            raise ConfigError(file, f"{where}.packages_max", f"is {found!r}, not a whole "
-                              "number of packages, 0 or more",
-                              "give the most packages a build checked in the cloud may "
-                              "touch, or 0 for no limit")
+        _check_packages_max(file, f"{where}.packages_max", value["packages_max"],
+                            "a build checked in the cloud may touch")
     if "not_packages" in value:
-        found = value["not_packages"]
-        if not isinstance(found, list) or not all(
-                isinstance(one, str) and one.strip() for one in found):
-            raise ConfigError(file, f"{where}.not_packages", "is not a list of packages' "
-                              "names", "name each as check.pick prints it: not_packages = "
-                              '["core"]')
+        _check_not_packages(file, f"{where}.not_packages", value["not_packages"])
     if "start" in value and not isinstance(value["start"], str):
         raise ConfigError(file, f"{where}.start", f"is {value['start']!r}, not a cloud "
                           "task's name", "name one of the cloud module's tasks, or leave "
@@ -1024,6 +1024,79 @@ def _check_cloud_check(file, where, value) -> None:
             raise ConfigError(file, f"{where}.push_env", "is not a table of environment "
                               "variables", "give each variable's name and its text: "
                               'push_env = { NAME = "text" }')
+
+
+def _check_packages_max(file, where, value, what: str) -> None:
+    """Refuse a limit on a pick's packages that is no whole number of 0 or more; `what`
+    says, after "the most packages", what it limits."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of packages, "
+                          "0 or more", f"give the most packages {what}, or 0 for no limit")
+
+
+def _check_not_packages(file, where, value) -> None:
+    if not isinstance(value, list) or not all(
+            isinstance(one, str) and one.strip() for one in value):
+        raise ConfigError(file, where, "is not a list of packages' names",
+                          'name each as check.pick prints it: not_packages = ["core"]')
+
+
+def _check_check_places(file, where, value) -> None:
+    """`check_places` by itself: a list of names, at least one, none given twice. What
+    each name is, `_check_places_with` reads."""
+    example = f'name them in order, such as check_places = ["<lane>", "{PLACE_HERE}"]'
+    if not isinstance(value, list) or not all(
+            isinstance(one, str) and one.strip() for one in value):
+        raise ConfigError(file, where, "is not a list of places' names", example)
+    if not value:
+        raise ConfigError(file, where, "is empty, so the project's check could run nowhere",
+                          f"{example}, or remove it")
+    twice = [one for at, one in enumerate(value) if one in value[:at]]
+    if twice:
+        raise ConfigError(file, where, f"names {twice[0]} twice, and a place has one "
+                          "position in the order", f"name {twice[0]} once")
+
+
+def _check_places_with(file, key, table) -> None:
+    """A project's `check_places` beside its other keys: each name is `PLACE_HERE` or one
+    of its lane tables', no lane takes the name of a place that is none, and the
+    project's checks are run by rounds on machines, not by CI or in the cloud."""
+    where, places = f"{key}.check_places", table["check_places"]
+    by = table.get("check_by")
+    if by == CHECK_BY_CI:
+        raise ConfigError(
+            file, where, f'is set in a project whose check_by is "{CHECK_BY_CI}", and CI '
+            "is the only place such a project's builds are checked",
+            f'remove it, or set check_by = "{CHECK_BY_LOCAL}" in [{key}]')
+    if by == CHECK_BY_CLOUD:
+        raise ConfigError(
+            file, where, f'is set in a project whose check_by is "{CHECK_BY_CLOUD}", and '
+            "it orders only machines",
+            f'remove it, or set check_by = "{CHECK_BY_LOCAL}" in [{key}] and remove '
+            "cloud_check")
+    if PLACE_CLOUD in places:
+        raise ConfigError(
+            file, where, f'names "{PLACE_CLOUD}", and it orders only machines: '
+            f'"{PLACE_HERE}" and the project\'s lanes',
+            f'take "{PLACE_CLOUD}" out of it; check_by = "{CHECK_BY_CLOUD}" with no '
+            "check_places has the project's builds checked in the cloud")
+    lanes = table.get(LANES_KEY)
+    lanes = lanes if isinstance(lanes, Mapping) else {}
+    for name in lanes:
+        if name.casefold() in (PLACE_HERE, PLACE_CLOUD):
+            raise ConfigError(
+                file, f"{key}.{LANES_KEY}.{name}", f'is a lane named "{name}", and '
+                f'check_places reads "{PLACE_HERE}" as this machine and "{PLACE_CLOUD}" '
+                "as a cloud session",
+                f"give the machine another name in the machines record and in this table, "
+                f"or remove {where}")
+    for one in places:
+        if one != PLACE_HERE and one not in lanes:
+            raise ConfigError(
+                file, where, f'names "{one}", which is neither "{PLACE_HERE}" nor a lane '
+                f"the project has a table for"
+                + (f" ({', '.join(lanes)})" if lanes else ""),
+                f"add a [{key}.{LANES_KEY}.{one}] table, or take {one} out of it")
 
 
 def _check_cloud_branch(file, where, value) -> None:
@@ -1591,6 +1664,13 @@ def _check_project_lanes(file, where, value) -> None:
             _check_memory_mib(file, f"{at}.memory_mib", table["memory_mib"])  # noqa: MX7 -- at is a config path
         if "workers" in table:
             _check_workers(file, f"{at}.workers", table["workers"])  # noqa: MX7 -- at is a config path
+        if "packages_max" in table:
+            _check_packages_max(file, f"{at}.packages_max",  # noqa: MX7 -- at is a config path
+                                table["packages_max"],
+                                "a build may pick and still go to this lane")
+        if "not_packages" in table:
+            _check_not_packages(file, f"{at}.not_packages",  # noqa: MX7 -- at is a config path
+                                table["not_packages"])
         preflight = table.get("preflight", [])
         if (not isinstance(preflight, list)
                 or not all(isinstance(line, str) and line.strip() for line in preflight)):
@@ -2667,6 +2747,7 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "check_by": _check_check_by,
+    "check_places": _check_check_places,
     "cloud_check": _check_cloud_check,
     "ci": _check_ci, "finish": _check_finish,
     "shared_paths": _check_strings, "drift_ignore": _check_globs,

@@ -269,7 +269,9 @@ refused while no place can be taken now. Everything the run started is ended bef
 place frees. In a project that names lanes (`[projects.<key>.lanes.<name>]`), a run of
 its check that can't take a place here at once goes to the first of those lanes that is
 free now, over ssh, under that machine's own check lock, and else waits here;
-`--urgent` keeps it here and `--lane NAME` sends it to that lane. A check by CI and a
+`--urgent` keeps it here and `--lane NAME` sends it to that lane. A project that sets
+`check_places` names those lanes and this machine in its own order instead, and a check
+goes to the first of them that fits the build and can start it. A check by CI and a
 step of your own run here. The run is recorded with its commit, the place it held, that
 commit's merge-base with the target, the argv as it ran, its exit code and its
 duration; when the tip moved or the worktree changed while it ran, nothing is
@@ -2437,16 +2439,18 @@ def _declare_check(verbs) -> None:
                         help="refuse at once when no place of this machine's check "
                              "lock can be taken now (every place held, a run waiting in "
                              "line, or too little memory), nor of a lane's, in place of "
-                             "waiting in line")
+                             "waiting in line; in a project that sets check_places, also "
+                             "while another check of the same build runs or waits")
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--urgent", action="store_true",
                        help="run the check on this machine, waiting in its line, and "
-                            "ask no lane")
+                            "ask no lane, whatever the project's check_places says")
     where.add_argument("--lane", metavar="NAME",
                        help="run the check on the lane NAME, one the project's "
                             "[projects.<key>.lanes.NAME] names, waiting in that "
                             "machine's line; refused when it can't be reached or isn't "
-                            "ready")
+                            "ready; the order and the limits of check_places don't hold "
+                            "it back")
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
@@ -2467,7 +2471,9 @@ def _declare_check(verbs) -> None:
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
-                             "the cloud's; its pass meets the check")
+                             "the cloud's; its pass meets the check; in a project that "
+                             "sets check_places: run the check on this machine, whatever "
+                             "the order there, waiting in its line")
     parser.add_argument("--systems", action="store_true",
                         help="for a stage that names target systems: run no check; read "
                              "the proof run of the build's tip on those systems and "
