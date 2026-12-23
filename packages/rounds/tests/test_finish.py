@@ -343,6 +343,31 @@ def test_a_held_lock_refuses_naming_its_holder_with_nothing_written(ready, repo)
     assert events(path) == before and lock_ref(repo) == held.blob
 
 
+def test_a_live_finish_s_lock_on_this_machine_exits_75_with_nothing_written(ready, repo):
+    path, _tree = ready
+    held = finish_lock.take(repo.root, LOCK, by="pilot", name="proj-a/b-round",
+                            stage="B3")
+    before, main_head = events(path), repo.rev("main")
+
+    assert main(["finish", ROUND, "B1"]) == 75
+
+    assert events(path) == before and repo.rev("main") == main_head
+    assert lock_ref(repo) == held.blob
+
+
+def test_another_machine_s_lock_exits_3(ready, repo):
+    path, _tree = ready
+    line = finish_lock.holder("pilot", ROUND, "B1", at="2026-01-02T03:04:05Z", pid=4321,
+                              host="box-elsewhere").line
+    blob = _blob(repo, line + "\n")
+    repo.git("update-ref", LOCK, blob)
+    before = events(path)
+
+    assert main(["finish", ROUND, "B1"]) == 3
+
+    assert events(path) == before and lock_ref(repo) == blob
+
+
 def test_a_repos_lock_ref_is_the_lock_finish_takes(ready, repo, configure):
     path, _tree = ready
     configure('lock_ref = "refs/locks/merging"')

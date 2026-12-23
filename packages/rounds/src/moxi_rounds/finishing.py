@@ -348,9 +348,10 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     that can't take the merge, a conflict, or gates the log no longer meets after the
     actions, its `done` naming what this finish recorded before it (empty when it
     recorded nothing); `ActionFailed` when an action failed, its `done` the same;
-    `Held` (exit 75) for a round's lock held before this finish recorded anything or ran
-    an action, and `Locked` (exit 3) for one held after; and `GitError` when git can't
-    be read."""
+    `finish_lock.Busy` (a `Refused`, exit 75) for the finish lock of another finish
+    running on this machine, met before this one recorded or ran anything; `Held` (exit
+    75) for a round's lock held before this finish recorded anything or ran an action,
+    and `Locked` (exit 3) for one held after; and `GitError` when git can't be read."""
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)

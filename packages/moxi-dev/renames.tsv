@@ -5124,6 +5124,7 @@ rounds	packages/rounds/tests/test_driving.py	ended = {"round": ROUND, "stage": "
 rounds	packages/rounds/tests/test_driving.py	other = {"round": "proj-a/gone", "stage": "B1", "step": "build", "job": "b-2",	keep	round	round
 rounds	packages/rounds/tests/test_driving.py	ended = {"round": ROUND, "stage": "B1", "step": "build", "job": "b-1", "run": 1,	keep	round	round
 rounds	packages/rounds/tests/test_driving.py	driving.record_ended({"round": ROUND, "stage": "B1", "step": "verify-build",	keep	round	round
+rounds	packages/rounds/tests/test_driving.py	row = {"round": ROUND, "stage": "B1", "step": step, "job": job, "run": 1,	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	path = (write.round_lock("proj-a", "a-round") if which == "round" else	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	rounds	name	folder	rounds_dir

@@ -15,9 +15,17 @@ matches and whose conditions all hold acts; none matching does nothing.
 Rows 3 to 6 also need the stage in the plan and not on hold, the queue read (a launcher
 that is not installed, too old, busy or in error leaves them all declined), and the
 step free: no open queue job carries it, its newest worker record is nobody's or the
-driver's, and nobody claimed the build since its commission. The driver writes no build
+driver's, and no claim of the build since its commission holds it. The driver writes no build
 brief, records no verdict, ruling, switch, skip or drop, and gives no harness, level or
 place: the queue's config routes the jobs it adds.
+
+**Which claims hold.** A claim holds the driver off until the queue run that made it has
+ended: a `build.claimed` stops holding once a `drive.ended` of its stage, written after
+it, carries the same `launch` (the launcher's request id of the run). A claim or an end
+with no `launch` matches nothing, so every other claim holds: a person's, a lead's, one
+from a queue job that carries no step of the stage, and one whose run has not ended. A
+claim stops holding a step once a `--worker none` mark of that step, by anyone but the
+driver, is written after it; the other steps it still holds.
 
 **The tip guard.** Each act is keyed `(stage, step, tip)`, the tip as `next` reads it,
 with the target's head the drift was read against added for a drift re-check of a
@@ -404,7 +412,7 @@ def _paused(ctx: _Round, build) -> bool:
 
 def held_by(state, build, step: str, group: Mapping) -> str | None:
     """Why `step` of `build` is not free, None where it is: an open queue job carries it,
-    a person's record holds it, or the build was claimed since its commission."""
+    a person's record holds it, or a claim since the commission holds it (`holds`)."""
     for job in group.get("jobs", ()):
         if job.get("step") == step and job.get("state") not in queue_read.ENDED:
             return f"job {job['job']} carries {step} ({job['state']})"
@@ -412,11 +420,25 @@ def held_by(state, build, step: str, group: Mapping) -> str | None:
         if one.stage == build.stage and one.step == step and one.actor != ACTOR:
             who = "the queue" if one.queued else one.worker
             return f"{one.actor or 'a person'} marked {step} for {who}"
+    freed = _freed_at(state, build, step)
     for event in state.history:
         if (event.get("type") == "build.claimed" and event.get("stage") == build.stage
-                and event.get("n", 0) > build.n):
+                and event.get("n", 0) > freed and holds(state, event)):
             return f"{event.get('actor') or 'a person'} claimed {build.stage}"
     return None
+
+
+def holds(state, claim: Mapping) -> bool:
+    """Whether the `build.claimed` event `claim` still holds the driver off: it does
+    until a `drive.ended` of its stage written after it carries its `launch`, the queue
+    run that made it having ended. A claim with no `launch` always holds."""
+    launch = claim.get("launch")
+    if not isinstance(launch, str) or not launch:
+        return True
+    after = claim.get("n", 0)
+    return not any(one.get("type") == ENDED and one.get("stage") == claim.get("stage")
+                   and one.get("launch") == launch and one.get("n", 0) > after
+                   for one in state.history)
 
 
 def key_of(state, seen: Mapping, build, step: str) -> tuple | None:
@@ -570,12 +592,16 @@ def _tell(ctx: _Round, key: tuple[str, ...], text: str) -> None:
 
 # -- the wakes ----------------------------------------------------------------------------
 
+def _rows_on(settings, project: str) -> bool:
+    """Whether a switch of rows 3 to 6 is on for `project`."""
+    return is_on(settings, project) or bool(land_command(settings, project))
+
+
 def _quiet(name: str, *, settings, comms, start: bool = False) -> Driven | None:
     """Drive `name` where a switch of rows 3 to 6 is on, standing whatever fails: the
     sweep takes up what this does not."""
     try:
-        project = folders.split(name)[0]
-        if not (is_on(settings, project) or land_command(settings, project)):
+        if not _rows_on(settings, folders.split(name)[0]):
             return None
         return drive(name, settings=settings, start=start, comms=comms)
     except UnfencedTest:
@@ -601,7 +627,9 @@ def after_finish(name: str, stage: str, *, by: str, settings=None, comms=telling
 def after_writes(written: Iterable[write.Written], *, settings=None,
                  comms=telling.LOAD) -> None:
     """After a verb that can make a row ready (a verdict, a hand-in, a ruling, a skip, a
-    drop): drive each round its writes touched, with row 1."""
+    drop): drive each round its writes touched whose project has a switch of rows 3 to 6
+    on, with row 1. Where only `start_when_ready` is on, nothing is driven here: the
+    self-start runs at a finish and at the notices pass, as it does with the driver off."""
     names = []
     for one in written:
         where = getattr(one, "where", None)
@@ -613,7 +641,7 @@ def after_writes(written: Iterable[write.Written], *, settings=None,
     settings = own.load() if settings is None else settings
     for name in dict.fromkeys(names):
         try:
-            if any_on(settings, folders.split(name)[0]):
+            if _rows_on(settings, folders.split(name)[0]):
                 drive(name, settings=settings, comms=comms)
         except UnfencedTest:
             raise
@@ -670,13 +698,14 @@ def _update_due(fn: Callable[[dict], dict], env=None) -> dict:
     return kept
 
 
-def open_rounds(settings=None) -> list[str]:
-    """Every open round of every project with a switch of the driver's on."""
+def open_rounds(settings=None, *, start: bool = True) -> list[str]:
+    """Every open round of every project with a switch of the driver's on; without
+    `start`, of every project with a switch of rows 3 to 6 on."""
     settings = own.load() if settings is None else settings
     found = []
     homes, _unresolved = folders.homes(settings)
     for home in homes:
-        if not any_on(settings, home.project):
+        if not _wanted(settings, home.project, start=start):
             continue
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
@@ -699,7 +728,7 @@ def _ended_key(state, seen, ended: Mapping) -> list | None:
 
 def record_ended(ended: Mapping, *, settings) -> bool:
     """Write the `drive.ended` of one queue job's end, once per job and run, with the
-    tip read now. Gives whether one was written."""
+    tip read now and the run's `launch` where given. Gives whether one was written."""
     name = str(ended["round"])
     project, slug = folders.split(name)
     home = folders.home(project, settings)
@@ -709,14 +738,17 @@ def record_ended(ended: Mapping, *, settings) -> bool:
         return False
     seen = checking.seen_of(shown.state, shown.name, settings=settings, run_trial=False)
     key = _ended_key(shown.state, seen, ended)
+    fields = {"stage": ended.get("stage"), "step": ended.get("step"), "job": job,
+              "run": run, "state": ended.get("state"), "key": key}
+    launch = ended.get("launch")
+    if isinstance(launch, str) and launch.strip():
+        fields["launch"] = launch.strip()
 
     def event(view, _result):
         for one in view.state.history:
             if one.get("type") == ENDED and one.get("job") == job and one.get("run") == run:
                 return None
-        return write.Entry(ENDED, {"stage": ended.get("stage"), "step": ended.get("step"),
-                                   "job": job, "run": run, "state": ended.get("state"),
-                                   "key": key})
+        return write.Entry(ENDED, fields)
 
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=ACTOR,
                            event=event)
@@ -743,9 +775,10 @@ def _hand_in(ended: Mapping, *, settings) -> None:
 def drive_due(ended: Sequence[Mapping] = (), *, settings=None,
               comms=telling.LOAD) -> list[dict]:
     """Take the queue jobs that `ended`, each `{round, stage, step, job, state, run,
-    handoff, started}`: write each one's `drive.ended`, hand in a build or fix job that
-    ran, and drive its round; then drive the other due rounds, the sweep's included, up
-    to `drive.per_tick` rounds. Gives, for each job, `{job, run, round, answer, reason}`:
+    launch, handoff, started}`, `launch` the launcher's request id of the run that
+    ended: write each one's `drive.ended`, hand in a build or fix job that ran, and drive
+    its round, a claim that run made no longer holding it; then drive the other due
+    rounds, the sweep's included, up to `drive.per_tick` rounds. Gives, for each job, `{job, run, round, answer, reason}`:
     `answer` `driven` where its round's drive ran to its end in this call, else `put
     back` with the reason (`lock`, `per-tick`, or the error)."""
     settings = own.load() if settings is None else settings
@@ -775,13 +808,15 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
             errors[name] = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
         if name and name not in first:
             first.append(name)
+    if not first and not start and not _any_wanted(settings, start=False):
+        return [], []
     now = time.time()
     minutes = settings["drive.sweep_minutes"]
-    swept = open_rounds(settings) if minutes else []
+    swept = (open_rounds(settings, start=start)
+             if _sweep_due(_peek_due(env), now, minutes) else None)
 
     def add(due):
-        at = due["sweep_at"]
-        sweep = bool(minutes) and (at is None or now - at >= minutes * 60)
+        sweep = swept is not None and _sweep_due(due, now, minutes)
         for name in (*first, *(swept if sweep else ())):
             due["rounds"].setdefault(name, now)
         if sweep:
@@ -803,7 +838,7 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
             driven.append(Driven(name, put_back=errors[name]))
             continue
         try:
-            if any_on(settings, folders.split(name)[0]):
+            if _wanted(settings, folders.split(name)[0], start=start):
                 one = drive(name, settings=settings, start=start, comms=comms)
                 answers[name] = one.put_back
                 driven.append(one)
@@ -829,6 +864,30 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
     return ([{"job": one.get("job"), "run": one.get("run"), "round": one.get("round"),
               "answer": DRIVEN if answers.get(str(one.get("round"))) is None else PUT_BACK,
               "reason": answers.get(str(one.get("round")))} for one in ended], driven)
+
+
+def _wanted(settings, project: str, *, start: bool) -> bool:
+    """Whether a drive with or without row 1 (`start`) has anything to do in `project`."""
+    return any_on(settings, project) if start else _rows_on(settings, project)
+
+
+def _any_wanted(settings, *, start: bool) -> bool:
+    homes, _unresolved = folders.homes(settings)
+    return any(_wanted(settings, home.project, start=start) for home in homes)
+
+
+def _sweep_due(due: Mapping, now: float, minutes) -> bool:
+    """Whether the sweep is due at `now` by the due set `due`."""
+    at = due["sweep_at"]
+    return bool(minutes) and (at is None or now - at >= minutes * 60)
+
+
+def _peek_due(env=None) -> dict:
+    """The due set as its file holds it now, read without its lock."""
+    try:
+        return _read_due(due_file(env).read_bytes())
+    except OSError:
+        return _read_due(None)
 
 
 def lines(driven: Driven) -> list[str]:
@@ -909,6 +968,7 @@ __all__ = [
     "filled_command",
     "fix_passes",
     "held_by",
+    "holds",
     "is_on",
     "key_of",
     "land_command",

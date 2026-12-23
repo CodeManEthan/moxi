@@ -109,10 +109,12 @@ a notice:
 Interface 14 adds one call for the launcher's queue, which hands rounds the jobs that
 ended so its driver can take the next step of a round from the records alone:
 
-- `drive_due(ended=())`: writes a `drive.ended` for each job that ended, hands in a
-  build or fix job that ran, and drives its round and the other due ones, up to
-  `drive.per_tick` rounds; gives for each job whether its round was `driven` or `put
-  back`, and why.
+- `drive_due(ended=())`: writes a `drive.ended` for each job that ended, with the
+  `launch` of its run, hands in a build or fix job that ran, and drives its round and
+  the other due ones, up to `drive.per_tick` rounds; gives for each job whether its
+  round was `driven` or `put back`, and why. A claim of a build holds the driver off
+  until an end with the claim's `launch` is handed over, so until the launcher hands
+  ends over the driver goes no further than the first job that claimed.
 
 A read never writes: no log, no generated file, and not the index either, the
 exceptions being `make_step_scratch`, which makes a step's scratch folder and its
@@ -474,10 +476,17 @@ def next_line(name: str, stage: str | None = None) -> dict:
 def drive_due(ended: Sequence[Mapping] = ()) -> list[dict]:
     """The driver's wake from the launcher's queue (interface 14). `ended` holds the
     queue jobs that ended since the last call, each `{"round", "stage", "step", "job",
-    "state", "run", "handoff", "started"}`: rounds writes each one's `drive.ended`,
-    hands in a build or fix job that ran from its `handoff` file, and drives its round;
-    then it drives the other due rounds (the sweep's of every open round with a switch
-    on included), up to `drive.per_tick` rounds in all.
+    "state", "run", "launch", "handoff", "started"}`, `launch` the launcher's request id
+    of the run that ended: rounds writes each one's `drive.ended` (with `launch`), hands
+    in a build or fix job that ran from its `handoff` file, and drives its round; then
+    it drives the other due rounds (the sweep's of every open round with a switch on
+    included), up to `drive.per_tick` rounds in all.
+
+    A claim of a build since its commission holds the driver off until the queue run
+    that made it ends: a `drive.ended` of its stage written after the claim, with the
+    claim's `launch`, lets it go. A claim or an end with no `launch` matches nothing, so
+    a claim by hand holds. Until the launcher calls this at each job's end, no end is
+    handed over, and the driver goes no further than the first job that claimed.
 
     Returns, for each job, `{"job", "run", "round", "answer", "reason"}`: `answer` is
     `driven` where its round's drive ran to its end in this call, else `put back`, with

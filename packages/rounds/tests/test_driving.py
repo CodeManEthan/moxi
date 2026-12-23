@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import files
@@ -23,6 +24,7 @@ from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, open
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
+from moxi_rounds.errors import BadArgument
 
 ROUND = "proj-a/a-fix"
 ON = "[defaults]\ndrive = true\n"
@@ -100,17 +102,23 @@ def type_of_repo(path):
     return GitRepo(path)
 
 
-def verdict(round_dir, word="fold-first", *, name="report.md", head=None):
+def verdict(round_dir, word="fold-first", *, name="report.md", head=None, record=True,
+            fixed=False):
     """Record a build verdict of B1 at its tip, with one open finding that goes to a
-    fixer when it is fold-first."""
+    fixer when it is fold-first, or that finding listed fixed with `fixed`; without
+    `record`, only write its report."""
     lines = ["# A report", "", "```toml rounds", 'kind = "build"', 'switches = "none"',
              f'verdict = "{word}"', 'pass = "full"', 'by = "critic"', 'model = "a-model"',
              'stage = "B1"', f'head = "{head or tip(round_dir)}"']
     if word == "fold-first":
         lines += ["", "[[finding]]", f'id = "{FINDING}"', 'severity = "major"', 'state = "open"',
                   'text = "a finding"', 'goes = "fix"']
+    elif fixed:
+        lines += ["", "[[finding]]", f'id = "{FINDING}"', 'severity = "major"',
+                  'state = "fixed"', 'text = "a finding"']
     (round_dir / name).write_text("\n".join([*lines, "```", ""]), encoding="utf-8")
-    verdicts.record(ROUND, round_dir / name, by="critic")
+    if record:
+        verdicts.record(ROUND, round_dir / name, by="critic")
 
 
 def decision(driven, step="verify-build"):
@@ -238,6 +246,146 @@ def test_a_build_claimed_since_its_commission_is_left_alone(built, comms, monkey
     one = decision(driving.drive(ROUND, comms=comms))
 
     assert one.act == driving.DECLINED and "critic claimed B1" in one.why
+
+
+def claimed(round_dir, launch=None, *, by="worker", role="builder"):
+    """A `build.claimed` of B1 by `by`, with the run's request id `launch` where given."""
+    fields = {"stage": "B1", "build": claiming.open_build_id(folded(round_dir), "B1"),
+              "role": role, "act": "act-1"}
+    if launch is not None:
+        fields["launch"] = launch
+    log.append(log.round_log(round_dir), "build.claimed", fields, by=by)
+
+
+def ended(job, step, launch=None, state="done") -> dict:
+    """A queue job of B1 that ended, from the run `launch`."""
+    row = {"round": ROUND, "stage": "B1", "step": step, "job": job, "run": 1,
+           "state": state}
+    if launch is not None:
+        row["launch"] = launch
+    return row
+
+
+def test_the_chain_of_claimed_queue_jobs_is_driven_at_each_end(built, comms, git_repo,
+                                                               write_config, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    handed_in(built)
+    assert decision(driving.drive(ROUND, comms=comms)).act == driving.DECLINED
+
+    driving.drive_due([ended("b-1", "build", "req-build")], comms=comms)
+    [end] = events(built, driving.ENDED)
+    assert end["launch"] == "req-build"
+    assert [(e["row"], e["step"]) for e in events(built, driving.DID)] == [
+        (3, "verify-build")]
+
+    claimed(built, "req-check", by="critic", role="checker")
+    verdict(built)
+    assert decision(driving.drive(ROUND, comms=comms), "fix").act == driving.DECLINED
+    driving.drive_due([ended("c-1", "verify-build", "req-check")], comms=comms)
+    assert [e["row"] for e in events(built, driving.DID)] == [3, 4]
+
+    claimed(built, "req-fix")
+    type(git_repo)(worktree(built)).commit("src/b.py", "fixed")
+    assert decision(driving.drive(ROUND, comms=comms)).act == driving.DECLINED
+    driving.drive_due([ended("f-1", "fix", "req-fix")], comms=comms)
+    assert [e["row"] for e in events(built, driving.DID)] == [3, 4, 5]
+
+    check = shlex.join([sys.executable, "-c", "print('the check passed')"])
+    write_config(LANDS + f"\n[projects.proj-a]\ncheck = {{ command = {json.dumps(check)} }}\n")
+    claimed(built, "req-recheck", by="critic", role="checker")
+    verdict(built, "publishable", name="recheck.md", fixed=True)
+    checking.check(ROUND, "B1", by="coder")
+    assert decision(driving.drive(ROUND, comms=comms), "finish").act == driving.DECLINED
+    driving.drive_due([ended("c-2", "verify-build", "req-recheck")], comms=comms)
+    assert [e["row"] for e in events(built, driving.DID)] == [3, 4, 5, 6]
+    [marked] = marks(built, "finish")
+    assert marked["queued"] is True and marked["actor"] == driving.ACTOR
+
+
+@pytest.mark.parametrize("claim, end, end_first", [
+    ("req-1", "req-2", False),
+    (None, "req-1", False),
+    ("req-1", None, False),
+    ("req-1", "", False),
+    ("req-1", "req-1", True),
+], ids=["another-launch", "claim-with-none", "end-with-none", "end-empty",
+        "claimed-after-its-end"])
+def test_a_claim_no_ended_run_of_its_own_let_go_holds(built, comms, monkeypatch, claim,
+                                                       end, end_first):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    if end_first:
+        driving.record_ended(ended("b-1", "build", end), settings=own.load())
+    claimed(built, claim)
+    if not end_first:
+        driving.record_ended(ended("b-1", "build", end), settings=own.load())
+
+    one = decision(driving.drive(ROUND, comms=comms))
+
+    assert one.act == driving.DECLINED and "worker claimed B1" in one.why
+    assert not events(built, driving.DID)
+
+
+def test_a_claim_whose_run_has_not_ended_holds(built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    claimed(built, "req-1")
+
+    one = decision(driving.drive(ROUND, comms=comms))
+
+    assert one.act == driving.DECLINED and "worker claimed B1" in one.why
+
+
+def test_a_freeing_mark_after_a_claim_by_hand_frees_that_step_and_no_other(built, comms,
+                                                                          monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    claimed(built, by="planner")
+    verdict(built)
+
+    assert main(["mark", ROUND, "B1", "--step", "verify-build", "--worker", "none"]) == 0
+    held = decision(driving.drive(ROUND, comms=comms), "fix")
+    assert held.act == driving.DECLINED and "planner claimed B1" in held.why
+
+    assert main(["mark", ROUND, "B1", "--step", "fix", "--worker", "none"]) == 0
+    freed = decision(driving.drive(ROUND, comms=comms), "fix")
+    assert (freed.row, freed.act) == (4, driving.QUEUED), freed.why
+
+
+def test_a_continuing_end_lets_go_of_its_runs_claim_while_the_open_job_holds_its_step(
+        built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher([queue_job("check-1", "running", name=ROUND,
+                                              step="verify-build")]))
+    handed_in(built)
+    claimed(built, "req-1", by="critic", role="checker")
+    driving.record_ended(ended("check-1", "verify-build", "req-1", state="continuing"),
+                         settings=own.load())
+
+    held = decision(driving.drive(ROUND, comms=comms))
+    assert held.act == driving.DECLINED and "job check-1 carries" in held.why
+
+    stand_in(monkeypatch, Launcher())
+    freed = decision(driving.drive(ROUND, comms=comms))
+    assert (freed.row, freed.act) == (3, driving.QUEUED), freed.why
+
+
+def test_a_verdict_recorded_while_its_claiming_run_is_open_queues_the_fix_at_its_end(
+        built, comms, monkeypatch, capsys):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    claimed(built, "req-check", by="critic", role="checker")
+    verdict(built, record=False)
+
+    # The verb's own wake runs inside the checker's run, its claim still standing.
+    assert main(["verdict", ROUND, str(built / "report.md")]) == 0
+    assert events(built, "verdict.recorded")
+    assert not events(built, driving.DID) and not marks(built, "fix")
+
+    driving.drive_due([ended("c-1", "verify-build", "req-check")], comms=comms)
+
+    [did] = events(built, driving.DID)
+    assert (did["row"], did["step"]) == (4, "fix")
 
 
 def test_a_step_an_open_job_carries_is_left_alone(built, comms, monkeypatch):
@@ -376,6 +524,44 @@ def test_with_drive_off_a_verb_drives_nothing(built, write_config, monkeypatch):
     assert driving.any_on(own.load(), "proj-a") is False
 
 
+def test_with_only_start_when_ready_on_a_verb_commissions_nothing(planned, write_config):
+    own_dir = planned()
+    finished(own_dir)
+    written = [SimpleNamespace(where=SimpleNamespace(project="proj-a",
+                                                     slug=SELF_ROUND.partition("/")[2]))]
+
+    driving.after_writes(written, comms=FakeComms())
+
+    assert not [e for e in log.read(log.round_log(own_dir))
+                if e["type"] == "build.commissioned" and e["stage"] == "B2"]
+
+
+def test_the_sweep_reads_the_rounds_only_when_it_is_due(built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    real, reads = driving.open_rounds, []
+
+    def counted(*args, **kwargs):
+        reads.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(driving, "open_rounds", counted)
+    driving.drive_due((), comms=comms)
+    driving.drive_due((), comms=comms)
+
+    assert reads == [1]
+
+
+def test_with_only_start_when_ready_on_the_notices_sweep_touches_nothing(
+        planned, write_config, monkeypatch):
+    planned()
+    reads = []
+    monkeypatch.setattr(driving, "open_rounds", lambda *a, **k: reads.append(1) or [])
+
+    driving.notices_pass(by="timer", settings=own.load(), comms=FakeComms())
+
+    assert reads == [] and not driving.due_file().exists()
+
+
 # -- row 6 ---------------------------------------------------------------------------------
 
 LANDS = ON + 'land_command = ["moxi", "rounds", "finish", "{round}", "{stage}", "--in", "{worktree}"]\n'
@@ -414,6 +600,20 @@ def test_a_finish_with_land_command_empty_is_left_to_a_person(built, comms, writ
     driven = driving.drive(ROUND, comms=comms)
 
     assert not [d for d in driven.decisions if d.step == "finish"]
+    assert not marks(built, "finish")
+
+
+@pytest.mark.parametrize("words, harness", [((), None), (LANDS, " ")],
+                         ids=["no-land-command", "empty-harness"])
+def test_a_queued_finish_with_no_brief_is_refused_unless_it_can_land(
+        built, write_config, words, harness):
+    write_config(ON if not words else words)
+
+    with pytest.raises(BadArgument) as refused:
+        step_workers.mark(ROUND, "finish", stage="B1", queued=True, harness=harness,
+                          by="planner")
+
+    assert ("land_command" if not words else "--harness") in refused.value.reason
     assert not marks(built, "finish")
 
 

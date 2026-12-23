@@ -356,7 +356,7 @@ unit = "packages"
 [defaults.start_when_ready]
 type = "bool"
 default = false
-doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. The driver runs it: at each finish, each pass of the round notice timer, and each drive of the round (moxi rounds drive, and a drive after a verdict, a hand-in, a ruling, a skip or a drop). With drive on, the line told for a stage with no brief given ahead says what the driver takes from its hand-in."
+doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. The driver runs it: at each finish, each pass of the round notice timer, and each drive of the round (moxi rounds drive, and, where drive or land_command is on, a drive after a verdict, a hand-in, a ruling, a skip or a drop). With drive on, the line told for a stage with no brief given ahead says what the driver takes from its hand-in."
 read = "use"
 label = "Start a stage once what it waits for has finished"
 line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
@@ -364,7 +364,7 @@ line = "Commissions the stage and tells its lead; queues it when a brief was giv
 [defaults.drive]
 type = "bool"
 default = false
-doc = "Let the driver run the steps of a build that need no judgment, through the verbs that own them: once the newest hand-in at the build's tip reads state done, it writes the check brief and queues the first verification; it queues each fix while the build has had fewer than drive_fix_passes fix passes and its stage declared no slices, and each re-check after a verdict. It writes no build brief, records no verdict, ruling, skip or drop, leaves any step a person marked, named a worker for or claimed, or that an open queue job carries, and queues one job per step at one tip. Woken after a finish, after a verdict, a hand-in, a ruling, a skip or a drop, by the sweep, and by moxi rounds drive."
+doc = "Let the driver run the steps of a build that need no judgment, through the verbs that own them: once the newest hand-in at the build's tip reads state done, it writes the check brief and queues the first verification; it queues each fix while the build has had fewer than drive_fix_passes fix passes and its stage declared no slices, and each re-check after a verdict. It writes no build brief, records no verdict, ruling, skip or drop, leaves any step a person marked or named a worker for, or that an open queue job carries, and a build claimed since its commission until the queue run that claimed it has ended (a claim by hand holds until a --worker none mark of the step), and queues one job per step at one tip. Woken after a finish, after a verdict, a hand-in, a ruling, a skip or a drop, by the sweep, and by moxi rounds drive."
 read = "use"
 label = "Drive a build's steps that need no judgment"
 line = "Queues the first check, each fix and each re-check; never a build brief or a verdict."
@@ -382,7 +382,7 @@ unit = "passes"
 type = "list"
 items = "str"
 default = []
-doc = "The command the queue runs to land a build after its check passed, as argv words with no shell: {round}, {slug} (the round's part after the slash), {stage} and {worktree} are filled for the build. Set, it is a switch of its own: the driver marks a ready finish for the queue, with no brief, whenever the repo's merge queue is not paused, and the sweep reads the project with drive off. Empty, the driver never lands."
+doc = "The command the queue runs to land a build after its check passed, as argv words with no shell: {round}, {slug} (the round's part after the slash), {stage} and {worktree} are filled for the build. Set, it is a switch of its own: the driver marks a ready finish for the queue, with no brief, whenever the repo's merge queue is not paused, and the sweep reads the project with drive off. Empty, the driver never lands, and a queued finish needs a brief."
 read = "use"
 label = "Command that lands a passed build"
 line = "Argv words; {round}, {slug}, {stage} and {worktree} are filled. [] never lands."

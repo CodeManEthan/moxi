@@ -13,7 +13,8 @@ Every step has one record of who works it, and the later write wins:
   `--worker none` withdraws it.
 
 With `--queued`, the step also records `{brief, brief_sha256, harness}` beside the who;
-a queued `finish` takes no brief, as the queue runs the project's `land_command` for it.
+a queued `finish` takes no brief where the project sets a `land_command`, as the queue
+runs that command for it.
 For a stage step the brief is sized first by `sizing`'s rules (and recorded with
 `brief.sized` when new); for a round's own step the brief file is read and hashed. The
 `harness` text is kept as given, unsplit. A later `--worker` drops all three.
@@ -254,6 +255,13 @@ def queued_steps(round_state: states.State) -> list[StepWorker]:
 
 # -- marking -----------------------------------------------------------------------------
 
+def _lands(settings, project: str) -> bool:
+    """Whether `project` sets the `land_command` a queued finish with no brief runs."""
+    from . import driving
+
+    return bool(driving.land_command(settings, project))
+
+
 def _read_brief(file: Path | str) -> tuple[Path, str]:
     """Read a round-step brief file as UTF-8 and return `(path, sha256)`. Raises
     `BadBlock` when the file can't be read or is not UTF-8."""
@@ -282,6 +290,9 @@ def mark(target: str, step: str, *, stage: str | None = None,
     [--harness H[,H...]]`. `self_start` marks the self-start's queued write, which is
     refused while the stage is on hold or the project's log cannot be read.
 
+    A queued `finish` with no brief is taken only where the project sets a
+    `land_command`, else `--queued needs --brief FILE` as for any step.
+
     Raises `BadArgument` for missing or conflicting arguments, `BadBlock` for a brief
     that can't be read or fails block checks, `UnknownProject`, `NoFolder` or `NoRound`
     for a round that can't be found, and `Refused` when the round has ended, the step is
@@ -303,10 +314,12 @@ def mark(target: str, step: str, *, stage: str | None = None,
         raise BadArgument("--step needs --worker NAME|none or --queued --brief FILE",
                           f"moxi rounds mark {target} --step {step} --worker NAME, or "
                           "--queued --brief FILE")
-    # A queued finish takes no brief: the queue runs the project's landing command.
+    # A queued finish takes no brief where the project sets a `land_command`: the queue
+    # runs that command for it.
     briefless = queued and step == steps.FINISH and brief is None
-    if queued and not briefless:
-        if brief is None or (isinstance(brief, str) and not brief.strip()):
+    if queued:
+        if not briefless and (brief is None
+                              or (isinstance(brief, str) and not brief.strip())):
             raise BadArgument("--queued needs --brief FILE",
                               f"moxi rounds mark {target} "
                               + (f"{stage} " if stage else "")
@@ -315,7 +328,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
             raise BadArgument("--harness names no harness",
                               "give a harness or comma-separated list, or leave "
                               "--harness out")
-    elif not briefless:
+    else:
         if brief is not None or harness is not None:
             raise BadArgument("--brief and --harness go with --queued only",
                               "leave --brief and --harness out with --worker, or use "
@@ -331,6 +344,12 @@ def mark(target: str, step: str, *, stage: str | None = None,
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
+    if briefless and not _lands(settings, home.project):
+        raise BadArgument(f"--queued needs --brief FILE: {home.project} sets no "
+                          "land_command for a queued finish to run",
+                          f"moxi rounds mark {name} {stage or 'B<n>'} --step {step} "
+                          f"--queued --brief FILE, or set projects.{home.project}."
+                          "land_command")
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     show = f"moxi rounds show {name}"
     parsed: dict[str, object] = {}
