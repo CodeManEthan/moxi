@@ -2526,7 +2526,7 @@ cloud_check = { start = "check", at_once = 2, wait_s = 5400 }
 | Key | Default | Meaning |
 |---|---|---|
 | `start` | `""` | the cloud task that runs a check, read at each send. Empty: rounds sends nothing, as above. To move to another account, name that account's task here |
-| `at_once` | `2` | how many of the project's sessions this machine may have going at once, read at each poll. A session counts from its send until its result, a refusal or the end of its `wait_s` |
+| `at_once` | `2` | how many of the project's sessions this machine may have going at once, read at each poll. A session counts from its send until its result, a refusal, or the end of its `wait_s`. A check that finds the cloud full also gives the booking away, at its own polls, once nothing is going for the request the row names |
 | `push_env` | `{}` | variables set for the push of a check's branch and for no other git call, for a repo whose pre-push hook asks for one. Settings are shown, so it is no place for a secret |
 
 `wait_s` counts from the send here. Make it longer than the task's own time limit, its setup
@@ -3843,7 +3843,10 @@ directories):
   and are never in a rounds folder, so none is backed up or pushed.
 - `cloud-sessions/<project>.json` in its state directory: a row for each cloud session this
   machine has going for the project's checks, which only bounds how many go at once
-  (`cloud_check.at_once`).
+  (`cloud_check.at_once`). A row names the request it is for (the round, the stage and
+  that request's line). A check that finds the cloud full gives the row away when nothing
+  is going for that request. A row that names no request, including one an older rounds
+  wrote, counts until its time is over.
 - `sweep.jsonl` in its state directory: a line for each folder the sweep of leftover
   folders removed and each trash entry it, a finish or a drop moved or deleted, kept to
   about a megabyte and one older file. It is this machine's alone, and `sweep.started`
@@ -5164,6 +5167,7 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
   holds no package goes to a machine, since no result of the cloud could be green for it.
 - Each machine named ahead of the cloud is asked once. Where none can start the check now,
   it goes to the cloud. A cloud with `at_once` sessions going is waited for, not passed over.
+  A booking nothing is going for is given away at that wait.
 - A cloud that takes nothing is passed over: the service refuses for now or can't be
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.

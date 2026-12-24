@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,7 +330,13 @@ def test_each_answer_of_a_start_is_recorded_as_what_it_means(
     assert sent["session"] == (LINK if outcome == "started" else None)
     assert sent["retry"] is (later if outcome == "refused" else None)
     counted = json.loads(cloud_send.sessions_file("proj-a").read_text())
-    assert list(counted) == ([] if outcome == "refused" else [one_try.branch])
+    rows = [key for key, value in counted.items() if isinstance(value, int | float)]
+    assert rows == ([] if outcome == "refused" else [one_try.branch])
+    if rows:
+        named = counted[f"{cloud_send.REQUEST_FOR}{one_try.branch}"]
+        assert (named["round"], named["stage"], named["n"]) == (
+            ROUND, "B1", events(one_try.path, cloud_check.REQUESTED)[-1]["n"])
+        assert isinstance(named["mark"], str) and named["mark"]
     assert len(one_try.cloud.fires) == 1
 
 
@@ -484,7 +493,9 @@ def test_a_send_that_is_not_the_newest_after_its_push_starts_nothing(one_try, mo
 
     assert one_try.cloud.fires == [] and events(one_try.path, cloud_send.SENT) == []
     # The row in the count is the other's now.
-    assert list(json.loads(cloud_send.sessions_file("proj-a").read_text())) == [one_try.branch]
+    counted = json.loads(cloud_send.sessions_file("proj-a").read_text())
+    assert [key for key, value in counted.items() if isinstance(value, int | float)] == [
+        one_try.branch]
 
 
 def test_a_branch_that_came_after_the_state_was_read_is_another_s_to_start(
@@ -756,6 +767,117 @@ def test_a_count_that_can_t_be_written_holds_no_place_and_removes_nothing_aloud(
     assert "no space left" in said[0]
     with pytest.raises(cloud_send.NoResult, match="no space left"):
         counted.add("c", wait_s=100, at_once=9)
+
+
+def counted_rows(repo: str = "proj-a") -> dict:
+    """The session rows of `repo`: each branch whose value is a time still in the future,
+    as a Moxi that knows no request key counts them."""
+    file = cloud_send.sessions_file(repo)
+    if not file.exists():
+        return {}
+    now_s = cloud_send._now()
+    return {key: value for key, value in json.loads(file.read_text()).items()
+            if isinstance(value, int | float) and value > now_s}
+
+
+def counted_request(branch: str, repo: str = "proj-a") -> dict | None:
+    file = cloud_send.sessions_file(repo)
+    if not file.exists():
+        return None
+    found = json.loads(file.read_text()).get(f"{cloud_send.REQUEST_FOR}{branch}")
+    return found if isinstance(found, dict) else None
+
+
+def test_a_booking_counted_again_while_it_is_read_keeps_its_place(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    request = {"round": ROUND, "stage": "B1", "n": 4}
+    assert counted.add("a", wait_s=100, at_once=2, request=request)
+    mark = counted_request("a")["mark"]
+
+    def prove(named):
+        assert counted.add("a", wait_s=100, at_once=2, request=request)
+        assert named["mark"] == mark
+        return True
+
+    counted.give_away(prove, branch="b", at_once=1, wait_s=100)
+
+    assert counted.others("b", wait_s=100) == 1
+    assert counted_request("a")["mark"] != mark
+
+
+def test_a_free_place_is_not_looked_for_and_at_once_is_not_passed(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    one = {"round": ROUND, "stage": "B1", "n": 1}
+    two = {"round": ROUND, "stage": "B1", "n": 2}
+    assert counted.add("a", wait_s=100, at_once=2, request=one)
+    assert counted.add("b", wait_s=100, at_once=2, request=two)
+    seen = []
+
+    def prove(named):
+        seen.append(named["n"])
+        return True
+
+    counted.give_away(prove, branch="c", at_once=2, wait_s=100)
+
+    assert seen == [1]
+    assert set(counted_rows()) == {"b"}
+    assert counted.add("c", wait_s=100, at_once=2, request={"round": ROUND, "stage": "B1",
+                                                            "n": 3})
+    assert not counted.add("d", wait_s=100, at_once=2)
+
+
+def test_a_row_an_older_moxi_wrote_counts_until_its_time(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    counted.file.parent.mkdir(parents=True, exist_ok=True)
+    counted.file.write_text(json.dumps({
+        "a": 1100.0, f"{cloud_send.REQUEST_FOR}a": "dropped by an older write"}))
+    looked = []
+
+    counted.give_away(lambda named: looked.append(named) or True, branch="b", at_once=1,
+                      wait_s=100)
+
+    assert looked == [] and set(counted_rows()) == {"a"}
+    now[0] = 1100.0
+    assert counted.others("b", wait_s=100) == 0
+
+
+def test_a_row_that_names_no_request_counts_until_its_time(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("a", wait_s=100, at_once=2)
+    looked = []
+
+    counted.give_away(lambda named: looked.append(named) or True, branch="b", at_once=1,
+                      wait_s=100)
+
+    assert looked == [] and set(counted_rows()) == {"a"}
+    now[0] = 1100.0
+    assert counted.others("b", wait_s=100) == 0
+
+
+def test_an_older_write_drops_the_request_and_the_row_stays(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("a", wait_s=100, at_once=2,
+                       request={"round": ROUND, "stage": "B1", "n": 1})
+    raw = json.loads(counted.file.read_text())
+    kept = {key: value for key, value in raw.items()
+            if isinstance(value, int | float) or key == cloud_send.TAKES_NOTHING}
+    counted.file.write_text(json.dumps(kept))
+    looked = []
+
+    counted.give_away(lambda named: looked.append(named) or True, branch="b", at_once=1,
+                      wait_s=100)
+
+    assert looked == [] and counted_request("a") is None and set(counted_rows()) == {"a"}
 
 
 # -- a waiting check ---------------------------------------------------------------------------
@@ -1241,6 +1363,304 @@ def test_a_third_session_waits_until_one_of_two_ends(waits):
     assert [line for line in waits.said if "waiting to send" in line] == [
         "waiting to send: 2 of proj-a's cloud sessions going, at most 2 at once; 0 checks "
         "ahead"]
+
+
+#: The branch a planted booking counts, and the later request a full cloud keeps from sending.
+BOOKED, NEXT = "claude/cloud-check-booked", "claude/cloud-check-next"
+
+
+def open_check(waits) -> cloud_send.Checked:
+    """A check of the build `waits` opened, past the read of that build."""
+    read = settings.load()
+    one = cloud_send.Checked(
+        ROUND, "B1", repo="proj-a", by="coder", settings=read,
+        home=folders.home("proj-a", read), slug="a-round", stamp=quiet.record_stamp(),
+        say=waits.said.append)
+    one.read_build(write.look(one.where, wait_s=30))
+    return one
+
+
+def push_unusable(repo, tmp_path, bare, branch: str) -> None:
+    """Push `branch` holding neither the tip's tree nor a result."""
+    clone = tmp_path / "not-a-result"
+    repo.git("clone", "-q", str(bare), str(clone))
+    other = type(repo)(clone)
+    other.commit("not-the-tip.txt", "no")
+    other.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+
+def plant(waits, repo, tmp_path, kind: str) -> str:  # noqa: F811 -- repo is a fixture
+    """Count a session for an older request that reads as `kind`, then record a newer
+    unsent request on `NEXT`. The booking is `BOOKED`."""
+    path, tree = waits.path, waits.tree
+    tip, base = tree.rev(), repo.rev("main")
+    fields = {"stage": "B1", "commit": tip, "merge_base": base, "branch": BOOKED}
+    old = log.append(path, cloud_check.REQUESTED, fields, by="coder")
+    if kind == "refused":
+        on_record(path, old, REFUSED)
+    elif kind == "done":
+        log.append(path, "check.ran", {
+            "stage": "B1", "step": "check", "by": "cloud", "branch": BOOKED,
+            "commit": tip, "merge_base": base, "exit_code": 0}, by="coder")
+    elif kind == "answered":
+        lane_push(tree, BOOKED)
+        session_push(repo, tmp_path, waits.bare, BOOKED, result(tree, repo))
+    elif kind == "running":
+        on_record(path, old, STARTED)
+        lane_push(tree, BOOKED)
+    elif kind == "between":
+        on_record(path, old, CUT)
+        lane_push(tree, BOOKED)
+    elif kind == "unusable":
+        push_unusable(repo, tmp_path, waits.bare, BOOKED)
+    elif kind == "dead":
+        ago = log.stamp(cloud_send._now() - WAIT_S - 5)
+        sending = {**fields, "push_commit": CODE}
+        log.append(path, cloud_send.SENDING, sending, by="coder", at=ago)
+        log.append(path, cloud_send.SENT,
+                   {**sending, "outcome": STARTED, "retry": None}, by="coder", at=ago)
+    elif kind != "unsent":
+        raise AssertionError(kind)
+    log.append(path, cloud_check.REQUESTED, {**fields, "branch": NEXT}, by="coder")
+    assert cloud_send.Sessions("proj-a").add(
+        BOOKED, wait_s=5000.0 if kind == "dead" else WAIT_S, at_once=9,
+        request={"round": ROUND, "stage": "B1", "n": old["n"]})
+    return BOOKED
+
+
+def request_state(waits, branch: str) -> str:
+    """How the request `branch`'s booking names stands, as the check that gives it away reads it."""
+    one = open_check(waits)
+    view = write.look(one.where, wait_s=30)
+    request = cloud_send._request_numbered(view.state, "B1", counted_request(branch)["n"])
+    table = one.table()
+    read = None
+    if cloud_check.result_of(view.state, "B1", request) is None:
+        read = cloud_check.read_result(
+            one.look.worktree, remote=str(table["remote"]), branch=str(request["branch"]),
+            tip=str(request["commit"]), base=str(request["merge_base"]))
+    return cloud_send.standing(
+        view.state, "B1", request, read, wait_s=float(table["wait_s"]),
+        passed_s=one.clock.passed_s).state
+
+
+def drop_git_locks(tree) -> None:
+    """Remove lock files a killed git left in `tree`, so a later push in the test can run."""
+    for args in (("--absolute-git-dir",), ("--path-format=absolute", "--git-common-dir")):
+        root = Path(tree.git("rev-parse", *args))
+        if root.is_dir():
+            for lock in root.rglob("*.lock"):
+                lock.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("kind", ["unsent", "refused", "done", "answered"])
+def test_a_booking_nothing_is_going_for_is_given_to_the_next_check(
+        waits, repo, tmp_path, start_set, kind):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, kind)
+    asked = events(waits.path, cloud_check.REQUESTED)
+    assert counted_request(old)["n"] == asked[0]["n"] != asked[-1]["n"]
+    waits.on_sleep = at_sleep(2, waits.answer)
+
+    assert waits.run().state == "green"
+
+    assert waits.sleeps == [cloud_send.POLL_S] * 2 and waits.cloud.branches == [NEXT]
+    assert old not in counted_rows()
+
+
+@pytest.mark.parametrize("kind", ["running", "between"])
+def test_a_booking_that_may_still_be_going_stays_until_its_branch_holds_a_result(
+        waits, repo, tmp_path, start_set, kind):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, kind)
+    sent_at = []
+
+    def fired():
+        sent_at.append(waits.passed[0])
+        return started()
+
+    def on_sleep(n):
+        if n == 2:
+            session_push(repo, tmp_path, waits.bare, old, result(waits.tree, repo))
+        elif n == 3:
+            waits.answer()
+
+    waits.cloud.answers, waits.on_sleep = [fired], on_sleep
+
+    assert waits.run().state == "green"
+
+    assert sent_at == [2 * cloud_send.POLL_S] and waits.passed[0] < WAIT_S
+    assert len(waits.cloud.fires) == 1 and old not in counted_rows()
+
+
+@pytest.mark.parametrize("kind, state", [
+    ("unusable", cloud_check.UNUSABLE), ("dead", cloud_send.DEAD)])
+def test_a_booking_left_unusable_or_dead_stays_until_its_time(
+        waits, repo, tmp_path, start_set, kind, state):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, kind)
+
+    assert request_state(waits, old) == state
+    open_check(waits)._give_idle_bookings(NEXT)
+
+    assert old in counted_rows()
+    waits.passed[0] += 5000
+    assert cloud_send.Sessions("proj-a").others(NEXT, wait_s=WAIT_S) == 0
+
+
+def test_a_full_cloud_is_looked_over_no_more_often_than_a_poll(
+        waits, repo, tmp_path, start_set, monkeypatch):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, "running")
+    reads = []
+    real = cloud_check.read_result
+
+    def read_(*args, **options):
+        reads.append(options.get("branch"))
+        return real(*args, **options)
+
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    one = open_check(waits)
+    one._give_idle_bookings(NEXT)
+    one._give_idle_bookings(NEXT)
+
+    assert reads.count(old) == 1 and old in counted_rows()
+    waits.passed[0] += cloud_send.POLL_S
+    one._give_idle_bookings(NEXT)
+    assert reads.count(old) == 2
+
+
+def test_a_remote_that_gives_no_answer_keeps_the_booking_and_says_nothing(
+        waits, repo, tmp_path, start_set, monkeypatch):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, "unsent")
+
+    def read_(*_args, **_options):
+        raise cloud_check.ReadFailed(["git", "ls-remote"], "no route")
+
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    open_check(waits)._give_idle_bookings(NEXT)
+
+    assert old in counted_rows()
+    assert not any("no route" in line for line in waits.said)
+
+
+REQUEST_HOLDER = textwrap.dedent("""\
+    import sys
+    from pathlib import Path
+    from moxi import files
+    with files.lock(Path(sys.argv[1])):
+        print("held", flush=True)
+        sys.stdin.read()
+    """)
+
+
+def test_a_held_request_lock_keeps_the_booking_until_the_lock_is_free(
+        waits, repo, tmp_path, start_set):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    old = plant(waits, repo, tmp_path, "unsent")
+    one = open_check(waits)
+    lock = cloud_send.request_lock("proj-a", ROUND, "B1")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", REQUEST_HOLDER, str(lock)], text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        one._give_idle_bookings(NEXT)
+        assert old in counted_rows()
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=15)
+    waits.passed[0] += cloud_send.POLL_S
+    one._give_idle_bookings(NEXT)
+
+    assert old not in counted_rows()
+    assert not any("locked" in line for line in waits.said)
+
+
+KILLED_CHECK = textwrap.dedent("""\
+    import sys
+    from types import SimpleNamespace
+    from moxi import modules
+    from moxi_rounds import checking
+
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name == "cloud":
+            return SimpleNamespace(
+                ok=True, api=SimpleNamespace(fire=lambda task, text: None),
+                state="ok", reason="")
+        return real(name, interface=interface)
+
+    modules.load = load
+    checking.check(sys.argv[1], "B1", by="coder", wait_for_result=True)
+    """)
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """End `proc` and the group it leads. A group already gone is left."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    proc.wait(timeout=15)
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="ending the push's process group is POSIX's")
+def test_a_process_killed_during_its_push_gives_its_place_to_the_next_check(
+        waits, repo, tmp_path, start_set):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    ready = tmp_path / "push-ready"
+    hooks = waits.tree.git("rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    hook = Path(waits.tree.root).joinpath(hooks, "pre-push")
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nprintf x > " + shlex.quote(str(ready)) + "\nsleep 120\n")
+    hook.chmod(0o755)
+    script = tmp_path / "killed-check.py"
+    script.write_text(KILLED_CHECK)
+    err = tmp_path / "killed-err.txt"
+    with err.open("w") as err_fh:
+        proc = subprocess.Popen(
+            [sys.executable, str(script), ROUND], start_new_session=True,
+            stderr=err_fh, stdout=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 45
+            while not ready.exists() and time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            reached = ready.exists()
+            if reached:
+                kill_group(proc)
+        finally:
+            kill_group(proc)
+            hook.unlink(missing_ok=True)
+    assert reached, err.read_text()[-2000:]
+    drop_git_locks(waits.tree)
+    killed = events(waits.path, cloud_check.REQUESTED)[-1]
+
+    assert events(waits.path, cloud_send.SENDING)
+    assert events(waits.path, cloud_send.SENT) == []
+    assert cloud_send.remote_head(
+        waits.tree.root, remote="origin", branch=killed["branch"]) is None
+    assert killed["branch"] in counted_rows()
+    named = counted_request(killed["branch"])
+    assert (named["round"], named["stage"], named["n"]) == (ROUND, "B1", killed["n"])
+
+    log.append(waits.path, cloud_check.REQUESTED, {
+        "stage": "B1", "commit": waits.tree.rev(), "merge_base": repo.rev("main"),
+        "branch": killed["branch"] + "-next"}, by="coder")
+    waits.on_sleep = at_sleep(2, waits.answer)
+
+    assert waits.run().state == "green"
+
+    assert sum(waits.sleeps) < WAIT_S
+    assert waits.cloud.branches == [killed["branch"] + "-next"]
+    assert killed["branch"] not in counted_rows()
 
 
 def test_at_once_is_read_again_at_each_poll(waits, start_set):

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A cloud session's booking names the request it is for. A check that finds the cloud
+  full gives that booking away, at its own polls, once nothing is going for the request:
+  it was never sent, or its session has given its result. A booking someone is sending,
+  one whose session may still be going, one that can't be read, and one an older rounds
+  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
