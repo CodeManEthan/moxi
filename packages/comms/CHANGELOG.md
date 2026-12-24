@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi comms history NAME` and the session's `history` tool read a long record quickly
+  for a name with few messages or none: a message that can't be the name's is passed
+  over before it is parsed or its author looked up, and only the part of the record the
+  page spans is held in memory.
 - After a hand-in that failed before any turn took it (refused, lost or expired),
   `moxi comms explain NAME` says that it isn't known whether the text went in and that
   its mail waits to go in again, and shows the text as handed in, not as the text the

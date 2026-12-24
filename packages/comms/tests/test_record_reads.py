@@ -100,6 +100,17 @@ def test_history_before_reads_its_own_room(record):
     assert ids_of(record.history(other, before=last)) == [theirs]
 
 
+def test_a_limit_above_the_rooms_count_keeps_every_message(record):
+    """History reads its steps with a limit above what is left near the room's start:
+    it gets all of it, so the step's count tells the start. A limit of 0 gets none,
+    which `[-0:]` alone would not."""
+    room = record.create_channel("general")
+    ids = [post(record, room) for _ in range(150)]
+    assert ids_of(record.history(room, limit=200)) == ids
+    assert ids_of(record.history(room, before=ids[-1], limit=200)) == ids[:-1]
+    assert ids_of(record.history(room, limit=0)) == []
+
+
 def test_history_with_no_before_is_unchanged(record):
     room = record.create_channel("general")
     ids = [post(record, room) for _ in range(5)]

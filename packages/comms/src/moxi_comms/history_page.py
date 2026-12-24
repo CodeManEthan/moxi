@@ -6,6 +6,11 @@ test holds the two lines equal). The record is read back from its newest message
 steps (`archive.read_back`: comms.db's, then an older comms' archive, which comes before
 them) until the identity's messages are found or the record ends, so a name that wrote
 an hour ago in a busy room is found, and no read takes the whole record at once.
+
+A message that can be neither from nor to the identity is passed over before its line
+zero is parsed or its author looked up (`may_concern`), and only the steps from the
+page's newest row back are kept, so a name with few messages or none reads a long
+record cheaply.
 """
 
 from __future__ import annotations
@@ -45,15 +50,17 @@ def read(db, record, room_id, identity: str, limit: int, *, skip: int = 0,
     older: set[int] = set()
     picked: list[tuple] = []
     for msgs, is_archive in archive.read_back(record, room_id, max(want, READ_STEP)):
-        steps.append(msgs)
-        if is_archive:
-            older.update(id(m) for m in msgs)
         for m in reversed(msgs):
             row = _row(db, m, identity, window)
             if row is not None:
                 picked.append(row)
                 if len(picked) == want:
                     break
+        if len(picked) > skip:
+            # This step holds the page's newest row, or one older: `_effective` reads it.
+            steps.append(msgs)
+            if is_archive:
+                older.update(id(m) for m in msgs)
         if len(picked) >= want:
             break
     rows = picked[skip:want][::-1]
@@ -61,6 +68,8 @@ def read(db, record, room_id, identity: str, limit: int, *, skip: int = 0,
 
 
 def _row(db, m: Message, identity: str, window) -> tuple | None:
+    if not may_concern(m, identity):
+        return None
     ml = machine_line.parse(m.content)
     if ml is None or (window is not None and not in_window(m, window)):
         return None
@@ -70,6 +79,22 @@ def _row(db, m: Message, identity: str, window) -> tuple | None:
     if any(tag_matches(t, identity) for t in ml.recipients):
         return (m, ml, author, "to")
     return None
+
+
+def may_concern(m: Message, identity: str) -> bool:
+    """Can `m` be from or to `identity`, by what its row shows with no parse or lookup?
+    It can be from it when its author's qualified name is `identity`, or is the
+    directory's to tell (an operator's row). It can be to it only when the identity's
+    name is in its line zero, case aside, since a tag that names the identity holds that
+    name (`scoping.identity_of`). True lets a message through to the full reading;
+    False is only ever said of one that reading would pass over too."""
+    qualified = attribution.qualified_from_row(m)
+    if qualified is None or qualified == identity:
+        return True
+    content = m.content or ""
+    end = content.find("\n")
+    line = content if end < 0 else content[:end]
+    return identity.partition("@")[0].lower() in line.lower()
 
 
 def _effective(steps: list[list[Message]], rows: list) -> dict:
