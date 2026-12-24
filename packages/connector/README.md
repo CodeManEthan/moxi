@@ -183,9 +183,12 @@ no `.` or `..` segment and no query. `*` goes nowhere else. `moxi config set` re
 other entry, loopback (`http://localhost`) and custom schemes (`cursor://`) among them.
 
 A registration keeps the callbacks the lists allow, in the order sent, and drops the
-rest; it is refused only when it keeps none. Its `register` row in `moxi connector log`
-lists what it dropped, so an app with no list of its own shows its callback there. Add
-it with:
+rest; it is refused when it keeps none, or when what the connector keeps of it is past its
+caps (a text over 2,048 characters, more than 8 callbacks, or over 8 KiB in all as the
+grants file writes it, where a character outside ASCII takes 6 or 12 bytes). Of the
+rest of what an app sends, the connector keeps only the fields it reads again. Its
+`register` row in `moxi connector log` lists what it dropped, so an app with no list of
+its own shows its callback there. Add it with:
 
 ```sh
 moxi config set connector redirect_uris --add https://app.example/oauth/callback
