@@ -936,8 +936,11 @@ for a build parked by its level (`reason TEXT` where the mark gave no pointer). 
 groups held stages on the round's line, and `show` gives the same line under the round's
 stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
-its `level` and the build's `kind`. The Rounds page shows the same words under the round
-and in the phone sheet. This mark is separate from a launcher's `job held` and a merge
+its `level` and the build's `kind`. The Rounds page says these stages are parked, with
+the same words, one line for each thing that parks them (`B1, B3 parked (project's mark,
+record PTR)`), under the round and in the phone sheet; its history says `park marked` for
+each mark, a `hold.marked` from an older log included. The page's feed keeps the field
+name `on_hold`. This mark is separate from a launcher's `job held` and a merge
 queue member that is held; those keep their own words.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
