@@ -2552,7 +2552,7 @@ cloud_check = { start = "check", at_once = 2, wait_s = 5400 }
 | Key | Default | Meaning |
 |---|---|---|
 | `start` | `""` | the cloud task that runs a check, read at each send. Empty: rounds sends nothing, as above. To move to another account, name that account's task here |
-| `at_once` | `2` | how many of the project's sessions this machine may have going at once, read at each poll. A session counts from its send until its result, a refusal or the end of its `wait_s` |
+| `at_once` | `2` | how many of the project's sessions this machine may have going at once, read at each poll. A session counts from its send until its result, a refusal, or the end of its `wait_s`. A check that finds the cloud full also gives the booking away, at its own polls, once nothing is going for the request the row names |
 | `push_env` | `{}` | variables set for the push of a check's branch and for no other git call, for a repo whose pre-push hook asks for one. Settings are shown, so it is no place for a secret |
 
 `wait_s` counts from the send here. Make it longer than the task's own time limit, its setup
@@ -3898,7 +3898,10 @@ directories):
   and are never in a rounds folder, so none is backed up or pushed.
 - `cloud-sessions/<project>.json` in its state directory: a row for each cloud session this
   machine has going for the project's checks, which only bounds how many go at once
-  (`cloud_check.at_once`).
+  (`cloud_check.at_once`). A row names the request it is for (the round, the stage and
+  that request's line). A check that finds the cloud full gives the row away when nothing
+  is going for that request. A row that names no request, including one an older rounds
+  wrote, counts until its time is over.
 - `sweep.jsonl` in its state directory: a line for each folder the sweep of leftover
   folders removed and each trash entry it, a finish or a drop moved or deleted, kept to
   about a megabyte and one older file. It is this machine's alone, and `sweep.started`
@@ -4560,8 +4563,8 @@ An automatic lane-capable check adds its eligible lane names to its ticket. Each
 has its own head among those tickets, so a check eligible only for one lane does not
 block another lane. In a project that sets `check_places` the ticket also says which
 places the check would start at now (`takes`); one that names lanes alone, or no place, is
-ahead of no run here. `for_cloud` on it says that the check waits for its project's cloud to
-take checks again. `lane-owners.json` in the line folder stores one owner per lane;
+ahead of no run here. `for_cloud` on it says that the check waits for a place in its
+project's cloud. `lane-owners.json` in the line folder stores one owner per lane;
 that owner stays head until it gives up, goes away, dies or is passed by `line --first`.
 While a lane has accepted a check, its ticket is named by its random wait id with an
 `.away` suffix. It is placed, not waiting: local admission, memory admission and older
@@ -5222,15 +5225,25 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 
 - The cloud's limits are `cloud_check.packages_max` and `not_packages`. A build whose pick
   holds no package goes to a machine, since no result of the cloud could be green for it.
-- Each machine named ahead of the cloud is asked once. Where none can start the check now,
-  it goes to the cloud. A cloud with `at_once` sessions going is waited for, not passed over.
+- Each machine named ahead of the cloud is asked, and runs the check when it can start
+  it now. While the cloud takes checks, full or not, only those machines are polled, in
+  that same line, and the first free place takes the check: a cloud with `at_once`
+  sessions going is waited for, not passed over. The check goes to the cloud only when
+  no earlier check waits for a place there. A full cloud, a place that goes to an earlier
+  check waiting for it, and another check being sent there are not reasons to ask a
+  machine named after the cloud. A booking nothing is going for is given away at that
+  wait, and at the wait inside the turn where the project names no machines. One look
+  over the bookings reads the remote for 30 seconds at most, half the time a waiting
+  check's ticket may go untouched, and ends at the first read that fails; that booking
+  stays, and the next look, a poll later, starts at the one after it.
 - A cloud that takes nothing is passed over: the service refuses for now or can't be
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.
   Meanwhile checks wait for the machines that fit. Then one check at a time tries the cloud,
   in the order they stand in the line, where no machine named ahead of the cloud can start
-  it, and the others follow once the cloud takes checks again. The doctor's `check lock` row
-  names each check that waits for that.
+  it, and the others wait with the machines named ahead of it and follow once the cloud
+  takes checks again; a try that is refused again opens every machine to them once more.
+  The doctor's `check lock` row names each check that waits for that.
 - A build only the cloud fits waits for it, and exits 75 when it took nothing for
   `cloud_check.wait_s`.
 - A check first goes by the newest request at its tip. It waits for a session that may be
