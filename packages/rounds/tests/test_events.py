@@ -32,6 +32,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "precheck.ran",
         "precheck.started",
         "systems.read",
+        "done_when.answered",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
         "finish.done",
         "finish.kept",
