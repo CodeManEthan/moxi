@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A table hook's `file()` that raises a `ConfigError`, a `ValueError` or a held lock no
+  longer ends `moxi config set` or `unset` of a row, or `moxi config <module> show`, in a
+  traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
+  whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
+  one that can't be read (exit 1).
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once
