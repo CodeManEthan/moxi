@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Programs start with the environment the command was given.
 - Start the command of a run on Linux and macOS in the far shell's foreground, with
   SIGINT and SIGQUIT as that shell has them. It started with both ignored, so a test
   that ends a process by an interrupt failed through the runner.

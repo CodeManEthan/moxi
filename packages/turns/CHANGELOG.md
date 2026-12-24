@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
   answer a subagent's request that comes under the subagent's own id, which it refused

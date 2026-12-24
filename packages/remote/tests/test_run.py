@@ -498,3 +498,54 @@ def test_far_progress_lines_keep_prepare_waiting_past_its_silence(
     assert code == 0, err
     assert digest in out
     assert time.monotonic() - started > silence_s
+
+
+def _assert_copy_of_this_env(env) -> None:
+    """`env` is a mapping, a copy of this process's env."""
+    assert isinstance(env, dict)
+    assert env is not os.environ
+    assert env == dict(os.environ)
+
+
+def test_the_ssh_starts_of_a_run_are_given_a_copy_of_this_env(tmp_path, monkeypatch):
+    """prepare, the run session and remove each get a copy of this process's env.
+
+    `subprocess.run` calls `Popen`, so the remove start is counted at `run.py` only.
+    """
+    work_dir, _log = configured(tmp_path)
+    seen = []
+    real_popen = subprocess.Popen
+    real_run = subprocess.run
+
+    def _run_caller() -> str | None:
+        import traceback
+        frame = traceback.extract_stack()[-3]
+        path = frame.filename.replace("\\", "/")
+        if path.endswith("moxi_remote/run.py") and frame.name in {
+                "_prepare", "_session", "_remove"}:
+            return frame.name
+        return None
+
+    def popen(argv, *args, **kwargs):
+        caller = _run_caller()
+        if caller is not None:
+            seen.append((caller, kwargs.get("env", None)))
+        return real_popen(argv, *args, **kwargs)
+
+    def run(argv, *args, **kwargs):
+        caller = _run_caller()
+        if caller is not None:
+            seen.append((caller, kwargs.get("env", None)))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    code = cli.main(["run", "box", "--no-tree", "--", sys.executable, "-c",
+                     "raise SystemExit(0)"])
+    assert code == 0
+    assert [name for name, _env in seen] == ["_prepare", "_session", "_remove"]
+    for _name, env in seen:
+        _assert_copy_of_this_env(env)
+        assert env["MOXI_START_MARK"] == "from-this-process"
+    assert not [path for path in work_dir.iterdir() if path.is_dir()]
