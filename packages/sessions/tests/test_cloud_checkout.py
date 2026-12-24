@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cloud_kit import (KEY, KEY_B, WAIT_S, WINDOWS, cloud_line, cloud_session, project_name,
+from cloud_kit import (KEY, KEY_B, WAIT_S, WINDOWS, cloud_line, cloud_session,
                        stored_lines)
 from moxi import files, github
 from moxi import git as core_git
@@ -121,9 +121,11 @@ class Place:
         return [SimpleNamespace(key=f"p{n}", root=root) for n, root in enumerate(self.projects)]
 
     def session(self, work_dir: Path | str, at: float) -> None:
-        """A local Claude Code session that ran in `folder`, last changed at `at`."""
+        """A local Claude Code session that ran in `work_dir`, last changed at `at`. Its
+        project folder has a short name: Claude Code's own holds the whole of `work_dir`,
+        which under a test's folder passes the 260 characters of a Windows path."""
         self._serial += 1
-        t = ClaudeTranscript(self.root / "projects", project=project_name(str(work_dir)),
+        t = ClaudeTranscript(self.root / "projects", project=f"p{self._serial}",
                              session_id=f"0190d000-0000-7000-8000-{self._serial:012x}",
                              cwd=str(work_dir))
         t.user("made-up prompt", origin="human")
