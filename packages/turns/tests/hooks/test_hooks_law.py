@@ -343,7 +343,7 @@ def test_l5_a_nested_guard_does_not_cancel_the_outer_wall():
 # The rule every gauge below turns on, stated once: a wall is absorbed ONLY by the guard
 # that armed it. Everything else re-raises it untouched. The six law 5 gauges above can all
 # pass while the law is broken, because every one of them puts the sleep directly in the
-# body, the one step of six where absorbing the wall happens to coincide with law 5's
+# body, the one step of five where absorbing the wall happens to coincide with law 5's
 # required outcome.
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: no SIGALRM, so the hook kit arms no wall there")
