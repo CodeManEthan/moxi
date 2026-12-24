@@ -121,7 +121,7 @@ def test_pause_records_lists_each_file_with_an_entry_or_a_fault():
     assert two.entries[0]["until"] is None
 
 
-def test_no_pauses_directory_lists_nothing():
+def test_with_no_record_at_all_nothing_is_listed():
     assert units.pause_records() == []
 
 
