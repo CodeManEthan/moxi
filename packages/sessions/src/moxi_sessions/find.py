@@ -416,7 +416,8 @@ def _cut_targets(cut: ConfiguredCut, harness: str, root: Any) -> list[HarnessRoo
 
 def _cut_refusal(cut: ConfiguredCut, harness: str, root: HarnessRoot) -> str:
     if harness in cut.left_out:
-        return f"the cut list {cut.path} (cut_list) leaves {harness} out"
+        return (f"no {harness} session is among those shown here: only the sessions "
+                f"listed in {cut.path} are read, and it lists none of {harness}")
     return cut.not_held(f"the folder {root.path}")
 
 
@@ -1049,7 +1050,8 @@ def sources(harness: str, *, root: str | Path | None = None,
                 return Listing(harness, str(cut.path), ok=False, held_in=CUT,
                                reason=(_cut_refusal(cut, harness, HarnessRoot(cut.path, CUT))
                                        if harness in cut.left_out else
-                                       f"the cut list {cut.path} holds no {harness} session"))
+                                       f"no {harness} session is among those shown here: "
+                                       f"{cut.path} lists none"))
             root = first[0].path
         return _cut_listing(cut, harness, _cut_targets(cut, harness, root)[0],
                             modified_since=modified_since, heads=heads)

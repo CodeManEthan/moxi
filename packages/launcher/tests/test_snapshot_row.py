@@ -1316,7 +1316,7 @@ def test_a_file_changed_since_the_snapshot_is_refused_by_name(homes, snap, harne
     refused = _refused(snap.repo, memory_snapshot_session=SESSION)
 
     assert refused.row == memory_seat.SESSION_ROW
-    assert str(path) in refused.problem and "changed since the snapshot" in refused.problem
+    assert str(path) in refused.problem and "changed since it was listed" in refused.problem
     _nothing_written(snap, live)
 
 
