@@ -581,8 +581,10 @@ in use, that loses messages or data, or that stops other builds from landing now
 flow that has a design step `--broken` is refused, and the refusal gives the options
 that open the round. The reason and the proof are recorded, shown by `show`
 and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
-list's JSON row), and told to the project's lead at once. `--broken` never speaks for
-something that may break later; that goes on the list.
+list's JSON row), and told to the project's lead at once. A message comms couldn't take
+yet, as from inside a session, is tried again by the notice timer's pass, or with
+`notices.timer` off by each lander pass. `--broken` never speaks for something that may
+break later; that goes on the list.
 
 Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
 having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives
@@ -2813,7 +2815,10 @@ otherwise exits once nothing keeps it (no member
 waits, no batch runs, no message is still being tried, no head it pushed for a full run
 still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
-took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
+took the lock. A full run it did not push (a nightly one, or one pushed by hand) keeps it
+once it has read that run going: it reads the run to its end and records it, also after
+the target moved, unless its read then says no run is there or a newer full run of the
+target is read first. A red batch waiting on a
 given-up base is a running batch, so the lander stays until a run there is read or the
 target moves; the director was told when the base was given up, so a lander that does
 not exit then is waiting on that, not stuck.
@@ -3204,8 +3209,8 @@ once per finish record, under the teller key `landed`, the round, the stage and 
 finished tip, so a finish run again or a lander pass that dies after the send sends no
 second. A lander pass that dies after recording a member landed and before its Landed
 line sends it when the batch's landing is resumed, to the names the recorded notice of
-that landing did not go to. The notice timer retries one comms couldn't take. With
-`landed_to` empty (as shipped) nothing is sent.
+that landing did not go to. The notice timer retries one comms couldn't take, and with
+`notices.timer` off each lander pass does. With `landed_to` empty (as shipped) nothing is sent.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
@@ -3242,6 +3247,8 @@ each repo's queue file and what comms keeps of its notices, and retries only whe
 something is owed: a send comms still has to try or finish, a result the newest queue row
 lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
 notice is owed only when it reached someone. Whether a lander runs makes no difference.
+A repo whose retry fails is left to the next pass, and the pass names it and the error on
+its error output, once.
 With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
@@ -4381,7 +4388,12 @@ the rules of `bookkeeping.paths` and matched as its globs are; `commands`, comma
 order in the merge's checkout, each split as a check's command is and run with no shell,
 its first word found on `PATH` (so `npm` finds `npm.cmd` on Windows); and `timeout_s`,
 the seconds all of them together may run, 300 by default. It has no `defaults` entry,
-and with none every merge behaves as it would without it. The config check refuses any
+and with none every merge behaves as it would without it. The lander's own check
+worktrees (the carry's and the local check's) also run the first of `commands` there
+before a check, whenever the lockfiles at the checked commit (each tracked file named
+`uv.lock`, `package-lock.json` or another lockfile rounds knows) are not the ones it
+last ran with there; one that fails is said, and the check starts at a later pass with
+the batch and its run kept. The config check refuses any
 other key, `paths` that is not a non-empty list of such globs, and `commands` that is
 not a non-empty list of command lines:
 

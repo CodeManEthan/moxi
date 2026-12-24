@@ -96,6 +96,28 @@
   the build is parked. `moxi rounds check --first` now counts there in a project with
   `check_by = "cloud"` and no `check_places` too. A ticket with no level stands at the
   plain level.
+- The notice timer's pass names each repo whose lander notices it had to leave to a
+  later pass, with the error, once a pass, where before it skipped the repo and said
+  nothing.
+- With `notices.timer` off, each lander pass tries again the Landed lines and the small
+  fixes' messages (a round opened with `--broken` among them) that comms couldn't take
+  yet, as when the command ran inside a session, each within its bound. Before, only the
+  timer's pass did, so with it off they ended unsent.
+- A full run of the target's head that the lander did not push, such as a nightly one,
+  is read to its end once the lander has read it going, also after the target moved,
+  and its `green` or `red` is recorded; the lander stays for it. It stops waiting when
+  its read says no run is there or a newer full run of the target is read first, so an
+  older result never turns a newer one.
+- When the target moves while a batch's CI still runs, the lander asks the carry's path
+  rule at once: a batch whose change meets main's, or main's change holds a shared path,
+  ends there as `the target moved` and is built again without waiting for its run to go
+  green. A batch the rule would carry, one of a red batch's groups, or one the rule can't
+  be read for, waits for its run as before.
+- The lander's carry and local check worktrees run the first of a project's
+  `generated_files.commands` before a check when the commit's lockfiles differ from the
+  ones it last ran with there, so a batch that changes web files is no longer refused
+  for a worktree with nothing installed. An install that fails holds the check to a
+  later pass and keeps the batch and its run.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

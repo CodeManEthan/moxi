@@ -868,6 +868,43 @@ def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
     assert len({tuple(one["teller_key"]) for one in results}) == 1
 
 
+LANDED_KEY = ("landed", ROUND, "B1", "a" * 40)
+BROKEN_KEY = ("broken", ROUND)
+
+
+def kept_unsent(comms) -> None:
+    """A Landed line and a `broken` notice comms took and could not send yet, as a
+    session's own command leaves them: the reserved name refused, one try each."""
+    comms.outcome["lead-a"] = "offline"
+    for key in (LANDED_KEY, BROKEN_KEY):
+        comms.tell(telling.MODULE, telling.SENDER, key, ["lead-a"], f"{key[0]} line")
+    comms.outcome.clear()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+
+
+def test_with_the_timer_off_the_lander_s_pass_sends_the_landed_and_broken_lines_once(
+        repo, configure, lander_pass, comms):
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["told"] * 2
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
+
+
+def test_with_the_timer_on_the_lander_s_pass_leaves_them_to_the_timer_which_sends_once(
+        repo, write_config, lander_pass, comms):
+    from moxi_rounds import notice_timer, small_fixes
+
+    write_config(config_text() + "[notices]\ntimer = true\n")
+    kept_unsent(comms)
+    lander_pass()
+    assert [comms.told[key].state for key in (LANDED_KEY, BROKEN_KEY)] == ["trying"] * 2
+    notice_timer._retry_stalls(comms)
+    small_fixes._retry_told(comms)
+    lander_pass(now=60.0)
+    assert comms.to("lead-a") == ["landed line", "broken line"] * 2
+
+
 def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
                                                                                comms):
     comms.queue_owner_name = "owner-a"

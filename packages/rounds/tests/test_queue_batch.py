@@ -3918,6 +3918,9 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert len(released) == holds
     assert {queue().trees().root(one).id for one in released} == {root.id}
     assert [one.id for one in queue().trees().hunts()] == [root.id, beside_id]
+    # A merge made again within a second is the same commit, still red in the fake's words.
+    for one in released:
+        fake.words[str(one.candidate)] = ci.PENDING
 
     fake.words[str(queue().batch(second_beside).candidate)] = ci.RED
     fake.failed_at[str(queue().batch(second_beside).candidate)] = [
