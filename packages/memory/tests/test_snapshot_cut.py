@@ -21,14 +21,18 @@ from moxi_memory import (cli, index, ingest, links, module, recalls, roots, sett
 
 
 
-@pytest.fixture(autouse=True)
-def live_index():
+def first_read():
     """A live index whose first full read is done, with no folder to wait on: what a cut
     asks of the index before it copies it."""
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "first_read", 1)
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def live_index():
+    first_read()
 
 
 def write_config(module_name, text):
@@ -202,7 +206,7 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     "snapshot.near_hours = 5\n"),
 ])
 def test_the_memory_config_copy_names_no_hand_test_folder_or_file(tmp_path, monkeypatch,
-                                                                  form, text):
+                                                                  short_home, form, text):
     stand_in = tmp_path / "stand-in"
     stand_in.mkdir()
     (stand_in / "prompt-p5.md").write_text("a marker line that names the hand test here\n")
@@ -216,6 +220,7 @@ def test_the_memory_config_copy_names_no_hand_test_folder_or_file(tmp_path, monk
                             "GIT_AUTHOR_DATE": "2000-01-01T00:00:00"})
     write_config("memory", text.replace("{d}", stand_in.as_posix()))
     notes_root()
+    first_read()  # in the short home, where the clone stays under Windows' 260 characters
     added = snapshot.add(ask())
     copy = added.path / snapshot.CONFIG_DIR / "memory" / "config.toml"
     held = copy.read_text(encoding="utf-8")
