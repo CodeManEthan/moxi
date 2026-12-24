@@ -1779,6 +1779,27 @@ def test_a_process_that_lives_on_writes_its_first_read_and_the_baselines_only(
     assert alone(repo, run, "call_y") is not None
 
 
+@pytest.mark.parametrize("judge", [alone, judged])
+def test_a_session_resumed_with_a_higher_mark_fixes_its_own_baseline_past_it(repo, judge):
+    run = ClaudeRun()
+    first, second = crossing_tokens(), settles_at("1.5x")
+    run.request(first, "call_x")
+    assert judge(repo, run, "call_x") is None
+    raised = {**commit_env(repo), **stamps(repo, "3x"), "MOXI_USAGE_WARN_AT": "1.5x"}
+    commit(repo.work)
+    run.request(first + 500, "call_y")
+    assert judge(repo, run, "call_y", env=raised) is None  # past the first mark only
+    run.request(second, "call_z")
+    assert judge(repo, run, "call_z", env=raised) is None
+    assert kept(run)["mark"] == "1.5x"
+    commit(repo.work)
+    run.request(second + 500, "call_w")
+    assert judge(repo, run, "call_w", env=raised) is not None
+    held = stop.latched("claude", SESSION)
+    assert (held["mark"], held["tokens"]) == ("1.5x", second)
+    assert first < held["threshold"] <= second
+
+
 def test_without_the_switch_nothing_is_kept_on_disk(repo):
     run = ClaudeRun()
     run.request(crossing_tokens(), "call_x")

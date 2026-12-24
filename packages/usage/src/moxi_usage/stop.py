@@ -47,7 +47,9 @@ in another repository between two of the run's calls there latches, whoever made
 `HEAD` that can't be read latches nothing and leaves the reads and baselines as they are;
 the next call reads it again. The reads and the baselines are also kept in
 `STATE/usage/stop/<harness>-<session_id>.heads`, so they hold from one process to the
-next; the sweep that deletes the latches deletes it.
+next; the sweep that deletes the latches deletes it. The file names the stop mark its
+baselines were fixed at: a run with another mark, such as a session resumed with a higher
+one, starts with none and fixes its own once it is past its mark.
 
 With no latch it allows. Latched, it allows only:
 
@@ -700,7 +702,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     watch, head, cause = None, None, None
     if warn_mark is not None and has_commit_switch(session_env):
         watch = reader.commits = reader.commits or CommitWatch(
-            heads_file(call.harness, call.session_id, env), mark=warn_mark)
+            heads_file(call.harness, call.session_id, env))
+        watch.start(warn_mark)
     try:
         cause = _record_cause(reader, call, hard_mark, warn_mark, watch, env)
     finally:
@@ -895,8 +898,8 @@ class CommitWatch:
 
     `start` names the run's warn mark, which the file names too, and takes what the file
     holds. `latch` keeps there what a run was latched with at a commit (`latched`), for a
-    run whose own latch another process couldn't find; one made at another warn mark counts
-    as none."""
+    run whose own latch another process couldn't find. Baselines, a crossing and a latch
+    made at another warn mark count as none."""
 
     __slots__ = ("heads", "pending", "dropped", "crossed", "crossing", "after",
                  "baselines", "path", "make", "known", "kept", "mark", "latched", "found")
@@ -926,9 +929,12 @@ class CommitWatch:
             self.start(mark)
 
     def start(self, mark: str) -> None:
-        """Judge by the warn mark `mark`, with what the file holds."""
+        """Judge by the warn mark `mark`, with what the file holds of it."""
         if mark == self.mark:
             return
+        if self.mark is not None:
+            self.baselines = self.latched = None
+            self.restart()
         self.mark = mark
         found, self.found = self.found, None
         self._merge(found)
@@ -1070,11 +1076,10 @@ class CommitWatch:
         watch has dropped since it last met them there."""
         if found is None:
             return
-        if found["baselines"] is not None:
+        if found["baselines"] is not None and found["mark"] == self.mark:
             self.baselines = {**(self.baselines or {}), **found["baselines"]}
             self.crossed, self.crossing = True, found["crossing"]
-            if found["mark"] == self.mark:
-                self.latched = found["latched"] or self.latched
+            self.latched = found["latched"] or self.latched
             self.heads.clear()
             self.pending, self.after = [], []
             return

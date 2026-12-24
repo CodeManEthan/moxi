@@ -8,7 +8,9 @@
   the switch gets no file. `heads` also keeps the latch of an agent that made a commit past
   its `warn_at`: it holds in every folder, in each process and while the record can't be
   read, with no git started, until the row's `warn_at` changes. The wait for either file's
-  lock takes a part of the check's time at most; then the switch goes on in memory.
+  lock takes a part of the check's time at most; then the switch goes on in memory. Each
+  file names the warn mark it was written at, and a run with another mark takes no baseline
+  from it.
 - The stop and a ceiling scope decide the hard mark from the record before `HEAD` is read,
   and start no git once it is passed. A git asked for `HEAD` answers within the check's own
   time or is ended: 0.4 s after the stop's check began, 1.6 s after a ceiling scope's. A

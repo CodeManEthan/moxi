@@ -1019,7 +1019,9 @@ nothing. The reads and the baselines are kept beside the latch, in
 `STATE/usage/stop/<harness>-<session_id>.heads`, so they hold when a call is judged by a
 process of its own and when a session is resumed; the doctor's `marks` row deletes the
 file with the old latches. Where it can't be read or written, or another process holds its
-lock for longer than a part of the check's time, the switch goes on in memory.
+lock for longer than a part of the check's time, the switch goes on in memory. The file
+names the stop mark its baselines were read at: a session resumed with the same mark keeps
+them, and one resumed with another mark fixes its own once it is past that mark.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`
