@@ -559,6 +559,33 @@ def stamp_fault(stamp: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "since": str(stamp.get("since") or stamp.get("at"))}
 
 
+def failed_ticks(lines: Sequence[Mapping[str, Any]],
+                 stamp: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """How the queue's newest ticks fail, from the first failed one: `count` in a row (the
+    larger of the failed run lines at the end of `lines` and the stamp's
+    `failed_passes`), the stamp's `step` and `words` (with only the run lines to tell it,
+    `step` None and `words` the newest line's result and exit), `launched` (the jobs the
+    failed passes still launched) and `since` (ISO 8601 UTC). None when the newest tick
+    got through. `lines` are the run lines, oldest first; `stamp` the tick's stamp."""
+    lines = [line for line in lines if _ended(line) is not None]
+    in_row = 0
+    for line in reversed(lines):
+        if not _failed(line):
+            break
+        in_row += 1
+    fault = stamp_fault(stamp)
+    if fault is None and in_row == 0:
+        return None
+    if fault is not None:
+        return {"count": max(in_row, fault["failed_passes"]), "step": fault["step"],
+                "words": fault["words"], "launched": fault["launched"],
+                "since": fault["since"]}
+    newest = lines[-1]
+    return {"count": in_row, "step": None,
+            "words": f"{newest.get('result')}, exit {newest.get('exit')}", "launched": 0,
+            "since": str(lines[-in_row].get("at"))}
+
+
 def _fault_words(fault: Mapping[str, Any]) -> str:
     words = f" at {fault['step']}"
     return f"{words}: {fault['words']}" if fault["words"] else words
@@ -1859,6 +1886,7 @@ __all__ = [
     "cold_text",
     "comms_of",
     "declared",
+    "failed_ticks",
     "fetch_unknown",
     "is_lead",
     "lead_names",

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- One job that faults no longer stops the run queue. Each read or act on one job in a tick
+  goes through one guard under its step's name (`reap`, `check`, `holds`, `walk`, `start
+  <harness>`, `command`, `base`, `wrap-up`, `notice`); the fault is kept on the job that was
+  read, and the tick goes on with the rest. A job whose holds can't be read is passed over
+  by the walk, the displacement pass and the share of lanes alike. A store that can't be
+  used ends the pass, and a launch it stops leaves its job `launching` where it ended
+  `failed`; the store's refusals of one request end or hold that job as before.
+- A job that faults three ticks in a row at a step another job got through is put aside:
+  held with reason `put aside: <words>`, and its notify name gets one notice with the error
+  and `moxi launcher queue release ID`. A launching or running job keeps its state and is
+  told once. The count is the job's `faults` settings key, which `queue show` prints,
+  `queue release` clears and a `queue add --again` copy leaves behind. The held-job
+  reminder says "put aside" for such a job, with the release command.
+- A fault no job is to blame for (no other job went through that step, or a step that
+  belongs to no job) fails the tick, and the tick's other steps still run; with the
+  rotation unreadable, command jobs still start. Each fork-base build is guarded on its
+  own. A failed tick prints `this tick failed at <step>: <words>`, and `queue-tick.json`
+  reads `raised` with `step`, `words`, `launched`, `launched_in_row`, `since` and
+  `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0 while
+  `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;** with it
+  off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- A new setting, `watch.queue_stop` (on as shipped), alone decides whether the watch tells
+  of a queue stop; `watch.enabled` now turns on only the cold-lead check. **Whoever has
+  `watch.enabled` off, as shipped, now hears of a queue stop: `moxi config set launcher
+  watch.queue_stop false` ends that.** The watch also reads a stop from the tick's stamp,
+  `watch.queue_failed_runs` failed passes in a row, and its words name the step and the
+  error; when the failed ticks still launched jobs it says the ticks fail at one step and
+  the rest goes on. With no queue owner and no `watch.queue_stop_to`, a stop goes to the
+  notify names of the jobs that wait or hold a lane, each once, and its end to the same
+  names. `--json` adds `queue_checked` and `leads_checked`.
+- `moxi doctor launcher`'s `queue` row warns from the first failed tick (how many in a
+  row, since when, the step and its words), where it read `ok`, and with nobody named to
+  hear of a stop it names `policy.queue_owner` and `watch.queue_stop_to`. It no longer
+  names `watch.enabled`. A new `queue.put-aside` row lists the jobs put aside with
+  `moxi launcher queue release ID`.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.

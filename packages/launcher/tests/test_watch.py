@@ -904,14 +904,104 @@ def test_a_tick_finding_the_lock_held_writes_no_stamp():
     assert tick.read_stamp() is None
 
 
-def test_the_doctor_s_queue_row_names_watch_enabled_when_the_queue_is_on():
+def test_the_doctor_s_queue_row_names_who_hears_of_a_stop():
     assert doctor.queue_row().state == "off"
     config.set_value("launcher", "queue.enabled", value=True, by="test")
     row = doctor.queue_row()
-    assert (row.state, row.detail) == ("warn", "on; nobody is told if it stops "
-                                               "(watch.enabled is off)")
-    turn_on()
+    assert (row.state, row.detail) == (
+        "warn", "on; nobody is named to hear if it stops: set policy.queue_owner (comms) "
+                "or watch.queue_stop_to")
+    assert row.fix == "moxi config set comms policy.queue_owner NAME"
+    config.set_value("launcher", "watch.queue_stop_to", ["ops"], by="test")
+    assert doctor.queue_row().detail == "on; the watch tells ops if it stops"
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "ok", "on; the watch tells the queue owner, ops if it stops")
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "warn", "on; nobody is told if it stops (watch.queue_stop is off)")
+    assert row.fix == "moxi config set launcher watch.queue_stop true"
+
+
+def test_with_no_owner_the_doctor_s_queue_row_names_the_jobs_leads():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    job("a", "lead-a")
+    job("b", "lead-b", "held")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "ok", "on; no queue owner is named, so the watch tells the leads of the jobs that "
+              "wait or run (lead-a) if it stops")
+
+
+def raised_stamp(minutes_ago, *, failed_passes, step="walk", words="boom", launched=0):
+    files.atomic_write(tick.stamp_path(), json.dumps(
+        {"at": at(minutes_ago), "outcome": "raised", "enabled": True,
+         "failed_passes": failed_passes, "step": step, "words": words,
+         "launched": launched, "launched_in_row": launched,
+         "since": at(minutes_ago + failed_passes - 1)}))
+
+
+def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_stamp():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    write_runs(run_line(0))
+    raised_stamp(0, failed_passes=1, launched=2)
+    row = doctor.queue_row()
+    assert row.state == "warn"
+    assert row.detail.startswith("on; the last tick failed at walk: boom since ")
+    assert row.detail.endswith("; they still launched 2 job(s); the watch tells the "
+                               "queue owner if it stops")
+    raised_stamp(0, failed_passes=4)
+    assert doctor.queue_row().detail.startswith(
+        "on; the last 4 ticks in a row failed at walk: boom since ")
+    write_stamp(0)
     assert doctor.queue_row().state == "ok"
+
+
+def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_run_lines():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    write_runs(run_line(3), run_line(2, exit_code=1))
+    row = doctor.queue_row()
+    assert row.state == "warn"
+    assert row.detail.startswith("on; the last tick failed (ran, exit 1) since ")
+    write_runs(run_line(1, exit_code=1))
+    assert doctor.queue_row().detail.startswith(
+        "on; the last 2 ticks in a row failed (ran, exit 1) since ")
+    write_runs(run_line(0))
+    assert doctor.queue_row().state == "ok"
+
+
+def test_failed_ticks_counts_the_larger_of_the_lines_and_the_stamp():
+    lines = [run_line(3), run_line(2, exit_code=1), run_line(1, exit_code=1)]
+    stamp = {"at": at(1), "outcome": "raised", "failed_passes": 1, "step": "pick",
+             "words": "w", "launched": 0}
+    found = watch.failed_ticks(lines, stamp)
+    assert (found["count"], found["step"], found["words"]) == (2, "pick", "w")
+    assert watch.failed_ticks([run_line(1)], {"at": at(1), "outcome": "ticked"}) is None
+    assert watch.failed_ticks([], None) is None
+
+
+def test_the_doctor_lists_the_jobs_the_tick_put_aside_with_the_release_command():
+    assert doctor.queue_aside_row() is None
+    job("a", "lead-a")
+    job("b", "lead-b")
+    job("c", "lead-c")
+    conn = store.connect()
+    try:
+        for found in queue_store.jobs(conn):
+            reason = {"a": "put aside: walk: boom", "b": "by hand"}.get(found.job_id)
+            if reason is not None:
+                queue_store.update(conn, found.seq, state="held", reason=reason)
+    finally:
+        conn.close()
+    row = doctor.queue_aside_row()
+    assert (row.name, row.state) == ("queue.put-aside", "warn")
+    assert row.detail == ("a job is put aside after faulting three ticks in a row: "
+                          "a (walk: boom)")
+    assert row.fix == "moxi launcher queue release a"
 
 
 def test_queue_enabled_s_doc_names_watch_queue_stop():
