@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A `chat` read of an ACP host carries at most what fits one socket line. When more
+  changed, it carries the oldest changes that fit, its `cursor` is the last one's, and the
+  new field `more` is true; the reader asks again from there. The page reader reads on
+  until `more` is false, so a long session's live chat opens whole on the Sessions page
+  where the read used to fail. An item that alone is over the bound comes shortened and
+  marked `cut: true`.
 - An ACP host's live chat keeps only the latest state of each item, so a long answer
   that streams in small pieces no longer fills the host's memory with a copy of the
   answer so far for every piece. A `chat` read gives each changed item once, at its

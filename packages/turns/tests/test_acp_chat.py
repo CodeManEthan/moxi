@@ -88,7 +88,7 @@ def test_contiguous_chunks_join_and_each_change_takes_the_next_cursor():
         (first, "Hello", 2), (other, "next", 3), (feed["items"][2]["id"], "!", 4)]
     assert [item["cursor"] for item in chat.read(2)["items"]] == [3, 4]
     assert [item["text"] for item in chat.read(1)["items"]] == ["Hello", "next", "!"]
-    assert chat.read(4) == {"items": [], "cursor": 4}
+    assert chat.read(4) == {"items": [], "cursor": 4, "more": False}
     assert chat.change(first, state="done") and not chat.change("nope", state="done")
     assert [(item["id"], item["state"], item["cursor"]) for item in chat.read(4)["items"]] == [
         (first, "done", 5)]
@@ -108,6 +108,48 @@ def test_a_long_answer_in_small_pieces_is_kept_and_read_once():
     assert len(json.dumps(feed)) < 2 * len(piece) * 2_500
     assert [item["cursor"] for item in chat.read(1_000)["items"]] == [2_500]
 
+
+def test_a_bounded_read_carries_what_fits_and_says_there_is_more():
+    chat = Chat(lambda items, cursor: None)
+    ids = [chat.add("message", role="agent", text=str(n) * 100) for n in range(6)]
+    size = len(json.dumps(chat.read()["items"][0], separators=(",", ":")))
+    first = chat.read(most_bytes=3 * (size + 5))
+    assert [item["id"] for item in first["items"]] == ids[:3]
+    assert first["more"] is True and first["cursor"] == 3
+    # One read since, an item already carried and one not yet carried change.
+    chat.change(ids[1], state="done")
+    chat.change(ids[4], state="done")
+    second = chat.read(first["cursor"], most_bytes=3 * (size + 20))
+    assert [(item["id"], item["cursor"]) for item in second["items"]] == [
+        (ids[3], 4), (ids[5], 6), (ids[1], 7)]
+    assert second["more"] is True and second["cursor"] == 7
+    third = chat.read(second["cursor"], most_bytes=3 * (size + 20))
+    assert [(item["id"], item["state"]) for item in third["items"]] == [(ids[4], "done")]
+    assert third["more"] is False and third["cursor"] == 8
+    assert chat.read(8, most_bytes=10) == {"items": [], "cursor": 8, "more": False}
+    # A cursor from another host, past this one's newest, finds nothing newer.
+    assert chat.read(9_000, most_bytes=10) == {"items": [], "cursor": 8, "more": False}
+    assert chat.read()["more"] is False and len(chat.read()["items"]) == 6
+
+
+def test_an_item_alone_over_the_bound_is_carried_cut_and_the_read_goes_on():
+    chat = Chat(lambda items, cursor: None)
+    long = chat.add("message", role="agent", text="é" * 5_000)
+    tool = chat.add("tool", title="Read", status="completed",
+                    content=[{"type": "text", "text": "x" * 5_000}])
+    after = chat.add("message", role="agent", text="short")
+    first = chat.read(most_bytes=2_000)
+    [item] = first["items"]
+    assert item["id"] == long and item["cut"] is True and item["role"] == "agent"
+    assert item["text"] == "é" * len(item["text"]) and 0 < len(item["text"]) < 5_000
+    assert len(json.dumps(item, separators=(",", ":"))) < 2_000
+    assert first["more"] is True and first["cursor"] == item["cursor"]
+    second = chat.read(first["cursor"], most_bytes=2_000)
+    item, last = second["items"]
+    assert item["id"] == tool and item["cut"] is True and "content" not in item
+    assert item["title"] == "Read" and item["status"] == "completed"
+    assert last["id"] == after and "cut" not in last and second["more"] is False
+    assert "cut" not in chat.read()["items"][0]
 
 def test_a_self_started_turns_first_item_already_carries_its_turn(turns_env, tmp_path):
     with hosted(tmp_path, self_starting()) as (host, endpoint):
@@ -154,7 +196,7 @@ def test_the_first_chat_read_replays_a_loaded_session_once(turns_env, tmp_path):
         assert [(item["role"], item["text"]) for item in feed["items"]] == [
             ("user", "asked"), ("agent", "replayed")]
         assert host.chat(feed["cursor"]) == {"items": [], "cursor": feed["cursor"],
-                                             "turn_self_started": False}
+                                             "more": False, "turn_self_started": False}
         assert host.chat()["items"] == feed["items"]
         loads = [frame for frame in logged(log) if frame.get("method") == "session/load"]
         assert len(loads) == 2
@@ -175,7 +217,8 @@ def test_a_resumed_session_is_never_replayed(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_REPLAY": "1", "FAKE_ACP_LOG": str(log)}
     with hosted(tmp_path, env=env, resume="saved-3") as (host, _):
-        assert host.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
+        assert host.chat() == {"items": [], "cursor": 0, "more": False,
+                               "turn_self_started": False}
         assert "session/load" not in [frame.get("method") for frame in logged(log)]
 
 
@@ -448,7 +491,8 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
     with hosted(tmp_path, self_starting(), env=env) as (host, endpoint):
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         assert {"cancel", "chat", "options", "turn-end"} <= set(session.capabilities)
-        assert session.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
+        assert session.chat() == {"items": [], "cursor": 0, "more": False,
+                                  "turn_self_started": False}
         with pytest.raises(ValueError):
             session.chat(-1)
         assert [row["id"] for row in session.options()] == ["model"]
@@ -468,6 +512,39 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
         assert session.chat(feed["cursor"])["items"] == []
         assert session.turn_end(turn.turn_id) is True
         assert endpoint.ledger.open is None
+        session.close()
+
+
+def test_a_chat_over_one_socket_line_reads_on_in_pages(turns_env, tmp_path):
+    with hosted(tmp_path) as (host, endpoint):
+        for _ in range(7_500):
+            host._update({"sessionUpdate": "agent_message_chunk",  # noqa: SLF001
+                          "content": {"type": "text", "text": "abcdefgh"}})
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        [answer] = session.chat()["items"]
+        assert answer["text"] == "abcdefgh" * 7_500
+        ids = [host._chat.add("message", role="agent", text=f"{n}" * 500_000)  # noqa: SLF001
+               for n in range(12)]
+        seen: list[tuple[str, int]] = []
+        since, pages = answer["cursor"], 0
+        while True:
+            feed = session.chat(since)
+            pages += 1
+            seen += [(item["id"], item["cursor"]) for item in feed["items"]]
+            if pages == 1:
+                # Between two reads: one item read already and one not yet read change.
+                host._chat.change(ids[0], state="done")  # noqa: SLF001
+                host._chat.change(ids[-1], state="done")  # noqa: SLF001
+            if not feed["more"]:
+                break
+            assert feed["cursor"] == seen[-1][1]
+            since = feed["cursor"]
+        assert pages >= 2
+        assert [cursor for _, cursor in seen] == sorted({cursor for _, cursor in seen})
+        assert {item_id for item_id, _ in seen} == set(ids)
+        assert [item_id for item_id, _ in seen].count(ids[-1]) == 1
+        assert [item_id for item_id, _ in seen][-2:] in ([ids[0], ids[-1]], [ids[-1], ids[0]])
+        assert feed["cursor"] == host._chat.read()["cursor"]  # noqa: SLF001
         session.close()
 
 
@@ -529,6 +606,16 @@ def test_an_open_chat_keeps_what_changed_before_the_readers_watch_began(
         assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
         until(lambda: answered(page_reader, host, delivery.id, row["interaction"]))
 
+
+def test_the_reader_opens_a_chat_over_one_socket_line_whole(turns_env, tmp_path,
+                                                             page_reader):
+    with hosted(tmp_path) as (host, endpoint):
+        until(lambda: page_reader.value()["sessions"])
+        ids = [host._chat.add("message", role="agent", text=f"{n}" * 500_000)  # noqa: SLF001
+               for n in range(12)]
+        opened = page_reader.open_chat(host.session_id)
+        assert [item["id"] for item in opened["items"]] == ids
+        assert opened["cursor"] == 12
 
 def answered(reader, host, delivery_id, interaction):
     """The reader's one open chat, once it holds the delivery, the interaction and the
