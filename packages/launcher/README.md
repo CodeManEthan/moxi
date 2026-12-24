@@ -4310,14 +4310,22 @@ aside wait, as they do behind one held by hand, and the reminder after
 `queue.stall_notice_minutes` says it remains put aside, with the release command.
 
 While no other job has finished the act, the fault is the pass's: nothing is held or
-told, the job keeps its state and its count, and the tick has failed. So do faults in the
+told, the job keeps its state and its count, and the tick has failed. At most one job is
+blamed for an act at a time: a job is put aside or told only while it is the only one at
+that act (by its full name, `room a1`). While another job faulted there in the same tick,
+or is put aside already for a fault there (until `queue release` or its removal), the
+fault is the tick's for each job that faulted there: nothing is held or told, each keeps
+its state and goes on counting, the rest of the queue goes on, and the tick has failed. A
+job alone there again is blamed in that tick once its count allows. So a fault of the
+machine that reaches only some jobs holds one job for each act at most. So do faults in the
 steps that belong to no job (the marks' sweep, the store's sweep, rounds' pull, results,
 the allow list's answers, the room file and the like), each guarded on its own so the
 later steps still run. When the rotation can't be read the pick runs as with a
 presets.toml that can't be: command jobs start, and what needs an entry waits. Each
 fork-base build is guarded on its own, so one that breaks holds up no other. A failed tick
 prints `this tick failed at <step>: <words>` (with `; it still launched N job(s)` when it
-did), and `queue-tick.json` reads outcome `raised` with the first fault's `step` and
+did; for a job's fault the words end with the jobs that faulted there, `(jobs a, b, c and
+2 more)`, since no lead hears of it alone), and `queue-tick.json` reads outcome `raised` with the first fault's `step` and
 `words`, `launched`, `launched_in_row`, `since` (the first failed tick's time) and
 `failed_passes`, the ticks in a row that failed (0 after a clean one). It exits 0 while
 `watch.queue_stop` is on, since the watch then tells it, so services' alerts don't tell it

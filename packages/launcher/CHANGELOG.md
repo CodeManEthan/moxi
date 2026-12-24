@@ -21,8 +21,12 @@
   gate or a full lane) has not, nor has a running job whose run has not ended for `settle`,
   nor a job with no binding, no lost last run or no place for `after`, `scope` or `place`,
   and a launching job started again at the reap counts at its start.
-- A fault no job is to blame for (no other job finished that act, one raised in no act, or
-  a step that belongs to no job) fails the tick, and the tick's other steps still run; with the
+- A fault no job is to blame for (no other job finished that act, another job faulted at
+  that act in the same tick or is put aside for a fault there, one raised in no act, or
+  a step that belongs to no job) fails the tick, so at most one job is put aside or told
+  for an act at a time; a job alone at its act again is blamed once its count allows. A
+  job's fault that fails the tick is named in its words, three job ids at most, then how
+  many more, and the tick's other steps still run; with the
   rotation unreadable, command jobs still start. Each fork-base build is guarded on its
   own. A failed tick prints `this tick failed at <step>: <words>`, and `queue-tick.json`
   reads `raised` with `step`, `words`, `launched`, `launched_in_row`, `since` and

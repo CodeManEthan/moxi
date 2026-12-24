@@ -164,8 +164,13 @@ a row with another job through the act, a waiting or continuing job is put
 aside: held as `queue hold` holds it, reason `put aside: <words>`, with one notice that
 needs a lead naming `moxi launcher queue release`; a launching, running or ended job keeps
 its state and is told once in the streak. With no other job through the act nothing is
-held or told, and the pass has failed. A job held when it is read again is left as it
-is, unless no other job finished its act: then it is the pass's.
+held or told, and the pass has failed. A job is put aside or told only as the only job at
+its act (by the act's full name): while another job faulted there in this pass, or is
+put aside already for a fault there (held, `put aside: `, its key at that act, until
+`queue release` or its removal), the fault is the pass's for each job that faulted
+there; each keeps its state and goes on counting on its key, and is blamed in the pass
+where it is alone there. A job held when it is read again is left as it is, unless no
+other job finished its act: then it is the pass's.
 
 Each step that belongs to no job (`PASS_STEPS`: the rotation's read, the scopes' reap, the
 marks' sweep, the store's sweep, rounds' pull, results, the allow list's answers, the
@@ -176,8 +181,10 @@ entry waits. Each fork-base build the pick reads, and each base asked for, goes 
 the guard on its own, so one that breaks holds up no other. A store that can't be used
 ends the pass where it is met: every later step, the telling with them, is passed over.
 A pass has failed when it met such a fault, a job's fault raised in no act, or one with no
-other job through its act in the streak; it says `this tick failed at <step>: <words>`, its outcome and stamp
-read `raised` with that first fault, how many jobs it launched and `failed_passes`, the
+other job through its act in the streak, or with another job at that act; it says
+`this tick failed at <step>: <words>` (for a job's fault, the words end with the jobs
+whose fault is the pass's at that step: three ids at most, then how many more), its
+outcome and stamp read `raised` with that first fault, how many jobs it launched and `failed_passes`, the
 passes in a row that failed, and it exits 0 while `watch.queue_stop` is on, since the
 watch then tells it, and 1 while it is off. A tick that raises out of its pass stamps
 `raised` too, at step `tick`, and ends non-zero.
@@ -1080,13 +1087,34 @@ class _Tick:
         return None if isinstance(found, Fault) else found
 
     def _failure(self) -> tuple[str, str] | None:
-        """The step and words of this pass's first fault that is the pass's (a step of no
-        job, a store that can't be used, a job's raised in no act, or one with no other
-        job through its act in the streak), or None when the pass did not fail."""
+        """The step and words of this pass's first fault that is the pass's, or None when
+        the pass did not fail. A fault is the pass's at a step of no job, at a store that
+        can't be used, and for a job's raised in no act; and since a job's is its own only
+        when another job finished the same act in the streak and the job is the only one
+        at that act (`_keep_fault`), for one with no other job through its act, or with
+        another job that faulted there in this pass or is put aside for it. For a job's,
+        the words end with the jobs whose fault this pass is the pass's at that step, by
+        id: three at most, then how many more."""
         for step, words, seq in self.noted:
-            if seq is None or seq in self.on_pass:
+            if seq is None:
                 return step, words
+            if seq in self.on_pass:
+                return step, f"{words} ({self._faulted_there(step)})"
         return None
+
+    def _faulted_there(self, step: str) -> str:
+        """The jobs whose fault this pass is the pass's at `step`, by id, in the order
+        they faulted: `job a`, `jobs a, b, c and 2 more`."""
+        ids = [self._name_of(seq) for at, _, seq in self.noted
+               if seq is not None and at == step and seq in self.on_pass]
+        named = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+        return f"job {named}" if len(ids) == 1 else f"jobs {named}"
+
+    def _name_of(self, seq: int) -> str:
+        """The id of the job of this pass's fault `seq`, or `job <seq>` once it is gone."""
+        fault = self.faults.get(seq)
+        return fault.job.job_id if fault is not None and fault.job is not None \
+            else f"job {seq}"
 
     def _running(self) -> dict[str, int]:
         """The pick's jobs on each entry (empty outside the pick)."""
@@ -1120,13 +1148,15 @@ class _Tick:
         """Keep this pass's faults on their jobs' `queue_store.FAULTS` keys, remove the
         key of a job this pass took through its act, and put aside or tell each job at
         its `FAULT_PASSES`th fault in a row at an act another job finished in the
-        streak; then tell what that wrote."""
+        streak, when it is the only job at that act (`_keep_fault`); then tell what that
+        wrote. Every fault of the pass is known before the first is judged."""
         seqs = set(self.faults).union(*self.through.values())
+        claims = self._claims() if self.faults else {}
         told: list[int] = []
         for seq in sorted(seqs):
             fault = self.faults.get(seq)
             if fault is not None:
-                if self._keep_fault(fault):
+                if self._keep_fault(fault, claims):
                     told.append(seq)
                 continue
             job = queue_store.get(self.conn, seq)
@@ -1139,15 +1169,32 @@ class _Tick:
             self.data["told"] += tell_notices(self.conn, self.teller, retry=False, seq=seq,
                                               guard=self._tell_guarded)
 
-    def _keep_fault(self, fault: Fault) -> bool:
+    def _claims(self) -> dict[str, set[int]]:
+        """The jobs put aside already for a fault, by the act it was at: each `held` job
+        whose reason starts `put aside: ` and whose `FAULTS` key's `step` is that act.
+        `queue release` and removing the job end its claim."""
+        out: dict[str, set[int]] = {}
+        for job in queue_store.jobs(self.conn, ("held",)):
+            kept = job.settings.get(queue_store.FAULTS)
+            if (job.reason or "").startswith(f"{queue_store.PUT_ASIDE}: ") \
+                    and isinstance(kept, Mapping) and kept.get("step"):
+                out.setdefault(str(kept["step"]), set()).add(job.seq)
+        return out
+
+    def _keep_fault(self, fault: Fault, claims: Mapping[str, set[int]]) -> bool:
         """Count `fault` on its job's `FAULTS` key, and at the `FAULT_PASSES`th pass in
         a row at its act, with another job through that act in the streak, put a
         waiting or continuing job aside (held, as `queue hold` holds it, reason
         `put aside: <words>`, one notice that needs a lead with the release command) or
-        tell a job whose run may be alive, or an ended one, once in the streak. A job gone,
-        or held when it is read again, is left as it is; a fault raised in no act, or a
-        held job's with no other job through its act, is the pass's. A job's own fault at
-        an act is no other job through it. True when it wrote a notice."""
+        tell a job whose run may be alive, or an ended one, once in the streak. A job's
+        own fault at an act is no other job through it. It is put aside or told only as
+        the only job at that act (the act's full name): with another job that faulted
+        there in this pass, or one put aside already for a fault there (`claims`), the
+        fault is the pass's for each job that faulted there, and each keeps its state
+        and goes on counting on its key, to be blamed in the pass where it is alone there.
+        A job gone, or held when it is read again, is left as it is; a fault raised in
+        no act, or a held job's with no other job through its act, is the pass's. True
+        when it wrote a notice."""
         job = queue_store.get(self.conn, fault.seq)
         if job is None:
             return False
@@ -1172,14 +1219,19 @@ class _Tick:
             passes, since = 1, store.stamp(self.at)
         record = {"step": fault.step, "passes": passes, "since": since,
                   "words": fault.words, "others_through": others}
-        if not others:
+        # The only job at its act: no other faulted there in this pass, none is put
+        # aside for a fault there.
+        alone = not (claims.get(fault.step, set()) - {fault.seq}) and not any(
+            seq != fault.seq and other.in_act and other.step == fault.step
+            for seq, other in self.faults.items())
+        if not others or not alone:
             self.on_pass.add(job.seq)
 
         def keep(now: Mapping[str, Any]) -> dict[str, Any]:
             return {**now, queue_store.FAULTS: record}
 
         key = f"{job.seq}:{since}"  # noqa: MX7 -- a notice key
-        if passes < FAULT_PASSES or not others:
+        if passes < FAULT_PASSES or not others or not alone:
             queue_store.update(self.conn, job.seq, expect=(job.state,), settings=keep)
             return False
         if job.state in queue_store.PICKABLE:
@@ -1187,7 +1239,7 @@ class _Tick:
             hold_number = 1 + sum(event.kind == "held"
                                   for event in queue_store.events(self.conn, job.seq))
             text = (f"queue: {job.chain}: {job.job_id} put aside after {passes} passes in "
-                    f"a row that fault at {fault.step}, which other jobs got through: "
+                    f"a row that fault at {fault.step}, while other jobs went on past it: "
                     f"{fault.words}. Jobs after it wait. Once it is fixed, moxi launcher "
                     f"queue release {job.job_id} lets it go back to {job.state}.")
             new = queue_store.update(
@@ -1203,8 +1255,8 @@ class _Tick:
                 self.lines.append(f"{job.job_id}: put aside: {fault.words}")
             return new is not None
         text = (f"queue: {job.chain}: {job.job_id} is {job.state} and faults at "
-                f"{fault.step} {passes} passes in a row, which other jobs got through: "
-                f"{fault.words}. "
+                f"{fault.step} {passes} passes in a row, while other jobs went on past "
+                f"it: {fault.words}. "
                 + ("Its run may be alive, so it keeps its state; "
                    if job.state in ("launching", "running") else "")
                 + "each pass tries it again.")

@@ -102,7 +102,9 @@ def test_a_lone_jobs_fault_fails_the_pass_and_one_beside_a_job_through_does_not(
     write_rotation(("a1", "claude", 3))
     add(brief, tmp_path, "--id", "bad")
     done = ticked(usage, Raising("bad", RuntimeError("the adapter broke")))
-    assert done.data["fault"] == {"step": "start claude", "words": "the adapter broke"}
+    # The words name the job whose fault is the pass's.
+    assert done.data["fault"] == {"step": "start claude",
+                                  "words": "the adapter broke (job bad)"}
     assert find("bad").state == "launching"
 
     add(brief, tmp_path, "--id", "other-bad")

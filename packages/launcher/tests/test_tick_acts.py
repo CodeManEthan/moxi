@@ -491,3 +491,103 @@ def test_a_scope_read_that_breaks_for_a_lost_run_beside_two_plain_jobs_is_the_pa
     assert {find(j).state for j in ("p1", "p2")} == {"running"}
     # It reads as held by its fault at each caller of the pass: one read a pass.
     assert reads == ["old-lost"] * 3
+
+
+def room_breaks_for(monkeypatch, bad: set[str]) -> None:
+    """The room read of `a1` breaks for the jobs in `bad`, a set the test may change."""
+    real = tick._Tick._room
+
+    def room(self, item, job):
+        if job.job_id in bad:
+            raise RuntimeError("its room can't be read")
+        return real(self, item, job)
+
+    monkeypatch.setattr(tick._Tick, "_room", room)
+
+
+def test_two_jobs_that_fault_at_one_act_beside_one_that_finishes_it_are_the_passes(
+        usage, brief, tmp_path, monkeypatch):
+    jobs(brief, tmp_path, "b1", "b2", "good", rotation=(("a1", "claude", 5),))
+    room_breaks_for(monkeypatch, {"b1", "b2"})
+    for _ in range(3):
+        ticked(usage)
+    assert find("good").state == "running"
+    stamp = tick.read_stamp()
+    assert (stamp["failed_passes"], stamp["step"]) == (3, "room a1")
+    assert stamp["words"] == "its room can't be read (jobs b1, b2)"
+    for job_id in ("b1", "b2"):
+        kept = find(job_id).settings["faults"]
+        assert (kept["passes"], kept["others_through"]) == (3, True)
+        assert find(job_id).state == "waiting"
+        assert notices_of(job_id) == []
+    # Alone at the act once b2 is gone, b1's count goes on: it is put aside at once.
+    queue.remove("b2")
+    ticked(usage)
+    assert tick.read_stamp()["failed_passes"] == 0
+    held = find("b1")
+    assert (held.state, held.reason) == ("held", "put aside: its room can't be read")
+    assert len(fault_words("b1")) == 1
+
+
+def test_a_job_put_aside_at_an_act_keeps_another_from_being_put_aside_there(
+        usage, brief, tmp_path, monkeypatch):
+    jobs(brief, tmp_path, "first", "g1", rotation=(("a1", "claude", 5),))
+    bad = {"first"}
+    room_breaks_for(monkeypatch, bad)
+    for _ in range(3):
+        ticked(usage)
+    assert find("first").state == "held"
+    bad.clear()
+    bad.add("second")
+    jobs(brief, tmp_path, "second", "g2", rotation=(("a1", "claude", 5),))
+    for _ in range(3):
+        ticked(usage)
+    # first claims the act: second's fault is the pass's, and its count goes on.
+    assert find("g2").state == "running"
+    assert tick.read_stamp()["failed_passes"] == 3
+    assert tick.read_stamp()["words"] == "its room can't be read (job second)"
+    kept = find("second").settings["faults"]
+    assert (find("second").state, kept["passes"], kept["others_through"]) == \
+        ("waiting", 3, True)
+    assert fault_words("second") == []
+    # Released with its fault gone, first ends its claim; second is put aside alone.
+    queue.release("first")
+    ticked(usage)
+    assert find("first").state == "running"
+    assert tick.read_stamp()["failed_passes"] == 0
+    assert find("second").state == "held"
+    assert len(fault_words("second")) == 1
+
+
+def test_two_running_jobs_that_fault_at_one_act_are_told_only_once_one_is_alone(
+        usage, brief, tmp_path, monkeypatch):
+    jobs(brief, tmp_path, "r1", "r2", "good", rotation=(("a1", "claude", 3),))
+    ticked(usage)
+    assert {find(j).state for j in ("r1", "r2", "good")} == {"running"}
+    ids = {find(j).request_id: j for j in ("r1", "r2")}
+    bad = {"r1", "r2"}
+    broken(monkeypatch, tick, "end_of", bad, lambda conn, row: ids.get(row.request_id))
+    for _ in range(3):
+        ticked(usage)
+    stamp = tick.read_stamp()
+    assert (stamp["failed_passes"], stamp["step"]) == (3, "reap")
+    assert stamp["words"] == "it broke (jobs r1, r2)"
+    for job_id in ("r1", "r2"):
+        assert find(job_id).state == "running"
+        assert find(job_id).settings["faults"]["passes"] == 3
+        assert fault_words(job_id) == []
+    # r2's fault is gone: r1 is alone at the act, and is told at once.
+    bad.discard("r2")
+    ticked(usage)
+    assert tick.read_stamp()["failed_passes"] == 0
+    assert find("r1").state == "running"
+    assert len(fault_words("r1")) == 1 and fault_words("r2") == []
+
+
+def test_the_failed_passes_words_name_three_jobs_then_how_many_more(
+        usage, brief, tmp_path, monkeypatch):
+    names = ("j1", "j2", "j3", "j4", "j5")
+    jobs(brief, tmp_path, *names, rotation=(("a1", "claude", 5),))
+    room_breaks_for(monkeypatch, set(names))
+    ticked(usage)
+    assert tick.read_stamp()["words"] == "its room can't be read (jobs j1, j2, j3 and 2 more)"
