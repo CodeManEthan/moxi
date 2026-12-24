@@ -182,7 +182,8 @@ option fails the launch ("Muse offers no choice of model here"), a name it doesn
 fails before the set ("Codex doesn't offer the model 'x' here; it offers a, b, c"), and a
 value the answer to the set reads back other than the one asked fails after it ("Grok did
 not take the model 'x'; it has 'y'"). The answer counts, not an update after it: Muse can
-send one late that still names the model before, and the host keeps the one it set. An
+send one late that still names the model before, and the host keeps the one it set until
+the first turn after the set has ended, or an answer to another call names another model. An
 answer that gives no options can't read the model back, so it fails the launch too. Each
 reason ends "type --model, or --leave-out model", since the host can't tell a model you
 typed from one your `[defaults]` gave. Copilot is the one exception to the list: it may not

@@ -39,6 +39,13 @@ LEGACY_MODES = {"currentModeId": "ask",
 if modes := os.environ.get("FAKE_ACP_AGENT_MODE"):
     CONFIG_OPTIONS = [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
                        "currentValue": modes, "options": []}]
+if os.environ.get("FAKE_ACP_EFFORT"):
+    # An effort option whose set puts the model back to FAKE_ACP_EFFORT's value.
+    CONFIG_OPTIONS = [*CONFIG_OPTIONS,
+                      {"id": "effort", "name": "Effort", "category": "thought_level",
+                       "type": "select", "currentValue": "low",
+                       "options": [{"value": "low", "name": "Low"},
+                                   {"value": "high", "name": "High"}]}]
 
 
 def opened(value: dict, kind: str | None = None) -> dict:
@@ -194,6 +201,8 @@ for line in sys.stdin:
         for row in CONFIG_OPTIONS if reads != "keep" else ():
             if row["id"] == params.get("configId"):
                 row["currentValue"] = params.get("value")
+            if row["id"] == "model" and params.get("configId") == "effort":
+                row["currentValue"] = os.environ.get("FAKE_ACP_EFFORT", row["currentValue"])
         result(request_id, {"configOptions": CONFIG_OPTIONS})
     elif method in ("session/set_config_option", "session/set_mode"):
         result(request_id, {})

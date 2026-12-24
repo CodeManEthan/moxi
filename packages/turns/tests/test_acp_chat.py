@@ -450,6 +450,62 @@ def test_an_update_after_the_answer_that_names_the_model_before_is_late(turns_en
         assert told("fast") == "fast"
 
 
+def told_model(host, value):
+    """The model the host shows after an update from the harness that names `value`."""
+    host._update({"sessionUpdate": "config_option_update",  # noqa: SLF001 -- seam test
+                  "configOptions": [{"id": "model", "category": "model",
+                                     "currentValue": value}]})
+    return next(row["currentValue"] for row in host.options() if row["id"] == "model")
+
+
+def finish_held(host):
+    """Answer the prompt the fake agent holds, and wait for its turn to end in the host."""
+    host._call("test/finish", {})  # noqa: SLF001 -- seam test
+    until(lambda: host._turn_id is None)  # noqa: SLF001 -- seam test
+
+
+def test_an_answer_to_another_set_naming_the_model_before_is_taken_and_kept(turns_env,
+                                                                             tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_EFFORT": "fast"}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        assert host.option_set("effort", "high") is True
+        assert [(row["id"], row["currentValue"]) for row in host.options()] == [
+            ("model", "fast"), ("effort", "high")]
+        assert told_model(host, "fast") == "fast"
+
+
+def test_the_model_before_is_held_back_until_the_first_turn_after_the_set_ends(
+        turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        finish_held(host)
+        assert told_model(host, "fast") == "fast"
+
+
+def test_a_turn_open_at_the_set_does_not_end_the_guard(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env) as (host, endpoint):
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert host.option_set("model", "deep") is True
+        finish_held(host)
+        assert told_model(host, "fast") == "deep"
+        after = endpoint.deliver("hello", by="test")
+        assert endpoint.wait(after.id, "ended", LIVE_S).outcome == "answer"
+        assert told_model(host, "fast") == "fast"
+
+
 def test_a_pick_in_the_chat_outlives_a_clear_and_a_lost_model_says_so(turns_env,
                                                                       tmp_path):
     log = tmp_path / "agent.jsonl"

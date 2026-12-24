@@ -324,10 +324,11 @@ class AcpHost(Harness):
             self._wanted.setdefault("model", str(model))
         if profile.default_mode is not None:
             self._wanted.setdefault("mode", profile.default_mode)
-        #: Each option the harness's answer to a set read back at a new value, with the
-        #: value before: an update after the answer that still names the one before is
-        #: late, and doesn't undo the set.
-        self._answered: dict[str, tuple[object, object]] = {}
+        #: Each option the harness's answer to a set read back at a new value: the value
+        #: before, the value set, and the first turn that began after the set (None until
+        #: one begins). An update after the answer that still names the one before is
+        #: late, and doesn't undo the set, until that turn ends (`_remember_options`).
+        self._answered: dict[str, tuple[object, object, str | None]] = {}
         #: Steers sent into the open turn, in order, until that turn's prompt returns.
         self._steers: list[Delivery] = []
         #: Each sent steer's request, by delivery id, until the turn it opens adopts it.
@@ -1155,6 +1156,7 @@ class AcpHost(Harness):
                 passed_on=sent is None
                 and self.profile.prompt_context(self.sign_in) == "inline")
             self._turn_id = turn_id
+            self._start_guard_turn(turn_id)
             self._delivery_id = delivery.id
             self._turn_activity = False
             self._turn_self_started = False
@@ -1393,6 +1395,7 @@ class AcpHost(Harness):
             self._stop_held = False
             self._stop_passed = self._cancel_sent = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
             if self.profile.call_agent is not None and not agents_continue:
                 # The harness reports no subagent's end: none outlives its turn's prompt.
                 for child_id, child in self._children.items():
@@ -1505,6 +1508,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
         self._settle_marks()
         self.endpoint.turn_ended(turn_id, "answer")
         self._chat.add("moxi", text="ended by you", event="release",
@@ -1992,6 +1996,7 @@ class AcpHost(Harness):
                 if self._turn_id is not None:
                     return
                 self._turn_id = turn_id = uuid.uuid4().hex
+                self._start_guard_turn(turn_id)
                 self._turn_self_started = True
                 self._stop_held = self._stop_passed = self._cancel_sent = False
                 self._answer = []
@@ -2115,6 +2120,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
         stop_reason = update.get("stop_reason")
         self.endpoint.turn_ended(turn_id, OUTCOMES.get(stop_reason, "answer"), answer=answer,
                                  stop_reason=stop_reason if isinstance(stop_reason, str)
@@ -2655,6 +2661,7 @@ class AcpHost(Harness):
                 if self.profile.self_start:
                     turn_id = uuid.uuid4().hex
                     self._turn_id = turn_id
+                    self._start_guard_turn(turn_id)
                     self._turn_self_started = True
                     self._answer = []
                     self.endpoint.turn_started(turn_id)
@@ -2670,6 +2677,7 @@ class AcpHost(Harness):
                 self._turn_id = None
                 self._turn_self_started = False
                 self._last_closed_at = time.monotonic()
+                self._end_guard_turn(turn_id)
                 self.endpoint.turn_ended(turn_id, "answer")
         return False, turn_id
 
@@ -2965,7 +2973,15 @@ class AcpHost(Harness):
                           late: bool = False) -> None:
         """Keep the options `source` gives. In an update (`late`), an option the answer to
         a set read back at a new value keeps it while the update still names the value
-        before: the harness can send that update after its answer (Muse does)."""
+        before: the harness can send that update after its answer (Muse does), late enough
+        to fall inside the turn a launch's brief opens. The guard holds back
+        that news of the set, not the harness's own later word, so it ends at the first
+        of: an update naming another value, a new set of the option, a clear or load
+        (`replace`), an answer or load for any call (not `late`) whose options name
+        another value than the one set, and the end of the first turn that began after
+        the set (`_end_guard_turn`). An update naming the value before is taken after that.
+        A harness that goes back to it by itself within that first turn is shown one turn
+        late at the earliest, at its next update."""
         if not isinstance(source, dict):
             if replace:
                 with self._lock:
@@ -2981,8 +2997,16 @@ class AcpHost(Harness):
             if isinstance(options, list):
                 self._config_options = [copy.deepcopy(one) for one in options
                                         if isinstance(one, dict)]
+                if not late:
+                    # The harness's answer to a call is what counts.
+                    now = {row.get("id"): row.get("currentValue")
+                           for row in self._config_options}
+                    self._answered = {config_id: guard
+                                      for config_id, guard in self._answered.items()
+                                      if now.get(config_id, guard[1]) == guard[1]}
                 for row in self._config_options if late else ():
-                    before, after = self._answered.get(row.get("id"), (None, None))
+                    before, after, _turn = self._answered.get(row.get("id"),
+                                                              (None, None, None))
                     if after is None:
                         continue
                     if row.get("currentValue") == before:
@@ -2995,6 +3019,21 @@ class AcpHost(Harness):
                 self._legacy_modes = copy.deepcopy(modes)
             elif replace:
                 self._legacy_modes = {}
+
+    def _start_guard_turn(self, turn_id: str) -> None:
+        """A turn began, under the lock: a guard set before it, with no turn of its own
+        yet, ends with this one (`_remember_options`)."""
+        for config_id, (before, after, turn) in list(self._answered.items()):
+            if turn is None:
+                self._answered[config_id] = (before, after, turn_id)
+
+    def _end_guard_turn(self, turn_id: str | None) -> None:
+        """A turn ended, under the lock: each guard whose first turn after its set this
+        was ends, since the harness has answered a whole prompt since."""
+        if turn_id is not None:
+            self._answered = {config_id: guard
+                              for config_id, guard in self._answered.items()
+                              if guard[2] != turn_id}
 
     def options(self) -> list[dict]:
         with self._lock:
@@ -3160,7 +3199,7 @@ class AcpHost(Harness):
                 now = next((row.get("currentValue") for row in self._config_options
                             if row.get("id") == config_id), None)
                 if isinstance(config_id, str) and now == value and before != value:
-                    self._answered[config_id] = (before, value)
+                    self._answered[config_id] = (before, value, None)
                 elif isinstance(config_id, str):
                     self._answered.pop(config_id, None)
             return True
