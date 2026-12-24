@@ -468,12 +468,14 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import os
+import socket
 import socketserver
 import threading
 from collections.abc import Callable
 from typing import Any, BinaryIO
 
-from . import hooktimes
+from . import hooktimes, unix_link
 
 log = logging.getLogger("moxi.turns.claude")
 
@@ -592,19 +594,66 @@ class LineWriter:
         return False
 
 
-#: Windows' socketserver has no Unix server, so there no `mod.sock` is served and
-#: `LegServer` refuses; the module's other names import on any system.
-_Server = None
+_WINDOWS = os.name == "nt"
+
+#: Why `LegServer` refuses on a Windows whose Winsock has no Unix sockets.
+NO_UNIX_SOCKETS = ("this Windows has no Unix sockets; Windows 10 version 1803 is the "
+                   "first with them")
+
+
+class _WinsockServer(socketserver.ThreadingMixIn, socketserver.BaseServer):
+    """The leg's server on Windows, where socketserver has no Unix one: the same threads
+    and handler over `unix_link.listen`. A file already at the path fails the listen; it
+    is never removed."""
+
+    daemon_threads = True
+    #: The listen backlog, socketserver's own for its Unix server.
+    request_queue_size = 5
+
+    def __init__(self, path, handler):
+        super().__init__(path, handler)
+        self.socket = unix_link.listen(path, self.request_queue_size)
+
+    def fileno(self) -> int:
+        return self.socket.fileno()
+
+    def get_request(self):
+        return self.socket.accept()
+
+    def server_close(self) -> None:
+        self.socket.close()
+        super().server_close()
+
+    def shutdown_request(self, request) -> None:
+        try:
+            request.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        self.close_request(request)
+
+    def close_request(self, request) -> None:
+        request.close()
+
+
 if hasattr(socketserver, "UnixStreamServer"):
-    class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
         allow_reuse_address = False
 
 
+#: The leg's server class, or None where this Python has none: the Winsock one on
+#: Windows, socketserver's Unix server elsewhere. The module's other names import on any
+#: system.
+_Server = _WinsockServer if _WINDOWS else globals().get("_UnixServer")
+
+
 def serves() -> bool:
-    """Whether this Python serves `mod.sock`: it has a Unix socket server. Where it has
-    none (Windows), `LegServer` refuses."""
-    return _Server is not None
+    """Whether `mod.sock` is served here: this Python has a Unix socket server, and on
+    Windows Winsock opens a Unix socket (`unix_link.has_unix_sockets`). Where not,
+    `LegServer` refuses."""
+    if _Server is None:
+        return False
+    return not _WINDOWS or unix_link.has_unix_sockets()
 
 
 class LegServer:
@@ -618,6 +667,8 @@ class LegServer:
         self.times = hooktimes.Recorder("claude") if times is None else times
         handler = _handler_for(_with_hook_times(handle, self.times))
         if not serves():
+            if _WINDOWS and _Server is not None:
+                raise OSError(NO_UNIX_SOCKETS)
             raise OSError("the Claude leg's mod.sock is a Unix socket, which this Python "
                           "has no server for")
         self._server = _Server(path, handler)
@@ -713,5 +764,5 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
            "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
-           "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",
+           "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY", "NO_UNIX_SOCKETS",
            "BadRequest", "LineWriter", "LegServer", "serves"]

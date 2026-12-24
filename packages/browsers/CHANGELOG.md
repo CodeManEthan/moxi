@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- On Windows an open no longer fails, and ends its ready browser, when it reads the
+  supervisor's answer while the supervisor is putting it in place: a read refused then is
+  tried again, for up to a second and never past the open's own time limit. An open
+  record is read the same way. The profile-open guard tries its reads of the open records
+  and `DevToolsActivePort` again for 0.2 seconds in all per call, then once each, as
+  before.
+- On Windows a profile's hold file and its accepted and pinned accounts are read again,
+  for up to a second, when the read is refused while the file is being replaced.
+- The command a refused person act prints is the core's `moxi.terminal.pasted_line`, the
+  same line as before, except that a word that starts with `=` and holds a `'` is now
+  quoted whole for a POSIX shell; before, the line broke at that quote.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An

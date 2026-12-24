@@ -16,6 +16,9 @@ The record (`moxi.terminal._record`):
 - `person(stdin=None, stdout=None, view=None, run=None)` says whether terminals are on
   standard input and output, no agent harness is above the run, and the process walk can
   place it and finds nothing Moxi or an agent started above it.
+- `pasted_line(words, windows=None)` is the one line that runs `words` when the person
+  pastes it into this system's shell, a POSIX shell's or PowerShell's
+  (`moxi.terminal._pasted`); a refusal prints it for the person to run.
 
 The walk (`moxi.terminal._walk`):
 
@@ -39,9 +42,9 @@ dispatches) leaves its `Outcome` in `last`: None when no step ran in this proces
 record row names them, and so does the check a page makes before it writes, which is ui's
 (`moxi_ui.api`).
 
-The walk's names and the two commands are imported when first used, so the `moxi` command's
-step, which walks only when a write is pending, doesn't pay for them on an unchanged
-environment.
+The walk's names, the two commands and `pasted_line` are imported when first used, so the
+`moxi` command's step, which walks only when a write is pending, doesn't pay for them on
+an unchanged environment.
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ last: Outcome | None = None
 
 _WALK = ("walk", "agent", "Evidence", "Undecided", "Found", "Run")
 _COMMANDS = ("RECORD_COMMAND", "DOCTOR_COMMAND")
+_PASTED = ("pasted_line",)
 
 
 def __getattr__(name: str):
@@ -70,10 +74,14 @@ def __getattr__(name: str):
         from . import _lines
 
         return getattr(_lines, name)
+    if name in _PASTED:
+        from . import _pasted
+
+        return getattr(_pasted, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "person", "Evidence", "Undecided", "Found", "Run",
+__all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "pasted_line", "person", "Evidence", "Undecided", "Found", "Run",
            "FORMAT", "in_set", "anchor_set", "of", "read", "write", "version", "keyboard",
            "Record", "NoRecord", "Unreadable", "NewerFormat", "Read", "Outcome", "step", "row",
            "last", "SAME", "WRITTEN", "NO_KEYBOARD", "FOUND", "UNDECIDED", "NO_PLACE",

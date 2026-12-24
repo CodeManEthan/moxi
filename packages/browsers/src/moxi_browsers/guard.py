@@ -12,7 +12,10 @@ and each registered profile's store, retired ones included (`stores`). A copy al
 not reach a personal store: a registered one, the person's own store of each engine
 (`engines.own_stores`) or a signed-in store no profile registers (`signed_in_stores`).
 A registered browser's debugging endpoint is known from its open record and from its
-store's `DevToolsActivePort`, with the session that holds it.
+store's `DevToolsActivePort`, with the session that holds it. On Windows a read of
+either that is refused while the file is being written is tried again, all of one call's
+reads together for no longer than `ENDPOINT_READS_S`; past it each is tried once, and a
+file still unread names no endpoint.
 
 **The rules.** Each simple command a shell call runs, its substitutions and the scripts
 it hands a shell (turns' `shell_paths`, read in each of the call's dialects) is judged by
@@ -201,6 +204,9 @@ NAVIGATE_TOOLS = ("browser_navigate", "browser_tabs")
 #: against in one call, and for how many seconds; a walk cut by either is refused.
 WALK_ENTRIES = 200_000
 WALK_S = 1.0
+#: How long, in seconds, one call's reads of the open records and `DevToolsActivePort`
+#: files together try again a read Windows refuses while the file is being written.
+ENDPOINT_READS_S = 0.2
 #: How many scripts deep the loader-variable search reads.
 SCRIPT_DEPTH = 3
 #: The largest driver config file read, in bytes.
@@ -648,9 +654,10 @@ class Guarded:
     @cached_property
     def endpoints(self) -> tuple[Endpoint, ...]:
         found: dict[int, Endpoint] = {}
+        until = time.monotonic() + ENDPOINT_READS_S
         for profile in self.policy.profiles:
             try:
-                record = lock.read_open(self.places, profile.name)
+                record = lock.read_open(self.places, profile.name, until)
             except Exception:  # noqa: BLE001 - an unread record names no holder
                 record = None
             if record is not None and record.endpoint:
@@ -660,7 +667,7 @@ class Guarded:
                     found[port] = Endpoint(port, profile.name, session)
             active = Path(profile.store_dir) / "DevToolsActivePort"
             try:
-                first = active.read_text(encoding="utf-8").splitlines()[:1]
+                first = lock.read_text(active, until).splitlines()[:1]
             except (OSError, UnicodeError):
                 first = []
             if first and first[0].strip().isdigit():

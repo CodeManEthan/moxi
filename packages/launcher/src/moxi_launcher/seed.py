@@ -151,8 +151,8 @@ def trust_root(cwd: str | os.PathLike) -> Path:
     here = Path(cwd).resolve()
     try:
         found = subprocess.run(["git", "-C", str(here), "rev-parse", "--show-toplevel"],
-                               capture_output=True, text=True, timeout=GIT_WAIT_S,
-                               check=False)
+                               capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                               timeout=GIT_WAIT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return here
     top = found.stdout.strip()
@@ -244,7 +244,8 @@ def _common_dir(cwd: str | os.PathLike) -> Path | None:
     repository. Raises when git can't be run or does not answer in time."""
     here = Path(cwd).resolve()
     found = subprocess.run(["git", "-C", str(here), "rev-parse", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
+                           capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                           timeout=GIT_WAIT_S, check=False)
     common = found.stdout.strip()
     if found.returncode != 0 or not common:
         return None

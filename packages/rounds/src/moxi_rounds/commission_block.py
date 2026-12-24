@@ -2,8 +2,9 @@
 
 `block(...)` gives the block of one build as `commission` made it, read from the round
 and its project's log as they stood under the commission's lock. It holds only what the
-builder needs: the round, stage and flow; the repo, branch, base and target; the two
-folders, the scratch folder said to be for logs and probes only; each private file
+builder needs: the round, stage and flow; the repo, branch, base and target; for a
+build commissioned with a kind, its level, kind and rank in one line, and at a level that
+never runs, how it is released (`_level_lines`); the two folders, the scratch folder said to be for logs and probes only; each private file
 copied into the worktree, with what an edit of it does and how to let it go; the
 commands the builder runs, `claim` first so the build records who works on it,
 `moxi rounds merge-target` among them in a repo with `generated_files`, with a line
@@ -285,12 +286,14 @@ def _uncited(state: states.State, register: states.State, stage: states.Stage,
 def block(state: states.State, register: states.State, *, name: str, stage: str,
           repo: str, branch: str, base: str, target: str, worktree: Path,
           scratch: Path, settings, brought: Sequence[Mapping] = (),
-          others: tracing.Rounds | None = None) -> Block:
+          others: tracing.Rounds | None = None,
+          level: Mapping | None = None) -> Block:
     """The commission block of the build of `stage` in the round `name`, read from
     `state`, the round's state, and `register`, its project's, as they stood when the
     build was commissioned, and the other rounds a row cites through `others`. The
     other arguments are the build's, as recorded; `brought` is the event's private
-    files copied into the worktree."""
+    files copied into the worktree; `level` is the `kind`, `level`, `rank` and `as_set`
+    a commission with a kind recorded, None for a build with no kind."""
     planned = stages.find(state, stage)
     gives = tracing.given(state, register, stage, others=others)
     project = name.partition("/")[0]
@@ -298,6 +301,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     lines = [
         f"round {name}   stage {stage}   flow {state.flow}",
         f"repo {repo}   branch {branch}   base {base[:7]}   target {target}",
+        *_level_lines(level, name=name, stage=stage),
         f"worktree {worktree}",
         f"scratch  {scratch}",
         f"         (logs and probes only: {places.SCRATCH_RULE})",
@@ -327,6 +331,20 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     uncited = (() if planned is None or planned.repo is None
                else _uncited(state, register, planned, gives))
     return Block(lines=tuple(lines), gives=gives, uncited=uncited)
+
+
+def _level_lines(level: Mapping | None, *, name: str, stage: str) -> list[str]:
+    """The build's level, kind and rank as its commission recorded them, and at a level
+    that never runs how it is released; nothing for a build with no kind."""
+    if level is None:
+        return []
+    said = [f"level: {level.get('level')}, kind {level.get('kind')}, "
+            f"rank {level.get('rank', 0)}"]
+    if (level.get("as_set") or {}).get("runs") == "never":
+        said.append("parked: nothing launches and the lander takes nothing of it until a "
+                    f"lead releases it: moxi rounds mark {name} {stage} --kind KIND "
+                    "--reason TEXT")
+    return said
 
 
 def _switch_line(name: str, stage: str) -> str:

@@ -332,20 +332,27 @@ def newest_verdict(state: states.State, build: builds.Build,
 
 def of_build(state: states.State, build: builds.Build, status: builds.Status, git: Git,
              *, settings, step: str = findings.VERIFY_BUILD,
-             run_trial: bool = False, ran: dict | None = None) -> Drift | None:
+             run_trial: bool = False, ran: dict | None = None,
+             from_head: str | None = None, from_base: str | None = None) -> Drift | None:
     """The drift of `build` at the head its `status` reads now, against its newest
     build verdict, or with `step` its newest verdict of that step; None when it has no
-    such verdict, or no head or no target before it was read. In a queue project, read
+    such verdict, or no head or no target before it was read. `from_head` and
+    `from_base` read from that head and merge-base instead, a lead's done-when answer's
+    as well as a verdict's, and then no verdict is required. In a queue project, read
     with the trial merge (`with_trial`), for a counted meeting only where its
     `drift_merge` is `"on_conflict"`: run now with `run_trial`, else read from what is
     kept; `ran` is as `with_trial` takes it."""
-    verdict = newest_verdict(state, build, step)
-    if (verdict is None or not verdict.head or status.head is None
-            or status.target_before is None):
+    if from_head is None:
+        verdict = newest_verdict(state, build, step)
+        if verdict is None or not verdict.head:
+            return None
+        from_head = verdict.head
+        from_base = verdict.merge_base
+    if not from_head or status.head is None or status.target_before is None:
         return None
     listed = bookkeeping.table(settings, build.repo)
     generated = generated_globs(settings, build.repo)
-    found = read(git, head=verdict.head, merge_base=verdict.merge_base, tip=status.head,
+    found = read(git, head=from_head, merge_base=from_base, tip=status.head,
                  target_before=status.target_before,
                  globs=shared_globs(settings, build.repo), ignore=generated,
                  listed=listed["paths"], version_only=listed["version_only"])

@@ -2,11 +2,26 @@
 
 ## Unreleased
 
+- An ACP request's record names the host's live session as `session_id` and the subagent
+  that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
+  answer a subagent's request that comes under the subagent's own id, which it refused
+  before as no longer live. Grok 1.0.116 sends an MCP server's question from a subagent
+  with no mark of the subagent, so that one still reads as the main agent's. A request of a
+  session a clear replaced keeps that session's id, as before. The ACP wire leaves a
+  response with a string id unread, as Grok 1.0.116 sends for its own skills reload, where
+  it ended the session before.
 - The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
   type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,
   `spawn_subagent` and `ask_user_question`. Grok's hook names `Shell` and `Task` from the
   next `moxi install turns`. A tool set that brings other names still passes the guards.
+- On Windows, turns' page asks `claude` whether a session started by hand runs with
+  turns, and ends that `claude` and anything it started once the time limit passes.
+  It used to give no answer there.
+- Pi's endpoint on Windows refuses at its start because Pi's extension runs in Node, which
+  can't open turns' Unix socket there; its `failed` line and the README say so.
+  `pi_leg_available()` is false on Windows. A Claude Code session's endpoint whose
+  directory can't be made ends with a `failed` line saying why on every system.
 - Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
   the guards as the call's `command`, and the session's answer names the guards it runs
   (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy

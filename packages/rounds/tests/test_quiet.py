@@ -153,13 +153,18 @@ def test_reused_pid_with_different_start_time_is_not_live():
 
 
 def test_real_child_process_ticket_lives_while_running_and_prunes_after_exit(tmp_path):
+    """The ticket names the process that wrote it. On Windows a venv's python.exe starts
+    the real interpreter as a child of its own, so that is the child's own pid, not the
+    Popen's; elsewhere the two are one."""
     ready = tmp_path / "ready"
     script = (
-        "import sys\n"
+        "import json, os, sys\n"
         "from pathlib import Path\n"
         "from moxi_rounds import quiet\n"
         "ticket = quiet.write_ticket('check', round_name='proj-a/live', stage='B1')\n"
-        f"Path({str(ready)!r}).write_text(str(ticket.path), encoding='utf-8')\n"
+        "said = json.dumps({'path': str(ticket.path), 'pid': os.getpid()})\n"
+        f"Path({str(ready) + '.tmp'!r}).write_text(said, encoding='utf-8')\n"
+        f"os.replace({str(ready) + '.tmp'!r}, {str(ready)!r})\n"
         "sys.stdin.read(1)\n"
     )
     child = subprocess.Popen([PY, "-c", script], stdin=subprocess.PIPE,
@@ -167,10 +172,13 @@ def test_real_child_process_ticket_lives_while_running_and_prunes_after_exit(tmp
                              env=_child_env())
     try:
         assert _wait_for(ready.is_file), "child did not write its ticket"
-        ticket_file = Path(ready.read_text(encoding="utf-8"))
+        said = json.loads(ready.read_text(encoding="utf-8"))
+        ticket_file = Path(said["path"])
         live = quiet.live_tickets()
         assert len(live) == 1
-        assert live[0].pid == child.pid
+        assert live[0].pid == said["pid"]
+        if sys.platform != "win32":
+            assert said["pid"] == child.pid
         assert live[0].path == ticket_file
         assert live[0].alive
     finally:

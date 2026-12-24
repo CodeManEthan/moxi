@@ -15,12 +15,13 @@ import pytest
 from quiet_kit import begun_as, started_again_as, update  # noqa: F401 -- a fixture
 from test_lane_check import lanes  # noqa: F401 -- a fixture
 
-from moxi_rounds import (checking, cloud_check, commissioning, done_when, finish_gates,
-                         finishing, freezing, log, opening, quiet, ruling, steps, verdicts, waits)
+from moxi_rounds import (checking, cloud_check, commissioning, done_when, findings, finish_gates,
+                         finishing, fixes, freezing, log, opening, quiet, ruling, steps, verdicts,
+                         waits)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
-from moxi_rounds.errors import BadBlock, Refused
+from moxi_rounds.errors import BadArgument, BadBlock, Refused
 
 ROUND = "proj-a/a-round"
 CHECK = shlex.join([sys.executable, "-c", "print('the check passed')"])
@@ -373,8 +374,10 @@ def answered(answer: str, until: str | None = None) -> tuple[str, ...]:
     return (*rows, f'until = "{until}"') if until is not None else tuple(rows)
 
 
-def verify(path: Path, head: str, *rows: str, name: str = "build-report.md"):
-    return verdicts.record(ROUND, report(path, head, *rows, name=name), by="critic")
+def verify(path: Path, head: str, *rows: str, name: str = "build-report.md",
+           verdict: str = "publishable"):
+    return verdicts.record(
+        ROUND, report(path, head, *rows, name=name, verdict=verdict), by="critic")
 
 
 def folded_log(path: Path) -> states.State:
@@ -395,6 +398,48 @@ def runs(path: Path, step: str) -> list[dict]:
 
 def check(*more: str) -> int:
     return main(["check", ROUND, "B1", *more, "--as", "coder"])
+
+
+RAN = "the page, opened by hand"
+SAW = "the note listed"
+#: A minor finding's id, built so the source holds no finding mark.
+FINDING = "L" + "1"
+MINOR = ("[[finding]]", f'id = "{FINDING}"', 'severity = "minor"', 'state = "open"',
+         'text = "a name reads oddly"', 'goes = "later"')
+BARE_FLOW = """\
+[flows.bare-build]
+steps = [
+  { step = "build", by = "builder" },
+  { step = "finish", by = "builder" },
+]
+"""
+_PASS = json.dumps([sys.executable, "-c", "pass"])
+RUN_FLOW = f"""\
+[flows.with-run]
+steps = [
+  {{ step = "build", by = "builder" }},
+  {{ step = "done-when", does = "command", before = "finish", argv = {_PASS} }},
+  {{ step = "finish", by = "builder" }},
+]
+"""
+
+
+def lead_mark(answer: str = "yes", *more: str, by: str = "planner") -> int:
+    return main(["mark", ROUND, "B1", "--done-when", answer, "--ran", RAN, "--saw", SAW,
+                 "--record", POINTER, *more, "--as", by])
+
+
+def lead_answer(answer: str = "yes", *, until: str | None = None, by: str = "planner"):
+    return done_when.answer(ROUND, "B1", answer, ran=RAN, saw=SAW, record=POINTER,
+                            until=until, by=by)
+
+
+def answered_events(path: Path) -> list[dict]:
+    return [one for one in log.read_round(path) if one["type"] == done_when.ANSWERED]
+
+
+def with_flow(write_config, text: str) -> None:
+    write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(CHECK)} }}\n\n{text}")
 
 
 # -- the report's table ------------------------------------------------------------------
@@ -687,12 +732,259 @@ def test_gate_12_takes_a_wait_as_an_answer(opened):
     assert gate_12(path) == []
 
 
-def test_gate_12_does_not_hold_a_checkers_line_where_verify_build_is_skipped(opened):
+def test_lead_answers_a_skipped_verification_and_finish_passes(opened, capsys):
     path, tree = opened(done_when=LINE)
-    checking.check(ROUND, "B1", by="coder")
+    assert check() == 0
+    capsys.readouterr()
     assert main(["rule", ROUND, "skip:verify-build:B1", "--record", POINTER, "--as",
                  "planner"]) == 0
+
+    [gate] = gate_12(path)
+    assert "the owner is the lead" in gate.unmet.reason
+    assert "the verification of B1 is skipped" in gate.unmet.reason
+    assert gate.unmet.fix == (
+        f"moxi rounds mark {ROUND} B1 --done-when yes --ran TEXT --saw TEXT --record PTR")
+    assert main(["finish", ROUND, "B1", "--as", "coder"]) != 0
+    assert "the owner is the lead" in capsys.readouterr().err
+    assert main(["mark", ROUND, "B1", "--done-when", "yes", "--ran", RAN, "--saw", SAW,
+                 "--record", POINTER, "--as", "coder"]) != 0
+    assert "own builder" in capsys.readouterr().err
+    assert answered_events(path) == []
+
+    assert lead_mark() == 0
+    assert f"{ROUND} B1: done-when yes at {tree.rev()[:12]}" in capsys.readouterr().out
     assert gate_12(path) == []
+    assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
+    capsys.readouterr()
+    assert lead_mark() != 0
+    assert "no open build" in capsys.readouterr().err
+
+
+def test_lead_answers_where_the_flow_has_no_verify_build(opened, write_config):
+    with_flow(write_config, BARE_FLOW)
+    path, _tree = opened("bare-build", done_when=LINE)
+
+    [gate] = gate_12(path)
+    assert "the flow has no verify-build step" in gate.unmet.reason
+    assert "the owner is the lead" in gate.unmet.reason
+    lead_answer()
+    assert gate_12(path) == []
+
+
+def test_lead_answers_where_the_check_is_skipped(opened):
+    path, _tree = opened(done_when="tests")
+    rule("skip:check:B1")
+
+    [gate] = gate_12(path)
+    assert "the check of B1 is skipped" in gate.unmet.reason
+    assert "the owner is the lead" in gate.unmet.reason
+    lead_answer()
+    assert gate_12(path) == []
+
+
+def test_lead_answers_not_where_a_passed_check_stands(opened):
+    path, _tree = opened(done_when="tests")
+    assert check() == 0
+    rule("skip:check:B1")
+    assert gate_12(path) == []
+
+
+def test_lead_answers_where_no_check_is_declared(opened, write_config):
+    path, _tree = opened(done_when="tests")
+    write_config("[projects.proj-a]\n")
+
+    [gate] = gate_12(path)
+    assert "proj-a declares no check" in gate.unmet.reason
+    lead_answer()
+    assert gate_12(path) == []
+
+
+def test_lead_answers_where_done_when_is_skipped(opened, write_config):
+    with_flow(write_config, RUN_FLOW)
+    path, _tree = opened("with-run", done_when=LINE, done_run=SAYS_YES)
+    rule("skip:done-when:B1")
+
+    [gate] = gate_12(path)
+    assert "the done-when step of B1 is skipped" in gate.unmet.reason
+    assert "the owner is the lead" in gate.unmet.reason
+
+
+def test_lead_answers_not_where_a_passed_done_run_stands(opened, write_config):
+    with_flow(write_config, RUN_FLOW)
+    path, tree = opened("with-run", done_when=LINE, done_run=SAYS_YES)
+    assert check() == 0
+    rule("skip:done-when:B1")
+    assert gate_12(path) == []
+
+    tree.commit("more.txt", "more work")
+    [gate] = gate_12(path)
+    assert "the owner is the lead" in gate.unmet.reason
+    assert "the done-when step of B1 is skipped" in gate.unmet.reason
+
+
+def test_lead_answers_not_while_the_owner_still_does(opened):
+    path, _tree = opened(done_when=LINE)
+    with pytest.raises(Refused, match="answered by its owner") as refused:
+        lead_answer()
+    assert "the checker" in str(refused.value)
+    assert f"moxi rounds verdict {ROUND}" in refused.value.unmet[0].fix
+    assert answered_events(path) == []
+
+
+def test_a_checkers_answer_stands_until_the_tip_moves(opened):
+    path, tree = opened(done_when=LINE)
+    verify(path, tree.rev(), *answered("yes"))
+    rule("skip:verify-build:B1")
+    assert gate_12(path) == []
+
+    tree.commit("more.txt", "more work")
+    [gate] = gate_12(path)
+    assert "the owner is the lead" in gate.unmet.reason
+    assert "no answer is recorded" in gate.unmet.reason
+
+
+def test_a_publishable_report_while_verification_is_skipped_answers(opened):
+    path, tree = opened(done_when=LINE)
+    rule("skip:verify-build:B1")
+    verify(path, tree.rev(), *answered("yes"))
+    assert gate_12(path) == []
+
+
+def test_lead_answers_refuses_a_no_and_a_bad_wait(opened):
+    opened(done_when=LINE)
+    rule("skip:verify-build:B1")
+    with pytest.raises(BadArgument, match="isn't met"):
+        lead_answer("no")
+    with pytest.raises(BadArgument, match="--until"):
+        lead_answer("wait")
+    with pytest.raises(BadArgument, match="--until"):
+        lead_answer("yes", until="later")
+    with pytest.raises(BadArgument, match="--ran"):
+        done_when.answer(ROUND, "B1", "yes", ran="  ", saw=SAW, record=POINTER,
+                         by="planner")
+
+
+def test_lead_answers_refuses_a_stage_with_no_line(opened):
+    opened()
+    with pytest.raises(Refused, match="no done-when line"):
+        lead_answer()
+
+
+def test_lead_answers_refuses_a_dropped_build_and_a_dropped_round(opened):
+    path, _tree = opened(done_when=LINE)
+    assert main(["drop", ROUND, "B1", "--by", "operator", "--record", POINTER,
+                 "--as", "planner"]) == 0
+    with pytest.raises(Refused, match="no open build"):
+        lead_answer()
+    assert main(["drop", ROUND, "--by", "operator", "--record", POINTER,
+                 "--as", "planner"]) == 0
+    with pytest.raises(Refused, match="was dropped"):
+        lead_answer()
+    assert answered_events(path) == []
+
+
+def test_lead_answers_flags_go_only_with_done_when(opened, capsys):
+    opened(done_when=LINE)
+    assert main(["mark", ROUND, "B1", "--ran", RAN, "--as", "planner"]) != 0
+    assert "--done-when" in capsys.readouterr().err
+
+
+def test_lead_answers_once_for_both_skips(opened):
+    path, _tree = opened(done_when=LINE)
+    rule("skip:check:B1")
+    rule("skip:verify-build:B1")
+    [gate] = gate_12(path)
+    assert "the verification of B1 is skipped" in gate.unmet.reason
+    lead_answer()
+    assert gate_12(path) == []
+
+
+def test_lead_answers_and_a_skip_taken_back_returns_the_owner(opened):
+    path, _tree = opened(done_when=LINE)
+    made = rule("skip:verify-build:B1")
+    lead_answer()
+    assert gate_12(path) == []
+    rule(f"revoke:{made.id}")
+    [gate] = gate_12(path)
+    assert "the owner is the checker" in gate.unmet.reason
+    assert "the owner is the lead" not in gate.unmet.reason
+
+
+def test_lead_answers_with_a_wait_that_holds_the_close(opened, capsys):
+    path, _tree = opened(done_when=LINE)
+    assert check() == 0
+    rule("skip:verify-build:B1")
+    assert lead_mark("wait", "--until", UNTIL) == 0
+    capsys.readouterr()
+
+    assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
+    capsys.readouterr()
+    assert main(["show", ROUND]) == 0
+    assert "B1.W1" in capsys.readouterr().out
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1"]
+
+    assert main(["mark", ROUND, "B1.W1", "--done", "--record", POINTER]) == 0
+    assert waits.open_of(folded_log(path)) == ()
+
+
+def test_lead_answers_keeps_a_wait_id(opened):
+    path, _tree = opened(done_when=LINE)
+    rule("skip:verify-build:B1")
+    first = lead_answer("wait", until=UNTIL)
+    again = lead_answer("wait", until=UNTIL)
+    assert (first.event["wait"], again.event["wait"]) == ("W1", "W1")
+    assert len(answered_events(path)) == 2
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1"]
+
+    other = lead_answer("wait", until="a second thing")
+    assert other.event["wait"] == "W2"
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1", "B1.W2"]
+    lead_answer("yes")
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1", "B1.W2"]
+
+
+def test_lead_answers_and_a_report_shares_the_id(opened):
+    path, tree = opened(done_when=LINE)
+    verify(path, tree.rev(), "[[wait]]", 'id = "W1"', 'text = "look on a phone"',
+           *answered("yes"))
+    assert "W1" in findings.taken(folded_log(path), "B1")
+    rule("skip:verify-build:B1")
+    marked = lead_answer("wait", until=UNTIL)
+    assert marked.event["wait"] == "W2"
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1", "B1.W2"]
+
+    verify(path, tree.rev(), "[[wait]]", 'id = "W2"', f'text = "{UNTIL}"',
+           *answered("wait", UNTIL), name="restated.md")
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1", "B1.W2"]
+    with pytest.raises(Refused, match="one item"):
+        verify(path, tree.rev(), "[[wait]]", 'id = "W2"', 'text = "not the same"',
+               *answered("yes"), name="clash.md")
+
+
+def test_lead_answers_then_a_commit_asks_again(opened):
+    path, tree = opened(done_when=LINE)
+    verify(path, tree.rev(), *MINOR, *answered("yes"), verdict="fold-first")
+    rule("skip:verify-build:B1")
+    lead_answer()
+    assert gate_12(path) == []
+
+    tree.commit("more.txt", "more work")
+    [gate] = gate_12(path)
+    assert "the lead's answer" in gate.unmet.reason
+    assert f"a new answer of the lead's at {tree.rev()[:7]} is owed" in gate.unmet.reason
+    assert "re-check" not in gate.unmet.reason
+    fixes.fix(ROUND, "B1." + FINDING, [tree.rev()], no_behaviour_change=True, by="planner")
+    assert gate_12(path) == []
+
+
+def test_a_leads_wait_may_be_marked_misfiled_while_the_build_is_open(opened):
+    path, _tree = opened(done_when=LINE)
+    rule("skip:verify-build:B1")
+    lead_answer("wait", until=UNTIL)
+    assert main(["mark", ROUND, "B1.W1", "--misfiled", "--record", POINTER,
+                 "--as", "planner"]) == 0
+    [one] = [item for item in waits.of_round(folded_log(path)) if item.key == "B1.W1"]
+    assert one.open and one.misfiled == POINTER
 
 
 # -- a checker's wait --------------------------------------------------------------------

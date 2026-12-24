@@ -131,22 +131,26 @@ def test_kind_and_level_together_and_unblocks_without_a_kind_are_refused(ready):
         mark(level="low", unblocks="B2")
 
 
-def test_a_kind_runs_its_guards_and_gives_its_level(ready, round_log):
+def test_a_kind_runs_its_guards_and_gives_its_level(ready, round_log, second_stage):
     ready()
+    second_stage()
     assert refused(kind="unblocks") == ["kind unblocks names what it unblocks"]
     assert refused(kind="unblocks", unblocks="B9")[0] == f"{ROUND} has no stage B9 to unblock"
     assert refused(kind="ruled")[0] == (
         f"kind ruled needs the operator's ruling that makes {ROUND} a ruled round")
     assert refused(kind="red-main")[0].startswith("kind red-main needs proj-a's target red")
-    assert refused(kind="unblocks", unblocks="B1")[0] == (
-        f"kind unblocks needs what it unblocks at priority or higher, and {ROUND} B1 "
+    assert refused(kind="unblocks", unblocks="B1") == ["B1 can't unblock itself"]
+    assert refused(kind="work", unblocks="B2")[0].startswith(
+        "kind work names nothing it unblocks")
+    assert refused(kind="unblocks", unblocks="B2")[0] == (
+        f"kind unblocks needs what it unblocks at priority or higher, and {ROUND} B2 "
         "stands at normal")
     assert lines(round_log) == []
-    mark(level="priority")
-    done = mark(kind="unblocks", unblocks="B1")
+    mark("B2", level="priority")
+    done = mark(kind="unblocks", unblocks="B2")
     assert done.level == "priority"
     assert lines(round_log)[-1]["kind"] == "unblocks"
-    assert lines(round_log)[-1]["unblocks"] == "B1"
+    assert lines(round_log)[-1]["unblocks"] == "B2"
     mark(level="low")
     assert lines(round_log)[-1]["kind"] == "unblocks"
 

@@ -2815,14 +2815,22 @@ def cause(reasons: Sequence[str]) -> list[str]:
 
 
 def _stall_words(reason: str) -> str:
+    """A stall reason in a reader's words: `full` says the lane's run slots are busy
+    (not that an account is used up), and a no-room answer that expects room at a time
+    says the queue starts the job then by itself."""
     code, _, rest = reason.partition(" ")
     if code == round_step.NO_TIER_MODEL:
         return f"{rest}: {code}"
-    if code in ("no-room", "row-refused"):
+    if code == "no-room":
         name, _, why = rest.partition(": ")
-        return f"{name}: {why}" if code == "no-room" else f"{name}: row-refused: {why}"
+        later = (", and the queue starts the job by itself then"
+                 if why.endswith(")") and " (room expected " in why else "")
+        return f"{name}: {why}{later}"
+    if code == "row-refused":
+        name, _, why = rest.partition(": ")
+        return f"{name}: row-refused: {why}"
     if code == "full":
-        return f"{rest}: full"
+        return f"{rest}: all of {rest}'s run slots are busy"
     if code == "harness-not-in-rotation":
         return f"{rest}: harness-not-in-rotation"
     return reason
@@ -2843,7 +2851,8 @@ def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     try:
         found = subprocess.run(
             ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, timeout=GIT_WAIT_S, check=False, env=dict(os.environ))
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S,
+            check=False, env=dict(os.environ))
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:
@@ -2959,8 +2968,8 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
 def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               text=True, timeout=wait_s, check=False,
-                               env=dict(os.environ))
+                               stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
+                               check=False, env=dict(os.environ))
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
