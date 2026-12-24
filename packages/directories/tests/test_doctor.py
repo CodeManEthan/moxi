@@ -17,7 +17,7 @@ from moxi import files
 from moxi_directories import backup, doctor, state
 
 from dirs_kit import home, moxi_cmd, set_row, write_kinds
-from test_backup import media, media_root, recorder, records, runs, with_files
+from test_backup import agree, media, media_root, recorder, records, runs, with_files
 from test_cli import stand_in_projects
 
 
@@ -130,8 +130,9 @@ def test_the_backup_row_is_ok_only_when_a_walk_matches_the_last_taken_state():
     with_files("a.png")
     row = rows()["media: backup"]
     assert row.state == "warn" and "no backup has worked" in row.detail
+    assert "passes run nothing until one by hand" in row.detail
     assert row.fix == "moxi directories backup media"
-    assert backup.by_hand("media").state == "taken"
+    assert backup.by_hand("media", on_new_root=agree).state == "taken"
     row = rows()["media: backup"]
     assert row.state == "ok" and row.detail.startswith("backed up at ")
     with_files("b.png")
@@ -143,7 +144,7 @@ def test_the_backup_row_is_ok_only_when_a_walk_matches_the_last_taken_state():
 def test_a_changed_command_reads_as_not_taken():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     set_row("media.backup", recorder("new-remote"))
     row = rows()["media: backup"]
     assert row.state == "warn"
@@ -153,7 +154,7 @@ def test_a_changed_command_reads_as_not_taken():
 def test_a_new_root_reads_as_not_taken():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     set_row("media.root", "~/media-new")
     (home() / "media-new").mkdir()
     row = rows()["media: backup"]
@@ -164,23 +165,29 @@ def test_a_new_root_reads_as_not_taken():
 def test_a_root_missing_its_marker_is_warned_with_the_fix():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     shutil.rmtree(media_root())
     media_root().mkdir()
     row = rows()["media: backup"]
     assert row.state == "warn"
     assert state.MARKER in row.detail and "a disk not mounted?" in row.detail
-    assert "moxi directories backup media" in row.fix
+    assert row.fix.startswith("mount the disk that holds the root; ")
+    says, flag = row.fix.split("moxi directories backup media --new-root")
+    assert "deletes at the destination" in says and flag == ""
+    assert backup.go_round(media(), automatic=True).state == "refused"
+    assert records()["backup.media"]["fix"] == row.fix
     shutil.rmtree(media_root())
     row = rows()["media: backup"]
     assert row.state == "warn" and "is missing, though the backup at" in row.detail
+    assert row.fix.startswith("mount the disk that holds it; ")
+    assert row.fix.endswith(backup.new_root_fix(media()))
 
 
 def test_a_failed_run_shows_as_the_cores_record_row(monkeypatch):
     monkeypatch.setenv("MOXI_TEST_EXIT", "3")
     set_row("media.backup", recorder())
     with_files("a.png")
-    assert backup.go_round(media(), automatic=True).state == "failed"
+    assert backup.by_hand("media", on_new_root=agree).state == "failed"
     assert rows()["media: backup"].state == "warn"
     code, out, err = moxi_cmd("doctor", "directories")
     assert "the backup failed: exited 3" in out + err
@@ -228,7 +235,7 @@ def test_the_outside_root_row_names_project_dirs_and_what_they_miss(monkeypatch)
 def test_the_outside_root_row_names_an_old_root_still_holding_files():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     set_row("media.root", "~/media-new")
     row = rows()["media: outside root"]
     assert row.state == "warn"
@@ -279,7 +286,7 @@ def test_each_root_is_walked_once_for_the_backup_and_size_rows(monkeypatch):
     set_row("media.cap_mib", "1")
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    backup.by_hand("media", on_new_root=agree)
     walked = counting_walks(monkeypatch)
     found = rows()
     assert found["media: backup"].state == "ok"
