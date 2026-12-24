@@ -192,17 +192,18 @@ secrets' redaction and other scanners catch a key pasted anywhere.
 
 ## What a caller without a token can do
 
-It can't take anything, and it can't push out state you are using: every open route keeps
-bounded state and refuses when full. At most 64 clients that never finished a sign-in
-exist, each dropped after 24 hours. A client keeps only the fields the connector or the
-MCP library reads again (its name, callbacks, sign-in method, grant and response types,
-scope, and when its secret expires), each text at most 2,048 characters, at most 8
-callbacks, and at most 8 KiB in all as the grants file writes it; a registration past
-that is refused. So those 64 clients add at most about 530 KB to the grants file, which
-the connector reads and writes whole in milliseconds. At most 8 sign-ins are in
-progress, and a ninth is refused while the eight stay; codes are minted only through the
-gate. Per minute, the connector takes 10 registrations, 20 loads and 20 posts of the
-sign-in page, and 60 token requests; past a cap it answers 429.
+It can't take anything, and it can't push out state you are using: every open route
+keeps bounded state and refuses when full. At most 64 clients that never finished a
+sign-in exist, each dropped after 24 hours. A client keeps only the fields the connector
+or the MCP library reads again (its name, callbacks, sign-in method, grant and response
+types, scope, and when its secret expires), each text at most 2,048 characters, at most
+8 callbacks, and at most 8 KiB in all as the grants file writes it, where a character
+outside ASCII takes 6 or 12 bytes; a registration past that is refused. So those 64
+clients add at most about 530 KB to the grants file, which the connector reads and
+writes whole in milliseconds. At most 8 sign-ins are in progress, and a ninth is refused
+while the eight stay; codes are minted only through the gate. Per minute, the connector
+takes 10 registrations, 20 loads and 20 posts of the sign-in page, and 60 token
+requests; past a cap it answers 429.
 
 It can still deny service:
 
