@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The hook in Grok's own folder names a guard that takes every tool (`*`), such as usage's
+  worker ceiling, only while that guard is on, so a guard that is off no longer makes the
+  hook run at every Grok call on the machine. After turning such a guard on, run
+  `moxi install turns` once; until then `moxi doctor turns` names it as a guard on that
+  the hook's matcher lacks. Every other guard is named on or off, as before.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
