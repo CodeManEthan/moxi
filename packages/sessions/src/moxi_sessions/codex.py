@@ -150,26 +150,29 @@ RESPONSE_KINDS = ("message", "agent_message", "reasoning", "local_shell_call",
                   "context_compaction", "additional_tools", "configuration_update")
 
 #: The `session_meta` payload keys Codex writes on line 1 of a thread whose rollout is its
-#: whole history. The first fourteen are 0.153.0's. 0.172.0 adds `account_scoped` and
+#: whole history. The first fifteen are 0.153.0's; the fifteenth, `memory_mode`, is
+#: written when the thread has one (`disabled` with memories off) and says nothing of
+#: history kept elsewhere. 0.172.0 adds `account_scoped` and
 #: `runtime_workspace_roots`, seen in its rollouts, and `creator_user_id` and
 #: `creator_account_id`, from its source alone (written when Codex is signed in to a
 #: ChatGPT account). A key off this list (`forked_from_id`, `history_base`, a key not seen
 #: before) is named in the `session_meta` marker's `unlisted_keys`.
 META_KEYS = ("session_id", "id", "timestamp", "cwd", "originator", "cli_version", "source",
              "thread_source", "model_provider", "base_instructions", "history_mode",
-             "multi_agent_version", "context_window", "git", "account_scoped",
-             "creator_account_id", "creator_user_id", "runtime_workspace_roots")
+             "multi_agent_version", "context_window", "git", "memory_mode",
+             "account_scoped", "creator_account_id", "creator_user_id",
+             "runtime_workspace_roots")
 
 #: The line-1 keys Codex writes that stay off `META_KEYS` on purpose. Each of the first
 #: nine says the rollout is not the thread's whole history, or that another thread began
-#: it. Codex 0.153.0 writes the last three too, and listing one would change how its
+#: it. Codex 0.153.0 writes the last two too, and listing one would change how its
 #: rollouts read. The doctor's notice of what a later Codex writes counts none of them as
 #: unknown.
 _KNOWN_UNLISTED_KEYS = ("forked_from_id", "forked_from_ordinal_exclusive",
                         "attached_thread", "parent_thread_id", "agent_nickname",
                         "agent_role", "agent_path", "history_base",
                         "subagent_history_start_ordinal", "dynamic_tools",
-                        "selected_capability_roots", "memory_mode")
+                        "selected_capability_roots")
 
 #: The `history_mode` values line 1 can hold.
 HISTORY_MODES = ("legacy", "paginated")
