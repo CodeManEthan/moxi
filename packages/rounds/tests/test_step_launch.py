@@ -752,7 +752,8 @@ def test_a_mark_no_claim_names_reads_the_verdict_stamped_with_its_own_id(full_ro
     found = api.launch_results(["req-mine"], steps={"req-mine": mark})
 
     assert found == {"req-mine": {
-        "round": ROUND, "step": "verify-build", "stage": "B1", "claimed": None,
+        "round": ROUND, "step": "verify-build", "stage": "B1",
+        "claimed": None,
         "result": {"kind": "build", "pass": "re-check", "verdict": "publishable",
                    "report": "r.md", "n": first["n"], "at": first["at"]}}}
 
