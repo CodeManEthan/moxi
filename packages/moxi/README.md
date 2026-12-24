@@ -460,8 +460,8 @@ uv tool install moxi
 moxi install <module>
 ```
 
-`moxi install comms`, for example, installs comms with turns, which it requires, runs
-their setup, and asks about comms' optional extras.
+`moxi install memory`, for example, installs memory with turns, sessions and secrets,
+which it requires, runs their setup, and asks about memory's optional extras.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as
