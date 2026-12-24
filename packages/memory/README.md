@@ -1156,7 +1156,12 @@ none.
 **What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: its
 tool list (read and search, `moxi memory search`, `moxi sessions read`,
 and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
-cap (120 seconds, past which the launcher ends the headless session). Change any of them
+cap (120 seconds, past which the launcher ends the headless session). Its brief tells it
+to read the notes folders and past sessions, but the tool list names tools, not folders:
+its read and search reach any file your account can read, not only your notes. What
+holds is the tool list itself (no edit, no other command) and the chat redaction on the
+way out, which hides known kinds of keys but not ordinary text. Chat recall is off by
+default; weigh that before you turn it on. Change any of them
 for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
 model included; the keys you leave out keep the shipped values:
 

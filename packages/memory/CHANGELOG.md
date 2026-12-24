@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The README ("In a chat") and the connector's `docs/security.md` say that a chat
+  recall's agent, though its brief points it at the notes folders and past sessions, may
+  read any file your account can, since its tool list names tools, not folders; and that
+  what holds is the tool list and the redaction on the way out. Chat recall stays off by
+  default.
 - A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
   written from the live file's values, so a comment beside a hand-test key no longer
   reaches a seat. Every other key keeps its value.

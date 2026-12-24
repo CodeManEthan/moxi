@@ -234,7 +234,8 @@ notes, your agents' transcripts and memory's index of them, and usage's figures:
 windows, reset times and today's estimated cost, with the redacted names and folders of
 the day's dearest sessions. With memory's `recall`
 (below), it means the words and context the chat sends in, and the redacted pieces local
-agents found in those same places.
+agents wrote. Those agents are told to look in the same places, but they may read any file
+your account can (below).
 
 Before any answer goes out, the connector removes control characters (all but newline and
 tab), DEL, the C1 range and every Unicode format character (bidi controls, zero-width
@@ -549,10 +550,15 @@ memory's `connector` extra also serves `recall`, a chat's recall, which is not a
 read tool. While memory's `recall.chat.enabled` is on (it is off by default), each
 call with words starts an agent on your machine that spends tokens on your account: the
 launcher's `chat-recall` child preset, which memory ships, launched headless through the
-launcher with the chat's words and context as its context. It reads your notes folders
-and searches memory's index and past sessions for those words. Its tool list, its run
-limits, its hold cap and how many run at once are memory's and the preset's settings,
-not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
+launcher with the chat's words and context as its context. Its brief tells it to read
+your notes folders and search memory's index and past sessions for those words, but that
+is the brief, not a limit: its tool list names tools, not folders, so its `read` and
+`search` reach any file your account can read, not only those places, and the read
+tools' own limits above don't apply to it. What does hold is the tool list itself (no
+tool but those, so no edit and no other command) and the redaction on the way out,
+below, which hides known kinds of keys, not ordinary text. Weigh that before you turn it
+on. Its tool list, its run limits, its hold cap and how many run at once are memory's and
+the preset's settings, not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
 `moxi launcher presets show child.chat-recall` shows the preset as it resolves on your
 machine. turns enforces the tool list and the run limits inside the agent's
 session, and checks its report before the tool hands any of it back. What it hands back
