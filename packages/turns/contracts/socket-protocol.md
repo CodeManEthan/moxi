@@ -463,7 +463,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
-| `chat` | `{since?}` | `{items, cursor}` |
+| `chat` | `{since?}` | `{items, cursor, more}` |
 | `options` | `{}` | `{options}` |
 | `options.set` | `{config_id, value}` | `{taken}` |
 | `cancel` | `{}` | `{result}` |
@@ -1082,9 +1082,21 @@ for its own answers. A permission takes one of its own `option` ids; a question 
 
 ### `chat`
 
-`chat {since?}` answers `{items, cursor}`: the chat items that changed after cursor
-`since` (0 when absent), each at its latest state with the `cursor` of that change, and
-the newest cursor. The chat lives in the host's memory and starts empty with each host.
+`chat {since?}` answers `{items, cursor, more}`: the chat items that changed after
+cursor `since` (0 when absent), each once, at its latest state with the `cursor` of that
+change, in cursor order, and the newest cursor, with `more` false. One answer carries at
+most 4 MiB less 64 KiB of items, measured as the line encodes them, so that it fits one
+`moxi.ipc` line. When the items that changed don't fit, it carries those that do, from
+the oldest change on, `cursor` is the cursor of the last one it carries, and `more` is
+true: the reader asks again from that cursor until `more` is false. An item that changes
+between two such reads comes again in a later answer, at its new state. A reader that
+doesn't know `more` loses nothing for good: its next read from the `cursor` it was given
+brings the rest. An item that alone is over the bound comes with `cut: true`: its largest
+text is shortened from its end, and a larger field that still doesn't fit is left out;
+its `id`, `kind`, `at` and `cursor` always stay. A host from before `more` answers
+without it, which reads as false. The chat lives in the host's memory and starts empty
+with each host: a `since` from an earlier host, past this host's newest cursor, finds
+nothing until this host's chat passes it.
 On the first read of a session the host resumed with `session/load`, it asks the agent to
 replay once, so the chat shows what came before; a replay that fails is asked again on
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with

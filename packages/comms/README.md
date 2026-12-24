@@ -82,6 +82,18 @@ part of comms works:
   people log in to, keep the daemon running or set `[mcp] enabled = false` (see
   [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
 
+comms is not on PyPI yet, so until its first release `moxi install comms` refuses it.
+Today, install the core and comms from the repository's main branch:
+
+```sh
+uv tool install "moxi @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/moxi"
+moxi install comms --from "moxi-comms @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/comms" --from "moxi-turns @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/turns"
+moxi comms doctor
+```
+
+Once comms is released, the plain commands work as written, and the rest of this README
+uses them:
+
 ```sh
 uv tool install moxi
 moxi install comms

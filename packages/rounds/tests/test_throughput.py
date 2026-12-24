@@ -3,6 +3,7 @@ cause, the rule at its edges, the watcher's messages and its pace, and the verb.
 
 from __future__ import annotations
 
+import os
 import textwrap
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -584,3 +585,22 @@ def test_the_table_has_a_row_a_day_and_the_two_seven_day_rows(watched, capsys):
     assert out[4].split()[:2] == [f"{NOW:%Y-%m-%d}", "1"]
     assert out[5].startswith("7 days to now") and out[6].startswith("7 days before")
     assert out[7].startswith("last 24 hours against the 7 days before: nothing worse")
+
+
+def test_landings_that_can_t_be_read_say_why(tmp_path, monkeypatch):
+    read = records(batch("q1", 1))
+    where = tmp_path / "gone"
+    monkeypatch.setattr(throughput, "place", lambda *_args: where)
+
+    def why() -> str:
+        target, found, said = throughput.landings_on(read, None, NOW, NOW)
+        assert (target, found) == ("main", [])
+        return said
+
+    with pytest.raises(OSError) as gone:
+        os.scandir(where)
+    assert why() == str(gone.value)
+    where.mkdir()
+    assert why().startswith("git log exited 128: ")
+    monkeypatch.setattr(throughput, "GIT_TIMEOUT_S", 0)
+    assert why() == "git gave no answer in 0 seconds"

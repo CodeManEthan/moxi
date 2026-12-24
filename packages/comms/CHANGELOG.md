@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
 - The chat tools' answers set out each message as the session's mail does: in the text
   of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
   text is indented two spaces on every line, whatever line breaks it holds, and ends

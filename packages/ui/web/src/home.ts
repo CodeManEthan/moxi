@@ -33,17 +33,27 @@
 // whenever a report changes it. For harnesses it adds the figures of every row report
 // that names the harness. A row component never reads another module: what it shows of
 // one comes only as this data.
+//
+// On the desk, while a component of the `tools` section is installed, Home is the desk
+// layout instead: the title and the count line (`home-count.ts`), the main spot, then each
+// section (`home_as` `agents`, `projects`, `tools`, `log`) with its components by `order`,
+// each drawing itself at the column's full width. Rows draw no line there: they stay
+// placed and hidden, and reach the page only through the count line. Sections report and
+// take facts as rows do. The phone, and a desk without a `tools` component, keep the rows.
 
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
 
-import { anyNeeds, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX,
-         sideMargin } from "./home-model.ts";
+import "./home-count.ts";
+import { countOf, failingAt } from "./home-count-model.ts";
+import type { Sender } from "./home-count-model.ts";
+import { anyNeeds, HALF_DESK_PX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows,
+         SIDE_FROM_PX, sideMargin } from "./home-model.ts";
 import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
-import { homeFacts, homeRows, mainPiece } from "./views.ts";
+import { homeFacts, homeRows, homeSections, mainPiece, refusedSeats, SECTIONS } from "./views.ts";
 import type { HomeSeat, ModuleView } from "./views.ts";
 
 const TAG = "moxi-ui-home";
@@ -68,12 +78,13 @@ interface Row extends HomeSeat {
   report: RowReport | null;
   /** Opened by a click. */
   clicked: boolean;
+  /** Its script did not load. */
+  failed: boolean;
 }
 
 /** One facts component on Home. */
 interface FactsSeat extends HomeSeat {
   key: string;
-  about: About;
   url: string;
   /** Holds the component; never shown. */
   host: HTMLElement;
@@ -135,6 +146,10 @@ export class UiHome extends LitElement {
     .seat { padding: 0 2px 7px 98px; border-bottom: 1px solid var(--moxi-border); }
     .seat.bare { padding: 0; border-bottom: 0; }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
+    :host([desk]) { max-width: 1120px; padding: 32px 0 48px; }
+    .part { display: block; margin-top: 28px; }
+    .spot.desk { min-height: 0; }
+    :host([desk]) .seat { padding: 0 0 10px; margin-bottom: 18px; }
     [hidden] { display: none; }
     @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
       :host { margin-left: var(${unsafeCSS(SIDE_MARGIN)}, auto); }
@@ -166,6 +181,12 @@ export class UiHome extends LitElement {
   sources: FactsSeat[] = [];
   /** The facts last handed to the rows, by kind, with their JSON to tell a change. */
   #handed = new Map<About, { json: string; facts: Record<string, HandedFact> }>();
+  /** The facts of several kinds merged into one, by the kinds' list, until one changes. */
+  #merged = new Map<string, Record<string, HandedFact>>();
+  /** The refused rows and sections of installed modules. */
+  #refused: ReturnType<typeof refusedSeats> = [];
+  /** The width of the main piece's side panel; 0 for none. */
+  #sideWidth = 0;
   #factsHost = document.createElement("div");
   /** The main piece shown: its module and name, or null while there is none. */
   main: string | null = null;
@@ -177,9 +198,7 @@ export class UiHome extends LitElement {
   #stop: (() => void) | null = null;
   /** The piece in the spot whose side panel the column stands beside. */
   #sider: Node | null = null;
-  /** The options panel's width. 0 while it is closed. */
-  #options = 0;
-  #onFrame = (): void => { this.#placeColumn(); };
+  #onFrame = (): void => { this.#margin(); };
   /** The element inside the rows that held the focus when this update began. */
   #focused: HTMLElement | null = null;
 
@@ -215,10 +234,17 @@ export class UiHome extends LitElement {
   protected willUpdate(changed: PropertyValues): void {
     this.#focused = this.#focusInRows();
     if (!changed.has("modules") || this.modules === null) return;
-    this.#seatRows(homeRows(this.modules).filter((row) => installed(row.module)));
+    const sections = gateway() ? [] : homeSections(this.modules);
+    this.#seatRows([...homeRows(this.modules), ...sections].filter((row) => installed(row.module)));
+    this.#refused = refusedSeats(this.modules.filter((mod) => installed(mod.name)));
     this.#seatFacts(homeFacts(this.modules).filter((item) => installed(item.module)));
     this.#handFacts();
     if (!gateway()) void this.#seatMain(mainPiece(this.modules.filter((mod) => installed(mod.name))));
+  }
+
+  /** Whether Home is the desk layout: on the desk, with a `tools` component installed. */
+  #isDesk(): boolean {
+    return !gateway() && this.rows.some((row) => row.as === "tools");
   }
 
   /** A row that moves takes its element out of the document and back, which drops the
@@ -248,15 +274,19 @@ export class UiHome extends LitElement {
       const old = kept.get(key);
       if (old !== undefined && old.url === url) return Object.assign(old, item);
       const host = document.createElement("div");
-      host.className = "seat";
-      host.hidden = true;
-      const row: Row = { ...item, key, url, host, report: null, clicked: false };
+      host.className = item.as === "row" ? "seat" : "part";
+      host.hidden = item.as === "row";
+      const row: Row = { ...item, key, url, host, report: null, clicked: false, failed: false };
       host.addEventListener(REPORT, (event) => {
         event.stopPropagation();
         this.#heard(row, (event as CustomEvent).detail);
       });
       void seat(host, item, () => this.rows.includes(row)).then((placed) => {
         if (placed) this.#handTo(row);
+        else if (this.rows.includes(row)) {
+          row.failed = true;
+          this.requestUpdate();
+        }
       });
       return row;
     });
@@ -267,16 +297,16 @@ export class UiHome extends LitElement {
   #seatFacts(seats: HomeSeat[]): void {
     const kept = new Map(this.sources.map((item) => [item.key, item]));
     this.sources = seats.flatMap((item) => {
-      if (item.about === null) return [];
+      if (item.about.length === 0) return [];
       const key = `${item.module}.${item.name}`;
       const url = scriptOf(item);
       const old = kept.get(key);
       if (old !== undefined && old.url === url) {
         kept.delete(key);
-        return [Object.assign(old, item, { about: item.about })];
+        return [Object.assign(old, item)];
       }
       const host = document.createElement("div");
-      const source: FactsSeat = { ...item, about: item.about, key, url, host, facts: null };
+      const source: FactsSeat = { ...item, key, url, host, facts: null };
       host.addEventListener(FACTS, (event) => {
         event.stopPropagation();
         source.facts = readFacts((event as CustomEvent).detail);
@@ -296,16 +326,27 @@ export class UiHome extends LitElement {
     for (const about of ABOUTS) {
       const facts = handedFacts(this.sources, about, reports);
       const json = JSON.stringify(facts);
-      if (this.#handed.get(about)?.json !== json) this.#handed.set(about, { json, facts });
+      if (this.#handed.get(about)?.json !== json) {
+        this.#handed.set(about, { json, facts });
+        this.#merged.clear();
+      }
     }
     for (const row of this.rows) this.#handTo(row);
   }
 
-  /** Sets the facts of its kind on a row component that takes facts, unless it has them. */
+  /** Sets the facts of its kinds, as one map, on a row or section component that takes
+   * facts, unless it has them. Keys of two kinds never meet: a claim is no harness name. */
   #handTo(row: Row): void {
     const taker = row.host.firstElementChild as Taker | null;
-    if (row.about === null || taker === null) return;
-    const facts = this.#handed.get(row.about)?.facts ?? {};
+    if (row.about.length === 0 || taker === null) return;
+    const kinds = row.about.join(" ");
+    let facts = this.#merged.get(kinds);
+    if (facts === undefined) {
+      const maps = row.about.map((about) => this.#handed.get(about)?.facts ?? {});
+      facts = maps.length === 1 && maps[0] !== undefined ? maps[0]
+        : maps.reduce((all, one) => Object.assign(all, one), Object.create(null) as Record<string, HandedFact>);
+      this.#merged.set(kinds, facts);
+    }
     if (taker.facts !== facts) taker.facts = facts;
   }
 
@@ -313,8 +354,10 @@ export class UiHome extends LitElement {
     row.report = readReport(detail);
     this.#handFacts();
     // A component that holds itself open, or no longer opens, is closed once it lets go.
-    if (row.report === null || !row.report.opens || row.report.open) row.clicked = false;
-    this.#show(row);
+    // On the desk one whose failing words are gone is closed too: it never opens unasked.
+    if (row.report === null || !row.report.opens || row.report.open
+        || (this.#isDesk() && !failingAt(row.report.needs))) row.clicked = false;
+    if (row.as === "row") this.#show(row);
     this.requestUpdate();
   }
 
@@ -339,21 +382,20 @@ export class UiHome extends LitElement {
    * width, and the shell keeps the reserve. */
   #side(from: Node | null, width: number): void {
     this.#sider = width > 0 ? from : null;
-    this.#options = width;
-    this.#placeColumn();
+    this.#sideWidth = width;
+    this.#margin();
   }
 
-  #placeColumn(): void {
+  #margin(): void {
     // Home sits in the page element's shadow root, so closest() never sees the shell.
-    const panels = shellHasPanels(this);
-    if (panels) {
+    if (shellHasPanels(this)) {
       this.style.removeProperty(SIDE_MARGIN);
       this.dispatchEvent(new CustomEvent("moxi-panels-options", {
-        detail: { width: this.#options }, bubbles: true, composed: true,
+        detail: { width: this.#sideWidth }, bubbles: true, composed: true,
       }));
       return;
     }
-    if (this.#options > 0) this.style.setProperty(SIDE_MARGIN, sideMargin(this.#options));
+    if (this.#sideWidth > 0) this.style.setProperty(SIDE_MARGIN, sideMargin(this.#sideWidth, this.#isDesk() ? HALF_DESK_PX : undefined));
     else this.style.removeProperty(SIDE_MARGIN);
   }
 
@@ -374,17 +416,54 @@ export class UiHome extends LitElement {
 
   render() {
     if (this.modules === null) return nothing;
-    const shown = shownRows(this.rows);
+    const desk = this.#isDesk();
+    this.toggleAttribute("desk", desk);
+    this.#margin();
+    if (desk) return this.#desk();
+    const rows = this.rows.filter((row) => row.as === "row");
+    const shown = shownRows(rows);
     const phone = gateway();
     return html`
       ${phone ? nothing : html`<section class="spot">${this.#spot}${this.main === null && !this.loading && !anyNeeds(this.rows)
         ? html`<p class="quiet">Nothing needs you.</p>` : nothing}</section>`}
       <nav class=${phone ? "rows phone" : "rows"} aria-label="Now" ?hidden=${shown.length === 0}>
-        ${repeat(inOrder(this.rows), (row) => row.key, (row) => html`<div
+        ${repeat(inOrder(rows), (row) => row.key, (row) => html`<div
           class=${rowOpen(row.report, row.clicked) ? "entry open" : "entry"} data-row=${row.key}
           ?hidden=${row.report === null}>
           ${row.report === null || row.report.bare ? nothing : this.#line(row, row.report)}${row.host}</div>`)}
-      </nav>${this.#factsHost}`;
+      </nav><div class="held" hidden>${this.rows.filter((row) => row.as !== "row").map((row) => row.host)}</div>${
+      this.#factsHost}`;
+  }
+
+  /** What the count line reads: every row and section, and every refused one. */
+  #senders(): Sender[] {
+    const page = (module: string): string | null => (components(module).some((comp) => comp.name === "page")
+      ? `/m/${module}/${module === "ui" ? "modules" : ""}` : null);
+    return [
+      ...this.rows.map((row) => ({ key: row.key, title: row.title, order: row.order, page: page(row.module),
+                                   tools: row.as === "tools", section: row.as !== "row", failed: row.failed,
+                                   report: row.report })),
+      ...this.#refused.map((item) => ({ key: item.key, title: item.title, order: Infinity, page: null, tools: false, section: false,
+                                        failed: true, report: null })),
+    ];
+  }
+
+  #desk() {
+    const count = countOf(this.#senders());
+    const opened = this.rows.find((row) => row.clicked && count.failing.some((fail) => fail.key === row.key && fail.opens));
+    const failing = (event: Event): void => {
+      const row = this.rows.find((one) => one.key === (event as CustomEvent).detail?.key);
+      if (row !== undefined) this.#toggle(row);
+    };
+    return html`<moxi-ui-home-count .count=${count} .showing=${opened?.key ?? null} @moxi-home-failing=${failing}>${
+        opened?.host ?? nothing}</moxi-ui-home-count>
+      <section class="spot desk">${this.#spot}</section>
+      ${SECTIONS.map((word) => {
+        const own = this.rows.filter((row) => row.as === word);
+        return own.length === 0 ? nothing : html`<section class="section" data-section=${word}>${own.map((row) => row.host)}</section>`;
+      })}
+      <div class="held" hidden>${this.rows.filter((row) => row.as === "row" && row !== opened).map((row) => row.host)}</div>${
+      this.#factsHost}`;
   }
 
   #line(row: Row, report: RowReport) {
