@@ -384,6 +384,8 @@ CONTEXT_HANDOFFS_DEFAULT = 3
 #: The roles of rounds' fixed line whose jobs commit once for each slice: they spend one
 #: only for a run with no known commit, and several commits are as expected.
 COMMITTING_ROLES = ("build", "fix")
+#: A round step's own roles (rounds' `by` for the step) whose job checks and never commits.
+CHECKING_STEP_ROLES = ("check", "checker")
 #: How many runs a fix job has in total: one that would continue after them fails.
 FIX_SESSIONS = 10
 #: The bounds and default of `queue.marked_runs`, a build job's runs in total; 0 is none.
@@ -3558,13 +3560,17 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             and not any(one.get("commit_notice") for one in runs[:-1]):
         # Told only where git counted the commits; a run outside a repository counts none.
         # A build or fix brief asks for a commit for each slice: several are as expected.
+        # A check never commits: none is as expected, and any is told.
         made = job_commits(runs)
-        if not made or (len(made) > 1 and _brief_role(job) not in COMMITTING_ROLES):
+        checks = _checks(job)
+        if (bool(made) if checks else
+                not made or (len(made) > 1 and _brief_role(job) not in COMMITTING_ROLES)):
             run["commit_notice"] = {"count": len(made)}
             oids = f": {', '.join(oid[:12] for oid in made)}" if made else ""
+            expected = "none" if checks else "one"
             events += notices(
                 conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
-                           f"{len(made)} commits, where one is expected{oids}.",
+                           f"{len(made)} commits, where {expected} is expected{oids}.",
                 f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER,
                 extra={queue_store.KEEPS_CLASS: True})
     left_paths = run.get("uncommitted") or {}
@@ -3872,6 +3878,19 @@ def _brief_role(job: queue_store.Job) -> str | None:
         return None
     found = round_step.brief_round(job.brief)
     return None if found is None else found.role
+
+
+def _checks(job: queue_store.Job) -> bool:
+    """Whether `job` is a check, which never commits: its brief's rounds fixed line names
+    the role check, or, for a brief without the line, its round step's own role is one
+    of `CHECKING_STEP_ROLES`. A command job is none."""
+    if job.is_command:
+        return False
+    found = round_step.brief_round(job.brief)
+    if found is not None:
+        return found.role == "check"
+    step = job.settings.get(round_step.ROUND_STEP)
+    return isinstance(step, Mapping) and step.get("role") in CHECKING_STEP_ROLES
 
 
 def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:

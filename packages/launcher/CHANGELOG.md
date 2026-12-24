@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A check job that ends `done` with no commit is no longer told "ended done with 0
+  commits, where one is expected": a check never commits, so it is told only when it
+  made one or more, now worded "where none is expected". A job is a check when its
+  brief's rounds fixed line has role check or, with no fixed line, when its round step's
+  role is check or checker. Build, fix and merge jobs, and jobs with no role, are told
+  as before.
 - A build job's run that leaves work uncommitted now makes progress: the queue reads its
   folder's work tree by content at the run's launch and end (`start_work_tree`,
   `end_work_tree`), untracked files included and ignored ones not, through a second

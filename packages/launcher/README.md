@@ -3956,7 +3956,10 @@ now holds them, and the job's count starts again there. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
 and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
-once for each slice, so it is told only when it made none. The count is only reported,
+once for each slice, so it is told only when it made none. A check never commits: a job
+whose fixed line has role check, or, with no fixed line, whose round step's own role is
+check or checker, is told only when it made one or more, "where none is expected". The
+count is only reported,
 with one exception: a `--work build` job (a fork base's build included) that would end
 `done` with no commit fails `background-stopped` when its last run's log says the harness
 stopped background work still running at the run's end. Its notice quotes the line and counts the uncommitted paths, and jobs waiting
