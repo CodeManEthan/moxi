@@ -1469,10 +1469,10 @@ def test_an_update_ends_a_waiting_local_check_and_lets_its_ticket_go_before_the_
     assert [one["exit_code"] for one in queue().batch(batch.id).runs
             if one.get("kind") == batching.LOCAL] == [0]
 
-def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
+def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_on_the_merge(
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
-    lower, _upper = make_stack(ready, fake, lander_pass)
+    lower, upper = make_stack(ready, fake, lander_pass)
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     head = repo.rev("main")
@@ -1488,12 +1488,19 @@ def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_not
 
     lander_pass(1.0)
 
-    assert order == ["merge", "start", "main afterwards"]
+    # The rest of the pass merges the upper batch onto the lower one's merge ahead, and
+    # builds and pushes the waiting member on that; it takes no place of the check lock.
+    assert order == ["merge", "start", "build", "main afterwards"]
     (started,) = carry_checks(lower.id)
     assert started["onto"] == head and not fake.started[0].ended()
     assert carry_events() == [] and wait_events() == []
-    assert (len(queue().batches), len(fake.pushes)) == (built, pushes)
-    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    (ahead,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.CARRY_MERGE]
+    assert ahead["onto"] == started["commit"] and ahead["base"] == lower.candidate
+    assert (len(queue().batches), len(fake.pushes)) == (built + 1, pushes + 1)
+    third = queue().batch(queue().member("proj-a/c-round", "B1").batch)
+    assert third.on == upper.id and third.main == ahead["commit"]
+    assert fake.pushes[-1][0] == third.candidate
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert repo.rev("main") == head
     assert fake.checks[-1]["place"] == batching.carry_place_of(settings.load(), "proj-a")
@@ -1504,6 +1511,7 @@ def test_a_short_pass_reads_ci_and_takes_the_red_paths_short_steps_with_short_bo
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
+    configure_cap(configure, 1)  # at 1 nothing more stacks, during the check too
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN
@@ -1555,6 +1563,7 @@ def test_back_to_back_carries_put_off_what_follows_each_start_until_a_pass_start
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
     lower, upper = make_stack(ready, fake, lander_pass)
+    configure_cap(configure, 1)  # at 1 nothing more stacks, during the checks too
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN

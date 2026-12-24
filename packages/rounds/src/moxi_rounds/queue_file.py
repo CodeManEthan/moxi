@@ -231,6 +231,8 @@ BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
+#: The kind of a `run` event that lists a red batch's failures, once past its rerun.
+FAILURES_KIND = "failures"
 #: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 #: What a level's `as_set` may say of how its members run.
@@ -504,6 +506,19 @@ class Batch:
     comparison: str | None = None
     beside: bool = False
     alone: bool = False
+
+
+def deciding_jobs_run(batch: Batch) -> bool:
+    """Whether the jobs that decide `batch` may still run: false once its newest read is
+    green, or red or cancelled with its failures listed (past its rerun). A batch that
+    reads green may still hold runners for jobs that gate nothing."""
+    read = next((one for one in reversed(batch.runs) if one.get("kind") == READ_KIND),
+                None)
+    reading = None if read is None else read.get("reading")
+    if reading == GREEN:
+        return False
+    return not (reading in (RED, "cancelled")
+                and any(one.get("kind") == FAILURES_KIND for one in batch.runs))
 
 
 @dataclass(frozen=True)
