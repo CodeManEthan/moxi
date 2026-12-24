@@ -276,32 +276,43 @@ DISPLAY_UP = display.status().available
 
 @pytest.mark.skipif(not DISPLAY_UP, reason="no separate display can be made here: "
                     + display.status().detail)
-def test_an_agents_open_on_its_own_display_reuses_and_closes(run, account_places, added,
+def test_an_agents_open_on_its_own_display_reuses_and_closes(run, account_places, store,
                                                              monkeypatch):
+    # The supervisor runs in a process of its own, where this test's stand-ins for the
+    # network check don't reach: there the real check closes an agent's open of a
+    # profile with no recorded network. A profile whose sites are all on this computer
+    # has no network to check, so the open stands while the test reuses it.
+    assert run("add", "work", "--dir", store, "--engine", "chrome", "--site",
+               "localhost")[0] == 0
+    url = "http://localhost:9/start"
     monkeypatch.setattr(launch, "agent_missing", lambda places, session: [])
     monkeypatch.setattr(launch, "pace_left", lambda places, name, gap: 0.0)
     monkeypatch.setenv("DISPLAY", ":4242")
-    code, out, err = run("open", "work", URL, agent=True)
+    code, out, err = run("open", "work", url, agent=True)
     assert code == 0, err
     record = lock.read_open(account_places, "work")
     assert f"DevTools endpoint {record.endpoint}" in out
     assert record.owner.kind == "agent" and record.display is not None
-    started = ran(added)
+    started = ran(store)
     assert "--remote-debugging-port=0" in started["argv"]
     assert started["argv"][-1] == launch.BLANK
 
     def commands():
-        log = Path(added) / "fake-devtools.jsonl"
+        log = Path(store) / "fake-devtools.jsonl"
         if not log.exists():
             return []
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert until(lambda: {"method": "Page.navigate", "params": {"url": URL}} in [
+    assert until(lambda: {"method": "Page.navigate", "params": {"url": url}} in [
         {key: one[key] for key in ("method", "params")} for one in commands()])
     first = [one["method"] for one in commands()]
     assert first.index("Fetch.enable") < first.index("Runtime.runIfWaitingForDebugger") \
         < first.index("Page.navigate")
     assert started["env"].get("DISPLAY") != ":4242"
-    code, out, _ = run("open", "work", URL, agent=True)
+    # The supervisor's watches poll every WATCH_S from the first page on: none of them
+    # ends the open in a second of polls.
+    assert not until(lambda: lines(account_places, "close"), timeout_s=1.0)
+    assert proc.alive(record.browser)
+    code, out, _ = run("open", "work", url, agent=True)
     assert code == 0 and "is open already" in out
     assert lock.read_open(account_places, "work").generation == record.generation
     assert run("close", "work", agent=True)[0] == 0
