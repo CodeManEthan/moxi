@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- services' guards name the settings each of them reads, in `SETTING_KEYS` beside
+  `GUARDS`: each guard's switch, and no other setting.
 - The schedule guard refuses `moxi launcher answer` handed on by another program
   (`script -c`, `ssh`, `setsid`, `sudo`, `systemd-run`, `tmux`, `screen` and the like),
   `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a

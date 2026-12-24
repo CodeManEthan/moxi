@@ -1062,7 +1062,8 @@ def _schema_of(module: str):
     from moxi import config as moxi_config
     from moxi import modules
 
-    found = modules.load(module)
+    # The announcement alone: a switch is read without importing the module's API.
+    found = modules.announced(module)
     if found.state != modules.PRESENT:
         raise LookupError(f"module {module} is {found.state}")
     return moxi_config.schema_for(found)
