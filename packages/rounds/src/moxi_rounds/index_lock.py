@@ -54,32 +54,32 @@ def free(place: Path, git_dir: Path | None, *, holding: bool,
     remove it by the module docstring's rule. `users` stands in for the read of the
     processes that have `place` (`users_of`)."""
     if git_dir is None:
-        return Freed(True)
+        return Freed(ok=True)
     path = git_dir / LOCK_NAME
     try:
         made = path.stat().st_mtime
     except FileNotFoundError:
-        return Freed(True)
+        return Freed(ok=True)
     except OSError as exc:
-        return Freed(False, why=f"git's {path} can't be read: {exc}")
+        return Freed(ok=False, why=f"git's {path} can't be read: {exc}")
     if not holding:
-        return Freed(False, why=f"git's {path} is there, and this process doesn't hold "
+        return Freed(ok=False, why=f"git's {path} is there, and this process doesn't hold "
                                 "the lander lock")
     age = clock() - made
     if age <= STALE_S:
-        return Freed(False, why=f"git's {path} is there, {max(age, 0.0):.0f} s old; it is "
+        return Freed(ok=False, why=f"git's {path} is there, {max(age, 0.0):.0f} s old; it is "
                                 f"taken for a leftover only past {STALE_S:.0f} s")
     found = (users or users_of)(place)
     if found:
-        return Freed(False, why=f"git's {path} is there, and a process of this user may "
+        return Freed(ok=False, why=f"git's {path} is there, and a process of this user may "
                                 f"be using the worktree: {'; '.join(found[:3])}")
     try:
         path.unlink()
     except FileNotFoundError:
-        return Freed(True)
+        return Freed(ok=True)
     except OSError as exc:
-        return Freed(False, why=f"git's {path} could not be removed: {exc}")
-    return Freed(True, removed=path)
+        return Freed(ok=False, why=f"git's {path} could not be removed: {exc}")
+    return Freed(ok=True, removed=path)
 
 
 def _folded(path: str) -> str:

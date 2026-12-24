@@ -822,8 +822,8 @@ def test_a_paused_queue_reads_as_paused_first(repo, configure):
 
 def test_the_doctor_no_longer_says_the_lander_stops_at_a_bad_line(repo, configure):
     join()
-    with queue_file.queue_file(REPO).open("a", encoding="utf-8") as out:
-        out.write("not json\n")
+    with queue_file.queue_file(REPO).open("a", encoding="utf-8") as queue_fh:
+        queue_fh.write("not json\n")
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
     assert "stops at it" not in row.detail
     assert "each pass of the lander fails at it" in row.detail

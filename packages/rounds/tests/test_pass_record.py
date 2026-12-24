@@ -222,7 +222,7 @@ def test_a_send_comms_still_tries_is_tried_again_each_pass_until_it_settles(fenc
 
 
 @pytest.mark.parametrize("loop", ["lander-proj/a", "lander-proj a"])
-def test_a_loop_name_is_kept_inside_the_records_folder(fenced, loop):
+def test_a_loop_name_is_kept_inside_the_records_dir(fenced, loop):
     path = pass_record.path(loop)
     assert path.parent.name == pass_record.RECORDS_DIR and path.suffix == ".json"
     assert "/" not in path.name and " " not in path.name

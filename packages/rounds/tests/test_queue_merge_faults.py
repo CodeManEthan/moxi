@@ -421,8 +421,8 @@ def unreadable(tmp_path, name: str = ROUND):
     """Break `name`'s round log with a line that is no event; a call that mends it."""
     path = round_log_of(tmp_path, name)
     kept = path.read_bytes()
-    with path.open("a", encoding="utf-8") as out:
-        out.write("not an event\n")
+    with path.open("a", encoding="utf-8") as log_fh:
+        log_fh.write("not an event\n")
     return lambda: path.write_bytes(kept)
 
 
