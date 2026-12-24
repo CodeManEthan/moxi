@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
+  `moxi install comms`, which `moxi install` refuses until comms' first release.
+- `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
+  package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
+  and a receipt it can write back. A no stops it with nothing changed, and names the fix.
+  Before, the teardown, units and skills went first, and the module was left installed
+  without them. A package step that fails all the same now names `moxi install <module>`,
+  which sets them up again.
 - A timer's gate, `moxi run`, skips its runs while the timer's pause record (in the
   core's state directory, `pauses/<module>-<name>.json`) holds an entry that is kept or
   whose end is ahead: one run line with the new result `paused`, exit 0 (a skip under
