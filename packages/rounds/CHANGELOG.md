@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The start lines read the key from the environment without loading comms, and read the
+  index in a thread of their own from then on, beside the launcher's reads; the index is
+  read at a glance (`index.glance`: the key's open rounds in full, every other round from
+  its row while its log keeps the row's length). A skip read still running at the bound
+  gives `rounds: not read in time (moxi rounds list --lead KEY)`, and a tender whose
+  handoff is late gets `queue: not read in time`.
 - The start lines end within 70% of turns' `listen.wait_ms` (1.4 s of its 2.0 s), counted
   from the ask's arrival: the reads run in a daemon thread, and the ask answers with what
   it has at the bound. Each round shown keeps a line: its `next` line where it was read in

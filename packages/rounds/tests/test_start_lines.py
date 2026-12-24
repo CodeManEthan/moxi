@@ -576,6 +576,84 @@ def test_an_index_not_read_in_time_says_so_in_one_line(rounds_of, monkeypatch, n
         f"rounds: not read in time (moxi rounds list --lead {LEAD})"]
 
 
+def test_the_key_is_read_from_the_env_without_loading_comms(monkeypatch):
+    def no_load(name, interface):
+        raise AssertionError(f"{name} loaded for the key")
+
+    monkeypatch.setattr(start_lines, "_load", no_load)
+
+    assert start_lines._key(ENV) == LEAD
+    assert start_lines._key({}) is None
+
+
+def test_the_keys_variable_is_comms_own():
+    from moxi import modules
+
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    found = modules.load("comms", interface=2)
+    assert found.ok, found
+
+    assert start_lines.COMMS_NAME_ENV == found.api.NAME_ENV
+
+
+def test_the_index_is_read_beside_the_skip_read_not_after_it(rounds_of, monkeypatch,
+                                                             no_tender, held):
+    rounds_of("one")
+    stand_in(monkeypatch, Seats())
+    real = start_lines._led
+    indexed = threading.Event()
+
+    def led(key, settings):
+        try:
+            return real(key, settings)
+        finally:
+            indexed.set()
+
+    def skipped(env):
+        # The launch's skip read ends only once the index has been read.
+        indexed.wait(60)
+        return False
+
+    monkeypatch.setattr(start_lines, "_led", led)
+    monkeypatch.setattr(start_lines, "_skipped", skipped)
+
+    found = lines(bound_s=HELD_BOUND_S)
+
+    assert found[0] == "rounds: you lead 1 open round."
+    assert found[1].startswith("proj-a/one: next: ")
+    assert not any("not read in time" in line for line in found)
+
+
+def test_a_skip_read_not_read_in_time_says_so_in_one_line(rounds_of, monkeypatch,
+                                                          no_tender, held):
+    rounds_of("one")
+    stand_in(monkeypatch, Seats())
+    monkeypatch.setattr(start_lines, "_skipped", held(value=False))
+
+    assert lines(bound_s=HELD_BOUND_S) == [
+        f"rounds: not read in time (moxi rounds list --lead {LEAD})"]
+
+
+def test_a_tender_whose_handoff_is_not_read_in_time_is_told_the_queue_is_late(
+        rounds_of, monkeypatch, held):
+    rounds_of("one", lead="someone-else")
+    monkeypatch.setattr(start_lines, "_is_tender", lambda key: key == LEAD)
+    stand_in(monkeypatch, Seats())
+    monkeypatch.setattr(start_lines, "_seat", held())
+
+    assert lines(bound_s=HELD_BOUND_S) == ["queue: not read in time"]
+
+
+def test_where_whether_the_key_is_the_tender_is_late_no_queue_line_is_given(
+        rounds_of, monkeypatch, held):
+    rounds_of("one", lead="someone-else")
+    monkeypatch.setattr(start_lines, "_is_tender", held(value=True))
+    stand_in(monkeypatch, Seats())
+
+    assert lines(bound_s=HELD_BOUND_S) == []
+
+
 def test_what_a_read_gives_after_the_ask_has_answered_is_dropped():
     reading = start_lines._Reading(ENV, "/work", None)
     assert reading._keep(key=LEAD)
@@ -594,8 +672,9 @@ def test_the_process_ends_at_the_bound_with_a_read_still_running(tmp_path):
         from moxi_rounds import queue_read
         sl._key = lambda env: "lead-a"
         sl._skipped = lambda env: False
-        sl._seat = lambda key, cwd: sl.Seat(key, "2026-12-20T10:00:00Z", "since then",
-                                            False)
+        sl._is_tender = lambda key: False
+        sl._seat = lambda key, cwd, tender: sl.Seat(key, "2026-12-20T10:00:00Z",
+                                                    "since then", tender)
         step = {"step": "docket", "stage": None, "state": "ready"}
         sl._led = lambda key, settings: ([sl.Led("p/one", "/nowhere", step,
                                                  is_open=True)], [], frozenset())
