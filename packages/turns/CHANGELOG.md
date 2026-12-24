@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The run-limit guard lets every call through in a session whose environment has no
+  `MOXI_TURNS_RUN_LIMIT`, also when the guard is on `guards.run`, where it refused every
+  call before; a stamp that is there and doesn't read (empty, blank or broken) still
+  refuses every call. `moxi doctor`'s rows for the run-limit and tool-list guards, which a
+  launch turns on, say so and no longer offer `moxi config set turns guards.run --add`.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can

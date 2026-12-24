@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
+  ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
+  started before and its adapter waited for the name, so a headless launch's brief went
+  to nobody.
+- A child's streamed finding that reaches a Codex, OpenCode, ACP or Pi session between
+  turns goes to turns as a finding, and only the final report ends the call; such a
+  finding ended the call before, as a report.
 - The chat tools' answers set out each message as the session's mail does: in the text
   of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
   text is indented two spaces on every line, whatever line breaks it holds, and ends
