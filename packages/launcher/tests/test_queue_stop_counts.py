@@ -20,7 +20,7 @@ from test_tick import (Comms, Usage, add, end_row, end_row_dead, find, notice_te
                        write_brief_result, write_rotation)
 
 #: The keys a build job's run gets at its settle.
-TREE_KEYS = ("start_tree", "end_tree", "progress")
+TREE_KEYS = ("start_tree", "end_tree", "start_work_tree", "end_work_tree", "progress")
 
 
 @pytest.fixture(autouse=True)
@@ -142,12 +142,6 @@ def _nothing(work: Path, earlier: list[str]) -> None:
     pass
 
 
-def _uncommitted(work: Path, earlier: list[str]) -> None:
-    (work / "left.txt").write_bytes(b"not committed\n")
-    git(work, "add", "--", "left.txt")
-    (work / "untracked.txt").write_bytes(b"not added\n")
-
-
 @pytest.mark.parametrize(("do", "slices"), [
     (_empty, 1),
     (_amend, 1),
@@ -155,10 +149,8 @@ def _uncommitted(work: Path, earlier: list[str]) -> None:
     (_reset, 2),
     (_nothing, 0),
     (_nothing, 1),
-    (_uncommitted, 0),
-    (_uncommitted, 1),
 ], ids=["empty-commit", "amend", "revert-to-first", "reset-to-earlier",
-        "no-commit-first-run", "no-commit", "uncommitted-first-run", "uncommitted"])
+        "no-commit-first-run", "no-commit"])
 def test_a_run_that_leaves_no_new_tree_spends_one(tmp_path, monkeypatch, do, slices):
     job = build_job(tmp_path)
     work = work_dir(tmp_path)
@@ -229,6 +221,184 @@ def test_context_ends_before_the_first_real_commit_fail_the_job_at_the_cap(
     [text] = [one for one in told(comms) if "context-handoff-loop" in one]
     assert "3 context ends that left no new tree reached its cap" in text
     assert "verified" not in text
+
+
+# -- the work tree ------------------------------------------------------------------------
+
+
+def _staged_and_untracked(work: Path) -> None:
+    (work / "left.txt").write_bytes(b"not committed\n")
+    git(work, "add", "--", "left.txt")
+    (work / "untracked.txt").write_bytes(b"not added\n")
+
+
+@pytest.mark.parametrize("slices", [0, 1], ids=["first-run", "after-a-slice"])
+def test_uncommitted_work_is_progress_and_spends_nothing(tmp_path, monkeypatch, slices):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    for n in range(slices):
+        real(work, f"slice-{n}")
+        job = context_end(find("j"))
+    launched = find("j").last_run
+    assert launched["start_work_tree"] == tree(work)
+    _staged_and_untracked(work)
+    job = context_end(find("j"))
+    settled = job.runs[-2]
+    assert settled["progress"] is True
+    assert settled["end_tree"] == settled["start_tree"] == tree(work)
+    assert settled["end_work_tree"] == tick.work_tree(str(work)) != tree(work)
+    assert settled["context_handoff"] == {"notice_at": 1.0, "spent": False}
+    assert tick._context_handoffs(job.runs) == 0
+
+
+def test_going_on_in_a_file_already_changed_is_progress_and_stopping_is_not(
+        tmp_path, monkeypatch):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    for words in (b"start\nmore\n", b"start\nmore\nand more\n"):
+        (work / "start.txt").write_bytes(words)
+        job = context_end(find("j"))
+        assert job.runs[-2]["progress"] is True
+    assert job.last_run["start_work_tree"] == job.runs[-2]["end_work_tree"]
+    job = context_end(find("j"))
+    assert job.runs[-2]["progress"] is False
+    assert tick._context_handoffs(job.runs) == 1
+
+
+def test_a_work_tree_an_earlier_run_left_is_no_progress(tmp_path, monkeypatch):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    for words in (b"one\n", b"two\n", b"one\n"):
+        (work / "start.txt").write_bytes(words)
+        job = context_end(find("j"))
+    assert [run["progress"] for run in job.runs[:3]] == [True, True, False]
+    assert job.runs[2]["end_work_tree"] == job.runs[0]["end_work_tree"]
+    git(work, "checkout", "-q", "--", "start.txt")
+    job = context_end(find("j"))
+    assert job.runs[3]["progress"] is False
+    assert job.runs[3]["end_work_tree"] == job.runs[0]["start_work_tree"] == tree(work)
+
+
+def test_a_job_that_only_goes_round_with_uncommitted_work_still_ends(
+        tmp_path, monkeypatch):
+    fire(monkeypatch)
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    _staged_and_untracked(work)
+    job = unasked(job)
+    assert job.runs[0]["progress"] is True
+    comms = Comms()
+    for _ in range(3):
+        job = unasked(find("j"), comms)
+    assert [run["progress"] for run in job.runs] == [True, False, False, False]
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+
+
+def test_an_ignored_file_is_no_progress(tmp_path, monkeypatch):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    (work / ".gitignore").write_bytes(b"*.log\n")
+    git(work, "add", "--", ".gitignore")
+    git(work, "commit", "-q", "-m", "ignore logs")
+    job = context_end(find("j"))
+    assert job.runs[0]["progress"] is True
+    (work / "run.log").write_bytes(b"a log\n")
+    job = context_end(find("j"))
+    assert job.runs[1]["progress"] is False
+    assert job.runs[1]["end_work_tree"] == tree(work)
+
+
+def _folder(work: Path) -> dict[str, object]:
+    """What a person or a build sees of `work`: its files, index, refs and status."""
+    git_dir = Path(git(work, "rev-parse", "--absolute-git-dir"))
+    return {"files": sorted((str(p.relative_to(work)), p.read_bytes())
+                            for p in work.rglob("*") if p.is_file() and ".git" not in p.parts),
+            "index": (git_dir / "index").read_bytes(),
+            "refs": git(work, "for-each-ref"), "head": git(work, "rev-parse", "HEAD"),
+            "status": git(work, "--no-optional-locks", "status", "--porcelain", "-z",
+                          "--untracked-files=all"),
+            "git_files": sorted(str(p.relative_to(git_dir)) for p in git_dir.rglob("*")
+                                if p.is_file() and "objects" not in p.parts)}
+
+
+def test_reading_the_work_tree_changes_nothing_but_adds_objects(tmp_path, monkeypatch):
+    work = repo(tmp_path)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tick.tempfile, "tempdir", str(temp))
+    (work / "start.txt").write_bytes(b"changed\n")
+    (work / "staged.txt").write_bytes(b"staged\n")
+    git(work, "add", "--", "staged.txt")
+    (work / "staged.txt").write_bytes(b"staged, then changed\n")
+    (work / "untracked.txt").write_bytes(b"untracked\n")
+    before = _folder(work)
+    found = tick.work_tree(str(work))
+    assert _folder(work) == before
+    assert list(temp.iterdir()) == []
+    listed = git(work, "ls-tree", "-r", "--name-only", found).split("\n")
+    assert listed == ["staged.txt", "start.txt", "untracked.txt"]
+    assert git(work, "show", f"{found}:staged.txt") == "staged, then changed"
+    assert tick.work_tree(str(work)) == found
+    (work / "start.txt").unlink()
+    assert "start.txt" not in git(work, "ls-tree", "-r", "--name-only",
+                                  str(tick.work_tree(str(work))))
+
+
+def test_reading_the_work_tree_of_a_repository_with_no_index_starts_from_head(tmp_path):
+    work = repo(tmp_path)
+    (Path(git(work, "rev-parse", "--absolute-git-dir")) / "index").unlink()
+    assert tick.work_tree(str(work)) == tree(work)
+    assert tick.work_tree(str(tmp_path / "nowhere")) is None
+
+
+def test_a_run_launched_without_a_work_tree_is_read_by_its_head(tmp_path, monkeypatch):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    job = set_runs(job, [{k: v for k, v in job.last_run.items()
+                          if k != "start_work_tree"}])
+    _staged_and_untracked(work)
+    job = context_end(job)
+    settled = job.runs[0]
+    assert settled["progress"] is False
+    assert "end_work_tree" not in settled
+    assert tick._context_handoffs(job.runs) == 1
+
+
+@pytest.mark.parametrize("failure", ["fails", "outlasts"])
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_a_work_tree_read_that_fails_or_outlasts_is_no_progress_by_itself(
+        tmp_path, monkeypatch, failure, committed):
+    job = build_job(tmp_path)
+    work = work_dir(tmp_path)
+    fire(monkeypatch, notice=1.0)
+    _staged_and_untracked(work)
+    if committed:
+        real(work, "a")
+    real_run = subprocess.run
+    waits: list[float] = []
+
+    def run(argv, *args, **kwargs):
+        if isinstance(argv, list) and "write-tree" in argv:
+            waits.append(kwargs.get("timeout"))
+            if failure == "outlasts":
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: bad object")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(tick.subprocess, "run", run)
+    write_handoff(job, "state: left")
+    end_row(job.request_id, 0)
+    settle()
+    monkeypatch.setattr(tick.subprocess, "run", real_run)
+    settled = find("j").runs[0]
+    assert settled["progress"] is committed
+    assert "end_work_tree" not in settled
+    assert waits and all(0 < wait <= tick.TREE_WAIT_S for wait in waits)
 
 
 # -- a tree that can't be read --------------------------------------------------------------

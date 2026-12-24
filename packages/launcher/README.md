@@ -3872,12 +3872,21 @@ other outcomes in between don't reset; the one that reaches it fails the job
 its brief, spends one only for a run with no known commit. A run that committed records
 `spent: false` on that `context_handoff` and the count leaves it out; the job is told
 that it was not spent. A record with no `spent` key counts, and every other job spends
-on each such continuation. A build job's run reads progress by its tree instead: it
-spends one only when the tree it left is one the job's runs started on or left, or can't
-be read (outside git, no starting HEAD, a read that fails or takes over 2 seconds), and
-records `start_tree`, `end_tree` and `progress` on the run, which `queue show` prints; a
-run recorded without `progress` is read by its commits, and the first run's starting
-HEAD still gives the job's first tree. A fix job also runs at most 10 sessions in total: a run that
+on each such continuation. A build job's run reads progress by its trees instead: it
+spends one only when both the tree of its HEAD and its work tree are ones the job's runs
+started on or left, or can't be read (outside git, no starting HEAD, a read that fails
+or takes over 2 seconds). The work tree is what the folder holds, read by content:
+work left uncommitted counts, so does more work in a file already changed, an untracked
+file counts and an ignored one doesn't, and a run that leaves the work tree as an
+earlier run left it made none. The queue reads it at the run's launch and at its end
+through a second index file outside the folder, so the folder's index, refs and files
+stay as they were; the blobs and trees it hashes stay in the repository's objects,
+reachable from no ref, until git's `gc` prunes them. A work tree that can't be read is
+no progress by itself, and the HEAD's tree still decides. The run records `start_tree`,
+`end_tree`, `start_work_tree`, `end_work_tree` and `progress`, which `queue show`
+prints; a run whose launch recorded no `start_work_tree` is read by its HEAD's tree
+alone, a run recorded without `progress` is read by its commits, and the first run's
+starting HEAD still gives the job's first tree. A fix job also runs at most 10 sessions in total: a run that
 would continue it after its 10th, whatever that run ended with, fails the job
 `session-cap`, told with the run's reason and its hand-off file when it wrote one, and
 jobs bound `--after` it are held as after any failure. A 10th run that ends the job ends
@@ -3887,7 +3896,7 @@ has had that many runs fails it `marked-run-bound`, told with the count, how the
 ended and its hand-off file when it wrote one, and jobs bound `--after` it are held. Every
 run counts, whatever it did: a cut-off, a rate-limited or a lost run too. A run that ends
 the job ends it as any run does, and a lower bound comes before a fix job's 10. With the
-bound at 0, a build job whose every run leaves a new tree goes on with no bound on its
+bound at 0, a build job whose every run makes progress goes on with no bound on its
 runs, each run bounded only by its own wall clock. A `state: done` hand-off is `done`
 whatever fired. Off-branch, removal, a turn's failure or rate limit, a lost run, the
 wall-clock bound and `blocked` settle as before the marks are read. An unverified
@@ -3921,8 +3930,8 @@ whose first line names no state, the waiter writes it one before the `ended` eve
 whether its tree was clean; text the file held follows under a line that says the run
 wrote it. Such an end settles by the hand-off like any other, with no completed turn
 needed: `blocked` fails the job, `done` ends it done, `left` continues it `left`,
-as a context end, a mark fired or not: it spends `queue.context_handoffs` when it left no
-new tree, records `stop_idle` on its `context_handoff`, and never counts toward the
+as a context end, a mark fired or not: it spends `queue.context_handoffs` when it made no
+progress, records `stop_idle` on its `context_handoff`, and never counts toward the
 `hand-off-loop`; the notify name is told how many minutes after its last
 hand-in step the queue ended it. At the wall clock the waiter of a latched build run
 reads the hand-in once more, and the `ended` event and the run carry `in_hand_in`: true

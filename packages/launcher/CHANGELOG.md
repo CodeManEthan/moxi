@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A build job's run that leaves work uncommitted now makes progress: the queue reads its
+  folder's work tree by content at the run's launch and end (`start_work_tree`,
+  `end_work_tree`), untracked files included and ignored ones not, through a second
+  index outside the folder, and a run makes progress when its HEAD's tree or its work
+  tree is none the job's runs started on or left. Such a run no longer spends
+  `queue.context_handoffs` or counts toward the `hand-off-loop`; one that leaves the
+  work tree as an earlier run left it still does. A run launched before this reads by
+  its HEAD's tree alone.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.

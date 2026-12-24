@@ -168,9 +168,9 @@ completed turn whose hand-off reads `state: left`, `continuing`
 queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
 that no wrap-up asked for, each from a run that made no progress, `failed` `hand-off-loop`
-(a run that made progress breaks the row: a build job's run that left a new tree, any
-other run that committed; a run its run limit stopped counts too; the notice names the
-three hand-off files); a
+(a run that made progress breaks the row: a build job's run that left a new tree or
+work tree, any other run that committed; a run its run limit stopped counts too; the
+notice names the three hand-off files); a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
 stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
@@ -201,9 +201,10 @@ and a `hand_in_root` of its own) whose run would continue it, or leave it waitin
 it has had `queue.marked_runs` runs (0, the default, bounds none) fails
 `marked-run-bound`, told with the count, the run's reason and its hand-off when it wrote
 one; every run counts, whatever it did, and a lower bound comes before the fix job's
-cap. A build job's run made progress when the tree it left (`run_trees`) is none the
-job's runs started on or left; a fix or build job without a `hand_in_root` reads its
-run's commits instead, progress being a known commit list that is not empty. Either
+cap. A build job's run made progress when its HEAD's tree or its work tree, what its
+folder holds uncommitted included (`run_trees`), is none the job's runs started on or
+left; a fix or build job without a `hand_in_root` reads its run's commits instead,
+progress being a known commit list that is not empty. Either
 spends `queue.context_handoffs` only for a context end with no progress, including a
 tree or commit list that can't be read and a run outside git; a build job's run its
 waiter ended past its stop is such a context end, a mark fired or not, and records
@@ -230,9 +231,13 @@ marked round job also gets its confirmed round directory as a stop root where us
 offers it; a `hand_in_root` the job carries decides over that one.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a build job's run also records the trees it started on and left
-(`start_tree`, `end_tree`, each where git reads it) and `progress`, true or false, read
-by `run_trees` within `TREE_WAIT_S` a read. The commit list decides nothing about a
-build job's loop caps; a run without `progress` is read by its commits. A job that
+(`start_tree`, `end_tree`, each where git reads it), the work trees it started on and
+left (`start_work_tree` at its launch, `end_work_tree`; `work_tree` reads them by
+content, untracked files included and ignored ones not, through a second index outside
+the folder, so nothing a person or a build sees changes), and `progress`, true or
+false, read by `run_trees` within `TREE_WAIT_S` a read. A run with no
+`start_work_tree` is read by its HEAD's tree alone. The commit list decides nothing
+about a build job's loop caps; a run without `progress` is read by its commits. A job that
 first settles `done` with other than one commit across its runs tells its notify name
 once. The count changes nothing else but this: a job whose work
 is `build` (a fork base's included) that would end `done` with no commit, and whose last
@@ -311,6 +316,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -1971,7 +1977,8 @@ class _Tick:
                          **({"usage_started_at": time.time()}
                             if selected or isinstance(observed, usage_client.Selected)
                             else {}),
-                         **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
+                         **git_at(cwd), **start_work_tree(job, cwd), **baseline,
+                         **_reuse_marks(planned, fresh_why),
                          **marks_choice.as_run(item.harness),
                          **outside_marks(job, item.harness, marks_choice)})
             launch_detail = {"request_id": request_id, "entry": item.name,
@@ -2964,11 +2971,12 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
             for ref in refs]
 
 
-def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
+def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S,
+         env: Mapping[str, str] | None = None) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
                                stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
-                               check=False)
+                               check=False, env=None if env is None else dict(env))
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
@@ -3275,8 +3283,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 behind = True
         elif not run.get("wrap_asked") and not _made_progress(commits):
             # A hand-off the queue asked for continues with no count, as does one from a
-            # run that made progress (a new tree for a build job's run, else a commit);
-            # one nobody asked for from a run with none counts toward the hand-off loop.
+            # run that made progress (a new tree or work tree for a build job's run, else
+            # a commit); one nobody asked for from a run with none counts toward the
+            # hand-off loop.
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
@@ -3869,9 +3878,9 @@ def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) ->
     """Whether this context end spends one of `queue.context_handoffs`.
 
     A fix or build job spends only when its run made no progress (`_made_progress`): for
-    a build job's run, no new tree; for another's, a commit list known and empty, or
-    unknown. Every other job spends. `commits` is what `run_commits` returned for the
-    run, with what `run_trees` returned for a build job's run."""
+    a build job's run, no new tree or work tree; for another's, a commit list known and
+    empty, or unknown. Every other job spends. `commits` is what `run_commits` returned
+    for the run, with what `run_trees` returned for a build job's run."""
     if _brief_role(job) not in COMMITTING_ROLES:
         return True
     return not _made_progress(commits)
@@ -3895,8 +3904,8 @@ def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
     The record is the marks that fired, and `stop_idle` true for a build job's run its
     waiter ended past its stop (`stop_idle`). A run that spends nothing adds `spent`
     false. A fix or build job's run that made progress continues and spends nothing; the
-    job is told `words` with that progress (that a build job's run left a new tree, else
-    the commit count) and `context_handoffs not spent`.
+    job is told `words` with that progress (that a build job's run left a new tree or work
+    tree, else the commit count) and `context_handoffs not spent`.
     """
     run = runs[-1]
     run["wrap_asked"] = True
@@ -3962,11 +3971,18 @@ def run_commits(run: Mapping[str, Any], began: str | None = None) -> dict[str, A
 
 def run_trees(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The last of a build job's `runs`, read at its settle: the tree of its folder's HEAD
-    (`end_tree`), the tree of the HEAD it started on (`start_tree`, from its `head`), and
-    whether it made progress (`progress`): its end tree is none of the trees the job's
-    runs started on or left, the first run's read from its `head` where its record holds
-    no `start_tree`. A tree that can't be read (no folder, no `head`, outside git, a read
-    that fails or outlasts `TREE_WAIT_S`) is no progress, and each tree read is recorded."""
+    (`end_tree`), the tree of the HEAD it started on (`start_tree`, from its `head`), the
+    tree of its folder's work tree (`end_work_tree`, by `work_tree`) where its launch read
+    the one it started on (`start_work_tree`), and whether it made progress (`progress`).
+
+    It made progress when its end tree is none of the trees the job's runs started on or
+    left, the first run's read from its `head` where its record holds no `start_tree`, or
+    when its end work tree is none of those trees and none of the work trees the job's
+    runs started on or left. A run with no `start_work_tree` (a launch that couldn't read
+    it, or a record from before the launch read one) is read by its HEAD alone. A tree
+    that can't be read (no folder, no `head`, outside git, a read that fails or outlasts
+    `TREE_WAIT_S`) is no progress by itself, a HEAD tree that can't be read no progress at
+    all, and each tree read is recorded."""
     run = runs[-1]
     if not run.get("cwd"):
         return {"progress": False}
@@ -3975,6 +3991,9 @@ def run_trees(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     start_tree = _tree(work_dir, str(run["head"])) if run.get("head") else None
     found = {**({"start_tree": start_tree} if start_tree else {}),
              **({"end_tree": end_tree} if end_tree else {})}
+    end_work = work_tree(work_dir) if run.get("start_work_tree") else None
+    if end_work:
+        found["end_work_tree"] = end_work
     if not end_tree or not start_tree:
         return {**found, "progress": False}
     seen = {start_tree}
@@ -3986,7 +4005,13 @@ def run_trees(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if first_tree is None:
             return {**found, "progress": False}
         seen.add(first_tree)
-    return {**found, "progress": end_tree not in seen}
+    if end_tree not in seen:
+        return {**found, "progress": True}
+    if not end_work:
+        return {**found, "progress": False}
+    seen_work = seen | {str(one[key]) for one in runs
+                        for key in ("start_work_tree", "end_work_tree") if one.get(key)}
+    return {**found, "progress": end_work not in seen_work}
 
 
 def _tree(work_dir: str, rev: str) -> str | None:
@@ -3996,6 +4021,53 @@ def _tree(work_dir: str, rev: str) -> str | None:
         return None
     return _git(work_dir, "rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}",
                 wait_s=TREE_WAIT_S) or None
+
+
+def start_work_tree(job: queue_store.Job, work_dir: str) -> dict[str, str]:
+    """A build job's run's `start_work_tree`, read at its launch by `work_tree`; nothing
+    for another job, outside git, or when the read fails."""
+    if not round_step.is_build_job(job):
+        return {}
+    found = work_tree(work_dir)
+    return {"start_work_tree": found} if found else {}
+
+
+def work_tree(work_dir: str) -> str | None:
+    """The tree of what `work_dir`'s git work tree holds, by content: every tracked file
+    as it is on disk, deleted ones left out, and every untracked file that isn't ignored.
+    A clean work tree reads as its HEAD's tree.
+
+    It is read through a second index file in a temporary folder outside the work tree,
+    begun as a copy of the work tree's own index (else from HEAD), with `git add --all`
+    and `git write-tree`: the work tree's index, refs and files stay as they were. What
+    it leaves is objects: the blobs of files that differ from HEAD and the trees, loose
+    in the repository's object store, reachable from no ref, for git's own `gc` to prune.
+    None outside git, or when a step fails or the whole read outlasts `TREE_WAIT_S`."""
+    deadline = time.monotonic() + TREE_WAIT_S
+    git_dir = _git(work_dir, "rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
+    if not git_dir:
+        return None
+    quiet = ("-c", "core.fsmonitor=false", "-c", "index.splitIndex=false",
+             "-c", "gc.auto=0")
+    with tempfile.TemporaryDirectory(prefix="moxi-work-tree-",
+                                     ignore_cleanup_errors=True) as temp_dir:
+        index = Path(temp_dir) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        try:
+            shutil.copyfile(Path(git_dir) / "index", index)
+            steps: list[tuple[str, ...]] = []
+        except OSError:
+            steps = [("read-tree", "HEAD")]
+        steps += [("add", "--all"), ("write-tree",)]
+        found = None
+        for step in steps:
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                return None
+            found = _git(work_dir, *quiet, *step, wait_s=left_s, env=env)
+            if found is None:
+                return None
+        return found or None
 
 
 def job_commits(runs: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -4022,9 +4094,9 @@ def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
 
 def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
     """How many runs back ended with an unasked hand-off and no progress
-    (`_made_progress`): a build job's run that left a new tree, or another run whose
-    commits are known and not empty, breaks the row, and one whose tree or commits can't
-    be read counts."""
+    (`_made_progress`): a build job's run that left a new tree or work tree, or another
+    run whose commits are known and not empty, breaks the row, and one whose tree or
+    commits can't be read counts."""
     count = 0
     for one in reversed(runs):
         end = one.get("end") or {}
@@ -5003,4 +5075,5 @@ __all__ = ["BACKGROUND_STOPPED",
            "heads_up_offered",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "uncommitted", "waiter_alive", "wall_clock_cutoffs",
+           "start_work_tree", "work_tree",
            "worktree_baseline", "wrap_marks_note"]
