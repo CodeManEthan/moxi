@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - `moxi comms history NAME` and the session's `history` tool read a long record quickly
   for a name with few messages or none: a message that can't be the name's is passed
   over before it is parsed or its author looked up, and only the part of the record the
