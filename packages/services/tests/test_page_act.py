@@ -93,6 +93,20 @@ def notes(site, fake):
     return "notes/sync"
 
 
+@pytest.fixture
+def relay(site, fake, monkeypatch):
+    """A Moxi module, jotter, with a daemon behind a switch of its own, off: a Moxi row
+    an approval covers."""
+    from moxi_services import state
+
+    site.module("jotter", 'SUMMARY = "jotter"\n'
+                          'DAEMONS = {"relay": {"command": "moxi-jotter-relay", '
+                          '"switch": "relay.enabled"}}\n')
+    fake.modules[("jotter", "relay")] = Unit("daemon", enabled=False)
+    monkeypatch.setattr(state, "switch_on", lambda module, switch: switch is None)
+    return "jotter/relay"
+
+
 # -- each act -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name, on, active", [("start", False, True),
@@ -361,6 +375,88 @@ def test_with_no_request_waiting_the_digest_alone_approves(fake):
     assert found["state"] == "done", found
     assert standing().digest == shown["digest"]
     assert get("/api/row", "id=nightly")[1]["approve"]["why"] == pagehandlers.NO_BLOCK_APPROVED
+
+
+def test_a_press_on_the_open_request_after_the_row_changed_approves_nothing_and_asks_again(
+        fake):
+    request = a_waiting_timer()
+    # The row changes while its request stays open: the press shows the request as it was.
+    store.write(lambda conn: store._set(conn, "nightly", "test", "argv",
+                                        json.dumps([PY, "-V"])))
+    found = ended(accepted(act("approve", "nightly", request=request.id,
+                               digest=request.digest)))
+    assert found["state"] == "refused" and found["code"] == 3, found
+    assert "changed while the question stood" in found["lines"][0], found
+    ledger = store.read_ledger()
+    assert standing() is None
+    again = ledger.waiting("services/nightly")
+    assert again is not None and again.id != request.id and again.digest != request.digest
+    assert ledger.request(request.id).end_reason is not None
+    assert again.block.split("\n") == get("/api/row", "id=nightly")[1]["approve"]["block"]
+
+
+def a_wide_timer(name: str, wide: int) -> dict:
+    """A timer whose command line carries `wide` characters past ASCII; its row's read."""
+    assert acts.add_written(name, [PY, "\u00e9" * wide], is_timer=True, every="1h",
+                            caller=approvals.PERSON).ok
+    status, found = get("/api/row", f"id={name}")
+    assert status == 200, found
+    return found["approve"]
+
+
+def sent(block: list[str]) -> int:
+    """A block's length as the page server sends it: its JSON, escapes included."""
+    return len(json.dumps(block, separators=(",", ":")))
+
+
+def test_a_block_is_measured_as_it_is_sent_so_a_wide_one_is_long():
+    # 180,000 characters, fewer than 200,000, but over a megabyte as JSON escapes them.
+    shown = a_wide_timer("wide", 180_000)
+    assert shown == {"block": None, "code": None, "request": None, "digest": None,
+                     "why": pagehandlers.NO_BLOCK_LONG}
+
+
+def test_a_block_just_under_the_cap_is_shown_whole_and_one_over_is_long():
+    probe = a_wide_timer("wide0", 1000)["block"]
+    # Each added character past ASCII adds six to the JSON; names of one length.
+    wide = 1000 + (pagehandlers.BLOCK_MAX - sent(probe)) // 6
+    under = a_wide_timer("wide1", wide)
+    assert pagehandlers.BLOCK_MAX - 6 < sent(under["block"]) <= pagehandlers.BLOCK_MAX
+    assert under["why"] is None and under["digest"]
+    assert a_wide_timer("wide2", wide + 1)["why"] == pagehandlers.NO_BLOCK_LONG
+
+
+@pytest.mark.parametrize("name, end", [("approve", approvals.ENDED_APPROVED),
+                                       ("decline", approvals.ENDED_DECLINED)])
+def test_a_moxi_rows_approve_and_decline_go_with_the_mark(fake, relay, name, end):
+    assert acts.enable(relay, caller=approvals.other(name="an agent")).code == 3
+    request = store.read_ledger().waiting(relay)
+    assert request is not None
+    shown = get("/api/row", f"id={relay}")[1]["approve"]
+    assert (shown["request"], shown["digest"]) == (request.id, request.digest), shown
+    found = ended(accepted(act(name, relay, request=request.id, digest=request.digest)))
+    assert found["state"] == "done", found
+    ledger = store.read_ledger()
+    assert ledger.waiting(relay) is None and ledger.request(request.id).end_reason == end
+    if name == "approve":
+        assert standing(relay).way == approvals.WAY_PAGE
+        assert standing(relay).digest == request.digest
+    else:
+        assert standing(relay) is None
+        assert ledger.decline(relay).declined_by == approvals.BY_PAGE_PERSON
+    # Nothing is turned on: the row's unit stays off and no call names it.
+    assert fake.modules[("jotter", "relay")].enabled is False
+    assert not [c for c in fake.calls if c[0] in ("enable", "start") or "relay" in str(c[1:])
+                and c[0] not in ("status", "written")]
+
+
+def test_a_moxi_rows_approve_is_refused_without_the_mark(fake, relay, monkeypatch):
+    assert acts.enable(relay, caller=approvals.other(name="an agent")).code == 3
+    request = store.read_ledger().waiting(relay)
+    unmarked(monkeypatch)
+    assert refused(act("approve", relay, request=request.id,
+                       digest=request.digest)) == pagehandlers.NO_MARK
+    assert store.read_ledger().waiting(relay) == request and standing(relay) is None
 
 
 @pytest.mark.parametrize("route", ["/api/act", "/api/approve", "/api/decline"])

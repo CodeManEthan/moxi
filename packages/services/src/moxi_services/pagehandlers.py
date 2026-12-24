@@ -197,8 +197,11 @@ NO_MARK = ("This page was signed in from a run that isn't the operator's own ter
            "`moxi ui open` there.")
 #: Who asks, in a request a page without the person mark records.
 BY_UNMARKED = "the services page, opened without the person mark"
-#: The longest block, in characters, a row's read shows whole for a press to approve.
-BLOCK_MAX = 200_000
+#: The longest block a row's read shows whole for a press to approve, measured as it is
+#: sent: the length of its JSON, escapes included, as the page server writes it (ASCII,
+#: so each character past ASCII is six bytes or twelve). The row's own command line
+#: comes in the same answer, so the whole of it stays under the gateway's 1 MiB.
+BLOCK_MAX = 500_000
 #: Why `/api/row` gives no block to approve: no person mark on the request, nothing to
 #: approve, a block that can't be read, or one too long to show whole.
 NO_BLOCK_MARK, NO_BLOCK_APPROVED, NO_BLOCK_UNREAD, NO_BLOCK_LONG = (
@@ -629,7 +632,7 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
         if now.value is None:
             return {**none, "why": NO_BLOCK_UNREAD}
         block, digest, code = list(now.block), now.value, None
-    if sum(len(line) + 1 for line in block) > BLOCK_MAX:
+    if len(json.dumps(block, separators=(",", ":"))) > BLOCK_MAX:
         return {**none, "why": NO_BLOCK_LONG}
     return {"block": block, "code": code,
             "request": None if request is None else request.id, "digest": digest,

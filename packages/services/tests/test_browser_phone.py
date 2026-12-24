@@ -5,7 +5,8 @@ act of his daemon and his timer through the shell's sheet to its kept confirmed 
 Stop and a Run now followed to their ends, slots' server's Stop with the count it ends,
 no `Turn on` or `Turn off` on a Moxi row, no Remove; a waiting row's block through the
 gateway whole with the person mark and nothing of it without, and its Approve through the
-sheet; and no route of services' reached but the gateway's reads and the confirmed acts.
+sheet; and no route of services' reached but the gateway's reads and the confirmed acts; and a block
+just under the page's cap, past ASCII, through the gateway whole.
 
 The gateway mounts the phone's acts only on its socket endpoint, which no system takes
 yet, so for the acts-on tests the shell's document is served with its acts flag on, and
@@ -24,7 +25,10 @@ import secrets
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, acted, fake_site, get, seed, slots_said, unmarked, written
+from moxi_services import pagehandlers
+
+from browser_kit import (MARKS, acted, fake_site, forget, get, python, seed, slots_said,
+                         unmarked, written)
 
 WAIT_MS = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_MS
 _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
@@ -376,3 +380,42 @@ def test_a_waiting_rows_block_comes_whole_through_the_gateway_with_the_mark_and_
         assert set(seen) <= REACHED, seen
     finally:
         unmarked(base, gone=False)
+
+
+#: Adds a timer, off, whose command line carries `sys.argv[2]` characters past ASCII: too
+#: wide to pass through `seed`'s one argument.
+_WIDE = """\
+import sys
+from moxi_services import store
+
+name, wide = sys.argv[1], int(sys.argv[2])
+store.write(lambda conn: store.insert(conn, name=name, form="written", kind="timer",
+                                      by="test", argv=["/usr/bin/true", "\\u00e9" * wide],
+                                      every="1h", platform=sys.platform))
+"""
+
+
+def _sent(block: list[str]) -> int:
+    """A block's length as the page server sends it: its JSON, escapes included."""
+    return len(json.dumps(block, separators=(",", ":")))
+
+
+def test_a_block_just_under_the_cap_comes_whole_through_the_gateway(gw):
+    shell, bridge, _ = gw
+    cap = pagehandlers.BLOCK_MAX
+    try:
+        python(shell, _WIDE, "wide0", "1000")
+        probe = get(shell, "api/row?id=services/wide0")["approve"]["block"]
+        # Each added character past ASCII adds six to the JSON; the names are of one length.
+        wide = 1000 + (cap - _sent(probe)) // 6
+        python(shell, _WIDE, "wide1", str(wide))
+        desk = get(shell, "api/row?id=services/wide1")["approve"]
+        assert desk["why"] is None and cap - 6 < _sent(desk["block"]) <= cap, desk["why"]
+        phone = bridge.pair(shell)
+        status, headers, raw = phone.request("GET", "/m/services/api/row?id=services/wide1")
+        assert status == 200, (status, headers)
+        value = json.loads(raw) if isinstance(raw, bytes) else raw
+        assert value["approve"] == desk
+        assert value["row"]["argv"] is None, value["row"]
+    finally:
+        forget(shell, "wide0", "wide1")

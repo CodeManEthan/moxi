@@ -359,8 +359,17 @@ STOP_BODY = {"id": _ID, "ends": lb.Field("int", required=False, max=ENDS_MAX),
 #: A timer's run now; with `restart` a run in progress is ended first.
 RUN_BODY = {"id": _ID, "restart": _MAYBE_BOOL}
 #: The acts `/api/act` takes.
-ACTS = ("approve", "decline", "start", "stop", "restart", "run", "enable", "disable",
-        "remove")
+ACTS = (
+    "approve",
+    "decline",
+    "disable",
+    "enable",
+    "remove",
+    "restart",
+    "run",
+    "start",
+    "stop",
+)
 #: A digest's length at most, as a press sends it back.
 DIGEST_MAX = 128
 _DIGEST = lb.Field("string", max=DIGEST_MAX)
@@ -460,8 +469,40 @@ PAGE = lb.Page(
     ),
 )
 
-__all__ = ["ACTS", "ACT_BODY", "ACT_JOB_LENGTH", "ADD_BODY", "APPROVAL", "APPROVAL_BODY",
-           "APPROVE", "BUDGET", "DIGEST_MAX", "CHECKED", "DAYS", "ENDS", "ENDS_MAX", "KINDS",
-           "LAST_RUN", "ONE", "PAGE", "PROBLEM", "PROJECT", "PROJECTS", "ROW", "ROWS",
-           "ROW_BODY", "RUN", "RUN_BODY", "SESSION", "STATUS", "STATUS_ROUTE",
-           "STOP_BODY", "STREAK", "TIMING", "TODAY", "TOPIC", "UNIT", "VERDICT"]
+__all__ = [
+    "ACTS",
+    "ACT_BODY",
+    "ACT_JOB_LENGTH",
+    "ADD_BODY",
+    "APPROVAL",
+    "APPROVAL_BODY",
+    "APPROVE",
+    "BUDGET",
+    "CHECKED",
+    "DAYS",
+    "DIGEST_MAX",
+    "ENDS",
+    "ENDS_MAX",
+    "KINDS",
+    "LAST_RUN",
+    "ONE",
+    "PAGE",
+    "PROBLEM",
+    "PROJECT",
+    "PROJECTS",
+    "ROW",
+    "ROWS",
+    "ROW_BODY",
+    "RUN",
+    "RUN_BODY",
+    "SESSION",
+    "STATUS",
+    "STATUS_ROUTE",
+    "STOP_BODY",
+    "STREAK",
+    "TIMING",
+    "TODAY",
+    "TOPIC",
+    "UNIT",
+    "VERDICT",
+]
