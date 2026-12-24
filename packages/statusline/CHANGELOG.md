@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The page's sample draws a terminal's cyan in the theme's first chart colour, a blue, as
+  the chart colours become blues, violets and a pink.
+
 ## 0.1.2 (2026-12-19)
 
 - The module is as it was in 0.1.1, which never reached PyPI: one of its tests was out of

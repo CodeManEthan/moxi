@@ -452,6 +452,18 @@ export interface HarnessElement extends HTMLElement {
 export interface SparkElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-icon>`, one small line glyph, defined by this script. `name` is one of
+ * `ICON_NAMES`, or `chevron`, the arrow of a disclosure, which points down and is turned
+ * by whoever places it. It is drawn on a 16 px grid in a 1.6 px stroke of `currentColor`,
+ * `--moxi-icon-size` (16px) square, and is always hidden from assistive tech: an icon
+ * never carries a meaning alone, so the word beside it says it. A name it doesn't know
+ * draws nothing and takes no room.
+ */
+export interface IconElement extends HTMLElement {
+}
+/** The names of `<moxi-ui-icon>`'s set, in the order the kit page shows them. */
+export declare const ICON_NAMES: readonly string[];
+/**
  * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
  * by this script. It shows while it is in the document and decides nothing:
  *
@@ -516,6 +528,7 @@ declare global {
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
         "moxi-ui-harness": HarnessElement;
+        "moxi-ui-icon": IconElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;

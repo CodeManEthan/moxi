@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
+  `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
+  each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
+  which read as states. Each holds 3:1 on `--moxi-bg-raised`.
+
+- `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`. The kit page shows each beside its
+  name.
+
+- The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
+  scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
+  `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
+
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
