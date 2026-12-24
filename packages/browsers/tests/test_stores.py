@@ -156,3 +156,7 @@ def test_an_unreadable_store_changes_nothing_and_unreadable_pins_raise(
     stores.pins_path(account_places, "work").write_text("{", encoding="utf-8")
     with pytest.raises(stores.StoreUnreadable):
         stores.account_change(account_places, "work", store)
+
+
+def test_the_names_stores_offers_are_in_sorted_order():
+    assert stores.__all__ == sorted(stores.__all__)

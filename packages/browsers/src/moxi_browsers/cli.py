@@ -28,7 +28,13 @@ the copy check and `extra_args`, the binary and, for an agent, the pace gap. The
 the mutex, it reads the config and holds again, recovers what an earlier open left,
 writes the `opening` record and starts the open's supervisor (`launch`), publishes the
 `live` record and the `open` line, and commits. An agent's second open in the same
-session reuses its browser. `repair-audit` ends every agent's open before it repairs.
+session reuses its browser after the same pace wait, and leaves the clock to the
+watch's next page. `repair-audit` ends every agent's open before it repairs.
+
+`clear` of an account hold prints the accounts signed in to the store before the
+person's yes, and after it reads the store again under the profile's mutex: other
+accounts, or a store that can't be read, refuse with nothing cleared and nothing
+pinned; else it clears the holds and pins the accounts shown.
 
 `add` checks the store is no copy of a signed-in one (`stores.copy_check`) and reads its
 accounts live, records this computer's id (`machine.read`) in the profile's `machines`,
@@ -527,7 +533,8 @@ def _open(args) -> int:
         record, _ = lock.examine(found, name)
         if (agent and record is not None and record.phase == "live"
                 and record.owner.session == session.session and lock.owner_alive(record)):
-            launch.mark_open(found, name)
+            # The gap is waited out above; the watch marks the clock at the next page,
+            # so a reuse and its first page share one gap, as a fresh open and its do.
             audit.append(found, audit.line("open", "done", who, profile=name, url=url,
                                            detail={"generation": record.generation,
                                                    "reused": True}))
@@ -698,41 +705,75 @@ def _clear(args) -> int:
         print(f"profile {profile.name} has no hold" + (
             " and no account to accept" if args.signed_in_by_hand else ""))
         return codes.OK
+    account_hold = any(one.reason.startswith(stores.ACCOUNT_REASON) for one in standing)
+    shown = _show_accounts(profile) if account_hold else None
     words = ["clear", profile.name] + (["--signed-in-by-hand"] if args.signed_in_by_hand
                                        else [])
     who = audit.Who.person(_gate(words))
-    if shared:
-        with lock.profile_mutex(found, profile.name):
+    cleared, pinned = (), None
+    with lock.profile_mutex(found, profile.name):
+        if shown is not None:
+            _same_accounts(profile, shown)
+        if shared:
             accepted = stores.accept(found, profile.name, shared)
             audit.append(found, audit.line("clear", "done", who, profile=profile.name,
                                            detail={"accepted": [one.gaia for one in shared]}))
+        if standing:
+            cleared = holds.clear(found, profile.name, [one.hold for one in standing], who)
+        if cleared and shown is not None:
+            pinned = stores.pin(found, profile.name, shown)
+            audit.append(found, audit.line("clear", "done", who, profile=profile.name,
+                                           detail={"pinned": [one.gaia for one in pinned]}))
+    if shared:
         print(f"accepted as signed in by hand to {profile.name}: "
               + ", ".join(one.shown() for one in shared)
               + f" ({len(accepted)} accepted in all)")
     if standing:
-        cleared = holds.clear(found, profile.name, [one.hold for one in standing], who)
         print(f"cleared {len(cleared)} hold{'' if len(cleared) == 1 else 's'} on "
               f"profile {profile.name}: "
               + "; ".join(one.reason or one.hold for one in standing))
-        if cleared and any(one.reason.startswith(stores.ACCOUNT_REASON) for one in standing):
-            _pin_accepted(found, profile, who)
+    if pinned is not None:
+        print(f"pinned to {profile.name}: "
+              + (", ".join(one.shown() for one in pinned) or "no account"))
     return codes.OK
 
 
-def _pin_accepted(found: places.Places, profile, who: audit.Who) -> None:
-    """A clear of an account hold pins the accounts the store holds now, which the person
-    accepted by it."""
+def _signed_in(profile) -> tuple[stores.Account, ...]:
+    """The accounts signed in to `profile`'s store now; refuses a store that can't be
+    read, as a clear of an account hold then has nothing to show or pin."""
     store = stores.read(profile.store_dir)
     if store.state != stores.READABLE:
-        print(f"profile {profile.name}'s store can't be read ({store.problem}); its pinned "
-              "accounts are left as they were")
+        raise Refusal(f"profile {profile.name}'s store can't be read ({store.problem}), so "
+                      "the accounts a clear of its account hold pins can't be shown. Nothing "
+                      "was cleared and nothing pinned")
+    return tuple({one.gaia: one for one in store.accounts}.values())
+
+
+def _show_accounts(profile) -> tuple[stores.Account, ...]:
+    """Before the person's yes to a clear of an account hold: print the accounts signed in
+    to the store, which that yes pins, and return them."""
+    shown = _signed_in(profile)
+    print(f"signed in to profile {profile.name}'s store: "
+          + (", ".join(one.shown() for one in shown) or "no account")
+          + "; a clear of its account hold pins these accounts, and only these")
+    return shown
+
+
+def _same_accounts(profile, shown) -> None:
+    """After the yes, under the profile's mutex: refuse when the store no longer holds the
+    accounts shown."""
+    now = _signed_in(profile)
+    before, after = {one.gaia: one for one in shown}, {one.gaia: one for one in now}
+    if set(before) == set(after):
         return
-    with lock.profile_mutex(found, profile.name):
-        pinned = stores.pin(found, profile.name, store.accounts)
-        audit.append(found, audit.line("clear", "done", who, profile=profile.name,
-                                       detail={"pinned": [one.gaia for one in pinned]}))
-    print(f"pinned to {profile.name}: "
-          + (", ".join(one.shown() for one in pinned) or "no account"))
+    added = [after[gaia].shown() for gaia in after if gaia not in before]
+    gone = [before[gaia].shown() for gaia in before if gaia not in after]
+    differs = "; ".join(part for part in (
+        "signed in since: " + ", ".join(added) if added else "",
+        "signed out since: " + ", ".join(gone) if gone else "") if part)
+    raise Refusal(f"profile {profile.name}'s store holds other accounts than were shown "
+                  f"({differs}). Nothing was cleared and nothing pinned; run the clear "
+                  "again to be shown them")
 
 
 # -- audit and repair-audit ------------------------------------------------------------

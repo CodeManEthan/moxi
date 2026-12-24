@@ -250,7 +250,9 @@ def clear(places: Places, name: str, named: Iterable[str], who: audit.Who) -> tu
     if who.approval is None:
         raise ValueError("a clear is a person act and keeps its approval")
     named = set(named)
-    with lock.profile_mutex(places, name), lock.audit_mutex(places):
+    mutex = lock.profile_mutex(places, name) if not lock.holding(name) \
+        else contextlib.nullcontext()
+    with mutex, lock.audit_mutex(places):
         history = audit.read_history(places)
         found = audit.problem(places, name, history)
         if found:

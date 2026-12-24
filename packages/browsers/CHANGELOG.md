@@ -8,11 +8,13 @@
   for the page itself, the profile's sites. A challenge holds the profile and closes the
   browser; a denied page or one off the sites fails with a refused `navigate` line;
   `navigations_max` and the least gap count, on `open`'s clock. A lost watch closes the
-  browser. The doctor's open row names what the watch lacks. `websockets` is now a
-  dependency.
+  browser. `websockets` is now a dependency. The doctor's open row names what this
+  computer still lacks for an agent's open, with the command for each.
 - Account pins: an agent's first signed-in open pins the store's accounts, and a later
   agent open or turns' `stop` that finds an account the pins don't name holds the
-  profile and closes its browser. Clearing that hold pins what the store holds then.
+  profile and closes its browser. Clearing that hold first shows the accounts signed in
+  to the store, and pins those; when the store holds others by the time of your yes, or
+  can't be read, the clear is refused and nothing changes.
 - A hold sends one notice through comms, under `browsers`, to `notify.to`. An agent's
   open record and audit lines carry its comms name, or `unknown` without comms.
 - `moxi browsers record-network NAME --label LABEL`, your act, records the network this
@@ -24,7 +26,7 @@
   recorded and refuses. An agent's browser starts with no proxy (`--no-proxy-server`),
   so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
   `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
-  row. The doctor's `open` row names a profile-open guard that is off.
+  row.
 - `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
   Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
   On Windows each is a copy of the new `moxi-browsers-shim` launcher.
@@ -43,9 +45,11 @@
   starts as the binary itself with browsers' own switches, the automation feature off, no
   proxy variable and no debugging port, and a small process of the open's own stays with
   it, so it outlives the command and its profile is released when it ends. An agent's
-  `open` is refused in this version, naming what it still waits for: the profile-open
-  guard on and covering its session, the check of the network, and on macOS a separate
-  display. A `--password-store` in `extra_args` that the store can't use is refused at
+  `open` opens a profile on a display of its own, with its pages watched, once the
+  person has set it up: the profile-open guard on and covering its session, this
+  computer among the profile's machines and on one of its networks, and a separate
+  display (none on macOS); until then it is refused, naming each missing piece and the
+  command for it. A `--password-store` in `extra_args` that the store can't use is refused at
   open. When an agent's session ends, turns tells browsers, which closes its browser.
   `repair-audit` closes every agent's browser first. The doctor gains an open row.
 - The profile-open guard, `browsers.profile-open`, which turns runs while

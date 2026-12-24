@@ -31,12 +31,12 @@ of its `Default` folder, by gaia id, in `pins/<name>.json` in browsers' state. E
 agent open, and turns' `stop` of a session with the profile open, compares the store's
 accounts with them (`account_change`): an account the pins don't name, added or put in
 place of one, holds the profile (`ACCOUNT_REASON`). An account signed out holds nothing.
-A clear of that hold pins the accounts the store holds then (`pin`). The pins are kept
+A clear of that hold pins the accounts it showed the person before their yes (`pin`),
+once the store, read again under the profile's mutex, still holds those alone. The pins are kept
 apart from the accepted accounts, which answer the copy check alone.
 
 Misses: a copy made by hand of a store signed in to no account browsers can see, an
-account with no gaia id, an account switched and switched back between two checks, and
-an account added between a hold and its clear, which the clear pins.
+account with no gaia id, and an account switched and switched back between two checks.
 """
 
 from __future__ import annotations
@@ -383,15 +383,15 @@ __all__ = [
     "UNREADABLE",
     "WHOLE_STORE",
     "accept",
-    "account_change",
     "accepted",
+    "account_change",
     "accounts_in",
     "accounts_path",
     "copy_check",
     "pin",
     "pinned",
     "pins_path",
+    "profile_dirs",
     "read",
     "signed_in",
-    "profile_dirs",
 ]
