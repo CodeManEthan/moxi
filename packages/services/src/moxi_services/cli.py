@@ -14,6 +14,8 @@
     moxi services start|stop|restart ID...
     moxi services enable ID... | enable ID --approved comms:<id> | enable ID --request RID
     moxi services disable ID...
+    moxi services pause ID... [--for 1h | --keep "WHY"]
+    moxi services resume ID... [--kept]
     moxi services approve|decline|revoke ID
     moxi services watch [ID...] [--every-s SECONDS] [--json]
     moxi services alerts [--dry-run] [--json]
@@ -62,6 +64,23 @@ operator turns it off with `disable`, it is turned off outside `moxi services`, 
 revoked, declined or removed. A `disable` from any other run is a pause: the row may be
 turned on again on the same approval. `show` and `list --json` give each timer's and
 daemon's approval state.
+
+`pause` holds a timer's runs: its gate skips them while the pause stands, and nothing is
+turned off, so what runs afterwards is what was on before. `--for` is how long, from `1m`
+to `24h`, an hour when not given; `--keep "WHY"` has no end, and only `resume --kept` ends
+it. Every id is checked first and none is paused when one is refused (exit 3). An agent
+may pause a timer the operator approved, a module's timer with no switch, and one that is
+off; one that is on and was never approved, or changed since, is refused, and so are the
+approval watch, a daemon, a triggered row and a timer whose runs don't go through Moxi's
+gate. The operator, at their own terminal, may pause any timer with the gate. Each caller
+(its comms name or its harness session id) has its own entries, and the timer is paused
+while anybody's stands: `pause` again moves the caller's own timed end, `resume` ends it,
+`resume --kept` also ends every agent's kept pause, and the operator's `resume` ends them
+all. A `resume` that ends nothing of the caller's while somebody else's pause stands names
+it and exits 3. A pause that ran out, and an agent's kept pause, are told to the operator;
+`start` and `restart` of a paused timer are refused. `pause` writes services' store and the
+approval watch's unit when they aren't there yet, which takes the core lock and may wait
+up to 30 s beside an install.
 
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
@@ -214,7 +233,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
                                "remove, note, start, stop, restart, enable, disable, "
-                               "approve, decline, revoke and watch, and the alert pass.")
+                               "pause, resume, approve, decline, revoke and watch, and "
+                               "the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -301,6 +321,20 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                            help="the launcher's request whose yes approves it (one ID "
                                 "only; asks nothing)")
 
+    p = verb("pause", "hold timers' runs for a while (--for, an hour by default) or until "
+                      "ended (--keep); nothing is turned off")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    held = p.add_mutually_exclusive_group()
+    held.add_argument("--for", dest="for_text", metavar="LENGTH",
+                      help="how long, from 1m to 24h (default 1h)")
+    held.add_argument("--keep", metavar="WHY",
+                      help="pause with no end, for this reason, until resume --kept")
+
+    p = verb("resume", "end your own pause of timers; the operator's ends every pause")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    p.add_argument("--kept", action="store_true",
+                   help="also end every agent's kept pause (--keep)")
+
     p = verb("watch", "print a line whenever a row's verdict changes, until interrupted",
              reads=True)
     p.add_argument("ids", nargs="*", metavar="ID")
@@ -343,8 +377,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
 
 #: The verbs that change something: each finishes what is left of a changed row, and
 #: delivers what the operator is owed, before its own work and after it.
-CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "remove",
-                      "restart", "revoke", "start", "stop"})
+CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "pause",
+                      "remove", "restart", "resume", "revoke", "start", "stop"})
 
 
 def _around(*, before: bool) -> None:
@@ -431,6 +465,25 @@ def _approve(args, out) -> int:
                                        ask=_asking(out))
     _say(outcome, out)
     return outcome.code
+
+
+def _pause(args, out) -> int:
+    if args.keep is not None and not args.keep.strip():
+        raise Usage("--keep needs the reason the timers stay paused", None)
+    for_s = None if args.for_text is None else acts.pause_seconds(args.for_text)
+    found = []
+    for outcome in acts.pause(args.ids, for_s=for_s, keep=args.keep):
+        _say(outcome, out)
+        found.append(outcome.code)
+    return worst(found)
+
+
+def _resume(args, out) -> int:
+    found = []
+    for outcome in acts.resume(args.ids, kept=args.kept):
+        _say(outcome, out)
+        found.append(outcome.code)
+    return worst(found)
 
 
 def _revoke(args, out) -> int:
@@ -910,6 +963,7 @@ def _alerts(args, out) -> int:
 _VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "note": _note,
           "start": _act, "stop": _act, "restart": _act, "enable": _act, "disable": _act,
           "approve": _approve, "decline": _approve, "revoke": _revoke,
+          "pause": _pause, "resume": _resume,
           "watch": _watch, "alerts": _alerts}
 
 

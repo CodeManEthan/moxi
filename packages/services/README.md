@@ -43,6 +43,8 @@ moxi services enable ID...
 moxi services enable ID --approved comms:<id>
 moxi services enable ID --request RID
 moxi services disable ID...
+moxi services pause ID... [--for 1h | --keep "WHY"]
+moxi services resume ID... [--kept]
 moxi services approve ID
 moxi services decline ID
 moxi services revoke ID
@@ -351,6 +353,8 @@ which case gave it without reading the reason. Each case has its own:
 - `armed-off`: a timer that is off whose schedule is armed (`warn`);
 - `not-armed`: a timer that is on whose schedule is not armed (`fail`);
 - `schedule-failed`: a timer whose schedule failed (`fail`);
+- `paused`: a timer that is on and paused, as its pause reads: `off` while only timed
+  pauses stand, `warn` with a kept one, `fail` when its pause record can't be read;
 - `last-run`: a timer whose last run failed, or a triggered row whose last run failed
   (`warn`);
 - `armed`: a timer that is on and armed, its last run fine or none yet (`ok`);
@@ -358,6 +362,54 @@ which case gave it without reading the reason. Each case has its own:
 
 The set may grow, so a reader names the words it knows and treats every other word, and
 null, as its fallback.
+
+## Pausing a timer
+
+`moxi services pause ID...` holds a timer's runs: its gate reads the timer's pause
+record (`STATE/moxi/pauses/<module>-<name>.json`) and skips each run while an entry
+stands, with a `paused` run line, which is no failure. Nothing is turned off, so no
+schedule, unit, switch or approval changes, and what runs afterwards is what was on
+before. `--for` is how long, from `1m` to `24h`, an hour when not given; the gate itself
+compares the time, so the runs go on with nobody acting. `--keep "WHY"` has no end. A
+script that replaces Moxi's environment pauses its timers first and resumes them after;
+`moxi install` itself stops no timer and needs no pause.
+
+| The timer | An agent's `pause` |
+|---|---|
+| approved | paused |
+| a module's timer with no switch (the launcher's `watch`) | paused: nothing ever approves it, as it came on with its module |
+| off | paused, and said to be off; it stays off afterwards |
+| on, and never approved, or changed since | refused (exit 3), naming `moxi services enable ID` |
+| an adopted one on macOS or Windows, or on Linux with its wrap gone | refused to everyone: its runs don't go through Moxi's gate |
+| the approval watch, a daemon, a triggered row | refused to everyone |
+
+The operator, at their own terminal, may pause any timer with the gate. Every id is
+checked first, and none is paused when one is refused.
+
+Each caller has entries of its own, at most one timed and one kept, and the timer is
+paused while anybody's stands. A caller is known by its comms name or by its harness's
+session id, either one, so a script's two calls are one caller even when comms answers
+differently between them; a caller with neither is known by its harness. `pause` again
+moves the caller's own timed end, earlier or later, and `--keep` puts its kept entry in
+place of its own. `resume` ends the caller's own timed entry and names every entry that
+still stands; when it ends nothing of the caller's while somebody else's stands, it exits
+3, so a script doesn't take the timer for running. `resume --kept` also ends every
+agent's kept entry. The operator's `resume` ends every entry, and empties a record that
+can't be read, which an agent's `pause` and `resume` refuse.
+
+The operator is told, by comms mail, of an agent's pause that ran out before it was
+ended (an update may have died or overrun), and of an agent's kept pause at once. A pause
+ended in time, and the operator's own, are told to nobody, and one of a timer that is off
+by then is dropped without a word. The approval watch tells of a pause that ran out, or
+the next `moxi services` command that changes something: each records the message before
+it removes the entry. A pause record with an entry keeps the approval watch declared, so
+`pause` writes services' store and the watch's unit where there are none yet; that takes
+the core lock, and may wait up to 30 s beside an install.
+
+`start` and `restart` of a paused timer, and Run on the page, are refused (exit 3);
+`enable` of one does its work and says the runs wait. Pausing a timer whose runs were
+failing makes the alert pass tell that the failure cleared, since a `paused` line is no
+failure.
 
 ## Adopted timers on Linux
 
@@ -491,7 +543,8 @@ first while one fails, and its `Services` link opens this page filtered to the p
 
 `moxi uninstall services` refuses while a command you added still has its unit, naming
 the `moxi services remove` for each, and gives every adopted Linux timer back as it was.
-Other adopted units are left untouched.
+Other adopted units are left untouched. It ends every timer's pause, of every module,
+and names each one it ended, since no command would be left to end a kept one.
 
 ## Install
 

@@ -3,13 +3,14 @@
 `services/approvals` (or the first free `approvals-2`, `approvals-3` and on, when a user's
 row already has that name: the store holds the name chosen, and it stays) runs a pass
 every 15 minutes. It has no switch: services' run-time declarations (`units.declared()`)
-hold it while any approval, mark or message not yet heard is on record, and not
-otherwise. A pass never removes its own unit; the next changing `moxi services` command
+hold it while any approval, mark or message not yet heard is on record, or a timer's pause
+record holds an entry (`moxi.units.pause_records`), and not otherwise. A pass never removes its own unit; the next changing `moxi services` command
 or install does.
 
 A pass (`run_pass`):
 
-1. finishes every mark and delivers what is owed;
+1. finishes every mark, tells of each pause that ran out and removes it
+   (`acts.end_run_out`), and delivers what is owed;
 2. reads every row, and records what that read shows of an on and an off made outside
    `moxi services` (`acts.settle_seen`);
 3. reads each approved row against its supervisor (`approvals.settle` under the core
@@ -22,7 +23,7 @@ A pass (`run_pass`):
    that no row holds, once each;
 6. finishes the marks and delivers again.
 
-A changing command (`after_command`) finishes marks, lets the launcher's requests of ended
+A changing command (`after_command`) finishes marks, tells of each pause that ran out, lets the launcher's requests of ended
 requests go and delivers before its own work and after it, records a yes at `moxi install`, and keeps the watch's unit as the store needs
 it: written again when it is missing, enabled when it is off, each told when the store
 says the watch had been written; removed once nothing is left to watch. Nothing it does
@@ -79,9 +80,12 @@ def reserved_name() -> str:
 
 def needs(conn) -> bool:
     """Whether there is something to watch: an approval standing, a mark, a message not
-    yet heard, or an ask of the watch's own whose request is still open."""
+    yet heard, an ask of the watch's own whose request is still open, or a pause record
+    with an entry."""
     if not store.is_told_store(conn):
         return False
+    if units.pause_records():
+        return True
     ledger = store.ledger_of(conn)
     open_ids = {r.id for r in ledger.requests if r.ended is None}
     return (any(a.ended is None for a in ledger.approvals) or bool(ledger.marks)
@@ -345,6 +349,7 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
     lines: list[str] = []
     try:
         acts.finish_marks(lines)
+        acts.end_run_out(lines)
         told.deliver(comms=comms)
         listed = _rows()
         views = verdict.views(listed)
@@ -381,7 +386,7 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
 
 def after_command(*, before: bool) -> list[str]:
     """What a changing `moxi services` command does around its own work: marks finished,
-    the launcher's requests of ended requests let go (`asking.let_go`) and what is owed
+    each pause that ran out told and removed (`acts.end_run_out`), the launcher's requests of ended requests let go (`asking.let_go`) and what is owed
     delivered, and after it also a yes at `moxi install` recorded and the watch's unit
     kept. Never raises; the lines say what was left."""
     from . import acts
@@ -392,6 +397,7 @@ def after_command(*, before: bool) -> list[str]:
             if before:
                 return lines
         acts.finish_marks(lines)
+        acts.end_run_out(lines)
         if not before:
             take_install_yes(lines)
             keep_unit(lines)
