@@ -27,6 +27,12 @@ one succeeds. While the wait is under 60 s the refresh runs again when it falls 
 no request needed, so a page that drew a failed first view and sends nothing more still
 gets the modules; a wait of 60 s is run on the first look after it.
 
+Until a listing has come back without an error, each `moxi modules --json` has
+`FIRST_MODULES_TIMEOUT_S` rather than `MODULES_TIMEOUT`: the first one after a cold start
+pays for the interpreter and every module's first import, which on a loaded Windows
+machine was measured at up to 20.5 s. Once one has, every later one has
+`MODULES_TIMEOUT`. `ModuleSnapshot.listed` says whether one has.
+
 A module's components (`COMPONENTS`) are checked here, every rule of the contract. A bad
 one is not placed; the Modules page lists it with the reason. A module whose export
 fails is listed with the reason and gets no mount.
@@ -58,6 +64,7 @@ from .starter import Exports, export_tables
 __all__ = [
     "CONTRACTS",
     "EVERY",
+    "FIRST_MODULES_TIMEOUT_S",
     "FIRST_WAIT",
     "MODULES_TIMEOUT",
     "OWN_MODULE",
@@ -84,6 +91,8 @@ EVERY = 2.0
 RETRY_MAX = 60.0
 #: Seconds `moxi modules --json`, and `moxi modules --available --json`, may run.
 MODULES_TIMEOUT = 10.0
+#: Seconds `moxi modules --json` may run while no listing has come back without an error.
+FIRST_MODULES_TIMEOUT_S = 30.0
 #: Seconds a request that needs the snapshot waits for the first one after the start.
 FIRST_WAIT = 15.0
 #: The shell's own module, whose page is served in process.
@@ -536,8 +545,9 @@ class ModuleSnapshot:
     catalogue join: a left-out module is out of the listing and of each module's
     `requires`, and reads `absent` in the catalogue; an extra named in the set, or named
     for a left-out module, reads not installed in its module's `optional`.
-    `on_view(view)` runs on the loop after each refresh. `dirs`, `every`, `clock`
-    and `run` are seams for tests.
+    `on_view(view)` runs on the loop after each refresh. `listed` is whether a refresh
+    has read a listing without an error. `dirs`, `every`, `clock` and `run` are seams
+    for tests.
 
     Everything but the commands runs on the shell's loop; the commands run on a worker
     thread.
@@ -562,6 +572,7 @@ class ModuleSnapshot:
         self._dirs = list(dirs) if dirs is not None else None
         self.current: View | None = None
         self.refreshes = 0
+        self.listed = False
         self._marks: tuple[float | None, ...] | None = None
         self._looked: float | None = None
         self._retry_at: float | None = None
@@ -654,6 +665,8 @@ class ModuleSnapshot:
             if view is not None and not self._closed:
                 self.current = view
                 self.refreshes += 1
+                if view.error is None:
+                    self.listed = True
                 if self.on_view is not None:
                     try:
                         self.on_view(view)
@@ -714,7 +727,9 @@ class ModuleSnapshot:
         env = self.env()
         self._marks = _mtimes(self.dirs())
         at = _now_text()
-        listing, core, error = read_modules(cwd=self.cwd, env=env, run=self.run)
+        timeout = MODULES_TIMEOUT if self.listed else FIRST_MODULES_TIMEOUT_S
+        listing, core, error = read_modules(cwd=self.cwd, env=env, timeout=timeout,
+                                            run=self.run)
         previous = self.current
         rows, catalogue_error = read_catalogue(cwd=self.cwd, env=env, run=self.run)
         if rows is None:

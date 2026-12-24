@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On a cold or loaded machine, the shell's first module listing no longer leaves every
+  module's address answering 404 for minutes. Each `moxi modules --json` now has 30 s,
+  not 10 s, until one has listed the modules; later ones keep 10 s. Until then a module's
+  address answers 503 `{"error": "listing"}` with `Retry-After: 2`, and an address of no
+  module answers 404 once there is a listing. For module authors: `TestShell.start` (and
+  so `ui_shell`) waits until the shell has listed its modules without an error, and
+  raises `ShellError` with that error when it hasn't in its `start_timeout`.
+
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
