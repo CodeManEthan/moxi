@@ -20,6 +20,7 @@ import pytest
 import moxi.cli as cli
 import moxi.install as install
 import moxi.modules as modules
+import moxi.paths
 from moxi.install import InstallError, Req, receipt_entry, receipt_options, union
 from moxi_dev.testing import PROC_WAIT_S
 
@@ -76,6 +77,23 @@ def test_parse_from():
                      ("moxi-turns @ git+https://h junk", "not a requirement")]:
         with pytest.raises(InstallError, match=why):
             install.parse_from(bad)
+
+
+@pytest.mark.parametrize("where", ["./w/c.whl", "w/c.whl", "file:w/c.whl", "file:./w/c.whl",
+                                   "w/../w/c.whl"])
+def test_parse_from_makes_a_relative_path_a_full_url(tmp_path, monkeypatch, where):
+    monkeypatch.chdir(tmp_path)
+    full = (tmp_path / "w" / "c.whl").as_uri()
+    assert install.parse_from(f"moxi-comms @ {where}").url == full
+    assert install.parse_from(f"moxi-comms @ {where}#subdirectory=packages/comms").url == (
+        f"{full}#subdirectory=packages/comms")
+
+
+def test_parse_from_keeps_a_full_url_or_path(tmp_path):
+    whl = tmp_path / "c.whl"
+    for url in (whl.as_uri(), str(whl), "file:/w/c.whl", "file://host/w/c.whl",
+                "git+https://h/comms@v1#subdirectory=packages/comms", "https://h/c.whl"):
+        assert install.parse_from(f"moxi-comms @ {url}").url == url
 
 
 # -- the receipt ---------------------------------------------------------------------------
@@ -261,6 +279,7 @@ class Fake:
         self.kind = kind
         self.runs: list[list[str]] = []
         self.envs: list[dict] = []
+        self.cwds: list[Path | None] = []
         self.setups: list[str] = []
         self.setup_onlys: list[str] = []
         #: Each `--units-only` child run, as `(module, replace)`, and the code it exits with.
@@ -341,9 +360,10 @@ class Fake:
             return _settle.Outcome(_settle.INTERRUPTED)
         return _settle.Outcome(self.units_code)
 
-    def run(self, argv, env=None):
+    def run(self, argv, env=None, cwd=None):
         self.runs.append(argv)
         self.envs.append(env or {})
+        self.cwds.append(cwd)
         if self.fail_run:
             return 1
         if self.kind == install.TOOL:
@@ -601,6 +621,34 @@ def test_install_in_a_plain_env(site, tmp_path, monkeypatch, capsys):
     assert fake.runs[0] == ["/fake/uv", "pip", "install", "--python", sys.executable,
                             "moxi-comms"]
     assert fake.runs[1][-1] == "moxi-comms[cache]"
+    assert fake.cwds == [moxi.paths.core().state_dir()] * 2
+
+
+def test_a_plain_env_install_takes_a_relative_from_where_you_are(site, tmp_path, monkeypatch,
+                                                                 capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    fake = Fake(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.chdir(tmp_path)
+    code, _, err = moxi_install(capsys, "comms", "--none", "--from", "moxi-comms @ ./w/c.whl")
+    assert code == 0, err
+    assert fake.runs[0][-1] == f"moxi-comms @ {(tmp_path / 'w' / 'c.whl').as_uri()}"
+    assert fake.cwds == [moxi.paths.core().state_dir()]
+
+
+def test_the_installer_dir_is_made_at_a_first_install():
+    where = moxi.paths.core().state_dir()
+    assert not where.exists()
+    assert install._installer_dir() == where and where.is_dir()
+
+
+def test_run_gives_the_child_this_env_and_the_working_dir(tmp_path, monkeypatch, capfd):
+    monkeypatch.setenv("MADEUP_KEPT_VALUE", "kept")
+    code = install.run([sys.executable, "-P", "-c",
+                        "import os; print(os.getcwd(), os.environ['MADEUP_KEPT_VALUE'], "
+                        "os.environ['MADEUP_ADDED_VALUE'])"],
+                       {"MADEUP_ADDED_VALUE": "added"}, cwd=tmp_path)
+    assert code == 0
+    assert capfd.readouterr().out.splitlines()[-1] == f"{tmp_path} kept added"
 
 
 def test_install_in_a_plain_env_keeps_a_direct_source(site, tmp_path, monkeypatch,
@@ -625,6 +673,16 @@ def test_install_snapshot_and_run_in_a_fresh_process(tmp_path, monkeypatch):
     info = install.snapshot(sys.executable)
     assert info["python"] == sys.executable
     assert install.run(["/nonexistent/uv"]) == 127
+
+
+def test_the_install_steps_fresh_processes_start_with_safe_path(monkeypatch):
+    """A real child of `snapshot` and of `left_count` reports `sys.flags.safe_path`."""
+    monkeypatch.setattr(install, "_SNAPSHOT", "import json, sys\n"
+                        "print(json.dumps({'safe_path': sys.flags.safe_path}))\n")
+    assert install.snapshot(sys.executable) == {"safe_path": True}
+    monkeypatch.setattr(install, "_LEFT", "import sys\n"
+                        "print(len(sys.argv[1:]) + 10 * sys.flags.safe_path)\n")
+    assert install.left_count(sys.executable, ["demo"]) == 11
 
 
 def test_install_passes_replace_to_each_settle_step(fake, capsys):
@@ -704,7 +762,7 @@ def test_a_second_install_waits_for_the_first(fake, capsys):
 def test_plain_env_without_uv_uses_pip(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert install._plain_command([Req("moxi-comms", ["cache"])]) == [
-        sys.executable, "-m", "pip", "install", "moxi-comms[cache]"]
+        sys.executable, "-P", "-m", "pip", "install", "moxi-comms[cache]"]
     with pytest.raises(InstallError, match="editable"):
         install._plain_command([Req("moxi-x", editable="/src/x")])
 
