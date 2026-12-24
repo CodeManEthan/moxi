@@ -99,6 +99,8 @@ def make(clone: notesedits.Clone, env, branch_id: str, base: str, *, mark: str,
          start: str | None = None) -> Tree:
     """Make the tree of `clone`, at its branch's tip when the branch is there, else at
     `start`, a commit that was pushed, else at `base`. What stands at its path is removed."""
+    from moxi import files
+
     path = trees_dir(env) / branch_id
     branch = BRANCH_PREFIX + branch_id
     _discard(path, clone.common_dir)
@@ -122,7 +124,7 @@ def make(clone: notesedits.Clone, env, branch_id: str, base: str, *, mark: str,
     _git(path, "read-tree", "HEAD")
     _git(path, "update-index", "-z", "--skip-worktree", "--stdin",
          stdin_data=_git(path, "ls-files", "-z"))
-    (path / ".gitattributes").write_text(_ATTRIBUTES, encoding="ascii", newline="\n")
+    files.atomic_write(path / ".gitattributes", _ATTRIBUTES)
     tree = Tree(path, git_dir, os.path.realpath(clone.path), mark, base)
     _write_about(tree)
     return tree
@@ -254,6 +256,8 @@ def _unlink(top: Path, path: str) -> None:
 
 
 def _write_files(tree: Tree, texts: dict[str, str], entries) -> None:
+    from moxi import files
+
     out = _git(tree.path, "cat-file", "--batch",
                stdin_data=b"".join(blob.encode("ascii") + b"\n" for blob in texts.values()))
     temp = tree.path / ".moxi-writing"
@@ -265,12 +269,13 @@ def _write_files(tree: Tree, texts: dict[str, str], entries) -> None:
             raise TreeError(f"the text of {path} isn't in the clone's object store")
         begin = end + 1
         position = begin + int(said[2]) + 1
-        temp.write_bytes(out[begin:position - 1])
-        if entries.get(path, (False, ""))[1] == "100755":
-            temp.chmod(0o755)
+        # Written beside the notes: what a killed write leaves here is no note.
+        files.atomic_write(temp, out[begin:position - 1],
+                           mode=0o755 if entries.get(path, (False, ""))[1] == "100755"
+                           else 0o644)
         full = tree.path / path
         full.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(temp, full)
+        files.replace(temp, full)
 
 
 def ever_held(tree: Tree) -> frozenset[str]:

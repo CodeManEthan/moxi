@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- In a cloud session, the notes watcher saves what the session writes whatever branch a
+  notes clone is on, and what an agent commits by hand as well. It saves from a work tree
+  of its own (`notes-trees/` in cloud's state folder) and changes nothing in the clone: no
+  file, index, branch or config. Each clone, and each work tree an agent adds to one, has
+  its own `notes-cloud/<id>` branch. What git puts into the files isn't taken for the
+  session's work, so switching branches, pulling or stashing deletes nothing and brings
+  back no older text. An edit of an older text is saved beside the newer one, as
+  `<name>.copy-2.<ext>`. The doctor's `notes watcher` row warns whenever a note has waited
+  two minutes, and at once of anything that keeps one back, such as a refused push or a
+  held file. The environment script's last step removes the watcher's work trees; print
+  and paste the script again to get it.
 - In a cloud session, the notes watcher keeps saving: every change to your notes goes to
   the session's one `notes-cloud/<id>` branch, where each save could end on a branch of
   its own or not be made at all. A push that failed is tried again about every minute

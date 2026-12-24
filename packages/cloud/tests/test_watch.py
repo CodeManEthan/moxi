@@ -5,6 +5,7 @@ only the clock is the test's own."""
 from __future__ import annotations
 
 import datetime
+import importlib
 import json
 import os
 import random
@@ -18,7 +19,7 @@ import time
 import types
 
 import pytest
-from moxi import files, modules
+from moxi import files, modules, paths
 
 from moxi_cloud import cli, doctor, marker, notesedits, notestree, session, watch
 
@@ -1503,12 +1504,10 @@ def test_the_last_pass_waits_for_a_look_that_counts(tmp_path, clock, monkeypatch
 
 def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
     pytest.importorskip("moxi_notes")
-    import moxi.modules
-    from moxi import paths
-    from moxi_notes import export as notes_export, exports, land
-
-    available = moxi.modules.available
-    monkeypatch.setattr(moxi.modules, "available",
+    notes_export, exports, land = (importlib.import_module(f"moxi_notes.{name}")
+                                   for name in ("export", "exports", "land"))
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
                         lambda name: name != "projects" and available(name))
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
     for number, (key, value) in enumerate((("user.name", "Test"),

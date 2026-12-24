@@ -445,11 +445,34 @@ watcher runs. It does from the session's start or resume where the session reads
 Moxi's session-start hook, and otherwise after any shell command, `moxi cloud setup`
 or `moxi cloud notes`. Where the session reads no hook, after it resumes from idle or
 in a session that runs none of those, what is written stays in the session until one
-runs. `moxi cloud doctor` in the session shows whether the watcher and the hook run.
-The watcher commits only what the watcher itself commits, scanned with the
-credentials set; a commit an agent makes by hand on the session branch is not pushed
-by the watcher, and its doctor row says so.
+runs.
 
-The watcher pushes its commits to `notes-cloud/<id>`. The id contains only lowercase
-ASCII letters, digits and hyphens. Landing reads that branch prefix as the contract for
-notes written in a cloud session.
+The watcher looks at each notes clone about every five seconds and saves what the session
+wrote there, whatever branch the clone is on and whoever commits: a file that was written,
+changed or deleted, and a commit an agent made, on its own branch too. What git itself puts
+into the files, as when you switch to an older branch, pull or stash, isn't taken for the
+session's work, and a note that is missing on another branch isn't deleted. The clone stays
+as it is: the watcher changes none of its files, its index, its branch or its config. It
+saves from a work tree of its own, in cloud's state folder under `notes-trees/`, which `git
+worktree list` in the clone shows beside the branch `notes-cloud/<id>`.
+
+- **When:** a commit goes out at the next look, a changed file once it has held still for 15
+  seconds, or 45 seconds after the first change. A push that fails is tried again about
+  every minute. When the watcher is stopped, it saves what is left.
+- **Where to:** each clone, and each work tree an agent adds to one with `git worktree add`,
+  has a branch of its own, `notes-cloud/<id>`. The id contains only lowercase ASCII letters,
+  digits and hyphens. Landing reads that branch prefix as the contract for notes written in
+  a cloud session.
+- **Two texts of one note:** a text replaces only the text it was made from. An edit of an
+  older text, as on an older branch, is saved beside the newer one as a second copy, such as
+  `plan.copy-2.md`, and lands under that name for you to merge.
+- **What isn't saved:** a file in which the scan with the credentials set finds something the
+  export doesn't hold yet stays in the session, and so does a link or a nested repository
+  under `notes/`.
+
+`moxi doctor cloud` in the session has a `notes watcher` row. It is `ok` while the watcher
+runs and nothing keeps a note back. It warns, with the clone and the reason, when a note has
+waited more than two minutes, a push is refused, a file is held, or a clone can't be read or
+saved. A note on its way only shows in the count of paths not pushed. A second copy is named
+without a warning, and so is a clone whose export the session's catalogue doesn't list: it
+comes home only where a machine has an export row for it.
