@@ -23,8 +23,9 @@ each at your own terminal (over SSH too).
    by hand; or leave it signed out.
 3. To let only some agents open it, name them in its `agents` list in browsers' config
    file, under `[profiles.NAME]`: `agents = ["writer"]`. Each is a comms name, written as
-   comms writes it (`writer`, or `writer@project` for a project's name). Left empty, any
-   agent may open it (see Settings).
+   comms writes it (`writer`, or `writer@project` for a project's name). List names you
+   chose: an automatic one such as `agent-7` lasts only as long as its session. Left
+   empty, any agent may open it (see Settings).
 4. `moxi browsers record-network NAME --label LABEL` on each network agents may use it
    on (see Networks). A profile whose sites are all on this computer needs none.
 5. `moxi config set browsers guard.profile_open true` turns the profile-open guard on;
