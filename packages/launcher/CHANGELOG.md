@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Windows, a launch from the page no longer fails with `FileNotFoundError` where the
+  launcher's state folder is deep: its request file was written through two temp files
+  with long names beside it, which passed the 260-character path limit first. The temp
+  name is now `.<8 hex>.tmp`.
 - On Windows, a Claude or Codex launch whose `claude` or `codex` is npm's `.cmd` shim
   runs the shim's own `node` and script. Through `cmd.exe` a `codex exec` launch got
   only the first line of its brief, and lost its model, folder and `--sandbox` with the
