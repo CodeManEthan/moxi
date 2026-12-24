@@ -55,6 +55,9 @@ the command for each.
 | `repair-audit` | the person | Keeps a damaged audit and any damaged hold file, starts a new audit and holds every registered profile for review. |
 | `shim` | the person | Writes the PATH shims and prints the line that puts their folder first on PATH (see below). |
 
+Each act of the person's also takes `--request ID`: an agent's run of it asks the person,
+and runs it again with the request's id after their yes (see An agent's request).
+
 A profile is never a copy of a signed-in store: you sign in to it by hand inside that
 profile, or it stays signed out. `add` and `show` read the store's own files, never its
 cookie or login databases, and refuse when:
@@ -134,6 +137,53 @@ The printed command is for a POSIX shell on Linux and macOS and for PowerShell o
 where it reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One argument
 reads back the same in PowerShell 7 only: one with a space after an odd number of double
 quotes that each come right after a backslash.
+
+### An agent's request
+
+With the launcher installed (the `launcher` extra), and comms beside it, an agent's
+person act asks you instead, through the launcher's shared approval, and changes nothing:
+
+1. The agent runs the command, such as `moxi browsers clear NAME`. browsers checks its
+   arguments, reads the state the act depends on and sends the request: what the act
+   does, its command, that state, and the agent's session; the launcher adds who asks,
+   from which folder and computer, the request's id and until when it waits. The command
+   prints the id and that nothing has changed yet, and exits 75. An act that is so
+   already asks nothing.
+2. You answer in one of the ways the launcher counts: a plain yes or no where the request
+   reached you, or `moxi launcher answer ID yes` (or `no`) at your own terminal.
+3. The agent runs the same command with `--request ID`. With no answer yet it exits 75.
+   A no, a request not answered in time, a yes past its time (the launcher's
+   `allow.wait_hours`), one used already, one for another act or other arguments, and an
+   id that isn't a browsers request each exit 3 with that reason.
+4. After your yes it takes the act's mutexes and reads the state again. When the act, its
+   arguments or the state differ from what you were asked about, it exits 3 naming what
+   differs and changes nothing; the agent asks again. Else the yes is used, once, and the
+   act is done. A change refused before anything of it was written gives the yes back.
+
+The state each request holds and each use compares:
+
+| Act | State |
+|---|---|
+| `add` | the name is free; the store's folder, its engine, the accounts signed in there and the copy check's result; this computer's id |
+| `retire` | the profile's config entry |
+| `clear` | the ids of the holds that stand, the profile's config entry and the accounts signed in there; with `--signed-in-by-hand`, the accounts it accepts |
+| `open --person` | the profile's config entry, and which open, if any, is live |
+| `close` | which open is live, by its generation, and who has it |
+| `record-network` | the router read now for each web route, and the profile's recorded networks |
+| `repair-audit` | whether the audit is missing or damaged, the damaged file's digest, the registered profiles' names, and every profile whose hold file is damaged |
+| `shim` | the shim folder, and the files there now |
+
+An `open --person` you said yes to opens on your own screen and is yours: the agent gets
+no DevTools endpoint for it, and the profile-open guard goes on refusing it an attach.
+The audit line of an act done on your yes keeps the request's id, your words, where you
+said them, who answered and when, and names the agent that asked; a request, a refusal
+of one and a stale one are kept as refused lines.
+
+Your own command at your own terminal is unchanged: it acts at once, asks nothing and
+needs neither the launcher nor comms. A request waiting for the same act is then stale.
+Without the launcher, with one too old to offer the approval calls, or with no door that
+can tell you, nothing waits: an agent's person act is refused as above, with the reason.
+`moxi doctor browsers`' requests row says whether an agent's request can reach you.
 
 These checks run under your own account. They guide agents that aren't trying to get
 around them, and they catch mistakes and crashes. They don't stop a program that sets out
@@ -545,13 +595,17 @@ A display left behind by a crash is ended by its recorded process, never by its 
 `moxi doctor browsers` shows each registered profile's store, binary and copy checks,
 signed-in stores beside your own or in `doctor.scan_dirs` that no profile registers, the
 holds waiting for the person, live and stale opens,
-whether the audit reads whole and in line with the holds, naming the command to run, and
+whether the audit reads whole and in line with the holds, naming the command to run,
+whether an agent's request for a person act can reach you (the launcher with its approval
+calls, and comms), and
 whether a separate display can be made here, with each one in use, whether an agent's
 open may go ahead or what this computer still lacks for it, with the command for each
 (the profile-open guard off among them), whether other people have accounts on this
 computer while agents' opens are set up, whether
-this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
-computer, a shut profile stays shut until you can.
+this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. The holds and audit rows name both ways to act
+while an agent's request can reach you: your own terminal, or an agent's request and your
+yes. While it can't, and you can't reach a terminal of your own on this computer, a shut
+profile stays shut until you can.
 
 What these checks are for: they run under your own account, guide agents that aren't
 trying to get around them, and catch mistakes and crashes. They don't stop a program set

@@ -21,6 +21,16 @@ gives the exact command for the person to run in a terminal window they opened
 themselves. A real person whose terminal the test can't place is told the same. The
 refusal is made in one place, `_withhold`, and the caller only shows it.
 
+`person_act(argv, request=...)` is the gate a verb asks before it has read the act's
+state: the person's own command is approved at once, as by `gate`, and an agent's is
+`Pending` until the verb gives it the state (`Pending.settle`). Without `--request` an
+agent's command then asks the person through the launcher (`requests.ask`) and changes
+nothing: exit 75 with the request's id. With `--request ID` it reads the answer
+(`requests.read`) and gives the yes, not yet used, as a `requests.Granted`, which the
+verb uses under its mutexes. Where nothing can ask the person (no launcher, one too old,
+no door), the refusal is `gate`'s own, with the reason. The person's own command reads
+no request and needs neither the launcher nor comms.
+
 `command_line(words)` is the line that runs `words` when pasted into this system's shell,
 the core's `moxi.terminal.pasted_line`, and `gate` prints the command by it.
 
@@ -96,6 +106,47 @@ def gate(argv: Sequence[str], *, person: Callable[[], bool] | None = None,
                                 time.time() if now is None else now)
 
 
+class Pending:
+    """A person act's approval before the verb has read its state: the person's own
+    (`approved`), or an agent's refusal (`refusal`) that `settle` turns into a request or
+    the yes to one."""
+
+    def __init__(self, *, approved: Approval | None = None,
+                 refusal: Withheld | None = None, request: str | None = None,
+                 places=None):
+        self.approved = approved
+        self.refusal = refusal
+        self.request = request
+        self.places = places
+
+    def settle(self, state):
+        """The `requests.Ticket` the act goes ahead on for `state` (a `requests.State`,
+        or a function that reads one, which the person's own command never calls): the
+        person's own command's, or the yes to `--request ID`; else `Withheld` (module
+        doc)."""
+        from . import requests
+
+        if self.approved is not None:
+            return requests.Person(self.approved)
+        state = state() if callable(state) else state
+        if self.request is None:
+            requests.ask(state, self.refusal, places=self.places)
+        return requests.read(self.request, state, self.refusal, places=self.places)
+
+
+def person_act(argv: Sequence[str], *, request: str | None = None, places=None,
+               person: Callable[[], bool] | None = None,
+               find: Callable[[], object] | None = None, host: str | None = None,
+               now: float | None = None) -> Pending:
+    """The act `argv` names, gated as `gate` gates it, to be settled once its state is
+    read (module doc). `places` is where a request's refused lines go."""
+    try:
+        approved = gate(argv, person=person, find=find, host=host, now=now)
+    except Withheld as exc:
+        return Pending(refusal=exc, request=request, places=places)
+    return Pending(approved=approved)
+
+
 def _withhold(words: list[str], line: str, found) -> Withheld:
     """The refusal of a person act an agent or an unplaced caller asked."""
     if isinstance(found, caller_mod.AgentSession):
@@ -121,7 +172,9 @@ def command_line(words: Sequence[str], *, windows: bool | None = None) -> str:
 __all__ = [
     "PERSON_ACTS",
     "PROGRAM",
+    "Pending",
     "Withheld",
     "command_line",
     "gate",
+    "person_act",
 ]

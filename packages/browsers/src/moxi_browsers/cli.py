@@ -12,11 +12,15 @@
     moxi browsers record-network NAME --label LABEL
     moxi browsers shim
 
-`add`, `retire`, `clear`, `repair-audit`, `record-network`, `shim` and closing a browser
-another session or the person has open are person acts: each goes through `approval.gate`,
-so the person's own
-command at their own terminal acts at once, and any other caller's changes nothing, exits
-3 and prints the command for the person to run. Each reads the account's places
+`add`, `retire`, `clear`, `open --person`, `repair-audit`, `record-network`, `shim` and
+closing a browser another session or the person has open are person acts: each goes
+through `approval.gate`, so the person's own command at their own terminal acts at once.
+Any other caller's changes nothing. Where the launcher can carry a request to the person
+(`requests`), it asks them for that act with its arguments and the state it depends on,
+prints the request's id and exits 75; the same command with `--request ID` (each person
+act takes it) does the act once after their yes, if the state under the act's mutexes is
+still the one asked about, and else exits 3 naming what differs. Where nothing can ask
+them, it exits 3 and prints the command for the person to run. Each reads the account's places
 (`places.for_act`), which refuses a moved folder, and the config afresh
 (`settings.read_at`). `list`, `show` and `audit` write nothing; they read the account's
 places and say when the command's environment moves one.
@@ -81,6 +85,7 @@ from . import (
     network,
     places,
     records,
+    requests,
     settings,
     stores,
 )
@@ -122,6 +127,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--site", required=True, action="extend", nargs="+", metavar="HOST",
                    help="a host the profile may open, its subdomains included")
     p.add_argument("--brand", default="", help="the one brand the profile holds")
+    _request_arg(p)
     verbs.add_parser("list", help="the registered profiles")
     p = verbs.add_parser("show", help="one profile, its accounts read live")
     p.add_argument("name", metavar="name".upper())
@@ -129,32 +135,45 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="print this computer's id, for a profile's machines")
     p = verbs.add_parser("retire", help="stop a profile's use, keeping its store")
     p.add_argument("name", metavar="name".upper())
+    _request_arg(p)
     p = verbs.add_parser("open", help="open a profile's browser at URL")
     p.add_argument("name", metavar="name".upper())
     p.add_argument("url", metavar="URL")
     p.add_argument("--person", action="store_true",
                    help="open it on the person's own screen, for a sign-in by hand "
                         "(the person's)")
+    _request_arg(p)
     p = verbs.add_parser("close", help="end a profile's browser and release it")
     p.add_argument("name", metavar="name".upper())
+    _request_arg(p)
     p = verbs.add_parser("clear", help="lift a profile's holds (the person's)")
     p.add_argument("name", metavar="name".upper())
     p.add_argument("--signed-in-by-hand", action="store_true",
                    help="also accept the accounts the copy check found in your own stores")
+    _request_arg(p)
     p = verbs.add_parser("audit", help="read the audit")
     p.add_argument("name", nargs="?", metavar="name".upper())
     p.add_argument("--since", metavar="TIME", help="a UTC time, such as 2026-12-01T00:00Z")
     p.add_argument("--json", action="store_true", help="one JSON line per audit line")
-    verbs.add_parser("repair-audit", help="keep a damaged audit and start a new one "
-                                         "(the person's)")
+    p = verbs.add_parser("repair-audit", help="keep a damaged audit and start a new one "
+                                             "(the person's)")
+    _request_arg(p)
     p = verbs.add_parser("record-network", help="let agents open a profile on the network "
                                                 "this computer is on now (the person's)")
     p.add_argument("name", metavar="name".upper())
     p.add_argument("--label", required=True, metavar="LABEL",
                    help="a name for the network, such as home")
-    verbs.add_parser("shim", help="write the PATH shims that check each browser run "
-                                 "(the person's)")
+    _request_arg(p)
+    p = verbs.add_parser("shim", help="write the PATH shims that check each browser run "
+                                     "(the person's)")
+    _request_arg(p)
     return parser
+
+
+def _request_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--request", metavar="ID",
+                        help="for an agent: do the act the person said yes to in request "
+                             "ID, which the same command without it asked")
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi browsers") -> int:
@@ -192,6 +211,41 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi browsers") -> i
 
 def _gate(words: list[str]):
     return approval.gate(words, person=_PERSON, find=_FIND)
+
+
+def _pending(words: list[str], request: str | None,
+             found: places.Places) -> approval.Pending:
+    """The person act `words` gated (`_gate`), to be settled once its state is read."""
+    try:
+        return approval.Pending(approved=_gate(words))
+    except approval.Withheld as exc:
+        return approval.Pending(refusal=exc, request=request, places=found)
+
+
+def _authorise(words: list[str], state, request: str | None,
+               found: places.Places) -> requests.Ticket:
+    """The approval of the person act `words` in `state` (a `requests.State` or a
+    function that reads one): the person's own command's, or the yes to `request`; else
+    `approval.Withheld`, after asking the person where an agent's command can."""
+    return _pending(words, request, found).settle(state)
+
+
+#: The refusals of a change that come before anything of it is written.
+_UNWRITTEN = (FileNotFoundError, holds.Changed, holds.HoldFileDamaged, holds.Untrusted,
+              lock.Busy, lock.Refused, stores.StoreUnreadable)
+
+
+@contextlib.contextmanager
+def _freeing(ticket: requests.Ticket):
+    """Give back the yes `ticket` used when the block is refused before it wrote anything
+    of the change (`_UNWRITTEN`, `Refusal`); a command that dies leaves it used."""
+    try:
+        yield
+    except (Refusal, *_UNWRITTEN):
+        line = ticket.free()
+        if line:
+            print(line, file=sys.stderr)
+        raise
 
 
 def _profile(policy: settings.Policy, name: str) -> settings.Profile:
@@ -271,7 +325,9 @@ def _add(args) -> int:
         words += ["--site", site]
     if args.brand:
         words += ["--brand", args.brand]
-    who = audit.Who.person(_gate(words))
+    ticket = _authorise(words, requests.add_state(
+        words, free=True, store=store, engine=args.engine, check=check,
+        machine_id=this.id), args.request, found)
     with lock.profile_mutex(found, name):
         policy = settings.read_at(found)
         if policy.profile(name) is not None:
@@ -282,6 +338,9 @@ def _add(args) -> int:
             raise Refusal(f"{store} changed while the command ran; run it again. Nothing "
                           "has changed")
         _require_history(found)
+        who = ticket.take(lambda: requests.add_state(
+            words, free=True, store=store, engine=args.engine, check=again,
+            machine_id=machine.read().id))
         generation = lock.new_generation()
         audit.append(found, audit.line("register", "done", who, profile=name, detail={
             "generation": generation, "dir": store, "engine": args.engine,
@@ -439,12 +498,14 @@ def _retire(args) -> int:
         print(f"profile {profile.name} is retired already")
         return codes.OK
     _require_history(found)
-    who = audit.Who.person(_gate(["retire", profile.name]))
+    words = ["retire", profile.name]
+    ticket = _authorise(words, requests.retire_state(words, profile), args.request, found)
     with lock.profile_mutex(found, profile.name):
         now = _profile(settings.read_at(found), profile.name)
         if now != profile:
             raise Refusal(f"profile {profile.name}'s config changed while the command "
                           "ran; run it again. Nothing has changed")
+        who = ticket.take(requests.retire_state(words, now))
         audit.append(found, audit.line("retire", "done", who, profile=profile.name))
         _write_profile(found, profile.name, retired=True)
     print(f"retired profile {profile.name}; its store {profile.store_dir} is left as it is")
@@ -458,9 +519,13 @@ def _open(args) -> int:
 
     found = act_places()
     name, url = args.name, args.url
-    session = None
+    session = pending = None
+    words = ["open", name, url, "--person"]
+    if args.request is not None and not args.person:
+        raise Refusal("--request is for open --person, the person's act; an agent's own "
+                      "open takes none", codes.USAGE)
     if args.person:
-        who = audit.Who.person(_gate(["open", name, url, "--person"]))
+        pending = _pending(words, args.request, found)
     else:
         session = (_FIND or caller.find)()
         if not isinstance(session, caller.AgentSession):
@@ -512,6 +577,8 @@ def _open(args) -> int:
         binary = engines.binary(profile.engine, policy, found)
     except engines.EngineError as exc:
         raise Refusal(f"{exc}; nothing was opened", codes.ERROR) from None
+    ticket = None if pending is None else pending.settle(
+        lambda: requests.open_state(words, profile, _open_now(found, name)))
     gap = 0 if session is None else policy.min_gap_s(profile)
     _pace(found, name, gap)
     agent = session is not None
@@ -533,6 +600,9 @@ def _open(args) -> int:
             raise Refusal(f"{shut}. Nothing was opened")
         if agent:
             _account_check(found, name, profile.store_dir, who)
+        else:
+            who = ticket.take(lambda: requests.open_state(words, profile,
+                                                          _open_now(found, name)))
         record, _ = lock.examine(found, name)
         if (agent and record is not None and record.phase == "live"
                 and record.owner.session == session.session and lock.owner_alive(record)):
@@ -546,8 +616,9 @@ def _open(args) -> int:
         if _pace_left(found, name, gap) > PACE_SLACK_S:
             raise Refusal(f"profile {name} was opened meanwhile; run it again once its "
                           "gap has passed. Nothing was opened", codes.TEMPFAIL)
-        lock.recover(found, name, profile.store_dir, who,
-                     clean_display=lambda one: display.clean(found, one))
+        with _freeing(ticket) if ticket is not None else contextlib.nullcontext():
+            lock.recover(found, name, profile.store_dir, who,
+                         clean_display=lambda one: display.clean(found, one))
         launch.clear_launches(found, name)
         display.remove_abandoned(found, _generations(found))
         generation = lock.new_generation()
@@ -558,7 +629,8 @@ def _open(args) -> int:
         try:
             supervisor = launch.start_supervisor(
                 found, name=name, generation=generation, argv=argv, env=env, owner=owner,
-                command=command, approval=who.approval, url=url if agent else "")
+                command=command, approval=who.approval, url=url if agent else "",
+                asker=None if agent or who.by == records.PERSON else who)
             lock.publish(found, dataclasses.replace(opened, supervisor=supervisor))
             ready = launch.await_ready(found, name, generation, supervisor)
         except launch.LaunchFailed as exc:
@@ -581,8 +653,17 @@ def _open(args) -> int:
         launch.commit(found, name, generation)
         if agent:
             launch.mark_open(found, name)
-    _say_open(profile, ready.endpoint, url, reused=False)
+    _say_open(profile, ready.endpoint, url, reused=False, request=(
+        "" if agent or who.approval is None else who.approval.request))
     return codes.OK
+
+
+def _open_now(found: places.Places, name: str):
+    """Profile `name`'s open record, None for none, or why it can't be read."""
+    try:
+        return lock.read_open(found, name)
+    except (OSError, RecordError) as exc:
+        return f"can't be read ({exc})"
 
 
 def _agents_list(found: places.Places, profile: settings.Profile, comms: str,
@@ -659,8 +740,14 @@ def _generations(found: places.Places) -> list[str]:
     return out
 
 
-def _say_open(profile: settings.Profile, endpoint: str, url: str, *, reused: bool) -> None:
-    if endpoint:
+def _say_open(profile: settings.Profile, endpoint: str, url: str, *, reused: bool,
+              request: str = "") -> None:
+    if request:
+        print(f"opened profile {profile.name} on the person's own screen at {url}, as they "
+              f"said yes to in request {request}: it is theirs, and this session gets no "
+              "DevTools endpoint for it. They sign in by hand there and close its window, "
+              f"or run moxi browsers close {profile.name}")
+    elif endpoint:
         done = "is open already" if reused else "is open"
         print(f"profile {profile.name} {done} for this session; DevTools endpoint "
               f"{endpoint}")
@@ -686,16 +773,24 @@ def _close(args) -> int:
     session = (_FIND or caller.find)()
     holder = (isinstance(session, caller.AgentSession) and record.owner.kind == "agent"
               and record.owner.session == session.session)
+    words = ["close", args.name]
+    ticket = None
     if holder:
+        if args.request is not None:
+            raise Refusal(f"profile {args.name}'s open is this session's own, and its close "
+                          "takes no --request; run it without", codes.USAGE)
         who = audit.Who(by=record.owner.comms or audit.UNKNOWN, session=session.session,
                         harness=session.harness)
     else:
-        who = audit.Who.person(_gate(["close", args.name]))
+        ticket = _authorise(words, lambda: requests.close_state(words, record), args.request,
+                            found)
     with lock.profile_mutex(found, args.name):
         now = lock.read_open(found, args.name)
         if now is None or now.generation != record.generation:
             raise Refusal(f"profile {args.name}'s open changed while the command ran; run "
                           "it again. Nothing has changed")
+        if ticket is not None:
+            who = ticket.take(lambda: requests.close_state(words, now))
         ended = lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
         if now.display is not None:
             display.clean(found, now.display)
@@ -730,17 +825,24 @@ def _clear(args) -> int:
     shown = _show_accounts(profile) if account_hold else None
     words = ["clear", profile.name] + (["--signed-in-by-hand"] if args.signed_in_by_hand
                                        else [])
-    who = audit.Who.person(_gate(words))
+    ticket = _authorise(words, lambda: requests.clear_state(
+        words, profile, standing, accepts=shared if args.signed_in_by_hand else None),
+        args.request, found)
     cleared, pinned = (), None
     with lock.profile_mutex(found, profile.name):
         if shown is not None:
             _same_accounts(profile, shown)
+        who = ticket.take(lambda: _clear_now(found, words, profile.name,
+                                             by_hand=args.signed_in_by_hand))
         if shared:
-            accepted = stores.accept(found, profile.name, shared)
+            with _freeing(ticket):
+                accepted = stores.accept(found, profile.name, shared)
             audit.append(found, audit.line("clear", "done", who, profile=profile.name,
                                            detail={"accepted": [one.gaia for one in shared]}))
         if standing:
-            cleared = holds.clear(found, profile.name, [one.hold for one in standing], who)
+            with contextlib.nullcontext() if shared else _freeing(ticket):
+                cleared = holds.clear(found, profile.name, [one.hold for one in standing],
+                                      who)
         if cleared and shown is not None:
             pinned = stores.pin(found, profile.name, shown)
             audit.append(found, audit.line("clear", "done", who, profile=profile.name,
@@ -757,6 +859,19 @@ def _clear(args) -> int:
         print(f"pinned to {profile.name}: "
               + (", ".join(one.shown() for one in pinned) or "no account"))
     return codes.OK
+
+
+def _clear_now(found: places.Places, words: list[str], name: str, *,
+               by_hand: bool) -> requests.State:
+    """`clear`'s state read again under the profile's mutex."""
+    policy = settings.read_at(found)
+    profile = _profile(policy, name)
+    standing = holds.standing(found, name, audit.read_history(found))
+    accepts = None
+    if by_hand:
+        accepts = _check(found, policy, name, profile.store_dir,
+                         _accepted_ids(found, name)).shared()
+    return requests.clear_state(words, profile, standing, accepts=accepts)
 
 
 def _signed_in(profile) -> tuple[stores.Account, ...]:
@@ -868,13 +983,15 @@ def _repair(args) -> int:
     if history.state == audit.MISSING and not names and record is None:
         print("no audit yet and no profile registered: nothing to repair")
         return codes.OK
+    words = ["repair-audit"]
     try:
-        approved = _gate(["repair-audit"])
+        ticket = _authorise(words, lambda: requests.repair_state(
+            words, history, record, names, damaged, lost), args.request, found)
     except approval.Withheld as exc:
         raise approval.Withheld(_repair_state(history, record, damaged, lost) + "\n"
                                 + exc.text, code=exc.code, command=exc.command,
                                 caller=exc.caller) from None
-    who = audit.Who.person(approved)
+    who = ticket.take(lambda: _repair_now(found, words))
     stopped = _stop_agent_opens(found)
     done = audit.repair(found, names, who)
     print("repaired the audit" if done.done else "nothing to repair")
@@ -888,6 +1005,17 @@ def _repair(args) -> int:
         print(f"  held for review: {name}; the person clears it with "
               f"{holds.CLEAR_COMMAND.format(name=name)}")
     return codes.OK
+
+
+def _repair_now(found: places.Places, words: list[str]) -> requests.State:
+    """`repair-audit`'s state read again just before the repair, which takes every
+    profile's mutex itself."""
+    names = [one.name for one in settings.read_at(found).profiles]
+    history = audit.read_history(found)
+    damaged = [name for name in names if holds.damage(found, name) is not None]
+    lost = [name for name in names if history.intact and not history.registered(name)]
+    return requests.repair_state(words, history, audit.read_repair(found), names, damaged,
+                                 lost)
 
 
 def _stop_agent_opens(found: places.Places) -> list[str]:
@@ -918,9 +1046,14 @@ def _shim(args) -> int:
     from . import shim
 
     found = act_places()
-    who = audit.Who.person(_gate(["shim"]))
+    words = ["shim"]
+    shim_dir = shim.shims_dir(found)
+    ticket = _authorise(words, lambda: requests.shim_state(words, shim_dir), args.request,
+                        found)
+    who = ticket.take(lambda: requests.shim_state(words, shim_dir))
     try:
-        done = shim.install(found)
+        with _freeing(ticket):
+            done = shim.install(found)
     except FileNotFoundError as exc:
         print(f"moxi browsers shim: {exc}; nothing was written", file=sys.stderr)
         return codes.ERROR
@@ -986,10 +1119,12 @@ def _record_network(args) -> int:
         print(f"profile {profile.name} records this network already ({shown})")
         return codes.OK
     _require_history(found)
+    words = ["record-network", profile.name, "--label", args.label]
     try:
-        who = audit.Who.person(_gate(["record-network", profile.name, "--label", args.label]))
+        ticket = _authorise(words, lambda: requests.network_state(words, profile, reading),
+                            args.request, found)
     except approval.Withheld as exc:
-        if sys.platform in ("darwin", "win32"):
+        if sys.platform in ("darwin", "win32") and exc.code == codes.REFUSED:
             exc.text += ("\nOn a Mac or a Windows computer reached only over SSH with no "
                          "terminal Moxi places, the router can't be recorded: the command "
                          "takes no router from elsewhere.")
@@ -1003,6 +1138,7 @@ def _record_network(args) -> int:
             raise Refusal("this computer's network changed while the command ran; run it "
                           "again. Nothing has changed")
         _require_history(found)
+        who = ticket.take(lambda: requests.network_state(words, profile, again))
         audit.append(found, audit.line("record-network", "done", who, profile=profile.name,
                                        detail={"label": label,
                                                "links": [one["link"] for one in new],
