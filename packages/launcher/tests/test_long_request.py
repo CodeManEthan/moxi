@@ -252,6 +252,117 @@ def test_two_callers_at_once_send_each_part_once(parted):
     assert question.posture == allow.POSTURE_OPEN
 
 
+#: Words that fit one message, about the act a long request asks about: the agent's own
+#: block, where the watch's message about it carries more.
+SHORT = "services/nightly, a timer\n  runs:  nightly-backup\n  when:  every 30m"
+
+
+def numbers(sent) -> list[str]:
+    """The numbers of the parts in `sent`, in the order they went."""
+    return [m.text.split(" ", 2)[1] for m in sent if m.text.startswith("Part ")]
+
+
+def waits_for_the_lock(monkeypatch, name: str) -> threading.Event:
+    """Set once the thread `name` asks for the parts lock."""
+    waits = threading.Event()
+    parts_lock = approvals._parts_lock
+
+    def lock():
+        if threading.current_thread().name == name:
+            waits.set()
+        return parts_lock()
+
+    monkeypatch.setattr(approvals, "_parts_lock", lock)
+    return waits
+
+
+def held_at_part_one(parted, until: threading.Event) -> threading.Event:
+    """Set when the thread `long` is about to send part 1, which it then holds until
+    `until` is set (or 5 s)."""
+    sending = threading.Event()
+
+    def on_part(number):
+        if threading.current_thread().name == "long" and number == 1:
+            sending.set()
+            until.wait(5)
+
+    parted.on_part = on_part
+    return sending
+
+
+def calls(got: dict, short_digest: str = DIGEST) -> dict[str, threading.Thread]:
+    """A call with long words and one with `SHORT` under `short_digest`, not yet started;
+    each puts its outcome in `got` under its name."""
+    words = letters(2 * allow.PART_CAP)
+    return {
+        "long": threading.Thread(name="long", target=lambda: got.update(
+            long=ask(words=words))),
+        "short": threading.Thread(name="short", target=lambda: got.update(
+            short=ask(words=SHORT, digest=short_digest))),
+    }
+
+
+def test_a_shorter_call_under_the_same_digest_sends_no_part_and_gets_again(
+        parted, monkeypatch):
+    got: dict = {}
+    threads = calls(got)
+    sending = held_at_part_one(parted, waits_for_the_lock(monkeypatch, "short"))
+    threads["long"].start()
+    assert sending.wait(10)
+    threads["short"].start()
+    for thread in threads.values():
+        thread.join(30)
+    assert numbers(parted.sent) == ["1", "2"]
+    assert got["long"].outcome == approvals.ASKED
+    assert (got["short"].outcome, got["short"].id) == (approvals.AGAIN, got["long"].id)
+    assert got["short"].state == allow.ASKED
+    assert "its question was not sent" not in "\n".join(got["short"].lines)
+
+
+def test_a_shorter_call_that_looked_before_the_long_row_was_made_sends_no_part(
+        parted, monkeypatch):
+    got: dict = {}
+    threads = calls(got)
+    sending = held_at_part_one(parted, waits_for_the_lock(monkeypatch, "short"))
+    inside = threading.Event()
+    own_ask = approvals._ask
+
+    def looked_first(*args, **kwargs):
+        if threading.current_thread().name == "short" and not inside.is_set():
+            inside.set()
+            sending.wait(10)
+        return own_ask(*args, **kwargs)
+
+    monkeypatch.setattr(approvals, "_ask", looked_first)
+    threads["short"].start()
+    assert inside.wait(10)
+    threads["long"].start()
+    for thread in threads.values():
+        thread.join(30)
+    assert numbers(parted.sent) == ["1", "2"]
+    assert got["long"].outcome == approvals.ASKED
+    assert (got["short"].outcome, got["short"].id) == (approvals.AGAIN, got["long"].id)
+
+
+def test_a_short_question_about_another_act_waits_for_no_long_one(parted):
+    got: dict = {}
+    threads = calls(got, short_digest="sha256:9a8b7c6d")
+    answered = threading.Event()
+    sending = held_at_part_one(parted, answered)
+    threads["long"].start()
+    assert sending.wait(10)
+    threads["short"].start()
+    threads["short"].join(4)
+    shorter_first = "short" in got
+    answered.set()
+    threads["long"].join(30)
+    assert shorter_first
+    assert (got["short"].outcome, got["long"].outcome) == (approvals.ASKED,
+                                                           approvals.ASKED)
+    assert got["short"].id != got["long"].id
+    assert numbers(parted.sent) == ["1", "2"]
+
+
 class TwoDaysOn(datetime):
     """The clock two days on, past any request's wait."""
 
