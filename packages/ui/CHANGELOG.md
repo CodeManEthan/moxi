@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi ui shots` runs git through the core. `--root` alone decides the repository it
+  reads, not a `GIT_DIR` its caller had set, and a git that hangs ends the run after ten
+  minutes with exit 1 and a line that says so.
+
 - Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
   `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
   each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
