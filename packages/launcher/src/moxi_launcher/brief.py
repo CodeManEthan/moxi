@@ -46,10 +46,14 @@ _API_ERROR_LINE = re.compile(
     r")$",
     re.IGNORECASE)
 #: The harness's own error line for an outage that is no rate limit: HTTP 500, 502, 503
-#: or 504, or a server or connection failure in words.
+#: or 504, or a server or connection failure in words. A status number counts only after
+#: `http` or an `error:` prefix, so a tool's line that starts with one (`500 passed`) is
+#: no outage.
 _OUTAGE_LINE = re.compile(
-    r"^(?:(?:api\s+|stream\s+)?error:\s*)?(?:"
-    r"(?:http(?: status)?\s*)?(?:500|502|503|504)\b.*|"
+    r"^(?:"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)(?:http(?: status)?\s*)?(?:500|502|503|504)\b.*|"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)?http(?: status)?\s*(?:500|502|503|504)\b.*|"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)?"
     r"(?:internal server error|service unavailable|bad gateway|connection error|"
     r"connection reset|stream disconnected)\b.*"
     r")$",
@@ -101,8 +105,9 @@ def is_rate_limited(error: str | None) -> bool:
 
 def is_outage(error: str | None) -> bool:
     """Whether the harness's error line `error` is an outage that is no rate limit: HTTP
-    500, 502, 503 or 504, an internal server error, a service unavailable, a bad gateway,
-    a connection error or reset, or a disconnected stream."""
+    500, 502, 503 or 504 after `http` or an `error:` prefix, an internal server error, a
+    service unavailable, a bad gateway, a connection error or reset, or a disconnected
+    stream."""
     return bool(error and not is_rate_limited(error) and _OUTAGE_LINE.fullmatch(error))
 
 

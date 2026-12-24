@@ -8,9 +8,15 @@
   job, with its place and the jobs waiting after it. It waits `queue.requeue_wait_s`
   (300 seconds, doubled at each later re-queue, at most an hour), and fails after
   `queue.requeue_max` re-queues (3), its notice saying how many. **This changes what a
-  running queue does once installed:** such jobs that failed before now run again; set
-  `queue.requeue_max = 0` to keep the old way. `queue release JOB` starts a re-queued
-  job at the next tick; `stage_jobs` rows carry `reason` and `requeues` (interface 16).
+  running queue does once installed:** such jobs that failed before now run again.
+  `queue.requeue_max = 0` turns re-queueing off, quota cards included: such a job fails
+  as before. Three changes hold with 0 too: an outage line in the harness's own error is
+  taken as the turn's error; a round job's failure for a cause not its work's goes to the
+  tender, or to a lead with rounds' line when that line needs a lead or the operator or
+  names the failed job's own step; and a lost or quota-card end at `queue.marked_runs`
+  or the fix job's session cap fails `marked-run-bound` or `session-cap`. `queue release
+  JOB` starts a re-queued job at the next tick; `stage_jobs` rows carry `reason` and
+  `requeues` (interface 16).
 - The sessions shown a request are known by their id and their comms name, never by the
   OS user's name, which every session of that user shares: a yes typed in a session that
   never showed the request doesn't count from another one's showing.

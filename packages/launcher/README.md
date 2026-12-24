@@ -4337,9 +4337,9 @@ A job whose run fails for a reason that is not its work's fault goes back into t
 by itself, as the same job: its id, its place, its chain and the jobs waiting `--after`
 it stay as they were, and those jobs wait on it again. The reasons: a quota card; a turn
 still rate-limited after its five retries; an outage, read from the harness's own error
-line (HTTP 500, 502, 503 or 504, "internal server error", "service unavailable", "bad
-gateway", "connection error", "connection reset" or "stream disconnected"), never from
-what a tool printed; a lost run (an agent job's second, a command job's first, its waiter
+line (HTTP 500, 502, 503 or 504 after `http` or an `error:` prefix, "internal server
+error", "service unavailable", "bad gateway", "connection error", "connection reset" or
+"stream disconnected"), never from what a tool printed; a lost run (an agent job's second, a command job's first, its waiter
 gone included); and a command job carrying a round step that exits 75. A run the memory
 cap ended, a fix job at its session cap, a build job at `queue.marked_runs` and a fork
 base are never re-queued. The job waits `requeued <cause>`, then holds `requeued-until

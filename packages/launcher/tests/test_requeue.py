@@ -106,6 +106,29 @@ def test_each_outage_word_is_read_from_the_harness_error_line_only(
         assert not found.outage and found.error == "exit 1", line
 
 
+#: A tool's line that starts with a status number but no `http` or `error:` prefix.
+BARE_NUMBERS = [
+    "500 passed in 3.21s",
+    "500 files changed, 2 insertions(+)",
+    "502 tests collected",
+    "503",
+]
+
+
+@pytest.mark.parametrize("line", BARE_NUMBERS)
+def test_a_status_number_with_no_prefix_ending_a_failed_log_is_no_outage(
+        line, usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, "running the tests\n" + line + "\n")
+    end_row(job.request_id, 1)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "exit 1")
+    assert "requeued" not in job.runs[0]["end"]
+    assert requeue.REQUEUES not in job.settings
+    assert not brief_result.is_outage(line)
+
+
 def test_an_overload_is_a_rate_limit_and_no_outage():
     assert brief_result.is_rate_limited("503 Service Unavailable: overloaded")
     assert not brief_result.is_outage("503 Service Unavailable: overloaded")
