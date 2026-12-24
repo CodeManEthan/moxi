@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
+  type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
+  question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,
+  `spawn_subagent` and `ask_user_question`. Grok's hook names `Shell` and `Task` from the
+  next `moxi install turns`. A tool set that brings other names still passes the guards.
 - Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
   the guards as the call's `command`, and the session's answer names the guards it runs
   (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy

@@ -101,8 +101,9 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert g.calls == {"antigravity": ("read_file", "run_command"),
                        "claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
                        "copilot": ("Bash", "Glob", "Grep", "Read"),
-                       "grok": ("grep", "list_dir", "monitor", "read_file",
-                                "run_terminal_command"),
+                       "grok": ("Glob", "Grep", "Read", "Shell", "grep", "grep_files",
+                                "hashline_grep", "hashline_read", "list_dir", "monitor",
+                                "read_file", "run_terminal_command"),
                        "muse": ("bash", "bash_input", "monitor", "powershell",
                                 "powershell_input", "read_file", "search"),
                        "pi": ("read", "grep", "find", "ls", "bash", "powershell")}

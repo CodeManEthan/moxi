@@ -1169,7 +1169,9 @@ OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
 `GROK_HOME` (else `~/.grok`), so every Grok run on the machine is judged: one typed by
 hand, a headless `grok -p`, one over ACP, and a subagent's calls. Grok runs it before each
 shell command (`run_terminal_command`, `monitor`), each subagent start (`spawn_subagent`)
-and each call a guard of your own names. It writes two files there and nothing else of
+and each call a guard of your own names. The guards' Grok rows also name the shell and
+subagent tools of the `cursor` tool set, which Grok's agent type can pick (`Shell` and
+`Task`), so the hook runs before those too; a tool set that brings other names passes. It writes two files there and nothing else of
 Grok's: `moxi-turns.json`, which Grok reads, and beside it `moxi-turns.sh`
 (`moxi-turns.cmd` on Windows), the script it runs, which holds the ping's path and the
 record's path. On Linux and macOS the hook runs `/bin/sh`, which runs the script; on
