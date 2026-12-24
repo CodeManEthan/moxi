@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import moxi.cli as cli
-from moxi import source, times
+from moxi import proc, source, times
 from moxi._settle import setup_path
 from moxi.doctor import _run
 
@@ -546,3 +546,40 @@ def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
     assert [(row.module, row.state) for row in found] == [("moxi", "ok")]
     before = rows[rows.index(found[0]) - 1]
     assert (before.module, before.name) == ("moxi", "setup versions")
+
+
+# -- how git is asked ----------------------------------------------------------------------
+
+def test_the_repo_asked_is_the_one_named_whatever_the_env_says(repos, tmp_path, git,
+                                                               monkeypatch):
+    _, tree = repos
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    head = git(tree, "rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert source.source_of(tree)["commit"] == head
+
+
+def test_a_git_without_an_answer_is_a_git_error_that_says_which(repos, tmp_path,
+                                                                monkeypatch):
+    _, tree = repos
+    held = {"repo": str(tree), "paths": [], "commit": "HEAD", "branch": "main"}
+    monkeypatch.setattr(source, "GIT_TIMEOUT_S", 0.0)
+    with pytest.raises(source.GitError, match=r"^git log ran past 0 s$"):
+        source.behind_of(held)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    with pytest.raises(source.GitError, match=r"^git can't start: \w"):
+        source.behind_of(held)
+
+
+def test_a_git_ended_from_outside_is_a_git_error_with_its_code(repos, monkeypatch):
+    _, tree = repos
+    code = 0xC000013A if sys.platform == "win32" else -15
+    monkeypatch.setattr(proc, "run", lambda argv, **options: subprocess.CompletedProcess(
+        argv, code, b"", b""))
+    held = {"repo": str(tree), "paths": [], "commit": "HEAD", "branch": "main"}
+    with pytest.raises(source.GitError, match=rf"^git log exited {code}$"):
+        source.behind_of(held)

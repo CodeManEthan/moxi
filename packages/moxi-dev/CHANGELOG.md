@@ -4,6 +4,8 @@
 
 - The core's `github` is one of the core modules another module may import
   (`CORE_MODULES`).
+- The contract check counts `git` among the core modules another module may import, and
+  the names check reads its surface.
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
   would stand under a version already released on the branch it lands on: it merges each
   CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines

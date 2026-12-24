@@ -19,6 +19,24 @@
   the same round, stage and step is launching, running or continuing, it adds no second
   one. A waiting job with runs is removed only when the list holds another row for its
   round, stage and step, and a replaced job is removed before its replacement is added.
+- The queue's stall notice says "all of LANE's run slots are busy" where it said "LANE:
+  full", which read as a used-up account, and a wait for room that names a time adds
+  that the queue starts the job by itself then. `queue list` still shows `full LANE`.
+- Checking the words passed on to a harness no longer grows with each flag that takes a
+  value and is followed by another flag: 40 such flags took about 2.9 GB, and 42 ran out
+  of 4 GB. The issues it finds are the same.
+- Saving a preset in the side sheet puts the saved preset into the page's presets list
+  at once. A sheet opened again before the presets are read again now saves, where it
+  was refused as "has changed in the presets file" and stayed open.
+- On Windows, the launch form's preview no longer hangs for a launch that opens a
+  worktree and has a first turn, and the queue's listing no longer hangs when a rotation
+  entry has a `fork_base` table. The page server started `git` sharing its own stdin,
+  and there that `git` never came back. Every `git` the launcher starts now gets its
+  stdin closed.
+- Interface 17 adds `requeued` and `requeue_at` to each `stage_jobs` row: whether the
+  job waits because the queue re-queued it, for any cause, a quota card included, and
+  the earliest time it may run again (None where it has none). Both go once the job
+  launches or ends.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same

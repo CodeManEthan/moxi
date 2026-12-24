@@ -13,7 +13,7 @@
      3. extensions: each entry of a group `moxi.<m>` or `moxi.<m>.<part>` whose owner `m`
         is absent (`off`, needing `m`, when the offering module lists `m` in `OPTIONAL`);
      4. units: `moxi.units.plan` against what is written, the supervisor's state from one
-        `moxi.units.status` call, each timer's switch and newest run line, each active
+        `moxi.units.status` call, each timer's switch, pause and newest run line, each active
         daemon's `HEALTH`, a `HEALTH` key that names no daemon, and each wrap the module
         holds on a foreign timer (a daemon with a `socket`: see `_daemon_seen`);
      5. stores: each declared store's existence, mode and size cap, and the core's own
@@ -372,6 +372,7 @@ def _module_units(found, by_unit: Mapping) -> list[Row]:
             label = f"timer {change.name}"
             if change.switch is not None:
                 rows.append(_switch_row(found, label, change.switch))
+            rows += _pause_rows(module, change.name, label, state)
             rows.append(_last_row(module, label, _run_line(state, module, change.name),
                                   state.log if state is not None else None))
         # Only a running daemon's HEALTH runs, so a daemon idle under its listening socket
@@ -631,6 +632,25 @@ def _switch_row(found, label: str, switch: str) -> Row:
                turn_on)
 
 
+def _pause_rows(module: str, name: str, label: str, state) -> list[Row]:
+    """A timer's (or a wrap's) pause, as `status` read it, or from its record when no
+    state was read: one row while an entry stands or the record can't be read, else
+    none. A timed pause is `off`, a kept one `warn`, an unreadable record `fail`."""
+    from .. import units
+
+    if state is not None:
+        pause = state.pause
+    else:
+        try:
+            pause = units.pause_of(module, name)
+        except ValueError:
+            return []
+    if pause is None:
+        return []
+    fix = f"fix or remove {pause.file}" if pause.level == "fail" else None
+    return [Row(module, f"{label} pause", pause.level, pause.text, fix)]
+
+
 def _run_line(state, module: str, name: str) -> dict | None:
     """The newest run line of `<module>/<name>`: from the state `status` read, else from
     the gate's file."""
@@ -667,6 +687,13 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
         return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
     if result == "off":
         return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "paused":
+        return Row(module, name, "ok", f"at {at}: paused, so it did not run")  # noqa: MX7 -- at is shared-formatter output
+    if result == "unreadable" and line.get("pause_file"):
+        pause_file = line["pause_file"]
+        return Row(module, name, "fail",
+                   f"at {at}: its pause record {pause_file} could not be read, so it did "  # noqa: MX7 -- at is shared-formatter output
+                   "not run", f"fix or remove {pause_file}")
     if result == "unreadable":
         return Row(module, name, "fail",
                    f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
@@ -699,6 +726,7 @@ def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
     else:
         rows = [Row(module, label, "warn", f"{ref}: {state.state} ({state.detail})")]
     rows.append(_switch_row(modules.load(module), label, wrapped.key))
+    rows += _pause_rows(module, wrapped.name, label, state)
     line = None
     if state is not None and state.last is not None:
         line = {k: v for k, v in state.last.items() if k != "supervisor"} or None

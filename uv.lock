@@ -1461,6 +1461,9 @@ launcher = [
 notes = [
     { name = "moxi-notes" },
 ]
+projects = [
+    { name = "moxi-projects" },
+]
 repo = [
     { name = "moxi-repo" },
 ]
@@ -1482,6 +1485,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
+    { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-secrets", editable = "packages/secrets" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
@@ -1489,7 +1493,7 @@ requires-dist = [
     { name = "moxi-turns", editable = "packages/turns" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["comms", "launcher", "notes", "connector", "repo", "secrets"]
+provides-extras = ["comms", "launcher", "notes", "connector", "projects", "repo", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [

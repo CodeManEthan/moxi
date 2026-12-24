@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -1631,6 +1632,27 @@ def test_the_walk_visits_each_start_once(monkeypatch):
     tokens = ["--system-prompt"] * 40 + ["--model", "x"]
     assert catalog.passthrough_issues("claude", tokens)
     assert calls <= len(tokens) * 2
+
+
+def test_the_walk_keeps_each_issue_once():
+    # Every flag here has two readings, and the answers of both readings share their
+    # issues. Kept with every repeat, they would grow by about 60% with every flag: about
+    # 23 MiB for these 30 flags and over 2 GiB for 40. Each kept once, a few kilobytes.
+    tokens = ["--system-prompt"] * 30 + ["--model", "x"]
+    catalog.passthrough_issues("claude", tokens[-3:])  # read the catalog first
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        held = tracemalloc.get_traced_memory()[0]
+        issues = catalog.passthrough_issues("claude", tokens)
+        peak = tracemalloc.get_traced_memory()[1] - held
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert issues == (catalog.PassthroughIssue(31, 32, "prompt", "x"),)
+    assert peak < 1024 * 1024
 
 
 @pytest.mark.parametrize("source", ["the command line", "the page"])

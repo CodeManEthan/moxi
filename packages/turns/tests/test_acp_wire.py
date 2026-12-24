@@ -38,6 +38,13 @@ def test_requests_notifications_and_agent_requests_share_one_connection(agent):
         "client_answer": {"method": "test/echo", "params": {"value": 3}}}
 
 
+def test_a_response_with_a_string_id_is_left_unread(agent):
+    assert agent.call("test/emit", {"id": "skills-reload", "result": {"reloaded": 1}},
+                      timeout_s=2) == {}
+    initialized = agent.call("initialize", {"protocolVersion": 1}, timeout_s=2)
+    assert initialized["protocolVersion"] == 1
+
+
 def test_an_agent_error_is_typed(agent):
     with pytest.raises(AcpError) as caught:
         agent.call("not/a-method", timeout_s=2)

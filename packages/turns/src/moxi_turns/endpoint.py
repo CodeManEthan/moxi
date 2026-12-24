@@ -599,7 +599,11 @@ class Endpoint:
         """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
         directory (0700), without opening the address. An adapter that needs the
         directory before callers may find the endpoint (the Claude half's `mod.sock`)
-        calls this first; `open()` calls it too. Safe to repeat."""
+        calls this first; `open()` calls it too. Safe to repeat.
+
+        On Windows version 2's root and the directory are made by `moxi.files.private_dir`,
+        with an access list that names this user alone, and a root that is a link or a
+        junction is refused (`protocol.private_real_dir`) before anything is made in it."""
         from moxi import files
 
         if not self._attached:
@@ -607,17 +611,23 @@ class Endpoint:
             self._attached = True
         self.layout.runtime_dir(self.env, create=True)
         root = self.dir.parent
-        root.mkdir(mode=0o700, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(root, 0o700)
+        if sys.platform == "win32":
+            protocol.private_real_dir(root)
+        else:
+            root.mkdir(mode=0o700, exist_ok=True)
+            with contextlib.suppress(OSError):
+                os.chmod(root, 0o700)
         if self._life is None and sys.platform != "win32":
             # Held before the directory exists, so a directory with no hello.json whose
             # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
             life = contextlib.ExitStack()
             life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
             self._life = life
-        self.dir.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(self.dir, 0o700)
+        if sys.platform == "win32":
+            files.private_dir(self.dir)
+        else:
+            self.dir.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(self.dir, 0o700)
         return self
 
     def open(self) -> "Endpoint":

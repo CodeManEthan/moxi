@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
+  records the lead's answer to a stage's done-when line, one `done_when.answered`
+  event, where the step that would answer it is skipped or absent. A `wait` needs
+  `--until` and is a waiting item `B<n>.W<k>` that holds the close; the same `until`
+  later keeps that id, and another `until` is another item. The item may be marked
+  `--misfiled` while the build is open. Finish's gate 12 refuses a landing whose line
+  nobody answered, naming the lead and that command. The answer counts at the tip it
+  was given at, and after it by the same commit rule a verification counts by. `no` is
+  refused: a build whose line is not met is not ready.
+
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
@@ -12,6 +22,27 @@
   removed job hands in nothing. With every switch off and no job ended, `drive_due`
   writes nothing; with only `start_when_ready` on, each tick's call may run the
   self-start.
+- `moxi rounds commission ... --kind KIND [--rank N] [--unblocks REF] [--reason TEXT]`,
+  and the same four on `commission()`, give a build its kind when it is made: its guards
+  run once the stage may be commissioned, and it goes in at its kind's level as the
+  round's kind and the operator's answers give it (`level_asks.kind_placed`, which a
+  release from parked reads too), recorded in `build.commissioned` (`kind`, `level`,
+  `as_set`, `rank`, `unblocks`, `reason`) and a `build.level` line in the same append.
+  A level that asks puts or names its question; under `wait` the commission puts the
+  question alone and is refused. The block names the level in one line, and at a level
+  that never runs how it is released; `brief` adds `level now` where it moved. A
+  build commissioned with a kind has a level on record, so `finish --urgent` is refused
+  for it. An answer to a hurry question now sets the level of the builds that carry it.
+  `--unblocks` with a kind that names nothing, or naming the build's own stage, is
+  refused, by `mark` too.
+
+- `moxi rounds next` and `next_line` say when a job the queue re-queued runs again:
+  `job X waiting: re-queued (2), runs at <time>`, `re-queued (2), due, waiting for room`
+  once that time has passed, and `re-queued` for a re-queue with no time, such as a quota
+  card's. They read the launcher's `requeued`, `requeues` and `requeue_at` row fields
+  (launcher interface 17) where a row has them; with an older launcher the line says the
+  job's plain state as before. Each job in `next --json`'s `jobs` gains `requeued`: None,
+  or `{"count", "at"}`.
 - `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
   work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
   ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,
@@ -37,6 +68,19 @@
   for a stage with no open build that a park mark covers, and None for a stage whose
   build finished, as the list reads it. The index is derived again.
 
+- `moxi rounds check --first` with no other check in a line now says to run
+  `moxi rounds line --first ROUND STAGE` once it waits in one, in place of
+  `moxi rounds prioritize`, which no longer exists.
+- A queued check that recorded its verdict and never claimed its step no longer ends
+  "no result" with what waits behind it held: `launch_results` answers its job's mark
+  with the first verdict of that round, step and stage stamped with the run's own id,
+  `claimed` still None.
+- A check that waits to be sent to a cloud session carries its build's urgency level and
+  rank, so an urgent build no longer waits behind plain ones for the project's turn to
+  send; its ticket moves when the level changes while it waits, and leaves the line while
+  the build is parked. `moxi rounds check --first` now counts there in a project with
+  `check_by = "cloud"` and no `check_places` too. A ticket with no level stands at the
+  plain level.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

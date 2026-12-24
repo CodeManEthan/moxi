@@ -7,7 +7,8 @@ declares, never to its name:
 - `needs_target_red`: the repo of the build lands through its queue, and the lander's
   newest read of the target's full run is red (`target_red`).
 - `names_unblocked`: the build names what it unblocks, `B<n>`, `Q<n>`, `<round>:B<n>` or
-  `<round>:Q<n>`, and that stage or question is there and still open (`unblocked`).
+  `<round>:Q<n>`, and that stage or question is there, still open and not the build's own
+  stage (`unblocked`); a kind that doesn't declare it names nothing, and is refused one.
 - `unblocks_level = L`: what it names stands at L or higher: a named build's level, or for
   a question, the level of a build of a stage it holds (`unblocked`).
 - `needs_ruling`: the round's log holds a ruling `kind:<name>` that stands (`ruled`).
@@ -116,14 +117,19 @@ def ruled(kind: Kind, *, name: str, state: states.State) -> Unmet | None:
 
 
 def unblocked(kind: Kind, ref: str | None, *, name: str, state: states.State,
-              settings) -> list[Unmet]:
+              settings, stage: str | None = None) -> list[Unmet]:
     """For a kind that `names_unblocked`: refuses a `ref` not given or not of the forms,
-    a round, stage or question that isn't there, a build that landed or was dropped, and
-    a question ruled, withdrawn or moved away. With `unblocks_level` too, it refuses a
-    named build below that level, a named stage with no build, and a question that holds
-    no build at that level or higher. `state` is the round `name`'s own."""
+    a round, stage or question that isn't there, a build that landed or was dropped, a
+    question ruled, withdrawn or moved away, and the build's own `stage`. With
+    `unblocks_level` too, it refuses a named build below that level, a named stage with
+    no build, and a question that holds no build at that level or higher. For a kind
+    that names nothing, a `ref` given is refused. `state` is the round `name`'s own."""
     if not kind.names_unblocked:
-        return []
+        if ref is None:
+            return []
+        return [Unmet(f"kind {kind.name} names nothing it unblocks, and --unblocks is "
+                      "given", "leave --unblocks out, or give a kind that names what it "
+                      "unblocks")]
     fix = f"--unblocks {_UNBLOCKS_FORMS}"
     if ref is None or not str(ref).strip():
         return [Unmet(f"kind {kind.name} names what it unblocks", fix)]
@@ -136,6 +142,8 @@ def unblocked(kind: Kind, ref: str | None, *, name: str, state: states.State,
         if unreadable is not None:
             return [unreadable]
     item = found["item"]
+    if where == name and item == stage:
+        return [Unmet(f"{stage} can't unblock itself", fix)]
     configured_levels = levels.configured(settings)
     floor = next((one for one in configured_levels if one.name == kind.unblocks_level),
                  None)
@@ -197,7 +205,8 @@ def refusals(kind_name: str, *, name: str, state: states.State, stage: str | Non
         found = target_red(kind, repo, settings=settings, env=env)
         if found is not None:
             unmet.append(found)
-        unmet += unblocked(kind, unblocks, name=name, state=state, settings=settings)
+        unmet += unblocked(kind, unblocks, name=name, state=state, settings=settings,
+                           stage=stage)
     found = ruled(kind, name=name, state=state)
     if found is not None:
         unmet.append(found)

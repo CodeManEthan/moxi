@@ -1385,9 +1385,9 @@ def test_an_agent_is_refused_what_the_modules_fence_names_and_the_person_is_not(
     assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0
     before = path.read_bytes()
 
-    from moxi import _operator_change
+    from moxi.terminal import pasted_line
 
-    shown = _operator_change.shown(["moxi", "config", *argv])
+    shown = pasted_line(["moxi", "config", *argv])
     code, out, err = run(capsys, "config", *argv)
     assert code == 3 and err.strip() == f"moxi: config {argv[0]} demo name: {FENCED}{shown}"
     code, out, err = run(capsys, "config", *argv, "--json")

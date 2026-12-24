@@ -529,8 +529,8 @@ for (`/ask/hold`) once Pi has written the session's file, or lets go
 (`/report/hold-release`) when the run is aborted or has no file; a hold nobody asks for is
 let go at the session's prompt bound. A report already placed into a hold let go before
 it was asked for is handed in on its own, steered into the running turn or as a turn of
-its own when none runs. Its `mod.sock` is a Unix socket, as Claude's is, so
-where Python has no Unix socket server (Windows) Pi's endpoint refuses at its start: its
+its own when none runs. Its `mod.sock` is a Unix socket, as Claude's is, which Pi's
+extension can't open on Windows, since it runs in Node, so there Pi's endpoint refuses at its start: its
 first line says it could not listen on `mod.sock` and why, the extension says so once, in
 Pi and on Pi's stderr, and Pi runs on without turns, its removal guard kept by the
 extension's stand-in alone.
@@ -1553,6 +1553,12 @@ each with its record as `interaction`. An open record comes only once the guards
 judged the request and left it open, so it is one that waits for an answer; the closed
 record comes for every request, with `how` and `by` saying who answered. The session's
 watchers, its chat and its list of open requests show a request from the moment it opens.
+A record's `session_id` is the host's live session, whichever session id the harness sent,
+and a subagent that asked is its `agent_id`, so a subagent's request is answered through
+the session that runs it. A request of a session that a clear replaced keeps that
+session's id and is not answered into the new one. Grok 1.0.116 gives a subagent no
+question tool, and sends an MCP server's question from a subagent under the main session
+with no mark of the subagent, so that question reads as the main agent's.
 
 ## After a tool call
 

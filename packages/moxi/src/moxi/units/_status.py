@@ -27,6 +27,9 @@ sockets are units of their own, a daemon whose service has no install section (`
 with the supervisor's own last result beside it under `"supervisor"`; with no run line it
 is `{"supervisor": ...}`, and None when there is neither. A foreign timer a module wrapped
 takes its run line from the wrap's record, `<module>/<name>`.
+
+`pause` is a timer's pause (`pause_of`), read under the same record name as its run line:
+set while an entry stands or the record can't be read.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from . import _backend
 from ._apply import fence as _fence
 from ._backend import UnitRef
 from ._fence import FenceError, argv
+from ._pause import pause_of
 from ._plan import _platform
 from ._types import DeclarationError, Declarations, UnitState
 
@@ -344,4 +348,10 @@ def _with_last(state: UnitState, ref: UnitRef, runs: _Runs) -> UnitState:
         last = dict(run)
         if supervisor is not None:
             last["supervisor"] = supervisor
-    return replace(state, module=ref.module, name=ref.name, kind=ref.kind, last=last)
+    pause = None
+    if state.wrapped is not None:
+        pause = pause_of(state.wrapped.module, state.wrapped.name)
+    elif ref.module is not None and ref.kind == "timer":
+        pause = pause_of(ref.module, ref.name)
+    return replace(state, module=ref.module, name=ref.name, kind=ref.kind, last=last,
+                   pause=pause)

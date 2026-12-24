@@ -9,6 +9,21 @@
   now names its repo wherever cloud reads one, and so does an SSH host alias whose
   hostname is `ssh.github.com`, where cloud resolves aliases (`moxi cloud start` and the
   doctor). Every other remote reads as before.
+- In a cloud session, the notes watcher keeps saving: every change to your notes goes to
+  the session's one `notes-cloud/<id>` branch, where each save could end on a branch of
+  its own or not be made at all. A push that failed is tried again about every minute
+  until it works, with no new change needed, and `moxi cloud doctor` shows since when it
+  has been refused, also when the clone was away for a while, and why a commit failed.
+  When the watcher is stopped, it commits every clone first and then tries each waiting
+  push once more, within 30 seconds in all. The branch's id is kept in each clone's git
+  config too (`moxi-cloud.notes-branch-id`), so a lost state file no longer ends the
+  saving.
+- The notes watcher keeps knowing a clone's default branch once other branches are on
+  the remote: it asks `origin` and records the answer in the clone (`origin/HEAD`).
+  Where it can't be known, the clone is left alone and the doctor says why. A commit
+  made by hand is seen on a detached HEAD too, and so are one with an empty email and a
+  watcher's commit amended by hand; a clone you switch back to its default branch is
+  left alone, and the count of paths not pushed leaves out what the export already has.
 - `session_guards.enabled`, off by default: `moxi cloud script` carries your guards
   into cloud sessions, with turns (interface 11), the guards' modules, the settings they
   name, your guard files, turns' `guards.run` and last `moxi turns cloud-hook enable`,

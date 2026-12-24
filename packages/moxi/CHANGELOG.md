@@ -7,6 +7,40 @@
   form cloud's own reader read, an SSH host alias included when asked (`ssh -G`, at most
   3 seconds; without `ssh` an alias names none), and `ssh.github.com`, GitHub's SSH host
   on port 443, in either SSH form and as what an alias leads to.
+- A timer's gate, `moxi run`, skips its runs while the timer's pause record (in the
+  core's state directory, `pauses/<module>-<name>.json`) holds an entry that is kept or
+  whose end is ahead: one run line with the new result `paused`, exit 0 (a skip under
+  `--condition`), and the runs go on past the end with nobody acting. A record that
+  can't be read runs nothing, with an `unreadable` line that names it in `pause_file`. A
+  daemon's gate never reads one. `moxi.units` writes and reads the records
+  (`put_pause`, `end_pauses`, `end_all_pauses`, `pauses`, `pause_records`, `pause_of`),
+  `moxi.units.status` gives each timer's `pause`, and `moxi doctor` shows a pause row
+  and names an unreadable record.
+- `moxi.terminal.pasted_line(words)` is the one line that runs `words` when a person
+  pastes it into this system's shell: a POSIX shell's on Linux and macOS, PowerShell's on
+  Windows. The command `moxi config` gives when it leaves a change for the operator is that
+  line. On Windows it is now one line that runs the same in Windows PowerShell 5.1 and in
+  PowerShell 7; before, a word 5.1 passes otherwise gave two lines, one for each.
+- `moxi.files.Onward.lines` no longer hashes every line it yields: `mark()` hashes the
+  last one when it is taken. A read from the start is about a third faster, and a mark is
+  the same to the byte as before.
+- A table hook's `file()` that raises a `ConfigError`, a `ValueError` or a held lock no
+  longer ends `moxi config set` or `unset` of a row, or `moxi config <module> show`, in a
+  traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
+  whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
+  one that can't be read (exit 1).
+- The install's source record and the skill placer now read git through `moxi.git`, so a
+  `GIT_DIR` or another of git's own variables in the shell no longer points them at
+  another repository.
+- New public module `moxi.git`: `run(root, *args)` runs git and returns an `Answer` that
+  tells five things apart: git exited 0, git failed, the folder is in no repository (with
+  `tell_no_repo=True`), git ran out of time, and git couldn't be started. The folder given
+  decides the repository, whatever `GIT_DIR` and its like say, and git asks no question
+  unless `asks=True`. `env`, `without_repo` and `find` give the environment and the program
+  to code that has to start git itself.
+- `moxi.proc.run` takes `no_window=True`: on Windows the command gets a console with no
+  window, so one started by a process without a console opens none. It does nothing
+  elsewhere.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

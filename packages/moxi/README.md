@@ -254,6 +254,13 @@ Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `
 names no harness, so a test run started in an agent's session answers as one in CI; a
 process merely called `pytest` passes nothing.
 
+A command a module gives the person to run, such as the one a refusal prints, is
+`moxi.terminal.pasted_line(words)`: one line that runs those words when pasted into this
+system's shell, a POSIX shell on Linux and macOS and PowerShell on Windows, where the line
+reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One word reads back the
+same in PowerShell 7 only: one with a space after an odd number of double quotes that each
+come right after a backslash. An empty list of words has no line (`ValueError`).
+
 ## The harness table
 
 Moxi knows each harness by one row of facts (`moxi.harnesses`):
@@ -398,6 +405,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  Each run of a timer goes through the core's gate, `moxi run`, which also reads the
+  timer's pause record, `pauses/<module>-<name>.json` in the core's state directory.
+  While an entry of it is kept, or its end is still ahead, the gate runs nothing and
+  writes one run line with the result `paused` and exit 0 (a skip, not a failure, to
+  systemd for a wrapped timer); past the end the next run goes on with nobody acting.
+  The schedule itself stays on, and no switch changes. A record that can't be read runs
+  nothing either: its run line reads `unreadable` with exit 3, as for a switch that
+  can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
+  A daemon's gate never reads a pause record.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
@@ -445,6 +461,12 @@ clears any that failed. A cap in the `tests` group sets that slice's MemoryMax t
 command runs in a job object, and elsewhere under a watching process. Every cap ships
 off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
 names the backend this machine gets.
+
+A module that runs git does it with `moxi.git.run(root, *args)`. Its answer's `state` says
+whether git did it, refused, found no repository, ran out of time or couldn't be started,
+and `said` holds the reason in one line. The folder given decides the repository: git's own
+variables in the shell (`GIT_DIR`, `GIT_INDEX_FILE` and the rest) are left out. git asks for
+no password unless the call says a person may answer (`asks=True`).
 
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 

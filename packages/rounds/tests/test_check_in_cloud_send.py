@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 from test_check_by_ci import made  # noqa: F401 -- fixture
 from test_check_in_cloud import ROUND, ask, configure, events, lane_push, result, session_push  # noqa: F401 -- configure is a fixture
+from test_check_parked import COMES_BACK, LEAVES, park, release, set_level
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi import files, proc
@@ -1463,6 +1464,111 @@ def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
     waits.run()
 
     assert calls == [("leave", "a cloud session"), ("sleep",), ("sleep",), ("end",)]
+
+
+# -- the build's level in the line for the turn ----------------------------------------------
+
+@pytest.fixture
+def ahead(monkeypatch):
+    """`ahead(**fields)`: another check's ticket in the line for proj-a's turn to send,
+    taken before this one's, with `fields` (none: a ticket as an older Moxi took it, with
+    no level). `ahead.polls(act)` calls `act(n)` at the line's `n`-th poll, and the line's
+    polls take no real time; the level is read again at every poll."""
+    monkeypatch.setattr(checking, "LEVEL_READ_S", 0.0)
+    turn = cloud_send.turn_lock("proj-a")
+    taken, polls, acts = [], [0], [lambda n: None]
+
+    def take(**fields):
+        taken.append(check_line.take(turn, {**check_line.me(), write.ROUND: "proj-a/other",
+                                            "stage": "B1", "step": "send", **fields}))
+        return taken[-1]
+
+    def poll(_wait_s) -> None:
+        polls[0] += 1
+        assert polls[0] < 400, "the check waits without end"
+        acts[0](polls[0])
+
+    monkeypatch.setattr(check_line, "_sleep", poll)
+    take.polls = lambda act: acts.__setitem__(0, act)
+    take.turn, take.count = turn, polls
+    yield take
+    for ticket in taken:
+        check_line.leave(turn, ticket)
+
+
+def mine(turn: Path) -> dict:
+    """The fields of this check's ticket in the line for the turn."""
+    return next(dict(one.fields) for one in check_line.tickets(turn)
+                if one.fields.get(write.ROUND) == ROUND)
+
+
+@pytest.mark.parametrize("level, theirs, waited", [
+    (None, {}, True),
+    (None, {"level_order": -1, "rank": 5}, True),
+    ((-1, 5), {}, False),
+    ((-1, 5), {"level_order": -1, "rank": 5}, True),
+    ((-1, 5), {"level_order": -1, "rank": 2}, False),
+])
+def test_a_check_waits_for_the_turn_at_its_builds_level_and_rank(
+        waits, ahead, level, theirs, waited):
+    """A ticket with no level stands at the plain level, rank 0, as an older Moxi's does;
+    a plain check behind one still gets its turn once it is gone."""
+    if level is not None:
+        set_level(waits.path, "priority", side="before", rank=level[1])
+    other, seen = ahead(**theirs), []
+
+    def at_poll(n: int) -> None:
+        seen.append(mine(ahead.turn))
+        check_line.leave(ahead.turn, other)
+
+    ahead.polls(at_poll)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert bool(seen) is waited
+    if seen:
+        stands = {key: seen[0].get(key) for key in ("level_order", "rank")}
+        assert stands == ({"level_order": None, "rank": None} if level is None
+                          else {"level_order": -1, "rank": 5})
+
+
+def test_a_level_set_while_the_check_waits_for_the_turn_moves_its_ticket(waits, ahead):
+    other = ahead()
+    ahead.polls(lambda n: set_level(waits.path, "priority", side="before", rank=5)
+                if n == 1 else None)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert check_line.ticket_at(other) is not None  # it was gone past, never waited out
+    assert any("so its ticket moves there in the check line" in line for line in waits.said)
+
+
+def test_a_build_parked_while_its_check_waits_for_the_turn_leaves_the_line(
+        waits, ahead, monkeypatch):
+    other, out = ahead(), []
+
+    def released(_wait_s) -> None:
+        out.append(check_line.tickets(ahead.turn))
+        release(waits.path)
+        check_line.leave(ahead.turn, other)
+
+    monkeypatch.setattr(checking, "_sleep", released)
+    ahead.polls(lambda n: park(waits.path) if n == 1 else None)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert [[one.path for one in tickets] for tickets in out] == [[other]]
+    assert any(LEAVES in line for line in waits.said)
+    assert any(COMES_BACK in line for line in waits.said)
+
+
+def test_first_goes_ahead_in_the_line_for_the_turn_without_check_places(waits, ahead):
+    ahead(priority=2)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run(first=True).state == "green"
+    assert ahead.count[0] == 0
+    assert all("check ahead" not in line for line in waits.said)
 
 
 # -- an update of the install ------------------------------------------------------------------
