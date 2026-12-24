@@ -1704,8 +1704,9 @@ class _Tick:
                          extra={"heads_up": subject[:HEADS_UP_MAX]})
 
     def _hold_reminders(self) -> None:
-        """Keep one reminder notice for each manual hold still in force past the queue's
-        stall threshold. A release and later hold has a different `held` event."""
+        """Keep one reminder notice for each hold still in force past the queue's
+        stall threshold, a manual one or the queue's own (`_hold_past_size`). A release
+        and later hold has a different `held` event."""
         minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
                          STALL_MINUTES, 60)
         for job in queue_store.jobs(self.conn, ("held",)):
@@ -1713,8 +1714,9 @@ class _Tick:
             if held is None or (self.at - store.parse_time(held.at)).total_seconds() < \
                     minutes * 60:
                 continue
-            text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
-                    f"{minutes} minutes: {job.reason or 'held by hand'}.")
+            how = "by the queue" if held.detail.get("by") == "queue" else "by hand"
+            text = (f"queue: {job.chain}: {job.job_id} remains held {how} after "
+                    f"{minutes} minutes: {job.reason or 'held ' + how}.")
             _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}",
                          needs=queue_store.NEEDS_TENDER)
 
@@ -2088,10 +2090,26 @@ class _Tick:
                 result = launch_call(
                     request, env=usage_client.launch_env(selected, self.env))
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
-            self._finish_usage(job, "launch-failed")
-            self._fail(job, getattr(exc, "code", "refused"), _words(exc),
-                       expect=("launching",))
-            return None
+            if not (_past_size(exc) and "handoff" in request.typed):
+                self._finish_usage(job, "launch-failed")
+                self._fail(job, getattr(exc, "code", "refused"), _words(exc),
+                           expect=("launching",))
+                return None
+            # Its hand-off given by its path, as one line; still past a limit, held.
+            request = dataclasses.replace(request, handoff_by_path=True)
+            try:
+                result = launch_call(
+                    request, env=usage_client.launch_env(selected, self.env))
+            except (catalog.Refused, core_store.StoreError, ConfigError) as by_path_exc:
+                self._finish_usage(job, "launch-failed")
+                if _past_size(by_path_exc):
+                    self._hold_past_size(job, _words(exc), _words(by_path_exc))
+                else:
+                    self._fail(job, getattr(by_path_exc, "code", "refused"),
+                               _words(by_path_exc), expect=("launching",))
+                return None
+            job = queue_store.mark_last_run(self.conn, job.seq, expect=("launching",),
+                                            handoff_by_path=True) or job
         if result.state == "failed":
             self._finish_usage(job, "launch-failed",
                                session_id=getattr(result, "session_id", None))
@@ -2114,6 +2132,30 @@ class _Tick:
         if result.target == "slot":
             start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
+
+    def _hold_past_size(self, job: queue_store.Job, with_text: str,
+                        by_path: str) -> None:
+        """Hold `job`, whose run's launch is past a size limit with its hand-off's text
+        (`with_text`, the refusal's words) and with the hand-off by its path
+        (`by_path`). The run that never launched is dropped, and a release lets the job
+        go back to `continuing`, or `waiting` when no run is left."""
+        runs = [dict(run) for run in job.runs][:-1]
+        back = "continuing" if runs else "waiting"
+        why = (f"its launch is past a size limit with the hand-off's text ({with_text}) "
+               f"and with the hand-off by its path ({by_path}); shorten its brief "
+               f"(moxi launcher queue replace {job.job_id} --brief-file FILE) and "
+               f"release it (moxi launcher queue release {job.job_id})")
+        hold_number = 1 + sum(event.kind == "held"
+                              for event in queue_store.events(self.conn, job.seq))
+        text = f"queue: {job.chain}: {job.job_id} held by the queue: {why}."
+        queue_store.update(
+            self.conn, job.seq, expect=("launching",), state="held", reason=why,
+            runs=runs, request_id=runs[-1].get("request_id") if runs else None,
+            settings=lambda now: {**now, "held_from": back},
+            events=[queue_store.NewEvent("held", {"reason": why, "from": back,
+                                                   "hold": hold_number, "by": "queue"}),
+                    *notices(self.conn, job, text, f"held:{job.seq}:{hold_number}",
+                             needs=notice_needs.refused(job), behind=True)])
 
     def _usage_selection(self, choice: accounts.Choice,
                          selected: usage_client.Selected | None
@@ -4520,6 +4562,14 @@ def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: s
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
     return str(targets.run_log(request_id or "", env))
+
+
+def _past_size(exc: BaseException) -> bool:
+    """Whether a launch was refused for a size past a limit `common.check_sizes`
+    keeps: the launch log's cap (`store.TooLarge`) or the system's (`common.TooLong`)."""
+    from .compose import common
+
+    return isinstance(exc, (store.TooLarge, common.TooLong))
 
 
 def _words(exc: BaseException) -> str:

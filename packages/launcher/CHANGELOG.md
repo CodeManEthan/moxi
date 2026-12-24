@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A continued queue run whose launch is past a size limit (the launch log's cap or the
+  system's command line) no longer fails its job. It is launched once more with the
+  last run's hand-off given by its path, one line that says to read the file first
+  (`handoff_by_path` on the run); still past a limit, the job is held with both sizes in
+  its reason, to be shortened and released. A first run whose brief alone is too long
+  fails as before, and a launch within the limits is unchanged.
 - A check job that ends `done` with no commit is no longer told "ended done with 0
   commits, where one is expected": a check never commits, so it is told only when it
   made one or more, now worded "where none is expected". A job is a check when its

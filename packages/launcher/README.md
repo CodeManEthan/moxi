@@ -3788,6 +3788,15 @@ whoever asked for it), and `state: left` only for work the job's own brief still
 it, which a fresh run could pick up. A run that carries the last run's hand-off is also
 told that if the last run already finished the job's brief, whatever its hand-off says, it
 writes `state: done` and returns.
+A run that carries a hand-off and whose launch is refused for a size past a limit (the
+launch log's 64 KiB cap, or the system's limit for a command line, `too-long`) is
+launched once more with the hand-off given by its path: one line that names the file and
+says to read it first, in place of its text; its run records `handoff_by_path`. If that
+is still past a limit, the job is held, not failed: the run that never launched is
+dropped, the reason names both refusals' sizes, and the job's lead is told. Shorten its
+brief with `queue replace JOB --brief-file FILE`, then `queue release JOB` lets it go on.
+A first run whose brief alone is too long is refused and fails as before, and a launch
+within the limits carries the hand-off's text as before.
 For Antigravity, the destination's folder is also passed once as `--add-dir`, so agy can
 write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
@@ -4427,7 +4436,7 @@ line, or `none written`) and its events; `--json` gives them as `handoffs`. A co
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
 Launching, running and ended jobs have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go; for a job waiting re-queued it clears the wait, and any other waiting job is
+it go, a job the queue held for a launch past a size limit too; for a job waiting re-queued it clears the wait, and any other waiting job is
 refused `not-held`. `queue release --room ENTRY` clears an active quota-card hold for that rotation
 entry's harness and account, for example after an upgrade or an early reset. `queue
 remove JOB` takes out a job with no run going; a running one is refused

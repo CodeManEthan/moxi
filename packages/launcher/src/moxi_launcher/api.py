@@ -656,6 +656,11 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: Whether the first turn gives the `handoff` row's file by its path alone
+    #: (`first.HANDOFF_BY_PATH`) in place of its text, set only by the queue on a run
+    #: whose launch with the text is past a size limit (`common.check_sizes`). False for
+    #: every other launch.
+    handoff_by_path: bool = False
     #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
     #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
     #: and no `recycle_at_limit = relaunch`. None for every other launch.
@@ -2231,8 +2236,8 @@ def _with_ids(request, harness: str, target: str = ""):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
              "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
-             "child", "queue_dirs", "queue_dirs_line")
+             "stable_prefix", "context_handoff", "handoff_by_path", "queue_stop",
+             "queue_job", "queued", "child", "queue_dirs", "queue_dirs_line")
     names += ("scratch_job",)
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
