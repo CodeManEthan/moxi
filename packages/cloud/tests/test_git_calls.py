@@ -71,7 +71,7 @@ def silent(monkeypatch):
 
 # -- the call --------------------------------------------------------------------------------
 
-def test_settings_given_in_the_environment_reach_git(tmp_path, monkeypatch):
+def test_settings_given_in_env_variables_reach_git(tmp_path, monkeypatch):
     root = repo(tmp_path / "api", None)
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "remote.origin.url")
@@ -83,7 +83,7 @@ def test_settings_given_in_the_environment_reach_git(tmp_path, monkeypatch):
     assert cloud_git.origin(root) == "https://github.com/acme/given.git"
 
 
-def test_the_folder_decides_the_repository_not_the_environment(tmp_path, monkeypatch):
+def test_git_works_where_it_is_asked_not_where_git_dir_says(tmp_path, monkeypatch):
     root = repo(tmp_path / "api")
     other = repo(tmp_path / "other", "https://github.com/acme/other.git")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
@@ -109,7 +109,7 @@ def test_git_gets_clouds_settings_and_ssh_may_still_ask(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("where", ["gone", "a file", "no name"])
-def test_a_folder_git_cannot_be_started_in_is_no_answer(tmp_path, where):
+def test_a_place_git_cannot_be_started_in_is_no_answer(tmp_path, where):
     (tmp_path / "file").write_text("")
     cwd = {"gone": tmp_path / "gone", "a file": tmp_path / "file", "no name": ""}[where]
     ran = cloud_git.run(["status"], cwd=cwd)
@@ -203,7 +203,7 @@ def test_a_clone_whose_origin_is_not_known_is_skipped_with_why(tmp_path, silent)
     assert found == [] and SLOW in skipped[0].why
 
 
-def test_loadouts_folder_is_not_checked_when_git_is_silent(tmp_path, silent):
+def test_loadouts_source_is_not_checked_when_git_is_silent(tmp_path, silent):
     from moxi_cloud import start
 
     source = repo(tmp_path / "loadout", "https://github.com/acme/loadout.git")
@@ -231,7 +231,7 @@ def test_the_script_is_refused_with_why_when_git_is_silent(tmp_path, silent):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the row is off on Windows")
-def test_a_memory_export_folder_git_is_silent_about_is_not_counted_out(
+def test_a_memory_export_git_is_silent_about_is_not_counted_out(
         tmp_path, monkeypatch, silent):
     out_dir = repo(tmp_path / "out", "https://github.com/acme/memory.git")
     monkeypatch.setattr(modules, "available", lambda name: True)

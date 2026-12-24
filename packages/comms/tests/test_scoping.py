@@ -52,7 +52,7 @@ def test_the_key_is_the_name_of_the_work_trees_top(tmp_path):
     assert scoping.project_key(cwd=tmp_path / "plain", env={}) == scoping.GLOBAL
 
 
-def test_the_folder_decides_the_key_not_git_dir(monkeypatch, tmp_path):
+def test_the_key_comes_from_where_it_is_asked_not_from_git_dir(monkeypatch, tmp_path):
     root = repo(tmp_path / "proj")
     monkeypatch.setenv("GIT_DIR", str(repo(tmp_path / "other") / ".git"))
     assert scoping.project_key(cwd=root, env={}) == "proj"
