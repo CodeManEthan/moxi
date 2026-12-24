@@ -152,8 +152,15 @@ and the check of the merge tests that package.
 The members are then merged, in order, onto `H` on the local branch `<branch>-carry`,
 by git's own merge and the finish's message. In a repo with `generated_files`, a merge
 whose every unmerged path is generated is rebuilt (`rebuilding.rebuild`), as the
-candidate's build rebuilds it. Any other conflict, a rebuild that fails (the worktree is
-cleaned after it with `git clean -fdq`), or a hook that refuses a merge ends the carry.
+candidate's build rebuilds it. Any other conflict, or a rebuild that fails short of its
+commit, ends the carry; the worktree is cleaned after every merge that fails. A merge that
+fails with no conflict obeys the build's table: it is judged only once another merge went
+through at `H` in the pass, the batch's other members first, then trials of other waiting
+members. A hook's refusal then ends the carry; a merge past its time limit is held and
+ends it; any other failure is a `carry merge failed` run of the batch, with the head, and
+at the third at that head the member is held and the carry ends. With none through, the
+pass fails at `merge` and the batch, its green run and the batches beside it stay as they
+are. A trial is never kept as the carry's merge.
 
 The check of the merge (`check_plan`) starts at the carry's own step (`start_carry`), and
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
@@ -522,6 +529,9 @@ CARRY, CARRY_WAIT = "carry", "carry wait"
 #: A carry's check started in the background, and one ended with no result: by the
 #: lander that runs it, or by the next lander when the one that started it ended.
 CARRY_CHECK, CARRY_CHECK_ENDED = "carry check", "carry check ended"
+#: A carry's merge of a member that failed with no conflict while another merge went
+#: through at the same head, counted per batch, head and member until it is held.
+CARRY_MERGE_FAILED = "carry merge failed"
 #: Why a `carry check ended` the next lander records ended.
 LANDER_ENDED_WHY = "the lander that started it ended"
 #: How long a carry's check waits for its place in the check line, in seconds, and how
@@ -592,11 +602,13 @@ def server_wait_s(served: int) -> float:
 
 def _failed_reads(runs: list[dict]) -> list[dict]:
     """The `read failed` events at the end of a batch's `runs`, oldest first; a local
-    record between them (`LOCAL_KINDS`), written as a local check ends, and the critical
-    hold's decision (`DECIDED`) are passed over."""
+    record between them (`LOCAL_KINDS`), written as a local check ends, a carry's merge
+    that failed (`CARRY_MERGE_FAILED`) and the critical hold's decision (`DECIDED`) are
+    passed over."""
     found: list[dict] = []
     for one in reversed(runs):
-        if one.get("kind") in LOCAL_KINDS or one.get("kind") == DECIDED:
+        if one.get("kind") in LOCAL_KINDS or one.get("kind") in (CARRY_MERGE_FAILED,
+                                                                  DECIDED):
             continue
         if one.get("kind") != READ_FAILED:
             break
@@ -1070,6 +1082,11 @@ def _git_words(output: str) -> str:
     """git's words on one line, cut at `GIT_WORDS_MAX` characters."""
     words = " ".join((output or "").split()) or "(git said nothing)"
     return words if len(words) <= GIT_WORDS_MAX else words[:GIT_WORDS_MAX] + "..."
+
+
+def _branch_message(branch: str) -> str:
+    """The finish's merge message for a build's `branch`."""
+    return f"Merge branch '{branch}'"
 
 
 def _rebuild_said(failed: rebuilding.Rebuilt | None) -> str:
@@ -2543,7 +2560,8 @@ class _Pass:
         failed: list[tuple[queue_file.Member, builds.Build, _Merge, bool]] = []
         for member, build in ready:
             at_base = not merged
-            tried = self.merge_at(there, member.tip, build.branch, generated_files)
+            tried = self.merge_at(there, member.tip, _branch_message(build.branch),
+                                  generated_files)
             if tried.merged:
                 merged.append((member, build))
                 if tried.staged:
@@ -2569,7 +2587,7 @@ class _Pass:
                     blocker=blocker,
                     output=None if failed_rebuild is None else failed_rebuild.output)
             elif not held:
-                failed.append((member, build, tried, at_base))
+                failed.append((member, _branch_message(build.branch), tried, at_base))
         if failed:
             candidate_before = there.head()
             done = self.merges_at_base(there, main, branch, failed, generated_files,
@@ -2623,12 +2641,11 @@ class _Pass:
                     and (self.declared is None or self.declared.retest is None)):
                 self.read_said(str(wanted_target), batch.comparison, push=True)
 
-    def merge_at(self, there: QueueGit, tip: str, branch: str, generated_files, *,
+    def merge_at(self, there: QueueGit, tip: str, message: str, generated_files, *,
                  rebuild: bool = True) -> _Merge:
-        """Merge `tip` at the worktree's head as the finish does, with the rebuild of
-        generated files when `rebuild`; what came of it, the worktree left as git left
-        it (`clean_merge` cleans it)."""
-        message = f"Merge branch '{branch}'"
+        """Merge `tip` at the worktree's head with `message`, as the finish does, with the
+        rebuild of generated files when `rebuild`; what came of it, the worktree left as
+        git left it (`clean_merge` cleans it)."""
         code, output = there.merge(tip, message)
         if code == 0:
             return _Merge(merged=True)
@@ -2666,25 +2683,27 @@ class _Pass:
         return True
 
     def merges_at_base(self, there: QueueGit, main: str, branch: str,
-                       failed: list[tuple[queue_file.Member, builds.Build, _Merge, bool]],
+                       failed: list[tuple[queue_file.Member, str, _Merge, bool]],
                        generated_files, *, proved: bool, skip: set
                        ) -> tuple[bool, list[tuple[queue_file.Member, _Merge]]] | None:
         """Whether a merge went through at the batch's base `main`, and the failed
-        merges to judge, each at that base: one that failed on top of another member is
+        merges to judge, each at that base: `failed` holds each member, its merge
+        message, its merge and whether it was tried at that base. One that failed on top
+        of another member is
         tried once more there (not one past its time limit), and one that goes through
         or conflicts there stays in line, uncounted. With no merge through, other
         waiting members are tried there (`trial_merges`). Every result is dropped and
         the worktree is back on `branch`. None when the worktree can't be used."""
         kept: list[tuple[queue_file.Member, _Merge]] = []
         moved = False
-        for member, build, tried, at_base in failed:
+        for member, message, tried, at_base in failed:
             if at_base or tried.timed_out:
                 kept.append((member, tried))
                 continue
             if not moved:
                 there.run_git("checkout", "--quiet", "--force", "--detach", main)
                 moved = True
-            again = self.merge_at(there, member.tip, build.branch, generated_files)
+            again = self.merge_at(there, member.tip, message, generated_files)
             if not self.clean_merge(there):
                 return None
             if again.merged:
@@ -2728,7 +2747,8 @@ class _Pass:
                 continue
             count += 1
             self.tried.append(_trial_key(member))
-            tried = self.merge_at(there, member.tip, branch, None, rebuild=False)
+            tried = self.merge_at(there, member.tip, _branch_message(branch), None,
+                                  rebuild=False)
             if not self.clean_merge(there):
                 return None
             if tried.merged:
@@ -5369,47 +5389,113 @@ class _Pass:
 
     def merge_onto(self, batch: queue_file.Batch, head: str
                    ) -> tuple[str | None, str | None, dict[str, list[str]]]:
-        """Merge each member's joined tip onto `head` on `<branch>-carry`. A merge that
-        stops with every unmerged path generated is rebuilt (`rebuilding.rebuild`), as the
-        candidate's build does. The merge, or None and why git, a rebuild or a hook
-        refused one; two Nones when the worktree is left for the next pass; and the paths
-        each rebuild staged, by member (`<round> <stage>`)."""
+        """Merge each member's joined tip onto `head` on `<branch>-carry`, by the table
+        `build` keeps. A merge that stops with every unmerged path generated is rebuilt
+        (`rebuilding.rebuild`), as the candidate's build does, and any other conflict
+        ends the carry. A merge that fails with no conflict is judged only once another
+        merge went through at `head` in this pass: the batch's other members first, then
+        trials of other waiting members (`merges_at_base`), whose results are dropped.
+        Then a hook's refusal ends the carry, a merge past its time limit is held and
+        ends it, and any other failure is a `carry merge failed` run of the batch, held
+        and ending the carry at the `MERGE_FAILS_MAX`th at that head. With none through,
+        the pass fails at `merge` and the batch stays as it is. The merge, or None and
+        why the carry ends; two Nones when the batch stays for the next pass; and the
+        paths each rebuild staged, by member (`<round> <stage>`)."""
         rebuilt: dict[str, list[str]] = {}
-        if not self.ready_place(f"{batch.branch}-carry", head, action="carried"):
+        branch = f"{batch.branch}-carry"
+        if not self.ready_place(branch, head, action="carried"):
             return None, None, rebuilt
         there = QueueGit(self.place)
         generated_files = own.generated_files(self.settings, self.repo)
+        queue = queue_file.read(self.repo, self.env)
+        merged = False
+        failed: list[tuple[queue_file.Member, str, _Merge, bool]] = []
         for name, stage, tip in batch.members:
             message = self.merge_message(name, stage)
-            code, output = there.merge(tip, message)
-            if code == 0:
+            tried = self.merge_at(there, tip, message, generated_files)
+            if tried.merged:
+                merged = True
+                if tried.staged:
+                    rebuilt[f"{name} {stage}"] = list(tried.staged)
                 continue
-            conflicts = sorted(there.conflict_paths())
-            failed = None
-            if conflicts and generated_files is not None and there.merging():
-                done = rebuilding.rebuild(self.place, generated_files, message)
-                if done.ok:
-                    if done.staged:
-                        rebuilt[f"{name} {stage}"] = list(done.staged)
-                    continue
-                if done.state == rebuilding.FAILED:
-                    failed = done
-            if there.merging():
-                there.abort()
-            if failed is not None:
-                # Nothing the failed commands wrote may be left for the next merge.
-                there.run_git("clean", "-fdq")
-            if conflicts and not (failed is not None and failed.refused):
+            member = queue.member(name, stage)
+            if member is None:
+                self.clean_merge(there)
+                return None, None, rebuilt
+            held = tried.timed_out and merged
+            if held:
+                # Written down before the cleanup, which the killed git's index.lock
+                # may stop.
+                self.merge_held(member, tried, head)
+            if not self.clean_merge(there):
+                if tried.timed_out and not merged:
+                    self.merge_stop(head, [(member, tried)], first=True)
+                return None, None, rebuilt
+            if held:
+                return None, self.carry_held_why(member), rebuilt
+            if tried.conflicts:
+                failed_rebuild = tried.rebuild_failed
                 return None, (f"merging {name} {stage} conflicted on "
-                              + ", ".join(conflicts) + _rebuild_said(failed)), rebuilt
-            if failed is not None:
-                output = failed.output or failed.failure or ""
-            first = (output.splitlines() or ["no output"])[0]
-            return None, f"a commit hook refused the merge of {name} {stage}: {first}", rebuilt
-        commit = there.head()
-        if commit is None:
-            return None, "the merge of the batch left no commit", rebuilt
-        return commit, None, rebuilt
+                              + ", ".join(sorted(tried.conflicts))
+                              + _rebuild_said(failed_rebuild)), rebuilt
+            failed.append((member, message, tried, not merged))
+        if merged:
+            self.through.add(MERGE_STEP)
+        if not failed:
+            commit = there.head()
+            if commit is None:
+                return None, "the merge of the batch left no commit", rebuilt
+            return commit, None, rebuilt
+        done = self.merges_at_base(there, head, branch, failed, generated_files,
+                                   proved=merged,
+                                   skip={(name, stage)
+                                         for name, stage, _tip in batch.members})
+        if done is None:
+            return None, None, rebuilt
+        proved, kept = done
+        if len(kept) < len(failed):
+            alone = next(member for member, _message, _tried, _at in failed
+                         if all(member is not one for one, _ in kept))
+            return None, (f"the merge of {alone.name} {alone.stage} fails only on top "
+                          f"of the batch's other members at {head[:12]}"), rebuilt
+        if not proved:
+            self.merge_stop(head, kept)
+            return None, None, rebuilt
+        why = None
+        for member, tried in kept:
+            why = self.judge_carry_merge(batch, member, tried, head) or why
+        return None, why, rebuilt
+
+    def judge_carry_merge(self, batch: queue_file.Batch, member: queue_file.Member,
+                          tried: _Merge, head: str) -> str | None:
+        """Judge a member's failed merge onto `head` in a carry of `batch` once another
+        merge went through there: why the carry ends (a hook's refusal; the member held,
+        past its time limit or at the `MERGE_FAILS_MAX`th `carry merge failed` of the
+        batch at that head), else None while the failure is counted."""
+        if tried.refused:
+            first = (tried.output.splitlines() or ["no output"])[0]
+            return f"a commit hook refused the merge of {member.name} {member.stage}: {first}"
+        if tried.timed_out:
+            self.merge_held(member, tried, head)
+            return self.carry_held_why(member)
+        count = 1 + sum(1 for one in batch.runs
+                        if one.get("kind") == CARRY_MERGE_FAILED and one.get("head") == head
+                        and one.get(write.ROUND) == member.name
+                        and one.get("stage") == member.stage)
+        self.run_event(batch, CARRY_MERGE_FAILED, head=head,
+                       **{write.ROUND: member.name}, stage=member.stage, tip=member.tip,
+                       code=tried.code, output=tried.output)
+        self.say(f"lander of {self.repo}: batch {batch.id}: {member.name} {member.stage}'s "
+                 f"merge onto {head[:12]} failed while another went through ({count} in "
+                 f"a row): {_git_words(tried.output)}")
+        if count < MERGE_FAILS_MAX:
+            return None
+        self.merge_held(member, tried, head, count=count)
+        return self.carry_held_why(member)
+
+    @staticmethod
+    def carry_held_why(member: queue_file.Member) -> str:
+        return f"{member.name} {member.stage} was held aside for its merge"
 
     def merge_message(self, name: str, stage: str) -> str:
         """The finish's merge message for the member, or a plain one when its branch
@@ -6450,7 +6536,8 @@ class QueueGit(finishing.MergeGit):
         return tuple(one for one in out.split("\0") if one)
 
 
-__all__ = ["CONFIG_STEP",
+__all__ = ["CARRY_MERGE_FAILED",
+           "CONFIG_STEP",
            "LANDER",
            "Outcome",
            "PASS_STEP",

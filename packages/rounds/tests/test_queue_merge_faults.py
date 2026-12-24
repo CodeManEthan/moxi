@@ -313,3 +313,102 @@ def test_trials_go_to_builds_not_tried_in_this_streak_first(
     done = step()
     assert done.failed[0] == batching.MERGE_STEP
     assert order == [tip_of(ROUND), tip_of(third), tip_of(OTHER)]
+
+
+# -- a batch merged onto a moved target (the carry) ----------------------------------------
+
+def carry_runs(kind: str) -> list[dict]:
+    return [one for one in queue().batches[0].runs if one.get("kind") == kind]
+
+
+def built_and_moved(repo, ready, step, *names: str) -> str:
+    """A green batch of `names` built, then main moved by a hand commit; main's head."""
+    for index, name in enumerate(names):
+        if name == ROUND:
+            ready()
+        else:
+            ready(name, branch=f"b{index}", file=f"m{index}.txt")
+    assert step().failed is None
+    assert [one[:2] for one in queue().running().members] == [(one, "B1") for one in names]
+    repo.commit("hand.txt", "a hand commit on main")
+    return repo.rev("main")
+
+
+def test_a_carry_whose_only_merge_fails_keeps_the_batch_and_fails_the_pass_at_merge(
+        repo, ready, step, monkeypatch, tmp_path):
+    built_and_moved(repo, ready, step, ROUND)
+    batch = queue().running()
+    leads.mark(ROUND, "lead-a", by="planner")
+    merges_failing(monkeypatch, {tip_of(ROUND): (128, "fatal: no secret key")})
+    for _ in range(2):
+        done = step()
+        assert done.failed[0] == batching.MERGE_STEP
+        assert "fatal: no secret key" in done.failed[1]
+        assert done.also == ("lead-a",)
+        assert queue().running().id == batch.id
+    assert not carry_runs(batching.CARRY) and not carry_runs(batching.CARRY_MERGE_FAILED)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert not events(tmp_path, ROUND, "queue.ejected")
+
+
+def test_a_carry_merge_that_fails_while_another_merges_is_counted_then_held(
+        repo, ready, step, monkeypatch):
+    head = built_and_moved(repo, ready, step, ROUND, OTHER)
+    batch = queue().running()
+    merges_failing(monkeypatch, {tip_of(OTHER): (128, "fatal: a fault of this build")})
+    for count in (1, 2):
+        done = step()
+        assert done.failed is None and batching.MERGE_STEP in done.through
+        assert queue().running().id == batch.id
+        failed = carry_runs(batching.CARRY_MERGE_FAILED)
+        assert len(failed) == count
+        assert failed[-1]["head"] == head and failed[-1]["round"] == OTHER
+        assert failed[-1]["code"] == 128
+    assert not carry_runs(batching.CARRY)
+    step()
+    (carried,) = carry_runs(batching.CARRY)
+    assert carried["carried"] is False and "held aside for its merge" in carried["why"]
+    assert queue().batches[0].why == batching.MOVED_WHY
+    held = queue().member(OTHER, "B1")
+    assert held.state == queue_file.HELD and held.cause == queue_file.MERGE_CAUSE
+    assert "failed 3 times in a row" in held.reason
+    assert queue().member(ROUND, "B1").state == queue_file.QUEUED
+
+
+def test_a_carry_merge_past_its_time_limit_on_top_of_another_is_held_and_ends_it(
+        repo, ready, step, monkeypatch):
+    built_and_moved(repo, ready, step, ROUND, OTHER)
+    merges_failing(monkeypatch, {tip_of(OTHER): (124, "no answer")})
+    done = step()
+    assert done.failed is None
+    (carried,) = carry_runs(batching.CARRY)
+    assert carried["carried"] is False and "commit" not in carried
+    assert queue().member(OTHER, "B1").state == queue_file.HELD
+    assert not carry_runs(batching.CARRY_MERGE_FAILED)
+
+
+def test_a_carry_merge_that_fails_only_on_top_of_another_member_rebuilds_the_batch(
+        repo, ready, step, monkeypatch):
+    head = built_and_moved(repo, ready, step, ROUND, OTHER)
+    real = batching.QueueGit.merge
+    tip = tip_of(OTHER)
+
+    def merge(self, merged_tip, message):
+        on_top = self.head() != head
+        if merged_tip == tip and on_top:
+            return 128, "fatal: only on top"
+        return real(self, merged_tip, message)
+
+    monkeypatch.setattr(batching.QueueGit, "merge", merge)
+    done = step()
+    assert done.failed is None
+    (carried,) = carry_runs(batching.CARRY)
+    assert carried["carried"] is False and "fails only on top" in carried["why"]
+    assert not carry_runs(batching.CARRY_MERGE_FAILED)
+    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+
+
+def test_the_count_of_failed_reads_passes_over_a_failed_carry_merge():
+    runs = [{"kind": batching.READ_FAILED}, {"kind": batching.CARRY_MERGE_FAILED},
+            {"kind": batching.READ_FAILED}]
+    assert len(batching._failed_reads(runs)) == 2

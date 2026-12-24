@@ -633,7 +633,14 @@ def test_a_hook_that_refuses_only_the_carry_branch_ends_it_and_the_rebuild_runs(
     _carry_hook(repo)
     _base, candidate, branch, head = moved(repo, ready, lander_pass)
     pushed = len(fake.pushes)
-    through(fake, lander_pass)
+    said = through(fake, lander_pass)
+    # Alone, no merge went through at the head: the batch stays and nobody is blamed.
+    assert carry_events() == []
+    assert queue().running().candidate == candidate
+    assert any("no build's merge went through" in line for line in said)
+    ready(OTHER, branch="other", file="other.txt")
+    said = through(fake, lander_pass)
+    assert any(f"a trial merge of {OTHER} B1 went through" in line for line in said)
 
     (carried,) = carry_events()
     assert carried["carried"] is False
