@@ -810,17 +810,24 @@ class Summary:
                 "no_folder": list(self.unplaced)}
 
 
+def counted_rows(listing: Waiting) -> tuple[tuple[str, tuple], ...]:
+    """The rows `summary` counts in `listing`, by kind of `COUNTED`, in its order: each
+    `(key, rows)`, the rows of the kind's row kind that it keeps, in the listing's order."""
+    found = dict(listing.found)
+    return tuple((key, tuple(row for row in found[kind] if keep is None or keep(row)))
+                 for key, kind, keep, _one, _many in COUNTED)
+
+
 def summary(listing: Waiting) -> Summary:
     """What waits on the operator in `listing`, counted: only the operator's own items,
-    questions not marked answered, decisions put to the operator, jobs and switches.
-    Agents' work is not counted."""
-    found = dict(listing.found)
+    questions not marked answered, decisions put to the operator, jobs and switches
+    (`counted_rows`). Agents' work is not counted."""
+    kinds = {key: kind for key, kind, _keep, _one, _many in COUNTED}
     counts, by_project = [], {}
-    for key, kind, keep, _one, _many in COUNTED:
-        rows = [row for row in found[kind] if keep is None or keep(row)]
+    for key, rows in counted_rows(listing):
         counts.append((key, len(rows)))
         for row in rows:
-            name = _project_of(kind, row)
+            name = _project_of(kinds[key], row)
             by_project[name] = by_project.get(name, 0) + 1
     projects = sorted(by_project.items(), key=lambda one: (-one[1], one[0]))
     return Summary(listing.computed, listing.project, tuple(counts), tuple(projects),
@@ -1041,6 +1048,6 @@ __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "roun
            "led_by", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
            "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
-           "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
+           "waiting_as_text", "COUNTED", "counted_rows", "Summary", "summary", "summary_as_text",
            "Numbers", "numbers",
            "numbers_as_text", "age", "as_json"]

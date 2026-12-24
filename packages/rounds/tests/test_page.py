@@ -162,6 +162,48 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
                for one in value["rounds"] for part in one["phrase"])
 
 
+def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(kit):
+    from moxi_rounds import listing
+
+    switched(kit)
+    tally = page_kit.seed_ruled_round(kit)
+    value = board_value(kit)
+    lb = loopback()
+    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD}))
+    waiting, counted = value["waiting"], value["counted"]
+    # A question, a decision put to the operator and one that isn't, a job, a switch and
+    # a fix an agent owes are all on the board.
+    assert [(one["holder"], one["id"], one.get("not_put")) for one in waiting["decisions"]] == [
+        (BUSY, "B1.M1", "stage B1 is not finished"), (tally, "B1.M1", None)]
+    assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
+    assert [one["id"] for one in waiting["switches"]] == ["N1"]
+    fixes = dict(listing.waiting(read_git=False).found)["waits"]
+    assert [(one.round, one.id) for one in fixes] == [(BUSY, "B1.W1"), (tally, "B1.M2")]
+    # Only the operator's own are counted, in the listing's order.
+    assert counted == {
+        "questions": [{"holder": one["holder"], "id": one["id"]} for one in waiting["questions"]],
+        "decisions": [{"holder": tally, "id": "B1.M1"}], "jobs": 1, "switches": 1}
+    assert len(counted["questions"]) == 3
+    summary = listing.summary(listing.waiting(read_git=False))
+    assert dict(summary.counts) == {key: len(found) if isinstance(found, list) else found
+                                    for key, found in counted.items()}
+
+
+def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(kit, monkeypatch):
+    def failing(**_kwargs):
+        raise OSError("the open builds can't be read")
+
+    monkeypatch.setattr(ph.open_builds, "read", failing)
+    value = board_value(kit)
+    lb = loopback()
+    assert value["state"] == "error"
+    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD}))
+    assert set(value) == {"now", *page.BOARD}
+    assert (value["counted"], value["work"]) == (
+        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [])
+    assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]
+
+
 def test_every_line_serves_its_stage_s_facts_and_every_round_when_it_opened(kit):
     value = board_value(kit)
     for one in value["rounds"]:

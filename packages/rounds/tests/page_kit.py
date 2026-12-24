@@ -216,6 +216,28 @@ def seed_small(notes_root: Path) -> str:
     return tip
 
 
+def seed_ruled_round(rounds_dir: Path) -> str:
+    """Make `kestrel/tally`, on the flow rounds opens with, whose B1 finished with two
+    major decisions declared: B1.M1, put to the operator, and B1.M2, rejected, so the
+    fix it owes waits on the lead. Returns the round's name."""
+    name = "kestrel/tally"
+    opening.open_round(name, description="a tally", by="planner")
+    tally = rounds_dir / "tally"
+    design(tally, name, stage("B1"))
+    append(tally, "build.commissioned", stage="B1", repo="kestrel", branch="branch-b1",
+           base=BASE, target="main", builder="builder-1", build="00112233445566ff",
+           worktree="/w/tally-B1")
+    append(tally, "verdict.recorded", kind="build", verdict="publishable", stage="B1",
+           head=TIP, by="checker", model="m", report="report-3.md",
+           decisions=[{"id": "M1", "text": "Tallies round down.", "weight": "major",
+                       "forecloses": False},
+                      {"id": "M2", "text": "Tallies keep cents.", "weight": "major",
+                       "forecloses": False}])
+    append(tally, "finish.done", stage="B1", tip=TIP)
+    rule_from_message(name, "the operator's words", item="B1.M2=reject", by="lead")
+    return name
+
+
 def seed_older_ended_round(rounds_dir: Path) -> str:
     """Make an ended round with a ruling older than the ten-build recent strip."""
     name = "kestrel/older"

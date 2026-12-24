@@ -7,7 +7,11 @@ each open round's cached part or makes it again (the round's show, `seen` read w
 that one reading of the open builds, `steps.of` once, the groups without any step's
 lines); keeps each open build's git state from this gather's reading for the records;
 makes the strip; makes what waits on the operator and the closed rounds from the
-listing, with no git; and works out each project's usual building time (`usual`, by
+listing, with no git; works out what each session and lead works on (`work`,
+`session_work.work`) from each open round's work, kept beside its part, the workers of
+every round read and the queue of each queue repo with an open build, each read once;
+makes what of what waits the summary counts (`counted`, `listing.counted_rows`); and
+works out each project's usual building time (`usual`, by
 repo, `usual_time.usual`) from the span items of every round the listing gives, open,
 closed or dropped, so no log is folded for it, and a round whose log can't be read
 gives none. A repo with too few build times and an open build still with its builder
@@ -24,7 +28,9 @@ append between the two is caught at the next tick, never filed under the new tok
 round's status is read again only when its log's stat changed.
 
 **A round's part** is kept while its log, its project's log, its `design.md`, the config
-file and the status of every round are as they were when it was made. Any round's
+file and the status of every round are as they were when it was made. An open round's
+work (`session_work.of_part`, its builds as `build_count.builds_of` reads its whole
+history) is made with its part and kept with it. Any round's
 status changing drops every part, since a question parked until another round closes
 reads open once it has. Git can change with no file written, so every `GIT_PASS_S`
 seconds a gather runs whatever the token says (the git pass), and it makes again the
@@ -84,6 +90,7 @@ from . import board, builds, by_name, checking, corrections, folders, gitreads, 
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
+from . import ci_times, lander, session_work
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -228,12 +235,14 @@ def _status(home: folders.Home, slug: str) -> str | None:
 
 @dataclass(frozen=True)
 class Kept:
-    """One round's part, the key it was made under, and whether a git pass makes it
-    again."""
+    """One round's part, the key it was made under, whether a git pass makes it again,
+    and, for an open round, its work as the part gives it (`session_work.of_part`, None
+    for a round whose history it can't read)."""
 
     key: tuple
     part: board.Part
     reads_git: bool = False
+    work: session_work.RoundWork | None = None
 
 
 @dataclass(frozen=True)
@@ -372,7 +381,8 @@ class Board:
                         unreadable.append(_row(summary.name, exc))
                         continue
                     kept = dataclasses.replace(kept, reads_git=bool(
-                        step.get("git") or _open_builds(kept.part)))
+                        step.get("git") or _open_builds(kept.part)),
+                        work=session_work.of_part(kept.part))
                 parts[summary.name] = kept
         open_parts = [kept.part for kept in parts.values()]
         closed = self._strip_closed(token, closed_summaries, open_parts, on_closed)
@@ -390,6 +400,9 @@ class Board:
         columns = board.columns([one.state.steps for one in open_parts])
         # A claim in any round read moves a worker off a build of another.
         known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
+        held_work = [kept.work for kept in parts.values() if kept.work is not None]
+        work = session_work.work(held_work, known, _members(settings, held_work),
+                                 ci_times.when(now))
         rounds = []
         for name, kept in parts.items():
             try:
@@ -404,7 +417,7 @@ class Board:
                 unreadable.append(_row(name, exc))
         ended = listing.rounds(given=given, now=now, ended=True)
         value.update(
-            columns=columns, waiting=waiting,
+            columns=columns, waiting=waiting, counted=_counted(waited), work=work,
             recent=board.strip([*open_parts, *(kept.part for kept in closed.values())]),
             rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
             notices=telling.unresolved_rows(),
@@ -599,6 +612,8 @@ def _empty(now: str) -> dict:
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
                         "waits": [], "switches": [], "parked": 0},
+            "counted": {"questions": [], "decisions": [], "jobs": 0, "switches": 0},
+            "work": [],
             "usual": {},
             "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
@@ -689,6 +704,34 @@ def _waiting(waited: listing.Waiting) -> dict:
             "waits": [one.data() for one in found["waits"] if waits.is_job(one.id)],
             "switches": [one.data() for one in found["switches"]],
             "parked": len(found["parked"])}
+
+
+def _counted(waited: listing.Waiting) -> dict:
+    """What the summary counts of what waits on the operator (`listing.counted_rows`):
+    each question and decision as `{holder, id}`, in the listing's order, and how many
+    jobs and switches."""
+    found = dict(listing.counted_rows(waited))
+    return {"questions": [{"holder": one.holder, "id": one.id} for one in found["questions"]],
+            "decisions": [{"holder": one.holder, "id": one.id} for one in found["decisions"]],
+            "jobs": len(found["jobs"]), "switches": len(found["switches"])}
+
+
+def _members(settings, held: list[session_work.RoundWork]) -> dict[str, set]:
+    """The `(round, stage)` of each member of each queue repo's queue
+    (`lander.queue_repos`), each queue read once, only for a repo with an open build in
+    `held`. A queue that can't be read gives none."""
+    wanted = {one.build.repo for work in held for one in work.builds}
+    found: dict[str, set] = {}
+    for repo in lander.queue_repos(settings):
+        if repo not in wanted:
+            continue
+        try:
+            found[repo] = {one.key for one in queue_file.read(repo).queued()}
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
+            _log_once(exc, "reading a queue for the session facts failed")
+    return found
 
 
 def _closed(ended: listing.Rounds) -> list[dict]:
