@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Once loadout has placed something, a loadout folder that isn't there, or has no
+  `loadout.toml`, stops `moxi loadout install` before it changes anything (exit 3). Its
+  lines name the folder and the `source` setting, and what to do when the folder moved,
+  when its disk isn't mounted, and to take everything out (an empty `loadout.toml`).
+  `status` says the folder isn't there for each row an install would take out, `install
+  --dry-run` exits 3, the doctor's manifest row reads `fail`, and the manifest's writes,
+  `take`, setup and a module's install write no new manifest in its place. An empty
+  `loadout.toml` that is there still removes everything, and `moxi uninstall loadout`
+  still takes everything out.
 - With usage installed, the page shows how often each skill was loaded in the last 30
   days: a sparkline and count on its shelf row, the figure, the sessions and the last load
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with
