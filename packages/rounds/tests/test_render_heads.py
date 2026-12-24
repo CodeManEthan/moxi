@@ -43,7 +43,7 @@ def counted(monkeypatch):
         calls.append(list(argv))
         return real_run(argv, **kwargs)
 
-    monkeypatch.setattr(gitreads.proc, "run", counting)
+    monkeypatch.setattr(proc, "run", counting)
     return calls
 
 

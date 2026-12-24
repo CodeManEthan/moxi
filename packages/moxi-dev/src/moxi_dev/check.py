@@ -36,12 +36,6 @@ package name stops it there, before any step runs. Then, in order:
    flag cited by a comment exists or has a live `.refs-allow` entry; public config keys,
    flags, parameters and CLI verbs keep their unit and switch-word rules; code uses the
    house words and naming forms; every exception mark names its rule and reason.
-   Then the renames step (`moxi_dev.rename`, about 45 s on this repository): the
-   tree is settled under its rename table, `packages/moxi-dev/renames.tsv`, read in this
-   process as `moxi-dev rename --dry-run` reads it, with no `--main`, since the check
-   reads the tree it is given. Any row still to apply, any leftover and any row the
-   script refuses fails it, and the first of them are printed with their state. A tree
-   with no table counts as `none`.
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
@@ -97,8 +91,8 @@ package name stops it there, before any step runs. Then, in order:
    and a root file added later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
-   `packages/moxi-dev/` picks every package, but its rename table, which the renames
-   step above reads whatever the pick, picks only `moxi-dev`; a path under `packages/`
+   `packages/moxi-dev/` picks every package, but `CHECK_TABLE`, a file no step reads,
+   picks only `moxi-dev`; a path under `packages/`
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
    name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
    every package. A page's generated `build-stamp.txt` picks its package. Then every
@@ -247,7 +241,7 @@ package name stops it there, before any step runs. Then, in order:
    the newest record on `main` to compare with (`moxi_dev.durations`).
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
-   none`), the lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text,
+   none`), the lock, tag, reference, name, Ruff, release, pronoun, machine-text,
    shown-time, read, stamp, web, sync, starts and lint results, each package's tests and
    seconds (and `without its browser tests` where
    Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
@@ -268,9 +262,8 @@ package name stops it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun, machine-text, shown-time,
-starts and read steps all
-run even when one before them failed, as do each package's lint and each package's
+The tags, references, names, Ruff, release, pronoun, machine-text, shown-time, starts and
+read steps all run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
 check stops before the packages' steps`, and when a package's lint failed it stops before
@@ -292,16 +285,15 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text, shown-time
-and read steps,
-with the same printed lines, the same summary line (every other step `not run`,
+tag, comment-reference, naming, Ruff, release, pronoun, machine-text, shown-time and read
+steps, with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
 step needs the network. It starts no test, so it reads no `MOXI_TEST_TEMP`, chooses no
 temp root and sweeps nothing.
 
 `--only STEP [PATH...]` runs one step alone. The whole-tree steps (`refs`, `names`,
-`ruff`, `renames`, `pronouns`, `machine`) each read the whole tree and print their
+`ruff`, `pronouns`, `machine`) each read the whole tree and print their
 findings, those under the PATHs when any are given, and exit 1 on a printed finding.
 `--only lint` runs step 6 alone: it syncs the check's environment as step 5 does, then runs the import
 rules of the packages the PATHs are in (read from the root, as the other steps read
@@ -355,7 +347,7 @@ from moxi import config, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
+from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs,
                ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
@@ -404,8 +396,6 @@ BROWSER_WORKERS = 6
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
-#: How many of the renames step's unsettled rows and leftovers a failure prints.
-RENAMES_SHOWN = 10
 
 class Run(Protocol):
     """A step's command, run from `cwd` with `env`; returns the exit code. With
@@ -562,8 +552,8 @@ def load_workspace(root: Path) -> list[Package]:
 
 # The check's own distribution. Every package lists it in its dev group, so picking
 # ignores edges to it. A change to it touches it alone; with the dependents, it picks
-# every package, but for its rename table, which only the renames step reads, and that
-# runs whatever the pick.
+# every package, but for `CHECK_TABLE`, which picks only it. No step reads that file:
+# it stays while open branches add rows to it, and goes once none does.
 CHECK_DIST = "moxi-dev"
 CHECK_TABLE = "packages/moxi-dev/renames.tsv"
 
@@ -876,7 +866,6 @@ STATIC_STEPS = (
     "refs",
     "names",
     "ruff",
-    "renames",
     "release",
     "pronouns",
     "machine",
@@ -984,7 +973,6 @@ class Result:
     refs: str = "not run"
     names: str = "not run"
     ruff: str = "not run"
-    renames: str = "not run"
     release: str = "not run"
     pronouns: str = "not run"
     machine: str = "not run"
@@ -1079,7 +1067,7 @@ class Result:
                    f"skipped {', '.join(self.skipped) or 'none'} | ")
         return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
-                f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
+                f"names {self.names} | ruff {self.ruff} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
                 f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
@@ -1405,10 +1393,9 @@ class _Steps:
         return synced
 
     def static(self) -> bool:
-        """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
-        machine-text, shown-time and read steps over the whole tree, each run after a
-        failure;
-        True when all passed."""
+        """The tag, comment-reference, naming, Ruff, release, pronoun, machine-text,
+        shown-time and read steps over the whole tree, each run after a failure; True
+        when all passed."""
         ok = True
         for name in STATIC_STEPS:
             ok = self.static_step(name) and ok
@@ -1423,7 +1410,6 @@ class _Steps:
             "reads": self.reads,
             "refs": self.references,
             "release": self.release,
-            "renames": self.renames,
             "ruff": self.ruff,
             "starts": self.starts,
             "tags": self.tags,
@@ -1790,24 +1776,6 @@ class _Steps:
         self.result.ruff = "fail" if hits else "pass"
         return not hits
 
-    def renames(self) -> bool:
-        """The tree is settled under its rename table: no row to apply, no leftover, no
-        row refused. A failure prints the first of them with their state."""
-        if not (self.root / rename.TABLE).is_file():
-            self.result.renames = "none"
-            return True
-        try:
-            hits = _renames_scan(self.root)
-        except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
-            raise CheckError(f"the renames step could not read the tree ({exc})") from exc
-        for hit in hits[:RENAMES_SHOWN]:
-            print(f"moxi-dev check: renames: {hit}", flush=True)
-        if len(hits) > RENAMES_SHOWN:
-            print(f"moxi-dev check: renames: and {len(hits) - RENAMES_SHOWN} more; "
-                  f"`uv run moxi-dev rename --dry-run` lists every one", flush=True)
-        self.result.renames = "fail" if hits else "pass"
-        return not hits
-
     def lint(self, package: Package, venv: Path, suite_env: Mapping[str, str]) -> bool:
         """The package's lint commands, run in the check's environment; True when each
         passed. A package with none is left out of the result."""
@@ -1852,12 +1820,6 @@ def browser_plans(chosen: Sequence[Package], venv: Path, suite_env: Mapping[str,
               file=sys.stderr, flush=True)
     return ({package.dir: ((), {LEAVE_OUT_ENV: "browser"}) for package in browser},
             [package.dir for package in browser])
-
-
-def _renames_scan(root: Path) -> list[rename.Unsettled]:
-    """What keeps the tree at `root` from being settled under its rename table; empty when
-    it has no table."""
-    return rename.scan(root) if (root / rename.TABLE).is_file() else []
 
 
 def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
@@ -1908,7 +1870,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
-                    "tag, comment-reference, naming and Ruff checks, the renames step, "
+                    "tag, comment-reference, naming and Ruff checks, "
                     "the release, pronoun, machine-text, shown-time and read steps, "
                     "then the import rules and the tests "
                     "of every package the change touches (or of the packages "
@@ -1954,7 +1916,7 @@ def _parser() -> argparse.ArgumentParser:
                              "suite but this one, by its name in the package's tests "
                              "folder; give it once for each file")
     parser.add_argument("--static", action="store_true",
-                        help="run only the tag, comment-reference, naming, Ruff, renames, "
+                        help="run only the tag, comment-reference, naming, Ruff, "
                              "release, pronoun, machine-text, shown-time, starts and read "
                              "steps, over the whole repository")
     parser.add_argument("--pick", action="store_true",
@@ -1963,7 +1925,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--ignore", metavar="PATH", action="append", default=[],
                         help="with --pick, leave this changed path out of the pick, as "
                              "git names it from the root; may be given more than once")
-    parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
+    parser.add_argument("--only", choices=("refs", "names", "ruff", "pronouns",
                                            "machine", "times", "starts", "lint"),
                         help="run only this whole-tree code check, or with lint only the "
                              "packages' import rules (import-linter and deptry), after "
@@ -2008,12 +1970,12 @@ def _shown(path: str, selected: Sequence[str]) -> bool:
 def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     """Run one whole-tree code check and print its selected findings."""
     scanner = {"refs": refs.scan, "names": naming.scan, "ruff": ruff_check.scan,
-               "renames": _renames_scan, "pronouns": pronouns.scan,
+               "pronouns": pronouns.scan,
                "machine": machine_text.scan, "times": times.scan,
                "starts": starts.scan}[step]
     try:
         hits = scanner(root)
-    except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
         return 2
     except machine_text.SecretsMissing as exc:

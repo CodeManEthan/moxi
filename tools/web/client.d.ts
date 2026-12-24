@@ -29,14 +29,15 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
-     * place for a component that reports facts about things another row draws. Null for a
-     * block placed on the Modules page and for a component that is no home block. */
-    home_as: "main" | "row" | "facts" | null;
-    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
-     * thing it draws and takes facts about: a session (by launch id) or a harness (by
-     * name). Null on any other component, and on a row that takes no facts. */
-    about: "session" | "harness" | null;
+    /** Where Home places a `home` block: its one main spot, a row under it, a hidden place
+     * for a component that reports facts about things another row draws, or one of the
+     * desk's sections. Null for a block placed on the Modules page and for a component that
+     * is no home block. */
+    home_as: "main" | "row" | "facts" | "agents" | "projects" | "tools" | "log" | null;
+    /** On a `facts` component, the kinds of thing its facts are about; on a `row` or section
+     * component, the kinds of thing it draws and takes facts about: a session (by claim)
+     * or a harness (by name). Null on any other component, and on one that takes no facts. */
+    about: Array<"session" | "harness"> | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
     /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -452,6 +453,18 @@ export interface HarnessElement extends HTMLElement {
 export interface SparkElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-icon>`, one small line glyph, defined by this script. `name` is one of
+ * `ICON_NAMES`, or `chevron`, the arrow of a disclosure, which points down and is turned
+ * by whoever places it. It is drawn on a 16 px grid in a 1.6 px stroke of `currentColor`,
+ * `--moxi-icon-size` (16px) square, and is always hidden from assistive tech: an icon
+ * never carries a meaning alone, so the word beside it says it. A name it doesn't know
+ * draws nothing and takes no room.
+ */
+export interface IconElement extends HTMLElement {
+}
+/** The names of `<moxi-ui-icon>`'s set, in the order the kit page shows them. */
+export declare const ICON_NAMES: readonly string[];
+/**
  * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
  * by this script. It shows while it is in the document and decides nothing:
  *
@@ -516,6 +529,7 @@ declare global {
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
         "moxi-ui-harness": HarnessElement;
+        "moxi-ui-icon": IconElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;

@@ -33,8 +33,6 @@ def _parser() -> argparse.ArgumentParser:
                      help="new <module>: start a new package under packages/")
     verbs.add_parser("precheck", add_help=False,
                      help="show, run or describe stateless pre-check parts")
-    verbs.add_parser("rename", add_help=False,
-                     help="rename [--dry-run] [ROOT]: apply the identifier rename table")
     verbs.add_parser("shots", add_help=False,
                      help="shots --since REV --out DIR [...]: screenshot the pages a change "
                           "touches and write their index.json")
@@ -71,9 +69,6 @@ def main(argv: list[str] | None = None) -> int:
     if verb == "timed":
         from moxi_dev import timed
         return timed.main(args[1:])
-    if verb == "rename":
-        from moxi_dev import rename
-        return rename.main(args[1:])
     from moxi_dev import new
     return new.main(args[1:])
 

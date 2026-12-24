@@ -49,10 +49,9 @@ package-lock.json text eol=lf
 packages/publishing/src/moxi_publishing/templates/*.yml text eol=lf
 .github/workflows/*.yml text eol=lf
 
-# The rename table is a list of rows that builds append to, so two builds that each add
-# rows meet at its end. Git merges it by keeping both sides' lines (union, built into
-# git on every system). moxi-dev reads the rows in whatever order the merge leaves them,
-# and a row both sides added counts once.
+# The table below is a list of rows that no step or tool reads. Open branches still add
+# rows at its end, so git merges it by keeping both sides' lines (union, built into git
+# on every system). It goes, with this line, once no open branch adds to it.
 packages/moxi-dev/renames.tsv merge=union
 
 # Each package's CHANGELOG has one "## Unreleased" heading, and builds add their lines at

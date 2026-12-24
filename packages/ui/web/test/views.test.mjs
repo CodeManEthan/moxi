@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ago, failurePanel, homeBlocks, homeFacts, homeRows, mainPiece, serverView, serverViews } from "../src/views.ts";
+import { ago, failurePanel, homeBlocks, homeFacts, homeRows, homeSections, mainPiece, refusedSeats, serverView, serverViews } from "../src/views.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 
@@ -113,8 +113,37 @@ test("a row keeps the kind of thing it takes facts about, and a main piece never
     block("plain", { home_as: "row", order: 3 }), block("odd", { home_as: "row", order: 4, about: "project" }),
   ] })]);
   assert.deepEqual(rows.map((item) => [item.name, item.about]),
-                   [["sessions", "session"], ["lanes", "harness"], ["plain", null], ["odd", null]]);
-  assert.equal(mainPiece([mod("one", { components: [block("box", { home_as: "main", about: "session" })] })]).about, null);
+                   [["sessions", ["session"]], ["lanes", ["harness"]], ["plain", []], ["odd", []]]);
+  assert.deepEqual(mainPiece([mod("one", { components: [block("box", { home_as: "main", about: "session" })] })]).about, []);
+});
+
+test("about as a list keeps its kinds of key in order, once each, and nothing else", () => {
+  const rows = homeRows([mod("one", { components: [
+    block("both", { home_as: "row", order: 1, about: ["session", "harness"] }),
+    block("odd", { home_as: "row", order: 2, about: ["harness", "project", "harness"] }),
+  ] })]);
+  assert.deepEqual(rows.map((item) => item.about), [["session", "harness"], ["harness"]]);
+});
+
+test("the desk's sections: present modules' section components by order, each with its section", () => {
+  const sections = homeSections([
+    mod("launcher", { components: [block("boxes", { home_as: "tools", order: 10, about: ["harness", "session"] }),
+                                   block("log", { home_as: "log", order: 999 }), block("line", { home_as: "row", order: 1 })] }),
+    mod("agents", { components: [block("pins", { home_as: "agents", order: 10 })] }),
+    mod("gone", { state: "broken", components: [block("x", { home_as: "projects", order: 1 })] }),
+  ]);
+  assert.deepEqual(sections.map((item) => `${item.module}.${item.name}:${item.as}:${item.about.join("+")}`),
+                   ["agents.pins:agents:", "launcher.boxes:tools:harness+session", "launcher.log:log:"]);
+  assert.deepEqual(homeRows([mod("launcher", { components: [block("boxes", { home_as: "tools" })] })]), []);
+});
+
+test("refused seats: the refused rows and sections of present modules, by their title or their module", () => {
+  const refused = (name, home_as, title = null) => ({ name, reason: "no", title, home_as });
+  assert.deepEqual(refusedSeats([
+    mod("comms", { refused: [refused("mail", "row", "Comms"), refused("boxes", "tools"), refused("facts", "facts", "F"),
+                             refused("plain", null, "Plain"), { name: "old", reason: "no" }] }),
+    mod("gone", { state: "broken", refused: [refused("x", "row", "X")] }),
+  ]), [{ key: "comms.mail", module: "comms", title: "Comms" }, { key: "comms.boxes", module: "comms", title: "comms" }]);
 });
 
 test("Home's facts components: present modules' by order, then module and name, each with what it is about", () => {

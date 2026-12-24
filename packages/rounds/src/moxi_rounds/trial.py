@@ -35,13 +35,13 @@ drift gate.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from moxi import files, proc
+from moxi import files
+from moxi import git as core_git
 
 from . import log, paths
-from .gitreads import git_env
+from .gitreads import Git, failure
 
 #: The oldest git whose merge-tree takes `--write-tree` and whose `git` takes
 #: `--attr-source`.
@@ -82,24 +82,21 @@ def run(root: str | Path, tip: str, target: str) -> dict:
     if version[:2] < GIT_NEEDED:
         return _unread(words, f"git {words} is older than {needed()}, which a trial "
                               "merge needs (merge-tree --write-tree with --attr-source)")
-    argv = ["git", "-C", str(root), f"--attr-source={target}", "merge-tree",
-            "--write-tree", "-z", "--name-only", "--no-messages", tip, target]
-    try:
-        done = proc.run(argv, timeout_s=GIT_TIMEOUT_S, env=git_env())
-    except OSError as exc:
-        return _unread(words, f"git could not run: {exc}")
-    except subprocess.TimeoutExpired:
-        return _unread(words, f"git merge-tree gave no answer in {GIT_TIMEOUT_S:g} seconds")
+    answer = Git(root).answer(
+        f"--attr-source={target}", "merge-tree", "--write-tree", "-z", "--name-only",
+        "--no-messages", tip, target, timeout_s=GIT_TIMEOUT_S)
+    if answer.state == core_git.NOT_RUN:
+        return _unread(words, f"git {failure(answer)}")
+    if answer.state == core_git.TIMED_OUT:
+        return _unread(words, f"git merge-tree {failure(answer)}")
     parts = [one.decode("utf-8", "backslashreplace")
-             for one in (done.stdout or b"").split(b"\0")]
+             for one in answer.out.split(b"\0")]
     tree = parts[0].strip() if parts else ""
-    if done.returncode not in (0, 1) or _TREE.fullmatch(tree) is None:
-        said = " ".join((done.stderr or b"").decode("utf-8", "replace").split())[:200]
-        return _unread(words, f"git merge-tree exited {done.returncode}"
-                              + (f": {said}" if said else ""))
+    if answer.code not in (0, 1) or _TREE.fullmatch(tree) is None:
+        return _unread(words, f"git merge-tree {failure(answer)}")
     conflicted = list(dict.fromkeys(one for one in parts[1:] if one))
-    return {"exit": done.returncode, "tree": tree,
-            "paths": [] if done.returncode == 0 else conflicted, "git": words,
+    return {"exit": answer.code, "tree": tree,
+            "paths": [] if answer.ok else conflicted, "git": words,
             "why": None}
 
 

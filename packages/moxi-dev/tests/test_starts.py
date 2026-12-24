@@ -142,7 +142,7 @@ def test_the_static_pipeline_runs_the_starts_step(tmp_path, monkeypatch, capsys)
     write(tmp_path, "packages/a/src/moxi_a/x.py", 'argv = [sys.executable, "-m", "tool"]\n')
     result = check.Result()
     steps = check._Steps(tmp_path, [], (), {}, lambda *args: 0, lambda *args: [], result)
-    for name in ("tags", "references", "names", "ruff", "renames", "release",
+    for name in ("tags", "references", "names", "ruff", "release",
                  "pronouns", "machine", "times", "reads"):
         monkeypatch.setattr(check._Steps, name, lambda self: True)
     assert steps.static() is False

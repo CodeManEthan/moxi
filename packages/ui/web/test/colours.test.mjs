@@ -219,6 +219,13 @@ test("the build stops on a colour literal before it bundles anything", async () 
   }
 });
 
+test("the icons draw in the text's colour alone: icon.ts holds no colour literal and no colour-fixed", () => {
+  const text = fs.readFileSync(path.join(repoRoot(), "packages/ui/web/src/icon.ts"), "utf8");
+  assert.deepEqual(colourLiterals(text), []);
+  assert.equal(text.includes("colour-fixed"), false);
+  assert.match(text, /stroke: "currentColor"/);
+});
+
 // The QR code is black on white for scanners, and the dialog scrim darkens whatever lies
 // beneath. The harness mark's tint and ring are color-mix() of the harness's colour and
 // --moxi-bg-raised: both are the theme's tokens, but the check finds color-mix() by its name.
