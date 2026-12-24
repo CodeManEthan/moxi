@@ -1538,8 +1538,9 @@ def test_a_fault_inside_a_reading_leaves_no_job_no_event_and_the_mark(
         return real(conn, job, event, at)
 
     monkeypatch.setattr(queue_store, "_add_event", fault)
-    with pytest.raises(OSError):
-        world.tick()
+    # The tick's guard keeps the fault on the job it read, and the pass goes on.
+    done = world.tick()
+    assert f"{verifying}: fault at check: the disk went away" in done.lines
     monkeypatch.setattr(queue_store, "_add_event", real)
     assert len(all_jobs()) == jobs_before
     assert len(events(verifying)) == events_before
