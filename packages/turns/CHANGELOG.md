@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An ACP request's record names the host's live session as `session_id` and the subagent
+  that asked as `agent_id`, whichever session id the harness sent, so the Sessions page
+  answers a Grok subagent's question it refused before as no longer live. A request of a
+  session a clear replaced keeps that session's id, as before. The ACP wire leaves a
+  response with a string id unread, as Grok 1.0.116 sends for its own skills reload,
+  where it ended the session before.
 - The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
   type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,

@@ -2154,16 +2154,23 @@ class AcpHost(Harness):
     def _open_interaction(self, kind: str, title: str, detail: dict,
                           options: list | None, schema: dict | None,
                           session_id: object, agent_id: str | None = None) -> dict:
+        """Open and record one request. Its `session_id` is this host's live session,
+        whichever id the harness sent, and a child's id it sent is its `agent_id`, so the
+        page and a guard reach the session that can answer it. A request of a session a
+        clear replaced keeps that session's id: it is not answered into the new one."""
         interaction_id = uuid.uuid4().hex
         with self._lock:
             turn_id = self._turn_id or self._next_turn
             own = set(self._own_session_ids)
-        sid = session_id if isinstance(session_id, str) else self.session_id
+            live = self.session_id
+        sent = session_id if isinstance(session_id, str) else live
+        left = sent is not None and sent != live and sent in own
+        child = sent if sent is not None and sent != live and sent not in own else None
+        sid = sent if left or live is None else live
         record: dict = {
             "interaction": interaction_id,
             "session_id": sid,
-            "agent_id": agent_id or (sid if isinstance(sid, str) and sid != self.session_id
-            and sid not in own else None),
+            "agent_id": agent_id or child,
             "kind": kind,
             "title": title,
             "detail": detail,

@@ -1553,6 +1553,12 @@ each with its record as `interaction`. An open record comes only once the guards
 judged the request and left it open, so it is one that waits for an answer; the closed
 record comes for every request, with `how` and `by` saying who answered. The session's
 watchers, its chat and its list of open requests show a request from the moment it opens.
+A record's `session_id` is the host's live session, whichever session id the harness sent,
+and a subagent that asked is its `agent_id`, so a subagent's request is answered through
+the session that runs it. A request of a session that a clear replaced keeps that
+session's id and is not answered into the new one. Grok 1.0.116 gives a subagent no
+question tool, and sends an MCP server's question from a subagent under the main session
+with no mark of the subagent, so that question reads as the main agent's.
 
 ## After a tool call
 
