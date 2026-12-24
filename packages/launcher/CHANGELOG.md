@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Checking the words passed on to a harness no longer grows with each flag that takes a
+  value and is followed by another flag: 40 such flags took about 2.9 GB, and 42 ran out
+  of 4 GB. The issues it finds are the same.
 - Saving a preset in the side sheet puts the saved preset into the page's presets list
   at once. A sheet opened again before the presets are read again now saves, where it
   was refused as "has changed in the presets file" and stayed open.
