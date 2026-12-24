@@ -118,7 +118,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 41
+DERIVED = 42
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -188,8 +188,7 @@ def _stages(folded: state.State):
         build = builds.current(folded, stage_id)
         own = (() if build is None or build.ended == builds.DROPPED
                else decisions.of_build(folded, build))
-        yield stage_id, {**body, "finished": build is not None
-                         and build.ended == builds.FINISHED,
+        yield stage_id, {**body, "finished": on_hold.finished(folded, stage_id),
                          "decisions": [one.key for one in own]}
 
 

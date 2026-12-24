@@ -14,6 +14,19 @@
   a yes to it.
   Refused on a project, with `--standing`, an act, a decision, a switch, an answer to a
   level or hurry question, and on an ended round.
+- `moxi rounds mark ROUND B<n>|PROJECT --park|--release` parks a stage or a project, or
+  releases it, with `--record PTR` or `--reason TEXT`, as the new `stage.parked` log
+  event; a `hold.marked` line already in a log reads the same, and `--hold` is refused
+  with a line naming `--park`. A stage with an open build is parked by its level (the
+  level that never runs), which `on_hold`'s read, `next`, the list and `show` now name
+  (`level parked`); its release puts it back at its kind's level, or the level it had
+  before. A mark that takes a build out of that level starts its repo's lander, a kind
+  or level that runs on a stage a park mark covers writes the stage's `released` mark (a
+  rank alone leaves the mark), and a build parked in a running batch is told `finish
+  --leave`. `build_levels` gives the level that never runs
+  for a stage with no open build that a park mark covers, and None for a stage whose
+  build finished, as the list reads it. The index is derived again.
+
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

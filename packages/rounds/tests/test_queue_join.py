@@ -290,7 +290,7 @@ def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
 
     said = next_step.as_text(next_step.read(ROUND)).splitlines()
 
-    assert "on hold: stage's mark, record comms:12" in said
+    assert "on hold: level parked, record comms:12" in said
     assert "held: not compared; other builds keep landing" in said
     assert sum("on hold" in line for line in said) == 1
 

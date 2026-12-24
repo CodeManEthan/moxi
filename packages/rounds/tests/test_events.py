@@ -16,6 +16,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
+        "stage.parked",
         "fix.added",
         "fix.back",
         "fix.grouped",
