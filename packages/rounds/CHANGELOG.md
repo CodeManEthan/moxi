@@ -17,6 +17,9 @@
   members are built on the merge. A batch whose base can no longer reach the target
   ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
   merge compares at that merge after a later move of the target too.
+- `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's
+  merge rather than its candidate, and while a carry's check runs its stack line counts
+  the batches whose deciding jobs still run, which is what the cap counts then.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs

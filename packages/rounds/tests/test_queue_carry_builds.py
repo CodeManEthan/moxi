@@ -1,16 +1,18 @@
-"""A carry's merge made once and kept: the `carry merge` record, the same commit after a
-machine's end of its check and a new lander, the path rule asked again with the settings
-of the pass that uses it, and a run of failed CI reads that the record does not break."""
+"""The next batch going on while a carry's check runs: the carry's merge made once and
+kept, the next batch built and pushed on the commit the target will be at, the cap of a
+short pass, the batches that end, what stays off and what the queue says."""
 
 from __future__ import annotations
 
+import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, fake, lander_pass, queue, ready, repo, through)
-from test_queue_carry import (carry_checks, configure_with, forget_carries, gated, moved,
-                              recording)
-from test_queue_stack import configure_cap, make_stack, red_upper_while_lower_runs
+    OTHER, ROUND, busy_round, configure, fake, lander_pass, queue, ready, release_busy,
+    repo, through)
+from test_queue_carry import (_stop_landing, carry_checks, configure_with, forget_carries,
+                              gated, moved, recording)
+from test_queue_stack import configure_cap, make_stack, raised, red_upper_while_lower_runs
 
-from moxi_rounds import batching, ci, queue_file, settings
+from moxi_rounds import batching, ci, joining, queue_file, queue_view, settings
 
 
 def merges(batch_id: str) -> list[dict]:
@@ -248,4 +250,215 @@ def test_a_red_stack_with_its_failures_listed_ends_and_its_member_is_built_on_th
     again = batch_of(OTHER)
     assert again.id != upper.id and again.main == started["commit"]
     assert again.on == lower.id
+    let_go(fake, gate)
+
+
+@pytest.mark.parametrize("ends", ["meeting", "conflicting"])
+def test_a_stack_that_cant_follow_the_merge_ends_and_its_member_is_built_on_the_merge(
+        repo, ready, fake, lander_pass, configure, monkeypatch, ends):
+    configure_cap(configure, 2)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    repo.commit("other.txt" if ends == "meeting" else "hand.txt", "a hand commit on main")
+    if ends == "conflicting":
+        real = batching._Pass.merge_onto
+
+        def merge_onto(self, batch, head):
+            if batch.id == upper.id:
+                return None, "the merge conflicts on other.txt", {}
+            return real(self, batch, head)
+
+        monkeypatch.setattr(batching._Pass, "merge_onto", merge_onto)
+    join(ready, THIRD)
+    gate = gated(fake)
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.words[str(upper.candidate)] = ci.GREEN
+
+    lander_pass(1.0)
+
+    (started,) = carry_checks(lower.id)
+    (refused,) = merges(upper.id)
+    assert "commit" not in refused and refused["why"]
+    assert queue().batch(upper.id).why == batching.MOVED_WHY
+    third = batch_of(THIRD)
+    assert third.main == started["commit"] and third.on == lower.id
+    assert not fake.started[0].ended()
+    let_go(fake, gate)
+
+
+def test_a_survivors_group_beside_the_carried_batch_is_left_alone_and_nothing_is_built(
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 3)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    lower = queue().running()
+    join(ready, OTHER)
+    join(ready, THIRD)
+    lander_pass()
+    upper = batch_of(OTHER)
+    assert upper.on == lower.id and len(upper.members) == 2
+    joining.leave(OTHER, "B1", by="coder")
+    lander_pass()
+    survivors = batch_of(THIRD)
+    assert survivors.role == batching.SURVIVORS and survivors.on is None
+    repo.commit("hand.txt", "a hand commit on main")
+    join(ready, FOURTH)
+    gate = gated(fake)
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.words[str(survivors.candidate)] = ci.GREEN
+
+    lander_pass(1.0)
+
+    (started,) = carry_checks(lower.id)
+    assert survivors.id in [one.id for one in queue().running_batches()]
+    assert queue().member(FOURTH, "B1").state == queue_file.QUEUED
+    assert merges(survivors.id) == []
+    let_go(fake, gate)
+
+
+def test_a_member_that_runs_alone_is_not_built_during_the_check(
+        repo, ready, fake, lander_pass, configure):
+    lower, gate, _started = carried_alone(repo, ready, fake, lander_pass, configure, 3)
+    upper = batch_of(OTHER)
+    join(ready, THIRD)
+    queue_file.append("proj-a", raised(THIRD))
+
+    lander_pass(2.0)
+
+    assert queue().member(THIRD, "B1").state == queue_file.QUEUED
+    assert [one.id for one in queue().batches] == [lower.id, upper.id]
+    assert queue().critical_hold() is not None
+    let_go(fake, gate)
+
+
+def test_the_critical_hold_ends_a_batch_on_the_merge_that_owes_its_local_check(
+        repo, ready, fake, lander_pass, configure):
+    configure('batches_at_once = 2\n'
+              'ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    ready()
+    lander_pass()
+    lower = queue().running()
+    repo.commit("hand.txt", "a hand commit on main")
+    join(ready, OTHER)
+    gate = gated(fake)
+    fake.words[str(lower.candidate)] = ci.GREEN
+    fake.word = ci.PENDING
+    lander_pass(1.0)
+    (started,) = carry_checks(lower.id)
+    upper = batch_of(OTHER)
+    assert upper.main == started["commit"]
+    fake.words[str(upper.candidate)] = ci.GREEN
+    lander_pass(2.0)
+    join(ready, THIRD)
+    queue_file.append("proj-a", raised(THIRD))
+
+    lander_pass(3.0)
+
+    assert queue().batch(upper.id).why == batching.CRITICAL_WHY
+    assert not any(one.get("kind") == batching.LOCAL_STARTED
+                   for one in queue().batch(upper.id).runs)
+    assert queue().member(THIRD, "B1").state == queue_file.QUEUED
+    assert not queue().batch(lower.id).ended
+    let_go(fake, gate)
+
+
+def test_while_paused_only_members_that_land_while_paused_are_built_during_the_check(
+        repo, ready, fake, lander_pass, configure):
+    lower, gate, _started = carried_alone(repo, ready, fake, lander_pass, configure, 3)
+    upper = batch_of(OTHER)
+    queue_file.append("proj-a", {"event": queue_file.PAUSED, "reason": "a pause"})
+    join(ready, THIRD)
+    ready(FOURTH, branch="d-round", file="d-round.txt", joins=False)
+    joining.join(FOURTH, "B1", by="coder", urgent=True)
+
+    lander_pass(2.0)
+
+    urgent = batch_of(FOURTH)
+    assert urgent.on == upper.id and urgent.main == upper.candidate
+    assert [one[0] for one in urgent.members] == [FOURTH]
+    assert queue().member(THIRD, "B1").state == queue_file.QUEUED
+    # A short pass lands nothing and pushes no target run, whatever it builds.
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert [ref for _commit, ref in fake.pushes if not ref.startswith("queue-")] == []
+    let_go(fake, gate)
+
+
+def test_a_red_batch_on_the_merge_waits_then_compares_at_the_merge_once_it_is_the_head(
+        repo, ready, fake, lander_pass, configure):
+    lower, gate, started = carried_alone(repo, ready, fake, lander_pass, configure)
+    merge = started["commit"]
+    upper = batch_of(OTHER)
+    fake.failed = [{"job": "linux", "test": "tests/test_one.py::test_one"}]
+    fake.words[str(upper.candidate)] = ci.RED
+    lander_pass(2.0)
+    fake.words[str(upper.candidate)] = ci.PENDING
+    lander_pass(3.0)
+    fake.words[str(upper.candidate)] = ci.RED
+    lander_pass(4.0)
+    assert queue().batch(upper.id).ended is False
+
+    let_go(fake, gate)
+    lander_pass(5.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert repo.rev("main") == merge
+    lander_pass(6.0)
+    # A commit pushed by hand after the batch asked for main's run doesn't end it.
+    repo.commit("later.txt", "main moved after the lower batch landed")
+    lander_pass(7.0)
+    assert queue().batch(upper.id).why != batching.MOVED_WHY
+    queue_file.append("proj-a", {"event": queue_file.GREEN, "head": merge, "run": ["202"]})
+
+    lander_pass(8.0)
+
+    assert queue().batch(upper.id).why == batching.CONFIRM_WHY
+    assert queue().running().role == batching.CONFIRMATION
+
+
+def test_a_batch_on_the_merge_stays_when_the_lander_died_after_the_fast_forward(
+        repo, ready, fake, lander_pass, configure, monkeypatch, holder):
+    flag = _stop_landing(monkeypatch)
+    lower, gate, started = carried_alone(repo, ready, fake, lander_pass, configure)
+    merge = started["commit"]
+    upper = batch_of(OTHER)
+    fake.words[str(upper.candidate)] = ci.GREEN
+    let_go(fake, gate)
+    lander_pass(2.0)
+    repo.git("merge", "--ff-only", merge)
+    forget_carries()
+    flag["stop"] = False
+
+    busy = busy_round(holder)
+    try:
+        lander_pass(3.0)
+    finally:
+        release_busy(busy)
+
+    assert upper.id in [one.id for one in queue().running_batches()]
+    through(fake, lander_pass, 4.0)
+    through(fake, lander_pass, 5.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    assert repo.rev("main") == upper.candidate
+    assert len(fake.checks) == 1
+
+
+def test_the_queue_says_a_batch_on_a_merge_and_what_the_cap_counts_during_the_check(
+        repo, ready, fake, lander_pass, configure):
+    lower, gate, started = carried_alone(repo, ready, fake, lander_pass, configure)
+    first = batch_of(OTHER)
+    join(ready, THIRD)
+    lander_pass(2.0)
+    second = batch_of(THIRD)
+    join(ready, FOURTH)
+    lander_pass(3.0)
+
+    said = queue_view.lines(queue(), lander_runs=True, batches_at_once=2)
+
+    line = next(one for one in said if one.startswith(f"batch {first.id} "))
+    assert f"batch {first.id} on {started['commit'][:12]}:" in line
+    assert f", on {lower.id}'s merge" in line
+    line = next(one for one in said if one.startswith(f"batch {second.id} "))
+    assert line.count(f", on {first.id}") == 1 and "'s merge" not in line
+    assert ("stack: 2/2 batches whose deciding jobs run while a carry's check runs; "
+            "members wait at batches_at_once") in said
     let_go(fake, gate)
