@@ -2963,6 +2963,28 @@ So a batch stacked on one whose rerun then reads red ends when that batch ends o
 red path, and lands after it when it lands excused. The next lander pass completes a
 cascade interrupted by a killed lander.
 
+**While a carry's check runs.** Each pass is short then: it lands nothing, starts no
+other carry and runs no local check or retest, but its last step builds and pushes one
+batch when no critical hold runs and no group waits to be built. The new batch stands on the commit the target
+will be at once every running batch before it has landed, its **place**: the carried
+batch's merge onto the target's head for the first batch, and for each later one its
+candidate when it was built on the place before it, else its merge onto that place. The
+lander makes that merge ahead, once, by the carry's path rule, and records it as a
+`carry merge`; when the batch's own carry comes, the target is at that place, and the
+carry checks that same commit. A batch on the carried batch's stack that has no place
+and is sure to end, because its failures are listed, the path rule refuses it or the
+merge fails, ends at once as moved, and its members are taken for the new batch. A
+batch off that stack with no place keeps the pass from building, since it may still
+land where it stands. The cap then counts only the batches whose deciding jobs still
+run: one that reads green, or is red past its rerun with its failures listed, does not
+count, though it may still hold runners for jobs that gate nothing. With the default of
+1 nothing stacks. Nothing is built beside a hunt that still runs. If the carried batch
+ends, the batches on its merge end with it; if main moves again, the batch built on the
+old merge ends (`the merge it stood on, <id>, was given up`) and its members are built
+on the new one. When the carried batch lands, the next lands by fast-forward with no
+carry check. The carry's own check is not touched: builds use the lander's worktree,
+the check runs in the carry's.
+
 Source groups (survivors of a departure, a red batch's rest, suspect, halves and
 confirmation groups, a released hold, and each-alone groups and role-less join-order
 halves recorded by an older lander) run beside other
@@ -3226,7 +3248,8 @@ that landing did not go to. The notice timer retries one comms couldn't take, an
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
-running is named; a stacked batch says `on` and the lower batch's id; a batch whose
+running is named; a stacked batch says `on` and the lower batch's id, or `on` the
+lower batch's id`'s merge` when it was built on that batch's merge; a batch whose
 carry's check runs says `carry check at` the merge `onto` the head, `running for` how
 long, and the check's `carry.log`, or `started` how long `ago by a lander that has
 ended` when no lander runs; a batch whose carry a process of an ended check holds says
@@ -3234,7 +3257,8 @@ ended` when no lander runs; a batch whose carry a process of an ended check hold
 head; a batch whose local check waits or runs says `local check waiting or running for`
 how long and the check's `local.log`, or `started` how long `ago by a lander that has
 ended` when no lander runs), the stack's count against
-`batches_at_once` when members wait at the cap, a `beside:` line when members wait
+`batches_at_once` when members wait at the cap (while a carry's check runs, the count
+of batches whose deciding jobs run), a `beside:` line when members wait
 because two hunts run (naming their first batches) or because a tree with no halving
 holds the place beside a hunt (for a beside tree whose newest running batch is no source
 group, its count against `batches_at_once` and whether urgent members stack on it or
@@ -4472,7 +4496,7 @@ much CI a running batch may have left and still finish under the critical hold: 
 number from 0 to 240, 10 by default.
 `defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
 stack cap: the running batches a new one may stack beside, a survivors group among them
-counting. It must be a whole
+counting; while a carry's check runs, only those whose deciding jobs still run count. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
 is a comms name told about a queue project's queue as a
 whole and about a red main whose owner has no running session. An open install step is
