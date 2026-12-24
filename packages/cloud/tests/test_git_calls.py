@@ -259,6 +259,11 @@ def test_a_silent_git_never_lets_a_start_into_the_notes_repo(tmp_path, monkeypat
     silent("rev-parse")
     refusal = noteslink.notes_repo_refusal(top)
     assert "git can't say whether" in refusal and SLOW in refusal
+    root = notes / "mine"
+    root.mkdir()
+    assert "git can't say whether" in noteslink.notes_repo_refusal(top)
+    # A repository the notes root doesn't lie in is not the notes repo, whatever git says.
+    assert noteslink.notes_repo_refusal(other) is None
     # A notes root that isn't there, or that git refuses, holds nothing back.
     root = tmp_path / "gone"
     assert noteslink.notes_repo_refusal(other) is None

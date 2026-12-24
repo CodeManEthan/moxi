@@ -41,8 +41,24 @@ def choices_reason() -> str:
     return "install notes to pick notes" if state == "absent" else "update notes to pick notes"
 
 
+def _lies_in(inner_dir: str | os.PathLike, top: str) -> bool:
+    """Whether `inner_dir` is `top` or below it, by the folders themselves and not by how
+    their paths are written. True when that can't be read."""
+    here = os.path.realpath(inner_dir)
+    try:
+        while not os.path.samefile(here, top):
+            above = os.path.dirname(here)
+            if above == here:
+                return False
+            here = above
+    except (OSError, ValueError):
+        return True
+    return True
+
+
 def notes_repo_refusal(top: str) -> str | None:
-    """The refusal when `top` is the notes root's work tree, or None.
+    """The refusal when `top` is the notes root's work tree, or None. While git can't say
+    whose work tree the notes root is in, `top` is refused when the root lies in it.
     Holds with notes at any interface; without notes, None."""
     from moxi import modules
     if not modules.available("notes"):
@@ -57,6 +73,8 @@ def notes_repo_refusal(top: str) -> str | None:
     from . import git
     told = git.ask_top(os.fspath(root)) if os.path.isdir(root) else git.Told(None)
     if not told.answered:
+        if not _lies_in(root, top):
+            return None
         return (f"refused: git can't say whether {top} is in your notes repo "
                 f"({told.unread}); a cloud session there would get every note. Try again")
     notes_top = told.value
