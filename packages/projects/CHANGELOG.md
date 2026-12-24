@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
+  variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
+  the root stayed without one. A `git init` that fails is quoted with all its words, up
+  to 200 characters, not the first line alone, and one that was ended is said to be that.
 - Each project row can hold named directories (`project_dirs` table at store schema
   version 3, migrated by `moxi install projects` and on the next write; version 1 and 2
   stores continue to read with empty `dirs`).
