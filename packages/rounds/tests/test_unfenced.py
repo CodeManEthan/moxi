@@ -240,6 +240,10 @@ ALLOWED = {
     ("pagehandlers.py", "_home", "Path.home"): (1, "the home folder the page shows"),
     ("switch_scan.py", "_schema", "moxi.config Schema"): (
         1, "the core's reader of a schema's text, which git gave; it reads no file"),
+    ("start_lines.py", "_bound_s", "moxi.config.load"): (
+        1, "turns' own settings, which the core places, read for its listeners' bound"),
+    ("start_lines.py", "_bound_s", "moxi.config.schema_for"): (
+        1, "the schema turns' announcement names, for that read"),
 }
 
 #: The core's resolvers of places outside rounds' layout, refused outside `paths.py`.

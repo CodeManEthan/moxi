@@ -1175,7 +1175,8 @@ def _chosen(made: Sequence[dict]) -> dict | None:
     return made[0] if made else None
 
 
-def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
+def next_line(name: str, stage: str | None = None, *, settings=None,
+              jobs_read: queue_read.Read | None = None) -> dict:
     """One line of what is next for `stage` of the round `name`, or with `stage` None
     for the round's own step it is at, made from `next`'s group of it (`_chosen`), and
     who must act. Gives `{"line", "step", "state", "needs", "driver"}`: `line` one line
@@ -1191,7 +1192,8 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
     finished stage's switch the operator owes (`switches.owed_by`); `lead` for the rest,
     a queue that can't be read included. A round that ended, and a stage out of the
     plan, need the lead. An unread queue is said at the line's end. Reads the queue once
-    and git as `next` does, runs no trial merge and writes nothing.
+    (or uses `jobs_read`, a read of it the caller made for several rounds) and git as
+    `next` does, runs no trial merge and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read."""
@@ -1218,7 +1220,7 @@ def next_line(name: str, stage: str | None = None, *, settings=None) -> dict:
             return {**said, **_finished_line(state, stage)}
     seen = checking.seen_of(state, found.name, settings=settings, run_trial=False)
     made = _groups(found, settings["models"], seen, settings)
-    unread = _queue_jobs(found, made, own=stage is None)
+    unread = _queue_jobs(found, made, jobs_read, own=stage is None)
     one = _chosen([group for group in made
                   if group["stage"] == stage and not _is_switch(group)])
     label = "" if stage is None else f"{stage} "
