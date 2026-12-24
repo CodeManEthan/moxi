@@ -373,6 +373,19 @@ def test_a_waiting_push_never_carries_a_hand_commit(tmp_path, clock, last):
     assert info["not_pushed_count"] == 2
 
 
+def test_a_waiting_commit_amended_by_hand_is_not_pushed(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    away(bare)
+    watch.one_pass(cwd=str(clone))
+    back(bare)
+    write(clone, "one.md", f"token = {token()}\n")
+    git("commit", "-qa", "--amend", "--no-edit", cwd=clone)
+    clock.at += 61
+    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
+    assert branches(bare) == []
+
+
 def test_a_hand_commit_on_a_detached_head_is_not_pushed(tmp_path):
     bare, clone = export(tmp_path)
     git("checkout", "-q", "--detach", cwd=clone)

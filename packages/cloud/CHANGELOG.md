@@ -8,11 +8,12 @@
   until it works, with no new change needed, and `moxi cloud doctor` shows since when it
   has been refused. When the watcher is stopped, it tries each waiting push once more
   before it ends.
-- The notes watcher keeps knowing a clone's default branch once other branches are on the
-  remote: it asks `origin` and records the answer in the clone (`origin/HEAD`). Where it
-  can't be known, the clone is left alone and the doctor says why. A commit made by hand
-  is seen on a detached HEAD too, a clone you switch back to its default branch is left
-  alone, and the count of paths not pushed leaves out what the export already has.
+- The notes watcher keeps knowing a clone's default branch once other branches are on
+  the remote: it asks `origin` and records the answer in the clone (`origin/HEAD`).
+  Where it can't be known, the clone is left alone and the doctor says why. A commit
+  made by hand is seen on a detached HEAD too, and so is a watcher's commit amended by
+  hand; a clone you switch back to its default branch is left alone, and the count of
+  paths not pushed leaves out what the export already has.
 - `session_guards.enabled`, off by default: `moxi cloud script` carries your guards
   into cloud sessions, with turns (interface 11), the guards' modules, the settings they
   name, your guard files, turns' `guards.run` and last `moxi turns cloud-hook enable`,

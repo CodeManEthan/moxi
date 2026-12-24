@@ -256,10 +256,11 @@ def prepare(ctx):
 
 
 def _hand_commit_block(clone: str, rev: str, default_ref: str) -> bool:
-    """True when `rev`, the session branch or HEAD, holds a commit the watcher didn't
-    author that the default branch doesn't have, or git can't say: it would be pushed
-    unscanned."""
-    ran = git.run(["log", "--format=%ae", f"{default_ref}..{rev}"], cwd=clone)
+    """True when `rev`, the session branch or HEAD, holds a commit the default branch
+    doesn't have that the watcher didn't both author and commit, or git can't say: it
+    would be pushed unscanned. An amended commit keeps its author; its committer is
+    whoever amended it."""
+    ran = git.run(["log", "--format=%ae%n%ce", f"{default_ref}..{rev}"], cwd=clone)
     return not ran.ok or any(
         email.strip() and not email.strip().endswith("@moxi-cloud.invalid")
         for email in ran.out.splitlines())
