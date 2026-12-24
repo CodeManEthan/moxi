@@ -236,7 +236,7 @@ os.kill(os.getpid(), signal.SIGTERM)
     assert not Git(tmp_path).answer("rev-parse", "--show-toplevel").answered
 
 
-def test_a_folder_outside_git_and_one_that_is_gone_are_in_no_work_tree(tmp_path):
+def test_a_path_outside_git_and_one_that_is_gone_are_in_no_work_tree(tmp_path):
     assert Git(tmp_path).top() is None
     assert Git(tmp_path / "gone").top() is None
 
