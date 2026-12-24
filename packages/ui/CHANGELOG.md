@@ -34,6 +34,9 @@
   `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
   it. See docs/home.md.
 
+- The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
+  that starts cold, or a link from `--print` typed into another browser, gets there in
+  time. It still works once, and an unused one is still removed once its time is over.
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
