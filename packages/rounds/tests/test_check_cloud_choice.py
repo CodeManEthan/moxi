@@ -726,6 +726,30 @@ def test_a_build_parked_before_its_check_asked_a_place_goes_to_the_cloud_once_re
     assert seen == [([], 0)] * 3 and nothing_held()
 
 
+def test_a_build_parked_as_its_check_chooses_a_place_is_placed_by_its_level_once_released(
+        place, monkeypatch):
+    """Parked after the check read its places and before it asked the cloud, it waits out
+    of the line there, runs nowhere meanwhile, and the cloud is asked at the level it is
+    released to: here one ahead of the plain check that waits for the cloud. Asked at the
+    parked level it would stand behind that one, and run on this machine."""
+    place.set(CLOUD_FIRST)
+    another()
+    seen = []
+
+    def polled():
+        seen.append((place.runs(), len(place.cloud.fires)))
+        if place.polls == 3:
+            set_level(place.path, "priority", side="before")
+
+    place.on_poll = polled
+    place.on_sleep = at_sleep(1, place.answer)
+    at_its_places(monkeypatch, lambda: park(place.path))
+    assert place.run().passed
+    assert seen[:3] == [([], 0)] * 3
+    assert (the_run(place)["place"], len(place.cloud.fires)) == ("cloud", 1)
+    assert [any(LEAVES in one for one in place.said),
+            any(COMES_BACK in one for one in place.said)] == [True, True]
+
 @pytest.mark.parametrize("level, side, goes", [("priority", "before", True),
                                                ("low", "after", False)])
 def test_a_check_goes_to_the_cloud_ahead_of_one_of_a_lower_level_that_waits_for_it(
@@ -756,3 +780,4 @@ def test_a_ticket_back_from_a_lane_ahead_of_the_cloud_stands_at_its_builds_level
     [mine] = tickets
     assert (mine.fields[check_line.LEVEL_ORDER], mine.fields[check_line.RANK]) == (-1, 2)
     assert nothing_held()
+
