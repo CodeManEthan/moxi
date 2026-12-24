@@ -308,7 +308,8 @@ def _pushed(ctx):
                             updates=ctx.updates, url=url or None, want=())
     except blobs.GitError as exc:
         if exc.fix:
-            raise _Refusal(f"{exc}. Push again once it answers", f"fix: {exc.fix} shows "
+            said = str(exc).rstrip(".")  # git's own reason may end in a full stop
+            raise _Refusal(f"{said}. Push again once it answers", f"fix: {exc.fix} shows "
                            "what git says; if your key has a passphrase, load it into "
                            "ssh-agent") from None
         raise _Refusal(f"the commits to push could not be read: {exc}") from None

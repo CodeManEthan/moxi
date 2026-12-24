@@ -716,6 +716,26 @@ def test_no_answer_shows_no_userinfo(pushing, monkeypatch):
     assert "fix: git ls-remote https://example.invalid/notes.git shows what git says" in said
 
 
+def test_a_reason_that_ends_in_a_full_stop_keeps_one(pushing, monkeypatch):
+    from moxi_notes import blobs
+    from moxi_repo.api import HookContext
+
+    root, remote = pushing
+
+    def unanswered(*args, **more):
+        raise blobs.GitError("can't tell what it already has: Could not read from remote "
+                             "repository.", fix="git ls-remote it")
+
+    monkeypatch.setattr(blobs, "added", unanswered)
+    monkeypatch.chdir(root)
+    head = sh(root, "rev-parse", "HEAD").stdout.strip()
+    out = gates.pre_push(HookContext(
+        "pre-push", args=("origin", str(remote)),
+        stdin=f"refs/heads/side {head} refs/heads/side {'0' * 40}\n".encode()))
+    assert out.kind == "refuse"
+    assert "remote repository. Push again once it answers" in "\n".join(out.lines)
+
+
 def test_an_older_repo_refuses_in_plain_words(pushing, monkeypatch):
     from moxi_repo import api
     from moxi_repo.api import HookContext
