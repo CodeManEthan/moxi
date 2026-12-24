@@ -918,7 +918,10 @@ def _level_of(settings: dict[str, Any], asked: Asked, levels: levels_read.Reader
     if found.get("asks"):
         raise QueueRefused("level-asks", f"{asked.level} asks the operator first, so a "
                            "job takes it only through its build", "add the job with "
-                           "--round ROUND --stage B<n> --step STEP", row=levels_read.LEVEL)
+                           "--round ROUND --stage B<n> --step STEP, and the build is "
+                           "marked instead: moxi rounds mark ROUND B<n> --level "
+                           f"{asked.level} --reason TEXT, which puts the question",
+                           row=levels_read.LEVEL)
     settings[levels_read.LEVEL] = asked.level
     settings[levels_read.RANK] = (asked.rank if asked.rank is not None
                                   else levels_read.own_level(settings)[1])
@@ -1492,13 +1495,17 @@ REPLACE_REFUSES = {
                      "with a new job"),
     "--id": ("a job keeps its id", "remove the job and add a new one with --id"),
     "--level": ("a build's level is not a queued job's setting", "a build's level is set "
-                "in rounds, on the build itself, by a rounds version that offers it (moxi "
-                "rounds mark ROUND B<n> --level LEVEL --reason TEXT, which this install "
-                "lacks); moxi launcher queue first JOB moves a queued job ahead now"),
-    "--rank": ("a build's rank is not a queued job's setting", "a build's level is set in "
-               "rounds, on the build itself, by a rounds version that offers it (moxi "
-               "rounds mark ROUND B<n> --level LEVEL --reason TEXT, which this install "
-               "lacks); moxi launcher queue first JOB moves a queued job ahead now"),
+                "in rounds, on the build itself: moxi rounds mark ROUND B<n> --level LEVEL "
+                "--reason TEXT, in a rounds that offers it (an older one lacks it); a job "
+                "tied to no build takes its level at add: moxi launcher queue remove JOB, "
+                "then add it again with --level LEVEL; moxi launcher queue first JOB "
+                "moves a queued job ahead now"),
+    "--rank": ("a build's rank is not a queued job's setting", "a build's rank is set in "
+               "rounds, on the build itself: moxi rounds mark ROUND B<n> --rank N --reason "
+               "TEXT, in a rounds that offers it (an older one lacks it); a job tied to no "
+               "build takes its rank at add: moxi launcher queue remove JOB, then add it "
+               "again with --level LEVEL --rank N; moxi launcher queue first JOB moves a "
+               "queued job ahead now"),
     "--urgent": ("a job keeps the urgency it was added with", "moxi launcher queue first "
                  "JOB moves a queued job ahead; moxi launcher queue add --urgent marks a "
                  "new job urgent"),

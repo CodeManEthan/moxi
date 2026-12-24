@@ -877,8 +877,23 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         if seq is not None:
             listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
             note = "" if seq.checked else " (unchecked)"
-            print(f"names: {listed}{note}")
+            print(f"names: {listed}{note}{_names_on(preset)}")
     return codes.OK
+
+
+def _names_on(preset) -> str:
+    """What `presets show` adds to the names of a project preset that sets no target when
+    its harness takes a name on the `acp` target and not on every other it runs on:
+    ` (on acp only)`, naming the targets that take one; nothing otherwise."""
+    from . import catalog
+
+    harness = preset.values.get("harness")
+    if not harness or preset.values.get("target"):
+        return ""
+    named = catalog.named_on(harness)
+    if catalog.ACP_TARGET not in named or named == catalog.launch_targets(harness):
+        return ""
+    return f" (on {', '.join(named)} only)"
 
 
 def _rotation_show(args: argparse.Namespace, found, name: str) -> int:

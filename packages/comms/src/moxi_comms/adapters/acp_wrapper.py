@@ -24,7 +24,8 @@ On `acp` the person sits in the session through the Sessions page chat. comms bi
 name with the daemon before `moxi-turns-acp-host` starts, forks `AcpAdapter` to deliver
 mail and handle stops through turns, and execs the host (on Windows, spawns the adapter
 and the host as the session's root). Unanswered binds end with `moxi.exit.TEMPFAIL` (75)
-and never start the host. The host's own options (`ACP_WRAPPER_FLAGS`) are handed on as
+and never start the host, and a name another session holds ends the launch with
+`moxi.exit.REFUSED` (3) and the daemon's words, before the host starts. The host's own options (`ACP_WRAPPER_FLAGS`) are handed on as
 given, each `--agent-arg` as one word (`--agent-arg=WORD`) so that a word starting with a
 dash reaches the agent; the host judges them and refuses what it doesn't take in its own
 words. An Antigravity launch that asks for its `auto` mode and carries comms' tools is
@@ -468,7 +469,8 @@ def agent_of_spec(spec: dict, env: dict) -> AcpAgent:
 
 def make_adapter(item: Launch, agent: AcpAgent, harness_pid: int, *, launched=None):
     """The launch's adapter: `AcpAdapter` behind the ACP host, `TerminalAdapter` behind
-    the terminal host, which refuses a launch into a name another session holds."""
+    the terminal host. Neither waits for a name another session holds: the bind's
+    refusal ends the launch with 3 before its host starts."""
     if item.host.tail:
         from .terminal_session import TerminalAdapter
 
@@ -480,6 +482,7 @@ def make_adapter(item: Launch, agent: AcpAgent, harness_pid: int, *, launched=No
         agent, harness_pid=harness_pid, claim_socket=item.claim_socket,
         comms_path=item.comms_path, comms_path_class=item.comms_path_class,
         layer_one=item.writes_layer_one, resume=item.resume, launched=launched,
+        wait_when_held=False,
     )
 
 

@@ -4424,7 +4424,7 @@ export class LauncherPrompt extends LitElement {
    * none after a preview that filled none. */
   get #buttonAgentName(): string | null {
     const relabel = this.#activeRelabel;
-    return relabel !== null ? relabel.now : nextAgentName(this.agentNames, this.preset, this.#identity);
+    return relabel !== null ? relabel.now : nextAgentName(this.agentNames, this.preset, this.#identity, this.fields);
   }
 
   /** The press: the preview, then the launch with its ticket or the command copied. With

@@ -49,9 +49,14 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: Interface 13 adds `queue_notices`: every queue notice written after a time, with its
 #: job's round step, who it needs (a lead, the queue's tender or nothing) and its told
 #: state, filtered by `needs` when asked.
+#: Interface 14 adds a request no agent asks (`ask_approval(no_agent=True)`): it goes with
+#: the module's words alone under the launcher's send-only name, marked as taking replies,
+#: to the chat or the operator's lane, and nobody is told of its answer; an open request is
+#: found by module and digest whoever asks, and the agent that asks later becomes its
+#: asker; `Approval.asker` and `Approval.later`.
 #: Interface 16 adds two fields to each `stage_jobs` row: the job's `reason`, and
 #: `requeues`, how many times the queue re-queued it for a reason not its work's fault.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

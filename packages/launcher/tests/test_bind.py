@@ -158,6 +158,75 @@ def test_a_name_held_by_another_session_is_not_this_launch_bind(conn, monkeypatc
     assert "held by claude session someone-else" in got.line
 
 
+def acp_row(conn, *, session_id=None):
+    """A launch on the `acp` target, alive as this process; `session_id` is the session a
+    resume of it resumes (a new launch's row has none until its session is ready)."""
+    store.insert(conn, request_id="r1", by="ann", harness="antigravity", target="acp",
+                 cwd="/work", values={}, argv=["moxi", "comms", "acp"], env={},
+                 posture="", identity="coder", scope="moxi", session_id=session_id)
+    me = proc.identity(os.getpid())
+    store.set_state(conn, "r1", "started", pid=me.pid, pid_started=me.started)
+
+
+class HostTurns:
+    """turns as the bind wait reads it: `find` names a session once it has been asked
+    `after` times, never when `after` is None."""
+
+    def __init__(self, after=None):
+        self.after, self.looked = after, []
+
+    def find(self, **where):
+        self.looked.append(where)
+        if self.after is None or len(self.looked) <= self.after:
+            return None
+        return SimpleNamespace(session_id="ses-1")
+
+
+def test_an_acp_hold_with_no_ids_is_this_launchs_once_turns_finds_its_host(
+        conn, monkeypatch):
+    acp_row(conn)
+    turns = HostTurns(after=2)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: turns)
+    fake_comms = comms(state("held", holder=Holder(None)), ends=CLAUDE_ONLY,
+                       bind_wait=15.0)
+    got = settle(conn, fake_comms, monkeypatch, wait_s=10, clock=ticking())
+    assert got is None and row(conn).state == "started"
+    # Held at every ask; the third look finds the host, by the launch's own process.
+    assert len(fake_comms.asked) == 3
+    assert turns.looked == [first.host_where(os.getpid())] * 3
+
+
+def test_an_acp_hold_no_host_of_this_launch_shows_is_another_sessions(conn, monkeypatch):
+    acp_row(conn)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: HostTurns())
+    fake_comms = comms(state("held", holder=Holder(None)), ends=CLAUDE_ONLY,
+                       bind_wait=15.0)
+    got = settle(conn, fake_comms, monkeypatch, wait_s=3, clock=ticking())
+    # comms' ACP wrapper never runs its host without the name: alive past the wait, with
+    # the name another session's, it is no bind.
+    assert (got.state, got.reason, got.exit_code) == ("failed", targets.COMMS_FAILED,
+                                                      exits.ERROR)
+
+
+def test_a_resumed_acp_launch_is_bound_by_its_own_sessions_hold(conn, monkeypatch):
+    """A resume's row and its holder both name the session it resumes, from the bind on:
+    the hold is told by id, with no look for the host."""
+    acp_row(conn, session_id=SID)
+    turns = HostTurns(after=0)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: turns)
+    got = settle(conn, comms(state("held", holder=Holder(SID))), monkeypatch)
+    assert got is None and turns.looked == []
+
+
+def test_a_resumed_acp_launch_is_not_bound_by_another_sessions_hold(conn, monkeypatch):
+    acp_row(conn, session_id=SID)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: HostTurns(after=0))
+    got = settle(conn, comms(state("held", holder=Holder("someone-else")),
+                             ends=CLAUDE_ONLY, bind_wait=15.0),
+                 monkeypatch, wait_s=3, clock=ticking())
+    assert (got.state, got.reason) == ("failed", targets.COMMS_FAILED)
+
+
 def test_a_ready_session_ends_the_wait(conn, monkeypatch):
     launch_row(conn)
     store.set_state(conn, "r1", "ready")

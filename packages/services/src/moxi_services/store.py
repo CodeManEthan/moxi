@@ -231,6 +231,8 @@ STEPS: tuple[str, ...] = (
     lambda conn: _step_seven(conn),
     # A request may also be asked through the launcher: see `_STEP_EIGHT`.
     lambda conn: _step_eight(conn),
+    # A message may be the launcher's ask itself: see `_STEP_NINE`.
+    lambda conn: _step_nine(conn),
 )
 
 #: The name the approval watch takes, or the first free of `<name>-2`, `<name>-3` and on
@@ -438,6 +440,27 @@ _STEP_EIGHT = (
 )
 
 
+_STEP_NINE = (
+    # The request a message was written with, what it asks of that version (`asks`: one
+    # of `ASKS`, None for a message that asks nothing), the words the launcher asks with,
+    # and what became of that ask: its request id (`rid`), its state (`ask_state`, one of
+    # `ASK_STATES`) and when it was first tried.
+    "ALTER TABLE messages ADD COLUMN request TEXT",
+    "ALTER TABLE messages ADD COLUMN asks TEXT",
+    "ALTER TABLE messages ADD COLUMN ask_text TEXT",
+    "ALTER TABLE messages ADD COLUMN rid TEXT",
+    "ALTER TABLE messages ADD COLUMN ask_state TEXT",
+    "ALTER TABLE messages ADD COLUMN ask_first TEXT",
+)
+
+
+def _step_nine(conn: sqlite3.Connection) -> None:
+    """Schema step 9: what a message asks of the version it was written from, and what
+    became of the launcher's ask of it."""
+    for statement in _STEP_NINE:
+        conn.execute(statement)
+
+
 def _step_eight(conn: sqlite3.Connection) -> None:
     """Schema step 8: a request's launcher id and when the launcher let it go, and the
     approvals table again with a fifth way, `launcher`."""
@@ -472,8 +495,9 @@ VERSION = len(STEPS)
 #: version 4 holds no triggered kind; a store before version 5 holds no approvals; a store
 #: before version 6 holds no message, mark, hold, note or watch; a store before version 7
 #: holds no approval given by a prompt; a store before version 8 holds no launcher id on
-#: a request and no approval given through the launcher.
-READS = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+#: a request and no approval given through the launcher; a store before version 9 holds
+#: no message that is the launcher's ask.
+READS = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 
@@ -968,6 +992,15 @@ class Message:
     agent_try: int | None = None
     agent_tried: str | None = None
     agent_done: str | None = None
+    #: The request it was written with, what it asks of that version (`ASKS`), the words
+    #: the launcher asks with, and the launcher's ask of it: its id, its state
+    #: (`ASK_STATES`) and when it was first tried. None before version 9.
+    request: str | None = None
+    asks: str | None = None
+    ask_text: str | None = None
+    rid: str | None = None
+    ask_state: str | None = None
+    ask_first: str | None = None
 
     def about(self) -> list[str]:
         """The row ids and units it tells of."""
@@ -1011,6 +1044,19 @@ _MESSAGES = ("id", "subject", "text", "state", "joined_to", "try", "tried", "mad
 TOLD_VERSION = 6
 #: The first schema version that holds a request's launcher id.
 RID_VERSION = 8
+#: The first schema version whose messages may be the launcher's ask.
+ASK_VERSION = 9
+_MESSAGE_ASKS = ("request", "asks", "ask_text", "rid", "ask_state", "ask_first")
+#: What a message asks of the version it was written from: turn this version on, start
+#: it in place of the old one, approve it as it is.
+ASK_ON, ASK_REPLACE, ASK_APPROVE = "on", "replace", "approve"
+ASKS = (ASK_ON, ASK_REPLACE, ASK_APPROVE)
+#: What became of a message's ask: tried and to be tried again (`later`), sent and taking
+#: replies (`asked`), sent as main's mail instead (`mail`), its words dropped because the
+#: row or its request changed (`replaced`), and over (`done`).
+ASK_LATER, ASK_ASKED, ASK_MAIL, ASK_REPLACED, ASK_DONE = (
+    "later", "asked", "mail", "replaced", "done")
+ASK_STATES = (ASK_LATER, ASK_ASKED, ASK_MAIL, ASK_REPLACED, ASK_DONE)
 
 
 def ledger_of(conn: sqlite3.Connection, version: int | None = None) -> Ledger:
@@ -1186,8 +1232,9 @@ def messages_of(conn: sqlite3.Connection) -> tuple[Message, ...]:
     """Every message, oldest first; none before version 6."""
     if not is_told_store(conn):
         return ()
+    cols = _MESSAGES + (_MESSAGE_ASKS if _version(conn) >= ASK_VERSION else ())
     return tuple(Message(*r) for r in conn.execute(
-        f"SELECT {', '.join(_MESSAGES)} FROM messages ORDER BY made, rowid").fetchall())
+        f"SELECT {', '.join(cols)} FROM messages ORDER BY made, rowid").fetchall())
 
 
 def read_messages(where: str | None = None) -> tuple[Message, ...]:
@@ -1197,11 +1244,16 @@ def read_messages(where: str | None = None) -> tuple[Message, ...]:
 
 
 def insert_message(conn: sqlite3.Connection, *, ident: str, subject: str, text: str,
-                   about: list[str], agent: str | None = None) -> None:
-    """Record message `ident`, owed."""
+                   about: list[str], agent: str | None = None,
+                   asks: tuple[str, str, str] | None = None) -> None:
+    """Record message `ident`, owed. `asks` is what it asks, the id of the request it was
+    written with and the launcher's words, kept from version 9 on."""
     conn.execute("INSERT INTO messages (id, subject, text, state, made, rows, agent) "
                  "VALUES (?, ?, ?, 'owed', ?, ?, ?)",
                  (ident, subject, text, now(), json.dumps(about), agent))
+    if asks is not None and _version(conn) >= ASK_VERSION:
+        conn.execute("UPDATE messages SET asks = ?, request = ?, ask_text = ? WHERE id = ?",
+                     (*asks, ident))
 
 
 def set_message(conn: sqlite3.Connection, ident: str, **fields) -> bool:
@@ -1329,6 +1381,17 @@ __all__ = [
     "ASKER_HARNESS",
     "ASKER_NONE",
     "ASKER_SERVICES",
+    "ASKS",
+    "ASK_APPROVE",
+    "ASK_ASKED",
+    "ASK_DONE",
+    "ASK_LATER",
+    "ASK_MAIL",
+    "ASK_ON",
+    "ASK_REPLACE",
+    "ASK_REPLACED",
+    "ASK_STATES",
+    "ASK_VERSION",
     "Hold",
     "Mark",
     "Message",
