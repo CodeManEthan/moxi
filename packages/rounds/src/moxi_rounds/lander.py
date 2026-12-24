@@ -219,7 +219,7 @@ def _drop_missing_temp(env=None) -> tuple[str, ...]:
 
 def argv(repo: str) -> list[str]:
     """What runs the lander for `repo`, under the interpreter running now."""
-    return [sys.executable, "-m", "moxi", "rounds", "land", "--repo", repo]
+    return [sys.executable, "-P", "-m", "moxi", "rounds", "land", "--repo", repo]
 
 
 @dataclass(frozen=True)

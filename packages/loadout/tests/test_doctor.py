@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 import loadout_kit as kit
 import pytest
@@ -200,7 +201,7 @@ def test_the_doctor_gives_git_short_calls(lo, monkeypatch):
     real = proc.run
 
     def run(argv, **kwargs):
-        if os.path.basename(str(argv[0])) == "git":
+        if Path(argv[0]).stem == "git":
             seen.append(kwargs["timeout_s"])
         return real(argv, **kwargs)
 

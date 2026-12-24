@@ -230,7 +230,7 @@ export interface Round {
   step: { step: string; stage: string | null; state: string } | null;
   counts: { open: number | null; parked: number | null };
   stalls: Stall[];
-  /** Its stages on hold; left out by an older board. */
+  /** Its parked stages; left out by an older board. */
   on_hold?: OnHold[];
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
@@ -245,9 +245,10 @@ export interface Round {
   started_in: StartedIn | null;
 }
 
-/** A stage that waits on purpose: `whose` mark holds it, `stage` or `project`, the
- * pointer to the ruling that says so, and `said`, whose mark it is and its pointer in
- * the words the list says them in. */
+/** A parked stage, one that waits on purpose: what parks it (`whose`), `stage` or
+ * `project` for a mark and `level` for its open build's level, the pointer to the
+ * ruling that says so, and `said`, what parks it and its pointer in the words the list
+ * says them in. */
 export interface OnHold {
   stage: string;
   whose: string;

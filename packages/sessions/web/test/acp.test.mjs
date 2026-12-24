@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actVisibility, agentName, closedWords, hasUndrawableRequired, mergeChat, parseChat,
-  parseInteraction, parseLiveSessions, parseOptions, planEntries, questionErrors,
-  questionFields, requestAgentName, toolBlocks,
+  actVisibility, agentName, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
+  mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
+  questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -40,6 +40,16 @@ test("chat updates replace by id but stay ordered by creation time", () => {
   assert.deepEqual(merged.items.map((one) => one.id), ["early", "later"]);
   assert.equal(merged.items[0].text, "finished");
   assert.equal(merged.cursor, 3);
+});
+
+test("a chat that can't be read says so in place of an empty chat, until a read brings one", () => {
+  const chat = parseChat({ session: "s-1", cursor: 1, items: [item("one", 10, 1)] });
+  assert.ok(chat);
+  assert.equal(chatReadNote(null, null, null), CHAT_UNREADABLE);
+  assert.equal(chatReadNote(null, chat, null), null);
+  assert.equal(chatReadNote(chat, chat, CHAT_UNREADABLE), null);
+  assert.equal(chatReadNote(chat, chat, "The message was not sent."), "The message was not sent.");
+  assert.equal(chatReadNote(null, null, "The message was not sent."), CHAT_UNREADABLE);
 });
 
 test("live rows keep only sessions with an id, facts and capabilities", () => {

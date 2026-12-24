@@ -51,7 +51,12 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `local check` records the start of a batch's local check, which runs in
+  follows. A `carry merge` is the batch's merge onto `onto`, made once and used again
+  while `onto` is where the batch goes: `onto`, `base`, `commit`, main's `paths`,
+  `shared`, `meeting`, `ignored` and `rebuilt`, as its `carry` holds them; the carry asks
+  its path rule again with the settings of the pass that uses it. A lander from before
+  the kind passes over it and merges again. A `local check` records the start of a
+  batch's local check, which runs in
   the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
   `head` for one at the batch's base; its `local` or `local wait` follows it, or a
   `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it
@@ -239,6 +244,8 @@ BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
+#: The kind of a `run` event that lists a red batch's failures, once past its rerun.
+FAILURES_KIND = "failures"
 #: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 #: What a level's `as_set` may say of how its members run.
@@ -516,6 +523,19 @@ class Batch:
     comparison: str | None = None
     beside: bool = False
     alone: bool = False
+
+
+def deciding_jobs_run(batch: Batch) -> bool:
+    """Whether the jobs that decide `batch` may still run: false once its newest read is
+    green, or red or cancelled with its failures listed (past its rerun). A batch that
+    reads green may still hold runners for jobs that gate nothing."""
+    read = next((one for one in reversed(batch.runs) if one.get("kind") == READ_KIND),
+                None)
+    reading = None if read is None else read.get("reading")
+    if reading == GREEN:
+        return False
+    return not (reading in (RED, "cancelled")
+                and any(one.get("kind") == FAILURES_KIND for one in batch.runs))
 
 
 @dataclass(frozen=True)

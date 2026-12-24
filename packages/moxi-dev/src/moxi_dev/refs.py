@@ -7,10 +7,11 @@ import builtins
 import io
 import keyword
 import re
-import subprocess
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import gitcalls
 
 ALLOW_FILE = ".refs-allow"
 VENDORED = "packages/moxi/src/moxi/_vendor/"
@@ -97,16 +98,6 @@ class Hit:
                 ".refs-allow")
 
 
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard"], cwd=root,
-                          capture_output=True, check=False)
-    if done.returncode == 0:
-        return sorted(p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0")
-                      if p)
-    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
-
-
 def _doc_nodes(tree: ast.AST) -> set[int]:
     found = set()
     for node in ast.walk(tree):
@@ -156,7 +147,7 @@ def _allow(root: Path) -> tuple[dict[tuple[str, str], int], list[Hit]]:
 def scan(root: Path | str) -> list[Hit]:
     """Return unresolved comment citations and unused exception lines."""
     root = Path(root)
-    paths = _files(root)
+    paths = gitcalls.files(root, walk=True)
     package_paths = [p for p in paths if p.startswith("packages/")
                      and not p.startswith(VENDORED) and (root / p).is_file()]
     identifiers = set(keyword.kwlist) | {"True", "False", "None"}

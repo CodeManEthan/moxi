@@ -136,13 +136,12 @@ def _tracked(place_dir: str, git) -> set[str] | None:
     if not repo_link.in_work_tree(place_dir):
         return set()
     try:
-        done = git.run(["git", "-C", place_dir, "ls-files", "-z", "--", "."], None)
+        answer = git.run(place_dir, "ls-files", "-z", "--", ".")
     except ignores.GitError:
         return None
-    if done.returncode != 0:
+    if not answer.ok:
         return None
-    files = done.stdout.decode("utf-8", "surrogateescape").split("\0")
-    return {f.split("/", 1)[0] for f in files if f}
+    return {f.split("/", 1)[0] for f in answer.text.split("\0") if f}
 
 
 def stray_at(plan, path: str | os.PathLike) -> Stray:

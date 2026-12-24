@@ -27,7 +27,7 @@ from moxi_turns.host_life import _Life, _Stopped
 from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
 
 from . import mcp
-from .chat import Chat
+from .chat import READ_BYTES, Chat
 from .hookcmd import form_command
 from .profiles import (GuardReach, HookLaunch, HookPath, HookUnplaced, ProcessConfig,
                        ProcessLaunch, Profile, get)
@@ -314,12 +314,21 @@ class AcpHost(Harness):
         self._profile_answers: dict[str, object] = {}
         self._config_options: list[dict] = []
         self._legacy_modes: dict = {}
-        #: The value each option category is kept at, over loads and clears.
+        #: The value each option category is kept at, over loads and clears: the model on
+        #: every profile, the launch's or the person's last pick in the chat, and every
+        #: category where the profile keeps options.
         self._wanted: dict[str, str] = {
             category: str(self.launch[category]) for category in OPTION_ORDER
             if self.launch.get(category)} if profile.keeps_options else {}
+        if model:
+            self._wanted.setdefault("model", str(model))
         if profile.default_mode is not None:
             self._wanted.setdefault("mode", profile.default_mode)
+        #: Each option the harness's answer to a set read back at a new value: the value
+        #: before, the value set, and the first turn that began after the set (None until
+        #: one begins). An update after the answer that still names the one before is
+        #: late, and doesn't undo the set, until that turn ends (`_remember_options`).
+        self._answered: dict[str, tuple[object, object, str | None]] = {}
         #: Steers sent into the open turn, in order, until that turn's prompt returns.
         self._steers: list[Delivery] = []
         #: Each sent steer's request, by delivery id, until the turn it opens adopts it.
@@ -1147,6 +1156,7 @@ class AcpHost(Harness):
                 passed_on=sent is None
                 and self.profile.prompt_context(self.sign_in) == "inline")
             self._turn_id = turn_id
+            self._start_guard_turn(turn_id)
             self._delivery_id = delivery.id
             self._turn_activity = False
             self._turn_self_started = False
@@ -1385,6 +1395,7 @@ class AcpHost(Harness):
             self._stop_held = False
             self._stop_passed = self._cancel_sent = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
             if self.profile.call_agent is not None and not agents_continue:
                 # The harness reports no subagent's end: none outlives its turn's prompt.
                 for child_id, child in self._children.items():
@@ -1497,6 +1508,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
         self._settle_marks()
         self.endpoint.turn_ended(turn_id, "answer")
         self._chat.add("moxi", text="ended by you", event="release",
@@ -1984,6 +1996,7 @@ class AcpHost(Harness):
                 if self._turn_id is not None:
                     return
                 self._turn_id = turn_id = uuid.uuid4().hex
+                self._start_guard_turn(turn_id)
                 self._turn_self_started = True
                 self._stop_held = self._stop_passed = self._cancel_sent = False
                 self._answer = []
@@ -2107,6 +2120,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+            self._end_guard_turn(turn_id)
         stop_reason = update.get("stop_reason")
         self.endpoint.turn_ended(turn_id, OUTCOMES.get(stop_reason, "answer"), answer=answer,
                                  stop_reason=stop_reason if isinstance(stop_reason, str)
@@ -2526,7 +2540,7 @@ class AcpHost(Harness):
         if not self._replaying:
             self._check_hooks(kind)
         if kind == "config_option_update":
-            self._remember_options(update)
+            self._remember_options(update, late=True)
             if self.profile.modes and self.session_id is not None:
                 self._write_agent_record()
         if kind == "tool_call" and self.profile.starts_background is not None \
@@ -2654,6 +2668,7 @@ class AcpHost(Harness):
                 if self.profile.self_start:
                     turn_id = uuid.uuid4().hex
                     self._turn_id = turn_id
+                    self._start_guard_turn(turn_id)
                     self._turn_self_started = True
                     self._answer = []
                     self.endpoint.turn_started(turn_id)
@@ -2669,6 +2684,7 @@ class AcpHost(Harness):
                 self._turn_id = None
                 self._turn_self_started = False
                 self._last_closed_at = time.monotonic()
+                self._end_guard_turn(turn_id)
                 self.endpoint.turn_ended(turn_id, "answer")
         return False, turn_id
 
@@ -2958,27 +2974,74 @@ class AcpHost(Harness):
                     self._replaying = False
         with self._lock:
             self_started = self._turn_self_started and self._turn_id is not None
-        return {**self._chat.read(since), "turn_self_started": self_started}
+        return {**self._chat.read(since, most_bytes=READ_BYTES),
+                "turn_self_started": self_started}
 
-    def _remember_options(self, source: object, *, replace: bool = False) -> None:
+    def _remember_options(self, source: object, *, replace: bool = False,
+                          late: bool = False) -> None:
+        """Keep the options `source` gives. In an update (`late`), an option the answer to
+        a set read back at a new value keeps it while the update still names the value
+        before: the harness can send that update after its answer (Muse does), late enough
+        to fall inside the turn a launch's brief opens. The guard holds back
+        that news of the set, not the harness's own later word, so it ends at the first
+        of: an update naming another value, a new set of the option, a clear or load
+        (`replace`), an answer or load for any call (not `late`) whose options name
+        another value than the one set, and the end of the first turn that began after
+        the set (`_end_guard_turn`). An update naming the value before is taken after that.
+        A harness that goes back to it by itself within that first turn is shown one turn
+        late at the earliest, at its next update."""
         if not isinstance(source, dict):
             if replace:
                 with self._lock:
                     self._config_options = []
                     self._legacy_modes = {}
+                    self._answered = {}
             return
         options = source.get("configOptions")
         modes = source.get("modes")
         with self._lock:
+            if replace:
+                self._answered = {}
             if isinstance(options, list):
                 self._config_options = [copy.deepcopy(one) for one in options
                                         if isinstance(one, dict)]
+                if not late:
+                    # The harness's answer to a call is what counts.
+                    now = {row.get("id"): row.get("currentValue")
+                           for row in self._config_options}
+                    self._answered = {config_id: guard
+                                      for config_id, guard in self._answered.items()
+                                      if now.get(config_id, guard[1]) == guard[1]}
+                for row in self._config_options if late else ():
+                    before, after, _turn = self._answered.get(row.get("id"),
+                                                              (None, None, None))
+                    if after is None:
+                        continue
+                    if row.get("currentValue") == before:
+                        row["currentValue"] = after
+                    else:
+                        self._answered.pop(row.get("id"), None)
             elif replace:
                 self._config_options = []
             if isinstance(modes, dict):
                 self._legacy_modes = copy.deepcopy(modes)
             elif replace:
                 self._legacy_modes = {}
+
+    def _start_guard_turn(self, turn_id: str) -> None:
+        """A turn began, under the lock: a guard set before it, with no turn of its own
+        yet, ends with this one (`_remember_options`)."""
+        for config_id, (before, after, turn) in list(self._answered.items()):
+            if turn is None:
+                self._answered[config_id] = (before, after, turn_id)
+
+    def _end_guard_turn(self, turn_id: str | None) -> None:
+        """A turn ended, under the lock: each guard whose first turn after its set this
+        was ends, since the harness has answered a whole prompt since."""
+        if turn_id is not None:
+            self._answered = {config_id: guard
+                              for config_id, guard in self._answered.items()
+                              if guard[2] != turn_id}
 
     def options(self) -> list[dict]:
         with self._lock:
@@ -2994,8 +3057,11 @@ class AcpHost(Harness):
 
     def _apply_options(self, *, strict: bool) -> None:
         """Set each option category this session keeps, after a call that opened or loaded
-        it. A value the agent doesn't offer raises when `strict`; otherwise the chat says
-        so and the agent's own value stays."""
+        it, the model first, since a model decides what else is offered. A value the agent
+        doesn't offer, and a model it doesn't read back in its answer to the set, raise
+        when `strict`, before any prompt; otherwise the chat says so in one line and the
+        agent's own value stays. The offered list decides, but for a profile that sets an
+        unlisted model (`sets_unlisted_model`), where the read-back alone does."""
         for category in OPTION_ORDER:
             value = self._wanted.get(category)
             if value is None:
@@ -3004,16 +3070,44 @@ class AcpHost(Harness):
                            if one.get("category") == category), {})
             offered = [str(one.get("value", one.get("id")))
                        for one in option.get("options") or [] if isinstance(one, dict)]
-            if value in offered:
-                self._set_option(option, value)
-                continue
-            problem = (f"{self.profile.title} doesn't offer the "
-                       f"{category.replace('_', ' ')} {value!r} here"
-                       + (f"; it offers {', '.join(offered)}" if offered else ""))
+            if category == "model" and not option:
+                problem = f"{self.profile.title} offers no choice of model here"
+            elif value in offered or (category == "model"
+                                      and self.profile.sets_unlisted_model):
+                if category != "model":
+                    self._set_option(option, value)
+                    continue
+                if (problem := self._set_model(option, value, strict=strict)) is None:
+                    continue
+            else:
+                problem = (f"{self.profile.title} doesn't offer the "
+                           f"{category.replace('_', ' ')} {value!r} here"
+                           + (f"; it offers {', '.join(offered)}" if offered else ""))
             if strict:
-                raise ValueError(problem)
+                # The launch's model may come from `[defaults]`, which the host can't
+                # tell from a typed one.
+                raise ValueError(f"{problem}; type --model, or --leave-out model"
+                                 if category == "model" else problem)
             self._chat.add("moxi", text=problem, event="option",
                            session_id=self.session_id, turn_id=None)
+
+    def _set_model(self, option: dict, value: str, *, strict: bool) -> str | None:
+        """Set the model to `value` and read it back from the harness's answer to the set:
+        what is wrong, or None. The answer counts, not an update after it. An answer that
+        gave no options proves nothing, since the host wrote the value itself: a launch
+        refuses it, a pick after the start trusts it."""
+        try:
+            read = self._set_option(option, value)
+        except AcpError as exc:
+            return f"{self.profile.title} would not take the model {value!r}: {exc}"
+        if not read:
+            return (f"{self.profile.title} did not read the model {value!r} back after "
+                    "setting it, so Moxi can't tell it was taken") if strict else None
+        now = next((row.get("currentValue") for row in self.options()
+                    if row.get("id") == option.get("id")), None)
+        if now == value:
+            return None
+        return f"{self.profile.title} did not take the model {value!r}; it has {now!r}"
 
 
     @staticmethod
@@ -3031,8 +3125,10 @@ class AcpHost(Harness):
                 if row.get("id") in names and isinstance(row.get("currentValue"), str)}
 
     def _apply_posture(self) -> None:
-        """Set the launch's session posture and model, then read both back. A mode set as
-        the session opens (`modes_at_open`) is neither set nor read here."""
+        """Set the launch's session posture and read it back. A mode set as the session
+        opens (`modes_at_open`) is neither set nor read here. The model goes before it,
+        with the options (`_apply_options`); a profile that sets the model again after a
+        session opens (`resend_model`) sets the one in force here when none is wanted."""
         if self.mode is not None and not self.profile.modes_at_open:
             wanted = self._mode_options(self.profile.modes[self.mode])
             order = [self._mode_options(one) for one in self.profile.modes.values()]
@@ -3046,16 +3142,14 @@ class AcpHost(Harness):
                                         f"{self.mode} mode this launch asked for")
         current = next((row.get("currentValue") for row in self.options()
                         if row.get("id") == "model"), None)
-        # Where the profile keeps options, the model is set with the others.
-        if not self.profile.keeps_options \
-                and (model := self.model or (current if self.profile.resend_model else None)):
-            self._set_back("model", model)
+        if self.profile.resend_model and "model" not in self._wanted and current:
+            self._set_back("model", current)
         self._write_agent_record()
 
     def _set_back(self, name: str, value: object) -> None:
         """Set one option and read it back."""
         try:
-            offered = self.option_set(name, value)
+            offered = self._put_option(name, value, pick=False)
         except AcpError as exc:
             raise ProtocolError(f"{self.profile.title} would not take {name} {value!r}: "
                                 f"{exc}") from exc
@@ -3069,9 +3163,14 @@ class AcpHost(Harness):
                                 f"has {now!r}")
 
     def option_set(self, config_id: str, value: object) -> bool:
-        """Set one option, kept over later loads and clears where the profile says the
-        harness drops it (`keeps_options`). A mode in which a guard that
-        is on would miss calls is refused, and the chat says why."""
+        """Set one option, a person's pick in the chat. A model is kept over later loads
+        and clears on every profile, in place of the launch's; every other category where
+        the profile says the harness drops it (`keeps_options`). A mode in which a guard
+        that is on would miss calls is refused, and the chat says why."""
+        return self._put_option(config_id, value, pick=True)
+
+    def _put_option(self, config_id: str, value: object, *, pick: bool) -> bool:
+        """Set one option (`option_set`); the model is kept only for a person's `pick`."""
         rows = self.options()
         option = next((row for row in rows if row.get("id") == config_id), None)
         if option is None:
@@ -3082,14 +3181,20 @@ class AcpHost(Harness):
             self._chat.add("moxi", text=missed, event="option",
                            session_id=self.session_id, turn_id=self._turn_id)
             return False
-        self._set_option(option, value)
-        if self.profile.keeps_options and isinstance(category, str) \
-                and category in OPTION_ORDER:
+        read = self._set_option(option, value)
+        taken = not read or next((row.get("currentValue") for row in self.options()
+                                  if row.get("id") == config_id), None) == value
+        if taken and isinstance(category, str) and category in OPTION_ORDER \
+                and (self.profile.keeps_options or (pick and category == "model")):
             self._wanted[category] = str(value)
         return True
 
     def _set_option(self, option: dict, value: object) -> bool:
+        """Set one option. True when the harness's answer gave the options, so they read
+        it back; False when it gave none, and the host wrote the value itself, which
+        proves nothing of what the harness runs."""
         config_id = option.get("id")
+        before = option.get("currentValue")
         response: object = None
         if option.get("legacy"):
             self._call("session/set_mode", {"sessionId": self.session_id, "modeId": value})
@@ -3098,6 +3203,13 @@ class AcpHost(Harness):
                 "sessionId": self.session_id, "configId": config_id, "value": value})
         if isinstance(response, dict) and isinstance(response.get("configOptions"), list):
             self._remember_options(response)
+            with self._lock:
+                now = next((row.get("currentValue") for row in self._config_options
+                            if row.get("id") == config_id), None)
+                if isinstance(config_id, str) and now == value and before != value:
+                    self._answered[config_id] = (before, value, None)
+                elif isinstance(config_id, str):
+                    self._answered.pop(config_id, None)
             return True
         with self._lock:
             for row in self._config_options:
@@ -3105,7 +3217,7 @@ class AcpHost(Harness):
                     row["currentValue"] = value
             if option.get("legacy"):
                 self._legacy_modes["currentModeId"] = value
-        return True
+        return False
 
     def _watch_agent(self) -> None:
         process = self._proc

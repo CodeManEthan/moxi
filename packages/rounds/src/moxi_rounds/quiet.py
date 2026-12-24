@@ -769,7 +769,7 @@ def _check_minutes(name: str, value: float) -> float:
 
 def _run_command(command: Sequence[str]) -> int:
     try:
-        done = subprocess.run(list(command), check=False)
+        done = subprocess.run(list(command), check=False, env=dict(os.environ))
     except OSError as exc:
         raise RoundsError(f"could not run {command[0]!r}: {exc.strerror or exc}") from None
     code = done.returncode

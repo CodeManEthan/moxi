@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -176,6 +177,32 @@ def test_a_push_git_refuses_is_recorded_failed(ready, repo, configure):
         f"merge (merge): ok, {landing[:12]} on the target",
         f"B1 reads merged, not finished: its merge {landing[:12]} is on main")
     assert "done before it, recorded: merge (merge): ok" in failed.value.reason
+
+
+def test_a_push_past_its_limit_gives_the_command(ready, repo, configure, tmp_path,
+                                                 monkeypatch):
+    configure('{ do = "merge" }', '{ do = "push", remote = "origin" }')
+    slow = tmp_path / "slow"
+    slow.touch()
+    hooks = Path(repo.git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-push").write_text(
+        f"#!/bin/sh\n[ -f {shlex.quote(slow.as_posix())} ] && sleep 30\nexit 0\n")
+    (hooks / "pre-push").chmod(0o755)
+    monkeypatch.setattr(finishing, "PUSH_TIMEOUT_S", 2)
+
+    with pytest.raises(finishing.ActionFailed) as failed:
+        finishing.finish(ROUND, "B1", by="coder")
+
+    landing = repo.rev("main")
+    said, _, command = failed.value.output.partition(
+        "; push it once by hand, which has no time limit: ")
+    assert said == "git push gave no answer in 2 seconds"
+    assert command == (f"git -C {checking._pasted(str(repo.root))} push origin "
+                       f"{landing}:refs/heads/main")
+    slow.unlink()
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert remote_rev(repo, "main") == landing
 
 
 def test_show_names_each_finish_action_s_state_until_the_build_is_finished(

@@ -303,7 +303,7 @@ def test_the_shells_component_check_places_every_component_sessions_declares():
         "sessions", module.COMPONENTS, has_page=True, assets=LB.export(page.PAGE)["assets"])
     assert refused == []
     seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", "session")
+    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
 
 
 def test_the_export_carries_the_measured_budget():

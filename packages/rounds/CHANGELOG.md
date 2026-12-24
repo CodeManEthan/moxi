@@ -40,6 +40,51 @@
   the check's worktree, a local check's worktree that can't be reset and a check that
   can't start fail the pass at `worktree` too.
 
+- What git gives no answer for is no longer told as a no. `moxi rounds brief
+  --base-read` says why git couldn't look for the path, where it said the path isn't at
+  the base commit; it also takes a submodule's path, and a path in a partial clone that
+  can't fetch the file. `stage_build`'s `origin_why` says the root has no origin remote only
+  when git says so, and else why git couldn't read it. A bundle for a lane counts as empty
+  by the commits it would hold, not by git's English words, so a lane that lacks nothing
+  is served with a git in any language.
+- rounds' reads of a repo's git go through `moxi.git`. The environment and the time limits
+  stay as they were. Five sentences for a git that is missing or too slow changed: a
+  missing one is `no git is on PATH` in place of the system's words, and a slow one gave
+  no answer in so many seconds, which a trial merge said before too. They are the ones
+  for a commission's worktree (`commissioning`), a lane's bundle (`sending`),
+  `stage_build`'s origin (`step_launch`), the landings `throughput` reads and a trial
+  merge (`trial`). On Windows, output of git's that is not UTF-8 now fails the read, where
+  it was read as empty.
+- A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
+  stops a command with a decoding error: the commit still gives its date, the diff counts
+  as more than version lines, and the blob as one that holds no holder's line.
+- A build report's `[[switch]]` row that changes the `how` of a switch on record, by
+  its id or by the key of an open switch, no longer replaces it unseen. `moxi rounds
+  verdict` still records the verdict, and names the switch with the old and the new
+  text and the `moxi rounds switch ROUND N<n> --how TEXT` that puts the old one back,
+  quoted for the platform's shell; the same text, or a difference in white space alone,
+  says nothing. `moxi rounds show` gives the earlier text and the report under an open
+  switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
+  the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
+
+- The merge queue's carry makes a batch's merge onto the moved target once and keeps
+  it (a `carry merge` record): after a machine's end of its check, a lander that ended,
+  a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
+  checks that same commit and merges nothing. The path rule is still asked at every
+  attempt, with that pass's settings. A `carry merge` between failed CI reads keeps
+  their count.
+- While a carry's check runs, the merge queue builds and pushes the next batch on the
+  commit the target will be at once the batches before it have landed (their place):
+  the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
+  then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
+  nothing stacks. A batch on the carried batch's stack that has no place and is sure
+  to end (failures listed, a refused path rule, a failed merge) ends at once and its
+  members are built on the merge. A batch whose base can no longer reach the target
+  ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
+  merge compares at that merge after a later move of the target too.
+- `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's
+  merge rather than its candidate, and while a carry's check runs its stack line counts
+  the batches whose deciding jobs still run, which is what the cap counts then.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs
@@ -65,6 +110,14 @@
   `rounds: K not read in time` is gone; a part of the `since` line not read in time says
   so there, and the tender's lines read `queue: not read in time`. The index's read of a
   log hashes it once.
+- The Rounds page says a parked stage is `parked`, with what parks it in the words
+  `next` and the list give: `B1, B3 parked (project's mark, record PTR)`, or `B2
+  parked (level parked, kind backlog, record PTR)` for a build parked by its level. Its
+  history says `park marked` for an old `hold.marked` event as for `stage.parked`. The
+  feed's field keeps its name, `on_hold`.
+- A push that runs past its time limit gives the command to push once by hand.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.

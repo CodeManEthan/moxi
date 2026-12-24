@@ -349,6 +349,10 @@ class Profile:
     modes: Mapping[str, str | Mapping[str, str]] = field(default_factory=dict)
     #: Whether the host sets the model again after a session opens.
     resend_model: bool = False
+    #: The one exception to the rule that the offered list decides: a launch's model the
+    #: harness doesn't list is set all the same, and the read-back alone says whether it
+    #: was taken. Copilot doesn't list every model of a person's own provider.
+    sets_unlisted_model: bool = False
     #: How long the harness may take to open a session, in seconds, where it needs longer
     #: than any other step of a start.
     open_timeout_s: float | None = None

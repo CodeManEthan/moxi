@@ -8,12 +8,13 @@ is judged as it comes."""
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import time_settings
 
-from moxi.units import UnitState, Wrapped
+from moxi.units import Pause, UnitState, Wrapped
 from moxi_services import alerts, rows, silence, store, verdict
 from moxi_services.rows import ModuleRow
 from moxi_services.verdict import View, judge
@@ -430,6 +431,10 @@ OTHER_VERDICTS = {
     "schedule not armed": (("fail", "not-armed"), lambda: judge(
         timer_row(enabled=True), st("timer", state="inactive", enabled=False),
         is_enabled=True)),
+    "timer paused": (("off", "paused"), lambda: judge(
+        timer_row(enabled=True), replace(st("timer"), pause=Pause(
+            "off", "paused until 3:10 PM by lead-a", "/p/services-web.json",
+            ({"until": 1.0},))), is_enabled=True)),
     "schedule failed": (("fail", "schedule-failed"), lambda: judge(
         timer_row(enabled=True), st("timer", state="failed", detail="bad calendar"),
         is_enabled=True)),

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
+- cloud reads a git remote with the core's `moxi.github`, which takes the place of its
+  own `moxi_cloud.github`, so it needs the core version that has it. An origin on
+  `ssh.github.com`, GitHub's SSH host on port 443
+  (`ssh://git@ssh.github.com:443/<owner>/<name>` or `git@ssh.github.com:<owner>/<name>`),
+  now names its repo wherever cloud reads one, and so does an SSH host alias whose
+  hostname is `ssh.github.com`, where cloud resolves aliases (`moxi cloud start` and the
+  doctor). Every other remote reads as before.
 - In a cloud session, the notes watcher keeps saving: every change to your notes goes to
   the session's one `notes-cloud/<id>` branch, where each save could end on a branch of
   its own or not be made at all. A push that failed is tried again about every minute

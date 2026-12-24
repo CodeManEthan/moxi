@@ -323,6 +323,11 @@ def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):
 
 # -- who starts it -----------------------------------------------------------------------
 
+def test_the_lander_starts_with_p_after_the_interpreter():
+    assert lander.argv(REPO) == [sys.executable, "-P", "-m", "moxi", "rounds", "land",
+                                 "--repo", REPO]
+
+
 def test_ensure_starts_a_lander_only_when_a_member_waits_and_none_runs(holder):
     spawned = []
 

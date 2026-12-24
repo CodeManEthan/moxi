@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The run-limit guard lets every call through in a session whose environment has no
+  `MOXI_TURNS_RUN_LIMIT`, also when the guard is on `guards.run`, where it refused every
+  call before; a stamp that is there and doesn't read (empty, blank or broken) still
+  refuses every call. `moxi doctor`'s rows for the run-limit and tool-list guards, which a
+  launch turns on, say so and no longer offer `moxi config set turns guards.run --add`.
+- The hook in Grok's own folder names a guard that takes every tool (`*`), such as usage's
+  worker ceiling, only while that guard is on, so a guard that is off no longer makes the
+  hook run at every Grok call on the machine. After turning such a guard on, run
+  `moxi install turns` once; until then `moxi doctor turns` names it as a guard on that
+  the hook's matcher lacks. Every other guard is named on or off, as before.
+- On Grok Build over ACP, text a guard adds to a call it allows, such as the worker
+  ceiling's warning, reaches the model. Grok drops what a hook before a call adds, so turns
+  gives the text with its answer after the session's next call that ran.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
@@ -11,6 +24,28 @@
   session a clear replaced keeps that session's id, as before. The ACP wire leaves a
   response with a string id unread, as Grok 1.0.116 sends for its own skills reload, where
   it ended the session before.
+- turns' ACP host sets a launch's `--model` the same way on every profile: once the
+  session is open, before the mode and before any prompt, it sets the session's `model`
+  option and reads it back from the answer to the set. A harness with no model option, a
+  name it doesn't list (but on Copilot, which may not list a model of your own provider),
+  and a value read back other than the one asked fail the launch, naming the models it
+  offers; so does an answer that gives no options. A late update that still names the
+  model before no longer undoes the set (Muse sends one), until the first turn after the
+  set has ended or an answer to another call names another model. A pick in the chat's Model
+  control now outlives a clear on every harness, and after a clear or a load a model that
+  is gone says so in the chat in one line and the session goes on.
+- A `chat` read of an ACP host carries at most what fits one socket line. When more
+  changed, it carries the oldest changes that fit, its `cursor` is the last one's, and the
+  new field `more` is true; the reader asks again from there. The page reader reads on
+  until `more` is false, so a long session's live chat opens whole on the Sessions page
+  where the read used to fail. An item that alone is over the bound comes shortened and
+  marked `cut: true`.
+- An ACP host's live chat keeps only the latest state of each item, so a long answer
+  that streams in small pieces no longer fills the host's memory with a copy of the
+  answer so far for every piece. A `chat` read gives each changed item once, at its
+  latest state, as the contract always said; it used to give every state in between, so a
+  first read of the Sessions page's live chat failed, and showed an empty chat, after an
+  answer of about 10,000 characters.
 - The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
   type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,

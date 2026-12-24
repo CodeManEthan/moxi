@@ -8,12 +8,24 @@
   the kind outside its root.
 - `find KIND ITEM [--path DIR] [--json]`: where ITEM is among the kind's root and its
   archives. Exits 0 found, 1 not there, 75 it may be there, 3 no folder, 2 wrong use.
-- `backup [KIND] [--json]`: back up now. No KIND: every enabled kind with a command it
-  runs. A kind backed up elsewhere says so, clears any leftover `backup.<kind>` record and
-  runs nothing. A held kind, or a command that names an archive, runs nothing and the
-  command exits 3. Each kind's run lock is tried without waiting; a lock another process
-  holds is named with its pid and the command exits 75. The walk and the retry wait don't
-  stop the run, and there are no retries. It exits 1 when a run failed or was refused.
+- `backup [KIND] [--new-root] [--json]`: back up now. No KIND: every enabled kind with a
+  command it runs. A kind backed up elsewhere says so, clears any leftover `backup.<kind>`
+  record and runs nothing. A held kind, or a command that names an archive, runs nothing
+  and the command exits 3. Each kind's run lock is tried without waiting; a lock another
+  process holds is named with its pid and the command exits 75. The walk and the retry
+  wait don't stop the run, and there are no retries. It exits 1 when a run failed.
+
+  A root not known to be the folder last backed up (no record of a backup that worked, a
+  changed root, a state file that can't be read, or a root missing its marker) first
+  gets `backup.NewRoot`'s lines: the folder, its files and bytes, the last backup's root
+  and file count when known, and what a command that deletes at the destination leaves
+  there. With `--new-root` the run goes on. Otherwise, with one KIND, no `--json`, a
+  terminal on standard input and output and a root that is not missing its marker, it
+  asks `[y/N]`, and the end of the input is a no; anything else stops, and the command
+  exits 3 naming the flag. `--new-root` takes one KIND (exit 2 without), so one word
+  backs up one folder; with no KIND, every kind that needs no word is backed up and the
+  others stop with their lines. With `--json` standard output holds the JSON alone: the
+  lines go to standard error and into the kind's result as `notice`.
 
 A kinds file that can't be read stops each verb with its problem and fix (exit 2).
 """
@@ -49,6 +61,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     backing = verbs.add_parser("backup", help="run each kind's backup command now")
     backing.add_argument("kind", nargs="?", metavar="KIND",
                          help="one kind; none backs up every kind with a command")
+    backing.add_argument("--new-root", action="store_true",
+                         help="back up KIND's root as it is, with no question, though it "
+                              "is not known to be the folder last backed up: a command "
+                              "that deletes at the destination leaves only its files "
+                              "there")
     backing.add_argument("--json", action="store_true", help="print JSON")
     finding = verbs.add_parser("find", help="find one item under a directory kind")
     finding.add_argument("kind", metavar="KIND")
@@ -218,24 +235,66 @@ def _backup_line(kind, last: dict) -> str:
 
 # --- backup ------------------------------------------------------------------------------
 
+def _at_terminal() -> bool:
+    """Whether a terminal is on standard input and output: the core's keyboard test asked
+    of each."""
+    from moxi import terminal
+
+    return terminal.keyboard() and terminal.keyboard(sys.stdout)
+
+
+def _yes(question: str, out) -> bool:
+    """Ask `question` on `out` and read one line; only `y` or `yes` is a yes, and the end
+    of the input is a no."""
+    print(question, end="", file=out, flush=True)
+    answer = sys.stdin.readline()
+    if not answer:
+        print(file=out)
+    return answer.strip().lower() in {"y", "yes"}
+
+
 def _backup_verb(args, out) -> int:
     from moxi import files
 
+    if args.new_root and args.kind is None:
+        raise ValueError(f"{_backup.NEW_ROOT_FLAG} goes with one KIND, so that one word "
+                         "backs up one folder")
     if args.kind is None:
         names = [kind.name for kind in kinds.read() if kind.enabled and kind.runs_command]
     else:
         names = [args.kind]
+    words = sys.stderr if args.json else out
+    may_ask = args.kind is not None and not args.json and _at_terminal()
     results = []
     for name in names:
+        said: dict = {}
+
+        def on_new_root(notice, said=said) -> bool:
+            said["notice"] = list(notice.lines)
+            for line in notice.lines:
+                print(line, file=words)
+            if args.new_root:
+                return True
+            if not may_ask or notice.reason == _backup.MARKER_GONE:
+                return False
+            if _yes(f"back up {notice.root} as it is now? [y/N] ", out):
+                return True
+            said["detail"] = "not run: the answer was no"
+            return False
+
         try:
-            outcome = _backup.by_hand(name)
+            outcome = _backup.by_hand(name, on_new_root=on_new_root)
         except files.LockTimeout as exc:
             who = f"pid {exc.holder}" if exc.holder else "another process"
             results.append({"kind": name, "state": "held", "holder_pid": exc.holder,
                             "detail": f"a backup of {name} is running ({who}); try "
                                       "again when it ends"})
             continue
-        results.append({"kind": name, "state": outcome.state, "detail": outcome.detail})
+        result = {"kind": name, "state": outcome.state,
+                  "detail": said.get("detail", outcome.detail)}
+        if "notice" in said:
+            result["notice"] = said["notice"]
+        results.append(result)
     if args.json:
         print(json.dumps({"results": results}, indent=2), file=out)
     elif not results:
@@ -243,7 +302,7 @@ def _backup_verb(args, out) -> int:
     for result in ([] if args.json else results):
         print(f"{result['kind']}: {result['state']}: {result['detail']}", file=out)
     states = {result["state"] for result in results}
-    if "blocked" in states:
+    if states & {"asked", "blocked"}:
         return codes.REFUSED
     if states & {"failed", "refused"}:
         return codes.ERROR

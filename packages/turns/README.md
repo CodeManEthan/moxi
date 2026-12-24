@@ -172,6 +172,31 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+**The model at launch.** The host's `--model` names the harness's own id for a model
+(`gpt-6-luna` for Codex, `provider/model` for OpenCode, `grok-4.7` for Grok,
+`muse-wonder-1.0` for Muse). Once the session is open, the host sets it as the session's
+option of category `model` (`session/set_config_option`) and reads it back, on every
+profile, before the mode and before any prompt, the start context and the first turn
+included. The list the harness gives as the session opens decides: a harness with no model
+option fails the launch ("Muse offers no choice of model here"), a name it doesn't list
+fails before the set ("Codex doesn't offer the model 'x' here; it offers a, b, c"), and a
+value the answer to the set reads back other than the one asked fails after it ("Grok did
+not take the model 'x'; it has 'y'"). The answer counts, not an update after it: Muse can
+send one late that still names the model before, and the host keeps the one it set until
+the first turn after the set has ended, or an answer to another call names another model. An
+answer that gives no options can't read the model back, so it fails the launch too. Each
+reason ends "type --model, or --leave-out model", since the host can't tell a model you
+typed from one your `[defaults]` gave. Copilot is the one exception to the list: it may not
+list a model your own provider serves, so a name it doesn't list is set all the same, and
+the read-back alone decides. A launch with no model sends none, but for Copilot, whose
+host sets the model in force again. A pick in the chat's Model control takes the launch's
+place for as long as the host lives, so a clear opens the new session on it; after a clear,
+or a load for the chat's history, a model that is no longer offered or not taken doesn't
+end the session: the chat says so in one line and the harness's own model stays. A
+resume starts from the launch's model again. A model your own provider serves is taken by
+Codex only when codex-acp lists it; the one your `config.toml` names is always listed.
+Effort isn't set this way: the chat's own control sets it where the harness offers one.
+
 turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
 agy's self-update off, sets the model, thinking level and mode as session options, and sets
 them again after a load, a resume or a clear, which put them back to agy's defaults.
@@ -217,7 +242,9 @@ turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, teste
 1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
 carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
 hooks registered on every new session judge every tool call before it runs, a subagent's and
-an MCP call included, and carry after-tool text back to the model. A covered call is denied
+an MCP call included, and carry after-tool text back to the model. Text a guard adds to a call
+it allows goes out the same way, after the session's next call that ran, since Grok drops text
+added before one. A covered call is denied
 when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
 Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
 command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
@@ -792,7 +819,11 @@ example `moxi config set turns guards.removal true`:
   again, and a prompt the person typed, steered into a reporting child, can start the
   seconds again within its turn ("A child's report", below); the calls stay counted. A
   reporting child's listed `moxi turns report` shell command remains available
-  after the bound. The guard fails closed when its stamp or turn start cannot be read.
+  after the bound. In a session whose environment has no `MOXI_TURNS_RUN_LIMIT` at all the
+  guard lets every call through and counts, marks and warns nothing, also when it is on
+  `guards.run`; a launch turns it on, so `moxi doctor` offers no command that does. The
+  guard fails closed when its stamp is there and doesn't read (set but empty, blank or
+  broken), or when the turn start cannot be read.
   Before the bound it warns once a turn, and again for the seconds each time they start
   again: the call that crosses `run_limit.warn_percent`
   (default 80; 0 is no warning) of either bound runs with one added line,
@@ -1180,8 +1211,12 @@ English is found whatever the console's code page. The script asks `moxi-turns-p
 --guards-only --harness grok` about the call, and the ping's answer stands. A guard you
 turn on or off in turns' config counts at the next call, with no file rewritten and no
 restart; a guard added later is named from the next `moxi install turns`. Its matcher
-names the Grok tools of every available guard, on or off. It doesn't touch Grok's
-borrowing of Claude Code's hooks.
+names the Grok tools of every available guard, on or off, but a guard that names every
+tool (`*`), such as usage's worker ceiling: that one is named only while it is on, since
+it would make the hook start the script at every Grok call on the machine. So after you
+turn the ceiling on, run `moxi install turns` once; until then the hook leaves it out, and
+`moxi doctor turns` and `grok_points` name it as a guard on that the matcher lacks. It
+doesn't touch Grok's borrowing of Claude Code's hooks.
 
 **Sessions already open.** Grok reads its hook files when a session starts. A session that
 was open when the hook was placed or its matcher changed isn't guarded by it until you

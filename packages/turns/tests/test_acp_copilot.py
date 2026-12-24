@@ -21,6 +21,7 @@ from moxi_turns.acp.profiles import HookLaunch, HookUnplaced, ProcessLaunch
 from moxi_turns.additions import McpServer
 from moxi_turns.guards import GUARDS, Found, Guard, Loaded, On, removal
 from moxi_turns.guards import run as guard_run
+from moxi_turns.harness import CommandRequest
 
 FAKE = str(Path(__file__).with_name("fake_copilot_acp.py"))
 REAL_RUNNER = guard_run.GuardRunner
@@ -502,13 +503,32 @@ def test_a_subagents_text_is_not_the_answer(start):
 # -- posture, model and refusals ---------------------------------------------------------
 
 def test_the_mode_and_model_are_set_and_read_back(start):
+    # Copilot lists no model here, and an unlisted one is set all the same: the read-back
+    # decides.
     host, _ = start(mode="allow-all", model="m2")
     assert record(host)["posture"] == copilot.MODES["allow-all"]
     assert host.options()[2]["currentValue"] == "m2"
     with pytest.raises(Exception, match="runs in mode '.*', not the '.*' this launch asked for"):
         start(mode="plan", env={"FAKE_COPILOT_KEEPS": "1"})
-    with pytest.raises(Exception, match="did not take model 'm2'"):
+    with pytest.raises(Exception, match="did not take the model 'm2'; it has 'm'; type "
+                                        "--model, or --leave-out model"):
         start(model="m2", env={"FAKE_COPILOT_KEEPS": "1"})
+
+
+def test_a_launch_with_no_model_sets_the_one_in_force_again(start, monkeypatch):
+    sent = []
+    real = acp_host.AcpHost._set_option  # noqa: SLF001
+
+    def spy(self, option, value):
+        sent.append((option.get("id"), value))
+        return real(self, option, value)
+
+    monkeypatch.setattr(acp_host.AcpHost, "_set_option", spy)
+    host, _ = start()
+    assert ("model", "m") in sent
+    sent.clear()
+    host.command(CommandRequest("clear-1", "clear"))
+    assert ("model", "m") in sent
 
 
 def test_a_session_that_kept_allow_all_is_set_back_to_asking(start):

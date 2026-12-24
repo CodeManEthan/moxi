@@ -132,6 +132,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi import config, proc, store
+from moxi import git as core_git
 from moxi.doctor import Row
 
 from . import folders, index, paths, trial, write
@@ -955,19 +956,17 @@ def git_version() -> tuple[tuple[int, ...] | None, str]:
     numbers are None when there is no git, or it gave no version."""
     from .gitreads import git_env
 
-    try:
-        done = proc.run(["git", "version"], timeout_s=GIT_TIMEOUT_S, stdin_data="",
-                        env=git_env())
-    except FileNotFoundError:
-        return None, "no git is on PATH"
-    except OSError as exc:
-        return None, f"the git on PATH can't be run: {exc}"
-    except subprocess.TimeoutExpired:
+    answer = core_git.run(None, "version", timeout_s=GIT_TIMEOUT_S, env=git_env())
+    if answer.state == core_git.NOT_RUN:
+        if isinstance(answer.error, FileNotFoundError):
+            return None, "no git is on PATH"
+        return None, f"the git on PATH can't be run: {answer.error}"
+    if answer.state == core_git.TIMED_OUT:
         return None, f"`git version` gave no answer in {GIT_TIMEOUT_S:g} seconds"
-    said = " ".join((done.stdout or "").split())
+    said = " ".join(answer.shown.split())
     found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", said)
-    if done.returncode != 0 or found is None:
-        return None, (f"`git version` exited {done.returncode} and gave no version"
+    if not answer.ok or found is None:
+        return None, (f"`git version` exited {answer.code} and gave no version"
                       + (f": {said[:80]}" if said else ""))
     return tuple(int(part) for part in found.groups() if part is not None), said
 
