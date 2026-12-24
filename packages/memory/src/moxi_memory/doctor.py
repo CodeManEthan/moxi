@@ -434,7 +434,8 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
 
     top = export.git_top(place)
     if not top.ok and top.state != git.NO_REPO:
-        return f"git can't say whether {out_dir} is the top of a git clone ({top.said})"
+        return (f"git can't say whether {out_dir} is the top of a git clone "
+                f"({export._words(top)})")
     if not top.ok or os.path.realpath(top.line) != place:
         return f"{out_dir} isn't the top of a git clone"
     origin = git.run(place, "remote", "get-url", export.REMOTE)
@@ -442,7 +443,8 @@ def _clone_problem(out_dir: str, place: str) -> str | None:
         return None
     if origin.ok or origin.code == 2:  # git's exit for a remote that isn't there
         return f"{out_dir} has no {export.REMOTE} remote to push to"
-    return f"git can't say whether {out_dir} has an {export.REMOTE} remote ({origin.said})"
+    return (f"git can't say whether {out_dir} has an {export.REMOTE} remote "
+            f"({export._words(origin)})")
 
 
 # -- start ------------------------------------------------------------------------------

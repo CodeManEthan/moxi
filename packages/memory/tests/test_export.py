@@ -932,7 +932,7 @@ def exported(tmp_path, clone, monkeypatch):
     _reader(monkeypatch, answer=False)
     real = proc.run
 
-    def go(words, end, **options):
+    def go(words, end, *, err=b"fatal: no good\n", **options):
         wanted = [str(proj) if word == "PROJECT" else word for word in words]
 
         def fake(argv, **given):
@@ -940,7 +940,7 @@ def exported(tmp_path, clone, monkeypatch):
                 return real(argv, **given)
             if end == "silent":
                 raise subprocess.TimeoutExpired(argv, given["timeout_s"])
-            return subprocess.CompletedProcess(argv, end, b"", b"fatal: no good\n")
+            return subprocess.CompletedProcess(argv, end, b"", err)
 
         with monkeypatch.context() as patched:
             patched.setattr(proc, "run", fake)
@@ -966,6 +966,25 @@ def test_nothing_is_pushed_while_git_cant_say_whose_repo_it_would_go_to(
     # The next export, which git answers, pushes.
     again, row = exported(("no such word",), "silent")
     assert again.ok and "pushed" in again.commit and row.state == "ok"
+
+
+@pytest.mark.parametrize("words", [COMMON, ORIGIN, REMOTES])
+def test_a_held_export_shows_all_of_gits_words(exported, words):
+    err = "fatal: refused " + "a long reason " * 30 + "\nTo go on, call:\n\n\tgit mend it\n"
+    done, row = exported(words, 128, err=err.encode())
+    said = " ".join(err.split())
+    assert f"({said})" in done.lines[-1] and f"({said})" in row.detail
+
+
+def test_a_folder_git_refuses_for_its_owner_shows_gits_way_out(world, clone, monkeypatch):
+    # git's own switch for its tests: every repository counts as another user's.
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    way_out = "git config --global --add safe.directory"
+    done = export.export(world["a"], to=clone[0])
+    assert way_out in done.refused
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone[0])}\n')
+    row = _export_row()
+    assert row.state == "warn" and way_out in row.detail
 
 
 @pytest.mark.parametrize("words, says", UNREAD)

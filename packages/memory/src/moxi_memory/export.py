@@ -169,6 +169,13 @@ def _real(path: str | os.PathLike) -> str:
     return os.path.realpath(os.path.expanduser(os.fspath(path)))
 
 
+def _words(answer: git.Answer) -> str:
+    """Why `answer` isn't `ok`, on one line: all git wrote to stderr when it answered, since
+    a refusal may end in the command that mends it (`safe.directory`), else `said`."""
+    wrote = " ".join(answer.err.decode("utf-8", "replace").split())
+    return wrote if answer.answered and wrote else answer.said
+
+
 def git_top(start: str | os.PathLike) -> git.Answer:
     """git's answer for the top of the work tree `start` is in: `line` is that top."""
     return git.run(start, "rev-parse", "--show-toplevel", tell_no_repo=True)
@@ -186,7 +193,7 @@ def project_root(root: str | os.PathLike | None = None, *,
         if top.state == git.NO_REPO:
             raise Refused(f"{start} is in no git work tree; {how}")
         if not top.ok:
-            raise Refused(f"git can't say which work tree {start} is in ({top.said}); {how}")
+            raise Refused(f"git can't say which work tree {start} is in ({_words(top)}); {how}")
         root = top.line
     real = _real(root)
     if not os.path.isdir(real):
@@ -230,7 +237,7 @@ def _own_checkout(out_dir: str, root: str) -> tuple[bool, str | None]:
         if not common.ok:
             if common.state != git.NO_REPO:
                 unread = (f"git couldn't say whether {out_dir} is in a work tree of the "
-                          f"project's repo ({common.said})")
+                          f"project's repo ({_words(common)})")
             break
         commons.append(_real(os.path.join(start, common.line)))
     if len(commons) == 2 and commons[0] == commons[1]:
@@ -405,7 +412,7 @@ def _remote_lines(start: str, *args: str) -> tuple[list[str], str | None]:
         return [line.strip() for line in found.text.splitlines() if line.strip()], None
     if found.state == git.NO_REPO or found.code == 2:  # git's exit for no such remote
         return [], None
-    return [], found.said
+    return [], _words(found)
 
 
 def _origin_push_urls(out_dir: str) -> tuple[list[str], str | None]:
@@ -515,7 +522,7 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
             how = "clone the project's private export repo there, or give --no-push"
             if not top.ok and top.state != git.NO_REPO:
                 raise Refused(f"git can't say whether {out_dir} is the top of a git clone "
-                              f"({top.said}); {how}")
+                              f"({_words(top)}); {how}")
             if not top.ok or _real(top.line) != out_dir:
                 raise Refused(f"{out_dir} is not the top of a git clone; {how}")
         if push:

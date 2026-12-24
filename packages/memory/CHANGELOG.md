@@ -4,7 +4,7 @@
 
 - `moxi memory export` and the doctor's `export` row no longer read a git that gave no
   answer, or that refused to read the folder, as a folder outside git: the refusal or the
-  row says what git said, or that it gave no answer. A `GIT_DIR` or another of git's own
+  row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own
   variables in the shell no longer points either at another repository.
 - `moxi memory export`, with the push on, commits and pushes nothing when git can't say
   whether the export folder shares the project's repo, where its `origin` pushes to, or
