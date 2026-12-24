@@ -204,6 +204,37 @@ def test_tree_names_outside_ascii_arrive_intact_on_the_far_side(tmp_path, capfd)
     assert found == sorted([unicodedata.normalize("NFC", name), body(name).hex()]
                            for name in names)
 
+def test_a_run_on_a_disk_with_too_little_free_stops_and_says_what_to_do(tmp_path, capfd,
+                                                                         monkeypatch):
+    work_dir, _ = configured(tmp_path)
+    path = paths.Layout("remote").config_file()
+    path.write_text(path.read_text(encoding="utf-8") + "[run]\nmin_free_gib = 1048576\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(run, "_session", lambda *args: pytest.fail("opened run session"))
+    code = cli.main(["run", "box", "--no-tree", "--", sys.executable, "-c", "pass"])
+    assert code == 125
+    err = capfd.readouterr().err
+    assert "moxi remote run: box has " in err and " GiB free on the disk of " in err
+    assert "this run needs 1048576.00 GiB: 0.00 GiB for its shipped tree and the floor " \
+           "run.min_free_gib, 1048576.00 GiB" in err
+    assert "fix: free room there: moxi remote sweep box removes stale work; or lower " \
+           "run.min_free_gib" in err
+    assert not [path for path in work_dir.iterdir() if path.is_dir()]
+
+
+@pytest.mark.parametrize("value", ["-1", "inf", "true", "2097152"])
+def test_a_floor_out_of_range_is_refused_before_anything_ships(tmp_path, capfd, value):
+    work_dir, log = configured(tmp_path)
+    path = paths.Layout("remote").config_file()
+    path.write_text(path.read_text(encoding="utf-8") + f"[run]\nmin_free_gib = {value}\n",
+                    encoding="utf-8")
+    code = cli.main(["run", "box", "--no-tree", "--", sys.executable, "-c", "pass"])
+    assert code == 125
+    wanted = "is a bool, not a float" if value == "true" else "not a number of GiB from 0"
+    assert wanted in capfd.readouterr().err
+    assert not log.exists()
+
+
 def test_prepare_failure_never_opens_the_run_session(tmp_path, monkeypatch):
     configured(tmp_path)
     monkeypatch.setattr(run, "_prepare", lambda *args: (_ for _ in ()).throw(

@@ -28,6 +28,7 @@ import pytest
 from moxi import proc
 
 from moxi_remote import far
+from moxi_remote import sweep as near_sweep
 
 SYSTEM = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
 POSIX = SYSTEM != "windows"
@@ -475,6 +476,72 @@ def test_prepare_removes_its_run_dir_when_the_tree_stalls_or_ends_short(tmp_path
     assert child.returncode != 0
     assert time.monotonic() - started < 30
     assert children(work) == []
+
+
+def one_tree(body: bytes = b"payload") -> bytes:
+    data = io.BytesIO()
+    with tarfile.TarFile(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("file")
+        info.size = len(body)
+        archive.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+def prepare_with_free(work: Path, tree: bytes, min_free_bytes: int,
+                      free: str | None = None) -> subprocess.CompletedProcess:
+    """Prepare `tree` under a floor of `min_free_bytes`. `free` replaces the far side's
+    reading of the disk: a count of bytes, or "unread" for a disk it can't read."""
+    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="room", from_name="near",
+                        age_hours=24, tar_bytes=len(tree), min_free_bytes=min_free_bytes)
+    if free is not None and POSIX:
+        body = "return 1" if free == "unread" else f"printf '{free}\\n'"
+        script = script.replace(b"\nremote_prepare ",
+                                f"\nremote_free_bytes() {{ {body}; }}\nremote_prepare "
+                                .encode(), 1)
+    elif free is not None:
+        value = "$null" if free == "unread" else f"[uint64]{free}"
+        script = script.replace(b"try { Remote-Prepare ",
+                                f"function Remote-FreeBytes([string]$Path) {{ return {value} }}"
+                                "\ntry { Remote-Prepare ".encode(), 1)
+    return run_far(far.command(SYSTEM), shell=True, data=far.packet(script, tree),
+                   timeout_s=30)
+
+
+def test_prepare_stops_before_it_unpacks_when_the_disk_has_too_little_free(tmp_path):
+    work = tmp_path / "moxi-work"
+    done = prepare_with_free(work, one_tree(), 1 << 62)
+    assert done.returncode == 125
+    found = re.search(r"too little free space: free=(\d+) needed=(\d+)", said(done))
+    assert found, said(done)
+    assert int(found[1]) < int(found[2])
+    assert children(work) == []
+
+
+def test_prepare_needs_the_tree_and_the_floor_free(tmp_path):
+    tree = one_tree(b"x" * 4000)
+    # Windows' tar reads the tree from stdin; a POSIX prepare keeps the archive while it
+    # unpacks it.
+    needed = len(tree) + 500 if not POSIX else 2 * len(tree) + 500
+    short = prepare_with_free(tmp_path / "a" / "moxi-work", tree, 500, free=str(needed - 1))
+    assert short.returncode == 125
+    assert f"too little free space: free={needed - 1} needed={needed}" in said(short)
+    assert children(tmp_path / "a" / "moxi-work") == []
+    enough = prepare_with_free(tmp_path / "b" / "moxi-work", tree, 500, free=str(needed))
+    assert enough.returncode == 0, said(enough)
+    run_dir = Path(enough.stdout.decode().strip().splitlines()[-1])
+    assert (run_dir / "tree" / "file").read_bytes() == b"x" * 4000
+
+
+@pytest.mark.parametrize("case", ["unread", "floor-0"])
+def test_prepare_runs_as_before_on_a_disk_it_cannot_read_or_with_no_floor(tmp_path, case):
+    work = tmp_path / "moxi-work"
+    if case == "unread":
+        done = prepare_with_free(work, one_tree(), 1 << 62, free="unread")
+    else:
+        done = prepare_with_free(work, one_tree(), 0, free="0")
+    assert done.returncode == 0, said(done)
+    run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
+    assert (run_dir / "tree" / "file").read_bytes() == b"payload"
 
 
 @pytest.mark.skipif(not POSIX, reason="the POSIX folder name is replaced in the script")
@@ -1350,3 +1417,169 @@ def test_a_far_run_past_its_bound_fails_with_what_it_said():
     # A killed child can still be listed for a moment, as terminated on Windows.
     _, alive = psutil.wait_procs(psutil.Process().children(recursive=True), timeout=30)
     assert alive == []
+
+
+# What runs leave in uv's cache. Each row makes a cache of its own and names it to the far
+# side by UV_CACHE_DIR; the uv is the one on PATH.
+
+UV = shutil.which("uv")
+needs_uv = pytest.mark.skipif(UV is None, reason="no uv on PATH")
+
+
+def uv_cache(tmp_path: Path) -> dict[str, Path]:
+    """A cache with one editable build that keeps a copy in archive-v0, one editable entry
+    that is a link, and a link inside the build, both to a folder outside the cache."""
+    cache = tmp_path / "uv-cache"
+    editable = cache / "sdists-v10" / "editable"
+    build = editable / "0123abcd" / "rev1"
+    build.mkdir(parents=True)
+    copy = cache / "archive-v0" / "copy1"
+    copy.mkdir(parents=True)
+    (copy / "f").write_text("copy", encoding="utf-8")
+    link_dir(build / "pkg", copy)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("mine", encoding="utf-8")
+    link_dir(build / "elsewhere", outside)
+    link_dir(editable / "feedbeef", outside)
+    return {"cache": cache, "build": build.parent, "copy": copy, "outside": outside,
+            "entry_link": editable / "feedbeef"}
+
+
+def uv_env(cache: Path, path: str | None = None) -> dict[str, str]:
+    env = {**os.environ, "UV_CACHE_DIR": str(cache), "UV_OFFLINE": "1",
+           "UV_PYTHON_DOWNLOADS": "never"}
+    if path is not None:
+        env["PATH"] = path
+    return env
+
+
+def uv_sweep(work: Path, cache: Path, *, dry_run: bool = False, path: str | None = None):
+    work.mkdir(parents=True, exist_ok=True)
+    done = invoke("sweep", env=uv_env(cache, path), timeout_s=120, work_dir=str(work),
+                  age_hours=1, dry_run=dry_run, uv_cache=True)
+    assert done.returncode == 0, said(done)
+    return near_sweep.parse_uv(done.stdout)
+
+
+def kept(made: dict[str, Path]) -> None:
+    """The folder outside the cache is whole. The entry that is a link to it is the
+    sweep's to leave; a later uv may take the link away itself."""
+    assert (made["outside"] / "keep").read_text(encoding="utf-8") == "mine"
+
+
+@needs_uv
+def test_uv_clearing_removes_editable_builds_and_what_only_they_kept(tmp_path):
+    made = uv_cache(tmp_path)
+    found = uv_sweep(tmp_path / "moxi-work", made["cache"])
+    assert found is not None and found.kind == "cleared", found
+    assert found.detail.split(" ")[0] == "1"
+    assert not made["build"].exists()
+    assert not made["copy"].exists()
+    kept(made)
+
+
+@needs_uv
+def test_uv_clearing_names_a_cache_that_is_a_link_and_leaves_it(tmp_path):
+    made = uv_cache(tmp_path)
+    link = tmp_path / "cache-link"
+    link_dir(link, made["cache"])
+    found = uv_sweep(tmp_path / "moxi-work", link)
+    assert found == near_sweep.UvCache("link", str(link))
+    assert made["build"].exists() and made["copy"].exists()
+    assert os.path.lexists(made["entry_link"])
+    kept(made)
+
+
+@needs_uv
+def test_uv_clearing_waits_while_a_run_folder_is_live(tmp_path):
+    made = uv_cache(tmp_path)
+    work = tmp_path / "moxi-work"
+    # A marker that names no process may be a run between its prepare and its command.
+    marker(work / "starting-0badf00d", made=stamp(0))
+    found = uv_sweep(work, made["cache"])
+    assert found == near_sweep.UvCache("live", "starting-0badf00d")
+    assert made["build"].exists() and made["copy"].exists()
+
+
+@needs_uv
+def test_uv_clearing_goes_on_past_a_folder_whose_run_has_ended(tmp_path):
+    made = uv_cache(tmp_path)
+    work = tmp_path / "moxi-work"
+    marker(work / "ended-0badf00d", made=stamp(0),
+           extra="pid=999999\nstarted=2000-01-01T00:00:00.0000000Z\n")
+    found = uv_sweep(work, made["cache"])
+    assert found is not None and found.kind == "cleared", found
+    assert not made["build"].exists()
+    assert (work / "ended-0badf00d").is_dir()
+
+
+@needs_uv
+def test_uv_clearing_leaves_a_cache_another_uv_uses(tmp_path):
+    made = uv_cache(tmp_path)
+    holder = subprocess.Popen(
+        [UV, "run", "--no-project", "--python", sys.executable, "python", "-c",
+         "import time; print('ready', flush=True); time.sleep(60)"],
+        env=uv_env(made["cache"]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=tmp_path)
+    try:
+        assert holder.stdout.readline().strip() == b"ready"
+        found = uv_sweep(tmp_path / "moxi-work", made["cache"])
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+        holder.stdout.close()
+    assert found == near_sweep.UvCache("in-use", "0")
+    assert made["build"].exists() and made["copy"].exists()
+
+
+@needs_uv
+def test_uv_clearing_in_a_dry_run_says_what_it_would_do_and_changes_nothing(tmp_path):
+    made = uv_cache(tmp_path)
+    found = uv_sweep(tmp_path / "moxi-work", made["cache"], dry_run=True)
+    assert found == near_sweep.UvCache("would-clear", "1")
+    assert made["build"].exists() and made["copy"].exists()
+
+
+@needs_uv
+def test_uv_clearing_leaves_a_cache_of_another_make(tmp_path):
+    cache = tmp_path / "uv-cache"
+    (cache / "other-v1").mkdir(parents=True)
+    found = uv_sweep(tmp_path / "moxi-work", cache)
+    assert found == near_sweep.UvCache("other", str(cache))
+    assert (cache / "other-v1").is_dir()
+
+
+def test_uv_clearing_with_no_uv_there_does_nothing_and_fails_nothing(tmp_path):
+    made = uv_cache(tmp_path)
+    work = tmp_path / "moxi-work"
+    work.mkdir()
+    script = far.script(SYSTEM, "sweep", work_dir=str(work), age_hours=1, dry_run=False,
+                        uv_cache=True)
+    # The far side finds no uv: not on PATH and not where uv's installer puts it.
+    if POSIX:
+        script = script.replace(b"\nremote_sweep ", b"\nremote_uv_find() { return 1; }"
+                                b"\nremote_sweep ", 1)
+    else:
+        script = script.replace(b"try { Remote-Sweep ", b"function Remote-UvFind() "
+                                b"{ return $null }\ntry { Remote-Sweep ", 1)
+    done = run_far(far.command(SYSTEM), shell=True, data=far.packet(script), timeout_s=60,
+                   env=uv_env(made["cache"]))
+    assert done.returncode == 0, said(done)
+    assert near_sweep.parse_uv(done.stdout) == near_sweep.UvCache("no-uv", "-")
+    assert made["build"].exists()
+
+
+@needs_uv
+def test_a_runs_start_sweep_and_a_sweep_without_the_setting_leave_uvs_cache(tmp_path):
+    made = uv_cache(tmp_path)
+    work = tmp_path / "moxi-work"
+    done = invoke("prepare", env=uv_env(made["cache"]), work_dir=str(work), job="case",
+                  from_name="near", age_hours=1, tar_bytes=0)
+    assert done.returncode == 0, said(done)
+    assert near_sweep.parse_uv(done.stdout) is None
+    done = invoke("sweep", env=uv_env(made["cache"]), work_dir=str(work), age_hours=1,
+                  dry_run=False)
+    assert done.returncode == 0, said(done)
+    assert near_sweep.parse_uv(done.stdout) is None
+    assert made["build"].exists() and made["copy"].exists()
