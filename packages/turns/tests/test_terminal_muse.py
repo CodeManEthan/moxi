@@ -639,7 +639,7 @@ def test_sessions_is_one_only_for_one_file_and_a_record_that_reads(start, fake):
     asked = put(running)
     assert (asked.state, asked.code, asked.sessions) == ("refused", "turn-runs", "one")
     win.lines(run_line("run-1", "terminal", terminal="completed"))
-    assert put(running) == PutIn("can", sessions="one")
+    until(lambda: put(running) == PutIn("can", sessions="one"), what="the turn's end told")
     assert put(running, "with a text", "r1") == PutIn("taken")
     win.ask("register_also")
     assert put(running).sessions == "unknown"
