@@ -6,8 +6,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
    that finds it held does nothing. A tick that took it writes `queue-tick.json` beside
-   the launch log as it leaves (`{"at", "outcome", "enabled"}`, atomically), which the
-   launcher's watch reads to tell a tick that runs but never takes the lock. It says
+   the launch log as it leaves (`{"at", "outcome", "enabled", "failed_passes"}`, and
+   for a failed pass `step`, `words` and `launched`, atomically; `write_stamp`), which
+   the launcher's watch reads to tell a tick that runs but never takes the lock, or
+   whose passes fail. It says
    which entries in rotation have a preset run limit at or over their own `wall_clock_s`
    (`wall-clock-under-run-limit`), a warning, since a job's own side can make a pair
    that holds;
@@ -148,6 +150,21 @@ aside: held as `queue hold` holds it, reason `put aside: <words>`, with one noti
 needs a lead naming `moxi launcher queue release`; a launching, running or ended job keeps
 its state and is told once in the streak. With no other job through the step nothing is
 held or told. A job held when it is read again is left as it is.
+
+Each step that belongs to no job (`PASS_STEPS`: the rotation's read, the scopes' reap, the
+marks' sweep, the store's sweep, rounds' pull, results, the allow list's answers, the
+room file, and the loops around the jobs' guards) runs through `_Tick._step`: a fault in
+one fails the pass and the later steps still run. When the rotation can't be read the
+pick runs as with a presets.toml that can't be: command jobs start, and what needs an
+entry waits. Each fork-base build the pick reads, and each base asked for, goes through
+the guard on its own, so one that breaks holds up no other. A store that can't be used
+ends the pass where it is met: every later step, the telling with them, is passed over.
+A pass has failed when it met such a fault, or a job's fault with no other job through its
+step in the streak; it says `this tick failed at <step>: <words>`, its outcome and stamp
+read `raised` with that first fault, how many jobs it launched and `failed_passes`, the
+passes in a row that failed, and it exits 0 while `watch.queue_stop` is on, since the
+watch then tells it, and 1 while it is off. A tick that raises out of its pass stamps
+`raised` too, at step `tick`, and ends non-zero.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -388,6 +405,11 @@ BACKGROUND_STOPPED = "background-stopped"
 #: launch's is `start <harness>`, one step for each harness.
 STEPS = ("reap", "check", "holds", "walk", "start", "command", "base", "wrap-up",
          "notice")
+#: The steps of a tick that belong to no job, each through `_Tick._step`: a fault in one
+#: fails the pass, and the later ones still run, unless the store can't be used.
+PASS_STEPS = ("rotation", "scopes", "reap", "marks", "checks", "results", "drives",
+              "reminders", "sweep", "pull", "release", "pick", "wrap-up", "allow",
+              "notice", "faults", "room")
 #: What a job whose `holds` faulted in a pass reads as held by, at every caller.
 FAULT = "fault"
 #: The passes in a row a job faults at one step before it is put aside or told, when
@@ -595,6 +617,10 @@ class Fault:
     job: queue_store.Job | None
 
 
+#: What `_Tick._step` gives for a step that raised.
+_FAILED = object()
+
+
 def store_unusable(exc: BaseException) -> bool:
     """Whether `exc` says the store can't be used, the pass's fault at once and never
     one job's: `store.Busy`, `store.NoLaunchLog`, the core's `StoreTooNew` and a plain
@@ -707,7 +733,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     round_dirs = _ROUND_DIRS.set({})
     try:
         with files.lock(lock_path(env), timeout_s=0):
-            done = None
+            done, error = None, None
             try:
                 conn = store.connect(env=env)
                 try:
@@ -719,8 +745,11 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                         done = ticking.run()
                 finally:
                     conn.close()
+            except BaseException as exc:
+                error = exc
+                raise
             finally:
-                write_stamp(done, env=env)
+                write_stamp(done, env=env, error=error)
             return done
     except files.LockTimeout:
         return Ticked(("another tick holds the queue's lock: nothing done",),
@@ -741,14 +770,31 @@ def _rounds_reading(rounds_api: Any, check_api: Any) -> AbstractContextManager[A
     return reading() if callable(reading) else nullcontext()
 
 
-def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
-    """Write the stamp of a tick that took the lock: when it left, its outcome
-    (`raised` when it ended on a fault, `done` None) and whether the switch was on. A
-    stamp that can't be written changes nothing of the tick."""
+def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
+                error: BaseException | None = None) -> None:
+    """Write the stamp of a tick that took the lock: when it left, its outcome (`raised`
+    for a failed pass, and for a tick that raised `error` with `done` None, else
+    `ticked`), whether the switch was on, and `failed_passes`, the passes in a row that
+    failed, read on from the stamp before it. A failed pass adds its first fault's
+    `step` and `words` (`tick` and the error's words for a tick that raised) and
+    `launched`, how many jobs it launched. A stamp that can't be written changes nothing
+    of the tick."""
     data = dict(done.data) if done is not None else {}
-    body = {"at": store.stamp(datetime.now(timezone.utc)),
-            "outcome": data.get("outcome") or "raised",
-            "enabled": data.get("enabled")}
+    outcome = data.get("outcome") or "raised"
+    body: dict[str, Any] = {"at": store.stamp(datetime.now(timezone.utc)),
+                            "outcome": outcome, "enabled": data.get("enabled"),
+                            "failed_passes": 0}
+    if outcome == "raised":
+        before = read_stamp(env) or {}
+        count = before.get("failed_passes")
+        count = count if isinstance(count, int) and not isinstance(count, bool) \
+            and before.get("outcome") == "raised" else 0
+        fault = data.get("fault") if isinstance(data.get("fault"), Mapping) else {}
+        words = fault.get("words") if done is not None or error is None \
+            else _words(error) or type(error).__name__
+        body.update({"failed_passes": count + 1,
+                     "step": fault.get("step") or "tick", "words": words or "",
+                     "launched": len(data.get("launched") or ())})
     try:
         files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
     except OSError:
@@ -808,6 +854,15 @@ class _Tick:
         self.running: dict[str, int] | None = None
         self.counts: Any = None
         self.caps: Any = None
+        #: Each fault of this pass in order, as (step, words, the job's seq or None for a
+        #: step that belongs to no job): a job's first fault only.
+        self.noted: list[tuple[str, str, int | None]] = []
+        #: The jobs whose fault this pass is the pass's: no other job went through its
+        #: step in the streak (`_keep_fault`).
+        self.on_pass: set[int] = set()
+        #: The error a store that can't be used raised in this pass: the later steps are
+        #: passed over, the telling with them.
+        self.store_down: BaseException | None = None
 
     # -- the guard -----------------------------------------------------------------------
 
@@ -830,6 +885,9 @@ class _Tick:
             if self.conn.in_transaction:
                 self.conn.rollback()
             if store_unusable(exc):
+                if self.store_down is None:
+                    self._pass_fault(step, exc)
+                    self.store_down = exc
                 raise
             fault = Fault(step, seq, _words(exc) or type(exc).__name__,
                           queue_store.get(self.conn, seq))
@@ -841,6 +899,8 @@ class _Tick:
     def _faulted(self, fault: Fault, was: str | None) -> None:
         """Keep `fault` as its job's first in this pass, say it, and count a job that
         holds a lane or a place now that it did not hold before the step."""
+        if fault.seq not in self.faults:
+            self.noted.append((fault.step, fault.words, fault.seq))
         self.faults.setdefault(fault.seq, fault)
         now = fault.job
         name = now.job_id if now is not None else f"job {fault.seq}"
@@ -856,6 +916,52 @@ class _Tick:
             self.counts = counting.counts(self.conn, self.caps)
         elif now.entry and not now.is_command and self.running is not None:
             self.running[now.entry] = self.running.get(now.entry, 0) + 1
+
+    def _step(self, step: str, call: Callable[[], Any]) -> Any:
+        """Run `call()`, a step of `PASS_STEPS` that belongs to no job, and give its
+        answer, or `_FAILED` when it raised: the fault fails the pass, the transaction is
+        rolled back, and the later steps still run. Once the store can't be used
+        (`store_unusable`, here or in a job's guard) every later step is passed over."""
+        if self.store_down is not None:
+            return _FAILED
+        try:
+            return call()
+        except UnfencedTest:
+            raise
+        except Exception as exc:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            if exc is not self.store_down:
+                self._pass_fault(step, exc)
+                if store_unusable(exc):
+                    self.store_down = exc
+            return _FAILED
+
+    def _pass_fault(self, step: str, exc: BaseException) -> None:
+        """Keep and say a fault of the pass at `step`."""
+        words = _words(exc) or type(exc).__name__
+        self.noted.append((step, words, None))
+        self.lines.append(f"fault at {step}: {words}")
+        self.data.setdefault("faults", []).append({"job": None, "step": step,
+                                                   "words": words})
+
+    def _each_base(self, seq: int | None, call: Callable[..., Any], *args: Any) -> Any:
+        """`call(*args)` for one build or one ask of `forkbase.Bases`, through the guard
+        at `base` on its base job `seq`, else as a step of its own: None when it broke."""
+        if seq is None:
+            found = self._step("base", lambda: call(*args))
+            return None if found is _FAILED else found
+        found = self._guarded("base", seq, call, *args)
+        return None if isinstance(found, Fault) else found
+
+    def _failure(self) -> tuple[str, str] | None:
+        """The step and words of this pass's first fault that is the pass's (a step of no
+        job, a store that can't be used, or a job's with no other job through its step in
+        the streak), or None when the pass did not fail."""
+        for step, words, seq in self.noted:
+            if seq is None or seq in self.on_pass:
+                return step, words
+        return None
 
     def _running(self) -> dict[str, int]:
         """The pick's jobs on each entry (empty outside the pick)."""
@@ -918,6 +1024,8 @@ class _Tick:
             passes, since = 1, store.stamp(self.at)
         record = {"step": fault.step, "passes": passes, "since": since,
                   "words": fault.words, "others_through": others}
+        if not others:
+            self.on_pass.add(job.seq)
 
         def keep(now: Mapping[str, Any]) -> dict[str, Any]:
             return {**now, queue_store.FAULTS: record}
@@ -961,40 +1069,54 @@ class _Tick:
     # -- steps ---------------------------------------------------------------------------
 
     def run(self) -> Ticked:
+        """One pass: each step that belongs to no job through `_step`, each read or act on
+        one job inside it through `_guarded`."""
         enabled = _get(self.settings, "queue.enabled", default=False) is True
-        self._load_rotation()
-        self.lines += jobcap.reap_scopes()
+        if self._step("rotation", self._load_rotation) is _FAILED:
+            # As with a presets.toml that can't be read: no entry has work.
+            self.found, self.entries, self.entries_read, self.refused = None, [], False, {}
+        self._step("scopes", lambda: self.lines.extend(jobcap.reap_scopes()))
+        self._step("reap", lambda: self._reaps(enabled=enabled))
+        self._step("marks", lambda: self.lines.extend(counting.sweep_marks(self.conn)))
+        self._step("checks", self._checks)
+        self._step("results", self._results)
+        driven = self._step("drives", self._drives)
+        self._step("reminders", self._hold_reminders)
+        self._step("sweep", self._sweep)
+        self._step("pull", lambda: self.lines.extend(round_pull.pull(
+            self.conn, self.rounds_api, env=self.env, levels=self._level_reader())))
+        if driven is not _FAILED:
+            self._step("release", lambda: self.lines.extend(round_drive.release(
+                self.conn, driven, self.drive_api, at=store.stamp(self.at))))
+        self.data["enabled"] = enabled
+        if enabled:
+            self._step("pick", self._pick)
+            self._step("wrap-up", self._wrap_ups)
+        self._step("allow", self._allow_answers)
+        self._step("notice", self._tell)
+        self._step("faults", self._keep_faults)
+        if not enabled:
+            self.lines.append("the queue is off (queue.enabled): nothing launched")
+            return self._done()
+        self._step("room", self._write_room)
+        return self._done()
+
+    def _reaps(self, *, enabled: bool) -> None:
+        """Reap each launching or running job, through the guard at `reap`."""
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._guarded("reap", job, self._reap, job, enabled=enabled)
-        self.lines += counting.sweep_marks(self.conn)
-        self._checks()
-        self._results()
-        driven = self._drives()
-        self._hold_reminders()
+
+    def _sweep(self) -> None:
+        """Sweep ended jobs older than `queue.keep_days`, and their hand-off folders."""
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
         if gone.get("queue_jobs"):
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
             sweep_handoffs(self.conn, env=self.env)
-        self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env,
-                                      levels=self._level_reader())
-        self.lines += round_drive.release(self.conn, driven, self.drive_api,
-                                          at=store.stamp(self.at))
-        if not enabled:
-            self._allow_answers()
-            self.data["told"] = tell_notices(self.conn, self.teller, guard=self._guarded)
-            self._keep_faults()
-            self.lines.append("the queue is off (queue.enabled): nothing launched")
-            self.data["enabled"] = False
-            return self._done()
-        self.data["enabled"] = True
-        self._pick()
-        self._wrap_ups()
-        self._allow_answers()
+
+    def _tell(self) -> None:
+        """Tell the notices not yet told, each through the guard at `notice`."""
         self.data["told"] = tell_notices(self.conn, self.teller, guard=self._guarded)
-        self._keep_faults()
-        self._write_room()
-        return self._done()
 
     def _allow_answers(self) -> None:
         """Read the answer to every request the allow list holds asked (`allow`): a
@@ -1006,10 +1128,24 @@ class _Tick:
                                          teller=self.teller, at=self.at)
 
     def _done(self) -> Ticked:
-        if not self.lines:
-            self.lines.append("nothing to do")
-        self.data["outcome"] = "ticked"
-        return Ticked(tuple(self.lines), self.data)
+        """What the pass did. A failed pass (`_failure`) is `raised`, with its first
+        fault's step and words, and says so; it exits 0 while `watch.queue_stop` is on,
+        since the watch then tells it, and 1 while it is off."""
+        failed = self._failure()
+        if failed is None:
+            if not self.lines:
+                self.lines.append("nothing to do")
+            self.data["outcome"] = "ticked"
+            return Ticked(tuple(self.lines), self.data)
+        step, words = failed
+        launched = len(self.data["launched"])
+        self.lines.append(f"this tick failed at {step}: {words}"
+                          + (f"; it still launched {launched} job(s)" if launched else ""))
+        self.data["outcome"] = "raised"
+        self.data["fault"] = {"step": step, "words": words}
+        told = _get(self.settings, "watch.queue_stop", default=True) is True
+        return Ticked(tuple(self.lines), self.data,
+                      exit_code=codes.OK if told else codes.ERROR)
 
     def _load_rotation(self) -> None:
         there = presets.path(self.env).is_file()
@@ -1219,7 +1355,7 @@ class _Tick:
 
         bases = forkbase.Bases(self)
         if self.entries_read:
-            bases.reconcile()
+            bases.reconcile(each=self._each_base)
         order = self._by_level(queue_store.jobs(self.conn, queue_store.PICKABLE))
         sharing = self.share = share.Share(
             [*order, *queue_store.jobs(self.conn, ("launching", "running"))],
@@ -1522,7 +1658,7 @@ class _Tick:
                 counted[name] = 0
                 return True
 
-            for made, build in bases.make_demanded(may):
+            for made, build in bases.make_demanded(may, each=self._each_base):
                 counted[build.entry] = made.seq
                 name = forkbase.base_name(build.entry, build.work, build.model)
                 self.lines.append(f"made base job {made.job_id} for {name} "
@@ -5284,6 +5420,7 @@ __all__ = ["BACKGROUND_STOPPED",
            "NO_ENTRY",
            "NO_ENTRY_EVERY_MINUTES",
            "NO_ENTRY_FIRST_MINUTES",
+           "PASS_STEPS",
            "REUSE_REFUSALS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
            "STAMP_NAME",
            "STEPS",

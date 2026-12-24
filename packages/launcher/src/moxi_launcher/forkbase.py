@@ -675,7 +675,8 @@ class Bases:
             brief=now.brief, settings=base_settings(now.item, now.table),
             notify=notify, at=store.stamp(self.at))
 
-    def make_demanded(self, may: Callable[[Table], bool] = lambda now: True
+    def make_demanded(self, may: Callable[[Table], bool] = lambda now: True, *,
+                      each: Callable[..., Any] | None = None
                       ) -> list[tuple[queue_store.Job, queue_store.Base]]:
         """Make one base job for each key a job asked a base for, oldest ask first, when
         `may` allows it now (the tick: no base counts for its entry and the entry has a
@@ -683,28 +684,38 @@ class Bases:
         latch, the failure wait and the budget allow it (`blocked`). An ask whose entry is
         gone, no longer takes its work or keeps its table, whose base is ready, or whose
         named brief no unfinished job names (`_asked_brief`), is dropped; one that may not
-        build yet is kept. Only for a tick that read its entries."""
+        build yet is kept. Only for a tick that read its entries. Each ask goes through
+        `each(None, call, *args)` when given (the tick's guard), so one that breaks holds
+        up no other; it gives None for one that broke."""
         if self.unavailable():
             return []
+        run = each or _each
         out = []
         for asked in queue_store.demands(self.conn):
-            item = next((e for e in self.tick.entries if e.name == asked.entry), None)
-            named = self._asked_brief(asked)
-            now = (self.table_for_key(item, asked.work, asked.common_dir, asked.model, named)
-                   if item is not None and item.takes(asked.work)
-                   and (named is not None or not asked.base_file) else None)
-            if isinstance(now, str):
-                continue
-            found = queue_store.bases(self.conn, asked.key) if now is not None else []
-            newest = found[0] if found else None
-            if now is None or (newest is not None and newest.state == "ready"):
-                queue_store.drop_demand(self.conn, asked.key)
-                continue
-            if newest is not None and newest.state == "building" \
-                    or self.blocked(found, now) is not None or not may(now):
-                continue
-            out.append(self.make(now, cause_of(newest, now), notify=asked.notify))
+            made = run(None, self._demanded, asked, may)
+            if isinstance(made, tuple):
+                out.append(made)
         return out
+
+    def _demanded(self, asked: queue_store.Demand, may: Callable[[Table], bool]
+                  ) -> tuple[queue_store.Job, queue_store.Base] | None:
+        """Make the base job `asked` asks for, drop the ask, or keep it (`make_demanded`)."""
+        item = next((e for e in self.tick.entries if e.name == asked.entry), None)
+        named = self._asked_brief(asked)
+        now = (self.table_for_key(item, asked.work, asked.common_dir, asked.model, named)
+               if item is not None and item.takes(asked.work)
+               and (named is not None or not asked.base_file) else None)
+        if isinstance(now, str):
+            return None
+        found = queue_store.bases(self.conn, asked.key) if now is not None else []
+        newest = found[0] if found else None
+        if now is None or (newest is not None and newest.state == "ready"):
+            queue_store.drop_demand(self.conn, asked.key)
+            return None
+        if newest is not None and newest.state == "building" \
+                or self.blocked(found, now) is not None or not may(now):
+            return None
+        return self.make(now, cause_of(newest, now), notify=asked.notify)
 
     def _asked_brief(self, asked: queue_store.Demand) -> NamedBrief | None:
         """The base brief `asked` names, as an unfinished job of its work names it now;
@@ -742,20 +753,29 @@ class Bases:
 
     # -- ended builds -----------------------------------------------------------------------
 
-    def reconcile(self) -> list[queue_store.Base]:
+    def reconcile(self, *, each: Callable[..., Any] | None = None
+                  ) -> list[queue_store.Base]:
         """Read every build whose base job has ended as `ready` or `failed`; latch a
-        generation at its third failure in a row, told once."""
+        generation at its third failure in a row, told once. Each build goes through
+        `each(<its base job's seq, or None>, call, *args)` when given (the tick's guard),
+        so one that breaks holds up no other; it gives None for one that broke."""
+        run = each or _each
         out = []
         for base in queue_store.building(self.conn):
-            job = queue_store.get(self.conn, base.job_seq) if base.job_seq else None
-            if job is not None and not job.ended:
-                continue
-            ended = self._end(base, job)
-            if ended is not None:
+            ended = run(base.job_seq or None, self._reconcile_one, base)
+            if isinstance(ended, queue_store.Base):
                 out.append(ended)
-                if ended.state == "failed":
-                    self._latch(ended, job)
         return out
+
+    def _reconcile_one(self, base: queue_store.Base) -> queue_store.Base | None:
+        """End build `base` once its base job has ended, latching at its failure."""
+        job = queue_store.get(self.conn, base.job_seq) if base.job_seq else None
+        if job is not None and not job.ended:
+            return None
+        ended = self._end(base, job)
+        if ended is not None and ended.state == "failed":
+            self._latch(ended, job)
+        return ended
 
     def _end(self, base: queue_store.Base, job: queue_store.Job | None
              ) -> queue_store.Base | None:
@@ -818,6 +838,12 @@ class Bases:
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-latched:{':'.join(base.key)}:{base.generation}",
                           needs=queue_store.NEEDS_TENDER)
+
+
+def _each(seq: int | None, call: Callable[..., Any], *args: Any) -> Any:
+    """`call(*args)`, as `Bases`' loops run each item without the tick's guard."""
+    del seq
+    return call(*args)
 
 
 def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
