@@ -1,6 +1,6 @@
 """The kit's reading pieces in a browser, on the fixture's kit page (`/m/fixture/kit`):
 the frame and its pane, the window form a pop-out opens, the list keys, the toasts, the
-Markdown reader and the confirm sheet before an act the page runs. Each piece is seen at
+Markdown reader, the confirm sheet before an act the page runs and the icon set. Each piece is seen at
 the desk's width and at a phone's, in the light and the dark scheme.
 
 The test shell serves `ui` and the `fixture` module (tests/conftest.py)."""
@@ -51,6 +51,56 @@ def _box(locator) -> dict:
 
 def _no_side_scroll(page, width: int) -> None:
     assert page.evaluate("() => document.scrollingElement.scrollWidth") <= width
+
+
+# --- the icons ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_every_icon_of_the_set_is_drawn_beside_its_name_in_the_texts_colour(ui_contexts, scheme):
+    page = _kit(ui_contexts, scheme, DESK)
+    names = page.evaluate("async () => [...(await import('/m/ui/client.js')).ICON_NAMES]")
+    assert len(names) >= 24 and len(set(names)) == len(names), names
+    cells = page.locator("moxi-fixture-page .icons li")
+    expect(cells).to_have_count(len(names))
+    expect(cells).to_have_text(names)
+    expect(page.get_by_role("region", name="Icons")).to_be_visible()
+    drawn = cells.evaluate_all("""(cells) => cells.map((cell) => {
+      const icon = cell.querySelector("moxi-ui-icon");
+      const svgs = icon.shadowRoot.querySelectorAll("svg");
+      const svg = svgs[0];
+      const box = svg.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(cell.lastChild);
+      const word = range.getBoundingClientRect();
+      const shapes = [...svg.children];
+      return {name: icon.getAttribute("name"), word: cell.dataset.icon, svgs: svgs.length,
+              width: box.width, height: box.height, right: box.right, wordLeft: word.left,
+              middle: (box.top + box.bottom) / 2, wordTop: word.top, wordBottom: word.bottom,
+              hidden: svg.getAttribute("aria-hidden"),
+              stroke: getComputedStyle(svg).stroke, text: getComputedStyle(cell).color,
+              shapes: shapes.length, coloured: shapes.filter((shape) =>
+                getComputedStyle(shape).stroke !== getComputedStyle(cell).color).length};
+    })""")
+    for icon in drawn:
+        assert icon["name"] == icon["word"] and icon["svgs"] == 1 and icon["shapes"] > 0, icon
+        assert icon["width"] == 16 and icon["height"] == 16, icon
+        assert icon["right"] <= icon["wordLeft"] and icon["wordTop"] <= icon["middle"] <= icon["wordBottom"], icon
+        assert icon["hidden"] == "true" and icon["stroke"] == icon["text"] and icon["coloured"] == 0, icon
+    _no_side_scroll(page, DESK["width"])
+
+
+def test_an_icon_named_chevron_draws_and_a_name_the_set_lacks_draws_nothing(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    seen = page.evaluate("""() => ["chevron", "pin", ""].map((name) => {
+      const icon = document.createElement("moxi-ui-icon");
+      icon.setAttribute("name", name);
+      document.body.append(icon);
+      const out = {name, svgs: icon.shadowRoot.querySelectorAll("svg").length, width: icon.getBoundingClientRect().width};
+      icon.remove();
+      return out;
+    })""")
+    assert seen == [{"name": "chevron", "svgs": 1, "width": 16}, {"name": "pin", "svgs": 0, "width": 0},
+                    {"name": "", "svgs": 0, "width": 0}], seen
 
 
 # --- the frame ---------------------------------------------------------------------------
@@ -168,7 +218,8 @@ def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui
 
 def test_on_a_narrow_screen_the_pane_reads_from_the_top_and_the_list_keeps_its_scroll(ui_contexts, ui_press):
     page = _kit(ui_contexts, "light", {"width": PHONE["width"], "height": 220})
-    page.evaluate("() => scrollTo(0, document.scrollingElement.scrollHeight)")
+    # The last item at the window's foot: the icons below it are out of view.
+    _item(page, "lantern").evaluate("(item) => item.scrollIntoView({block: 'end'})")
     scrolled = page.evaluate("() => scrollY")
     assert scrolled > 0
     ui_press(_item(page, "lantern"))

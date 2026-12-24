@@ -534,13 +534,13 @@ def _show_module(module: str) -> str:
     error, which `parse_show` reads as a key that shows nothing."""
     from moxi import proc
 
-    argv = [sys.executable, "-m", "moxi", "config", module, "show", "--json"]
+    argv = [sys.executable, "-P", "-m", "moxi", "config", module, "show", "--json"]
     try:
         ran = proc.run(argv, timeout_s=READ_S)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- any failure is a read that shows nothing
-        return json.dumps({"error": f"{' '.join(argv[2:])}: {exc}"})
+        return json.dumps({"error": f"{' '.join(argv[3:])}: {exc}"})
     return ran.stdout.decode("utf-8", "replace") if isinstance(ran.stdout, bytes) \
         else str(ran.stdout or "")
 

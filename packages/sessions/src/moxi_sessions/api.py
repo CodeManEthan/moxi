@@ -183,9 +183,11 @@ is read), with `exceptions`, `strict` and the two other calls in interface 14:
 Each harness's transcript retention (interface 3):
 
 * `retention(env=None)`: how long each harness keeps its transcripts, as set: Claude
-  Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
-  sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
-  It reads and changes nothing else.
+  Code's `cleanupPeriodDays` and Codex's compression switch and its archive folder, for
+  each config folder sessions reads (the environment's, then each configured account's),
+  Muse Code's and Grok Build's settings, that Pi deletes no session by age, and that
+  sessions reads no setting for OpenCode and Antigravity (`Retention`, with the lines a
+  setup prints). It reads and changes nothing else.
 
 Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
 

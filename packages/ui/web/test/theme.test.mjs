@@ -36,7 +36,7 @@ test("the themes: plain is the default, and midnight-neon keeps calm-workbench a
 test("every token is a --moxi- property on :root, each colour the default theme's light and dark values", () => {
   const css = themeCss(tokens);
   const names = properties(css, ":root");
-  assert.equal(names.length, 51);
+  assert.equal(names.length, 66);
   assert.deepEqual(names.map(([name]) => name), Object.keys(tokens).filter((name) => !name.startsWith("$")));
   const colours = names.filter(([, value]) => value.startsWith("light-dark("));
   assert.equal(colours.length, 44);
@@ -72,7 +72,7 @@ test("the header names every theme and its sets, the default first", () => {
   assert.match(header, /\n {3}midnight-neon: light calm-workbench, dark midnight-neon\. $/);
 });
 
-test("midnight-neon lost nothing: every colour it had keeps its two values", () => {
+test("midnight-neon lost nothing: every colour it had but the chart series keeps its two values", () => {
   const before = {
     bg: ["#f6f4f1", "#0a0918"], "bg-sunken": ["#efece7", "#0f0d22"], "bg-raised": ["#fffefd", "#141228"],
     "bg-hover": ["#f1eee9", "#1b1836"], track: ["#e4dfd7", "#2a2650"], "border-strong": ["#847c70", "#7369a3"],
@@ -84,10 +84,8 @@ test("midnight-neon lost nothing: every colour it had keeps its two values", () 
     selected: ["#4529a8", "#d66bff"], "selected-soft": ["#efebfc", "#2a1747"],
     attention: ["#7d5c09", "#ffd25e"], "attention-soft": ["#fbf3dc", "#1f1a14"],
     "add-soft": ["#e6f4ea", "#13261f"], "del-soft": ["#fbe9e6", "#2b1424"],
-    "series-1": ["#6a4fd6", "#ff9f45"], "series-2": ["#c03c86", "#ff4f9a"], "series-3": ["#c8682a", "#c77dff"],
-    "series-4": ["#a8820f", "#7b6ff0"], "series-5": ["#2a7049", "#5ee6b5"], "series-6": ["#6c6572", "#ffd25e"],
   };
-  assert.equal(Object.keys(before).length, 32);
+  assert.equal(Object.keys(before).length, 26);
   for (const [name, [light, dark]] of Object.entries(before)) {
     const values = tokens[name].$extensions.moxi.sets;
     assert.deepEqual([values["calm-workbench"], values["midnight-neon"]], [light, dark], name);
@@ -103,10 +101,10 @@ test("the two added tokens: text on the accent, and danger, which is midnight-ne
                                      "midnight-neon": sets("error")["midnight-neon"] });
 });
 
-test("plain is one text colour, one accent and greys besides a step's state colours and the kind colours", () => {
+test("plain is one text colour, one accent and greys besides the state, kind and chart colours", () => {
   const sets = (name) => tokens[name].$extensions.moxi.sets;
   for (const set of ["plain-day", "plain-night"]) {
-    for (const name of ["error", "warn", "ok", "live", "launching", "selected", "attention", "series-1"]) {
+    for (const name of ["error", "warn", "ok", "live", "launching", "selected", "attention"]) {
       assert.equal(sets(name)[set], sets("text")[set], `${name} in ${set}`);
     }
     const grey = (hex) => {
@@ -115,7 +113,7 @@ test("plain is one text colour, one accent and greys besides a step's state colo
     };
     for (const name of Object.keys(tokens)) {
       if (tokens[name].$type !== "color" || ["accent", "accent-soft", "on-accent", "danger"].includes(name)) continue;
-      if (name.startsWith("state-") || name.startsWith("kind-")) continue;
+      if (name.startsWith("state-") || name.startsWith("kind-") || name.startsWith("series-")) continue;
       assert.ok(grey(sets(name)[set]), `${name} in ${set} is a grey`);
     }
   }
@@ -172,11 +170,54 @@ test("in midnight-neon's two sets the state colours are those sets' ok, attentio
   }
 });
 
-test("the plain sets say they hold the state colours, and every other state in words", () => {
+test("the plain sets say where the state colours show, that the chart colours are cool, and every other state in words", () => {
   for (const set of ["plain-day", "plain-night"]) {
-    assert.match(tokens.$sets[set].$description, /green, amber and red only for a step's state tokens/, set);
+    assert.match(tokens.$sets[set].$description, /one blue brand accent; green, amber and red for a step's state tokens and, on other pages, for status marks and failure notices only/, set);
+    assert.match(tokens.$sets[set].$description, /six cool chart colours, none of them green, amber or red/, set);
     assert.match(tokens.$sets[set].$description, /every other state told in words/, set);
   }
+});
+
+/** The six chart series, the same in each light set and in each dark set: blues, violets and a pink. */
+const SERIES = {
+  light: ["#0b8bc0", "#6f18b7", "#d92d8e", "#6d65fe", "#08a2af", "#0045c7"],
+  dark: ["#0481b3", "#b57cff", "#ce1f85", "#665bf3", "#0698a4", "#246bf6"],
+};
+
+test("every set draws its charts in the six cool series of its mode", () => {
+  for (const [set, { mode }] of Object.entries(tokens.$sets)) {
+    const drawn = [1, 2, 3, 4, 5, 6].map((at) => tokens[`series-${at}`].$extensions.moxi.sets[set]);
+    assert.deepEqual(drawn, SERIES[mode], set);
+  }
+});
+
+test("no chart series is green, amber, orange or red in any set", () => {
+  for (const set of Object.keys(tokens.$sets)) {
+    for (const at of [1, 2, 3, 4, 5, 6]) {
+      const value = tokens[`series-${at}`].$extensions.moxi.sets[set];
+      const h = hue(value);
+      assert.ok(h >= 180 && h <= 330, `series-${at} in ${set} is ${value}, hue ${h.toFixed(0)}, outside 180 to 330`);
+    }
+  }
+});
+
+/** The sizes the kit adds, each a dimension on :root and in no theme's block. */
+const SIZES = {
+  "font-size-xs": "12px", "font-size-lg": "17px", "font-size-xl": "24px", "font-size-figure": "30px",
+  "space-1": "4px", "space-2": "8px", "space-3": "12px", "space-4": "16px", "space-5": "24px", "space-6": "32px",
+  "space-7": "48px", "page-width": "1200px", "control-height": "32px", "row-height": "40px", "strip-width": "44px",
+};
+
+test("the kit's sizes are dimensions on :root, the same in every theme", () => {
+  const css = themeCss(tokens);
+  const root = new Map(properties(css, ":root"));
+  const other = new Map(properties(css, ':root[data-theme-name="midnight-neon"]'));
+  for (const [name, size] of Object.entries(SIZES)) {
+    assert.equal(tokens[name].$type, "dimension", name);
+    assert.equal(root.get(name), size, name);
+    assert.equal(other.has(name), false, name);
+  }
+  assert.equal(root.get("gap"), "12px");
 });
 
 /** `#rrggbb` in OKLab, as [L, a, b]: a distance of 0.02 is about the least an eye tells apart. */

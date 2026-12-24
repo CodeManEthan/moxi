@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
+  `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
+  each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
+  which read as states. Each holds 3:1 on `--moxi-bg-raised`.
+
+- `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`. The kit page shows each beside its
+  name.
+
+- The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
+  scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
+  `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
+- On a cold or loaded machine, the shell's first module listing no longer leaves every
+  module's address answering 404 for minutes. Each `moxi modules --json` now has 30 s,
+  not 10 s, until one has listed the modules; later ones keep 10 s. Until then a module's
+  address answers 503 `{"error": "listing"}` with `Retry-After: 2`, and an address of no
+  module answers 404 once there is a listing. For module authors: `TestShell.start` (and
+  so `ui_shell`) waits until the shell has listed its modules without an error, and
+  raises `ShellError` with that error when it hasn't in its `start_timeout`.
+
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at

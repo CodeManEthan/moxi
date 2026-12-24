@@ -31,8 +31,9 @@
 // a small bar with one or more ticks, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`,
 // a box that hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>`
 // children, a segmented switch, `<moxi-ui-frame>`, a list with a pane beside it,
-// `<moxi-ui-harness>`, the mark of the harness a session runs on, and `<moxi-ui-markdown>`,
-// the safe Markdown reader, so every page can use them.
+// `<moxi-ui-harness>`, the mark of the harness a session runs on, `<moxi-ui-icon>`, one
+// small line glyph, and `<moxi-ui-markdown>`, the safe Markdown reader, so every page can
+// use them.
 
 import { defineConfirm } from "./confirm.ts";
 import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
@@ -54,6 +55,7 @@ import { defineRail } from "./rail.ts";
 import { defineTabs } from "./tabs.ts";
 import { defineMeter } from "./meter.ts";
 import { defineHarness } from "./harness.ts";
+import { defineIcon, ICON_NAMES as ICONS } from "./icon.ts";
 import { defineSpark } from "./spark.ts";
 import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
@@ -511,6 +513,19 @@ export interface HarnessElement extends HTMLElement {}
 export interface SparkElement extends HTMLElement {}
 
 /**
+ * `<moxi-ui-icon>`, one small line glyph, defined by this script. `name` is one of
+ * `ICON_NAMES`, or `chevron`, the arrow of a disclosure, which points down and is turned
+ * by whoever places it. It is drawn on a 16 px grid in a 1.6 px stroke of `currentColor`,
+ * `--moxi-icon-size` (16px) square, and is always hidden from assistive tech: an icon
+ * never carries a meaning alone, so the word beside it says it. A name it doesn't know
+ * draws nothing and takes no room.
+ */
+export interface IconElement extends HTMLElement {}
+
+/** The names of `<moxi-ui-icon>`'s set, in the order the kit page shows them. */
+export const ICON_NAMES: readonly string[] = ICONS;
+
+/**
  * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
  * by this script. It shows while it is in the document and decides nothing:
  *
@@ -578,6 +593,7 @@ declare global {
     "moxi-ui-tab": TabElement;
     "moxi-ui-meter": MeterElement;
     "moxi-ui-harness": HarnessElement;
+    "moxi-ui-icon": IconElement;
     "moxi-ui-spark": SparkElement;
     "moxi-ui-popover": PopoverElement;
     "moxi-ui-switch": SwitchElement;
@@ -1340,6 +1356,7 @@ defineMarkdown();
 defineTabs();
 defineMeter();
 defineHarness();
+defineIcon();
 defineSpark();
 definePopover();
 defineSwitch();

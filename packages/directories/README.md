@@ -33,13 +33,16 @@ so and doctor stops warning.
   when every place answered and it is not there, 75 when an archive or the root was
   offline and it might still be there, 3 when the session has no folder, 2 for a bad
   item or an unknown kind.
-- `moxi directories backup [KIND] [--json]`: back up now. With no KIND, every enabled
-  kind with a backup command. It runs the command whether or not anything changed, makes
-  no retries, waits for the run and prints each result. It exits 0 when every run worked,
-  1 when one failed or was refused, 3 when a kind is held or its command names an
-  archive, 75 when a backup of a kind is already running (it names that process's pid),
-  and 2 for a kind there is none of or one turned off. A kind backed up elsewhere runs
-  nothing and says so.
+- `moxi directories backup [KIND] [--new-root] [--json]`: back up now. With no KIND,
+  every enabled kind with a backup command. It runs the command whether or not anything
+  changed, makes no retries, waits for the run and prints each result. On a root it
+  can't tell is the folder last backed up, it first says what it is about to do and
+  waits for your word (see [The first backup, a new root and a new
+  machine](#the-first-backup-a-new-root-and-a-new-machine)). It exits 0 when every run
+  worked, 1 when one failed, 3 when a kind is held, its command names an archive or a
+  root is left waiting for your word, 75 when a backup of a kind is already running (it
+  names that process's pid), and 2 for a kind there is none of or one turned off, and for
+  `--new-root` without a KIND. A kind backed up elsewhere runs nothing and says so.
 
 `moxi-directories-backup` is the pass the timer and the session trigger run; you never
 type it.
@@ -196,6 +199,18 @@ moxi config set directories kinds.media.backup '["rclone", "sync", "{root}", "me
 moxi config set directories kinds.media.backup '["restic", "backup", "{root}"]'
 ```
 
+`rclone sync` deletes at the destination: it makes the destination hold what the root
+holds and nothing else, so a file gone from the root is deleted from the copy too, and a
+sync of an empty folder empties the copy. Two commands keep the files the root no longer
+holds. `rclone copy` deletes nothing at the destination. `rclone sync` with
+`--backup-dir` moves each file it would delete or overwrite into that folder, which must
+be on the same remote and outside the destination:
+
+```sh
+moxi config set directories kinds.media.backup '["rclone", "copy", "{root}", "media-remote:media"]'
+moxi config set directories kinds.media.backup '["rclone", "sync", "{root}", "media-remote:media", "--backup-dir", "media-remote:media-old"]'
+```
+
 - `{root}` and `{name}` in an item are replaced by the kind's root and the kind's name,
   as plain text. Other braces stay as they are.
 - `~` inside an item is not expanded, since there is no shell: write `{root}` for the
@@ -222,8 +237,9 @@ kinds file written by hand is not judged, and no other setting of a kind is held
   starts in the background for each enabled kind with a command or a cap. It waits a
   minute, so a run of quick turns starts one pass, then walks the root (names, sizes and
   times, not file contents, following no symlink or Windows junction) and runs the command when anything changed since the last
-  backup that worked, when the root or the command changed since, or when that backup is
-  over 24 hours old. No turn waits for it.
+  backup that worked, when the command changed since, or when that backup is over 24
+  hours old, and only on a root it knows is the folder that backup was taken of (see
+  below). No turn waits for it.
   The module key `backup.session_end` turns this off.
 - **On a timer.** With `backup.timer` on, a pass runs every 15 minutes outside sessions
   too, for files added there. It is off by default.
@@ -234,13 +250,50 @@ until a run works, and an automatic pass tries it twice more, `backup_retry_minu
 apart. A pass doesn't
 run the command when the root doesn't exist yet.
 
-A pass writes a small file, `.moxi-directories-root`, at the top of a root it backs up,
-and remembers its id. A disk that isn't mounted can leave an empty folder where the root
-was, and a sync command run there would empty the copy at the destination. So when the
-root is the one last backed up but lacks that file, an automatic pass runs nothing and
-records why. If the folder really is the root now, `moxi directories backup KIND` writes
-a new file and runs the command. A backup leaves the file out of its walk; on a root
-Moxi can't write to, there is no file and no such check.
+### The first backup, a new root and a new machine
+
+A backup writes a small file, `.moxi-directories-root`, at the top of the root, and the
+record of a backup that worked keeps its id and the root. An automatic pass (after a
+turn, or on the timer) runs the command only on the root that record names, while it
+still holds that file. On any other folder it runs nothing, since a sync run there would
+leave the copy at the destination as bare as the folder:
+
+- **The first backup.** With no record of a backup that worked on this machine, passes
+  run nothing; you start the first one, `moxi directories backup KIND`.
+- **A changed root.** After you change `root`, passes run nothing on the new folder.
+  Change the root, move the files into the new folder, then run
+  `moxi directories backup KIND`: the first backup of the new root then holds them all.
+- **A new machine.** A machine with the same settings has no record of its own, so its
+  passes run nothing until you back up by hand there. With a sync that deletes, that
+  backup leaves only that machine's files at the destination: give each machine its own
+  destination, or a command that keeps files.
+- **A disk not mounted.** A root that was backed up but lacks that file now (an
+  unmounted disk can leave an empty folder in its place) is refused, recorded for doctor
+  with the fix to mount the disk.
+- **A state file that can't be read.** A pass writes nothing over it and runs nothing.
+
+For the first three the pass records why in the kind's state, and for all but a disk not
+mounted doctor's `<kind>: backup` row asks for one backup by hand; that is no failed
+backup, and nothing retries it. A backup by hand on any of these folders says first what
+it is about to do: the folder, how many files and bytes it holds (or that it is empty),
+the last backup's root and file count when they are known (or the state file it can't
+read), and that a command that deletes at the destination, such as `rclone sync`, leaves
+only these files there. At a terminal it then asks `[y/N]`, and only a yes goes on; the end
+of the input is a no. Without a terminal, or with `--json` (which keeps standard output
+JSON and puts the lines on standard error and in the result), it stops with exit 3 and
+names `--new-root`, which goes on after the same lines with no question. For a root
+missing its file, only `--new-root` goes on, at a terminal too. `--new-root` takes one
+KIND, so one word backs up one folder; with no KIND, `moxi directories backup` backs up
+each kind that needs no word and stops for the others with their lines. After the word
+it writes a new file into a root that lacks the one recorded, writes a fresh state file
+over one it can't read, and records the root. A root it knows needs no word, by hand or
+automatic.
+
+A backup leaves the file out of its walk. Two things the file can't tell. A root that
+still holds it but only part of its files is backed up as it is, and a sync then
+deletes the rest at the destination. And on a root Moxi can't write to there is no file:
+a backup there that worked is recorded with none, and passes then run on that root by
+its path alone, so an empty folder left at that path is not told from the root.
 
 ### Backed up elsewhere
 
@@ -296,7 +349,7 @@ lock.
 | `kinds` | the kinds file reads, and names each kind | `fail` when it can't be read, when it holds a root a set would refuse, or a kind with both a command and `backed_up_elsewhere` (its command is not run) |
 | `<kind>` | | `off` for a kind turned off, and no other row for it |
 | `<kind>: root` | the root, made or not yet | |
-| `<kind>: backup` | backed up outside Moxi, by the setting; or a walk of the root matches the last backup that worked, with the same root and command; or nothing saved yet | `warn` for no command and no setting, a program not found, changes not backed up yet, a new root or command not run yet, no backup that has worked, or a root missing the file its last backup left |
+| `<kind>: backup` | backed up outside Moxi, by the setting; or a walk of the root matches the last backup that worked, with the same root and command; or nothing saved yet | `warn` for no command and no setting, a program not found, changes not backed up yet, a new root or command not run yet, no backup that has worked, a state file that can't be read, or a root missing the file its last backup left |
 | `<kind>: outside root` | for a kind with a command, a cap or the setting: every folder is under the root | `warn` naming each folder outside it and what it misses, or that projects can't be read |
 | `<kind>: archives` | when the kind has archives: each one answered; they are not backed up | `warn` when one did not answer, with the reason |
 | `<kind>: size` | with a cap: the size, under the cap; archives are not counted | `warn` past the cap, with the three largest folders |

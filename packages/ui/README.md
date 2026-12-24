@@ -455,6 +455,40 @@ background of the theme, so a kind's label can be written in its colour. Give ea
 own shape or word as well, so the list still reads for someone who can't tell the colours
 apart. The page chooses which kind takes which colour.
 
+## The chart colours and the sizes
+
+A chart draws its series from `--moxi-series-1` to `--moxi-series-6`, in that order, with
+`--moxi-track` for its grid lines. In every colour set they are six cool colours, blues,
+violets and a pink, none of them green, amber or red, so a series never reads as a state;
+each holds 3:1 on `--moxi-bg-raised`, the card a chart sits on. Draw the fifth and sixth
+hatched or dashed, so no two series differ by colour alone.
+
+The theme's sizes: `--moxi-font-size-xs` (12px, labels and chips), `--moxi-font-size-lg`
+(17px, a sub-page title), `--moxi-font-size-xl` (24px, a page title) and
+`--moxi-font-size-figure` (30px, a tile's figure); a spacing scale on 4 px,
+`--moxi-space-1` to `--moxi-space-7` (4, 8, 12, 16, 24, 32 and 48px); `--moxi-page-width`
+(1200px), `--moxi-control-height` (32px), `--moxi-row-height` (40px) and
+`--moxi-strip-width` (44px, a closed side panel's strip).
+
+## The icons
+
+`<moxi-ui-icon name="...">` draws one small line glyph, 16 px on a 16 px grid in a 1.6 px
+stroke of `currentColor`, as inline SVG: no font and no fetch. `/m/ui/client.js` defines it
+and exports the set's names as `ICON_NAMES`: home, session, round, project, service, hook,
+mail, cache, usage, time, settings, secret, find, add, open, elsewhere, copy, reset,
+problem, about, done, remove, start and hold. It also draws `chevron`, the arrow of a
+disclosure, pointing down: a part of a control, which whoever places it turns.
+
+```html
+<h2><moxi-ui-icon name="usage"></moxi-ui-icon> Usage</h2>
+```
+
+Put an icon before a section heading, inside a button beside its word, or in an empty
+state, never alone: it is always hidden from assistive tech, so the word beside it carries
+the meaning. A name it doesn't know draws nothing and takes no room. Set
+`--moxi-icon-size` to draw it larger. The kit page (`/m/fixture/kit` in ui's tests) shows
+every icon beside its name.
+
 ## Times on a page
 
 A page shows every time through `times`, from `/m/ui/client.js`, so it reads in the zone
@@ -715,7 +749,11 @@ the shell adds its own.
 
 The shell starts each module's page server on the first request for its page, as
 `python -P -m moxi_ui.loopback.serve <module>`, and reads every module's route table with
-`python -P -m moxi_ui.loopback.export <module>...`. Both run on loopback, ui's
+`python -P -m moxi_ui.loopback.export <module>...`. It knows the modules from `moxi
+modules --json`, which has 10 seconds a run, and 30 for each run until one has listed the
+modules: the first after a cold start can take 20 seconds on a loaded Windows machine.
+Until then, a request for a module's address answers 503 with `{"error": "listing",
+"module": <name>}` and `Retry-After: 2` rather than 404. Both run on loopback, ui's
 page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
@@ -734,6 +772,9 @@ place), except a fetch started by another module's script already in the page, s
 a Home row reading its own module on a timer: the check tells those apart by the call
 stack that started each fetch. A fetch from an element of another module that the
 component placed itself still counts.
+
+A test shell's start waits, up to its `start_timeout`, until the shell has listed its
+modules without an error, and raises `ShellError` with that error when it hasn't.
 
 `TestShell(kept=…)`, and the `kept` key of `ui_shell_options`, writes a doctor run to ui's
 `checks.json` before the shell starts, so Home's Health row and the Modules page read a run

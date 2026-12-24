@@ -167,3 +167,46 @@ def test_the_scan_runs_on_every_branch_and_tag_with_the_pushed_commits():
     assert 'moxi publishing scan --ci --rev "$rev" --from "$base"' in text
     assert 'base="origin/$DEFAULT_BRANCH"' in text
     assert "permissions:\n  contents: read\n" in text
+
+
+def test_the_build_takes_the_build_constraints_when_the_repo_has_them():
+    step = jobs(release.template("release.yml").decode())["build"]
+    assert f"if [ -f {release.BUILD_CONSTRAINTS} ]; then" in step
+    assert f"--build-constraints {release.BUILD_CONSTRAINTS} --require-hashes" in step
+    assert "::warning::the build tools aren't pinned" in step
+
+
+def pinned_build_tools(text: str) -> dict[str, tuple[str, list[str]]]:
+    """Each `name==version` of a constraints file, with its hashes, by canonical name."""
+    from packaging.utils import canonicalize_name
+
+    found = {}
+    for entry in text.replace("\\\n", " ").splitlines():
+        words = entry.split("#", 1)[0].split()
+        if not words:
+            continue
+        name, _, version = words[0].partition("==")
+        found[canonicalize_name(name)] = (version, [w for w in words[1:]
+                                                    if w.startswith("--hash=sha256:")])
+    return found
+
+
+def test_the_build_constraints_cover_every_packages_build_system():
+    import tomllib
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    pins = pinned_build_tools((REPO_ROOT / release.BUILD_CONSTRAINTS).read_text())
+    assert pins and all(version and hashes for version, hashes in pins.values()), pins
+    projects = sorted(REPO_ROOT.glob("packages/*/pyproject.toml"))
+    assert projects
+    for project in projects:
+        build = tomllib.loads(project.read_text()).get("build-system", {})
+        for text in build.get("requires", []):
+            need = Requirement(text)
+            pinned = pins.get(canonicalize_name(need.name))
+            assert pinned is not None, f"{project}: {text} has no line in " \
+                f"{release.BUILD_CONSTRAINTS}"
+            assert need.specifier.contains(pinned[0], prereleases=True), \
+                f"{project}: {text} doesn't admit {need.name}=={pinned[0]}"

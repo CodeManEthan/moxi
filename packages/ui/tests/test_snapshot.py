@@ -438,6 +438,114 @@ def test_the_shell_mounts_a_new_module_without_a_restart_and_serves_its_own_rout
     assert health.probe(wait=0.2).state == "down"
 
 
+#: The seconds a cold start's first `moxi modules --json` took on a loaded Windows machine.
+COLD_LISTING_S = 14.0
+
+
+def _cold_then(answers=None):
+    """The real `run`, but a `moxi modules --json` given less than `COLD_LISTING_S` runs
+    past its limit, as the first one after a cold start does; with `answers`, one that
+    says "hang" runs past whatever limit it is given."""
+    from moxi import proc
+
+    limits = []
+
+    def run(argv, *, timeout_s, **kwargs):
+        if argv[3:] == ["moxi", "modules", "--json"]:
+            limits.append(timeout_s)
+            hang = answers is not None and (answers[0] if answers else "ok") == "hang"
+            if hang or timeout_s < COLD_LISTING_S:
+                raise subprocess.TimeoutExpired(argv, timeout_s)
+        return proc.run(argv, timeout_s=timeout_s, **kwargs)
+
+    run.limits = limits
+    return run
+
+
+def _browser(shell):
+    session_id, key = shell.sessions.store.mint()
+    return [f"Cookie: moxi-ui={session_id}", f"X-Moxi-Key: {key}",
+            "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"]
+
+
+def _get_with_head(port, path, lines=()):
+    head = "\r\n".join([f"GET {path} HTTP/1.1", f"Host: 127.0.0.1:{port}", *lines,
+                        "Connection: close", "", ""])
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as sock:
+        sock.sendall(head.encode())
+        data = b""
+        while chunk := sock.recv(65536):
+            data += chunk
+    top, body = data.split(b"\r\n\r\n", 1)
+    fields = {}
+    for line in top.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        fields[name.strip().lower().decode()] = value.strip().decode()
+    return int(top.split(b" ", 2)[1]), fields, body
+
+
+def test_a_cold_first_listing_has_the_time_it_needs_and_mounts_the_modules(site):
+    """The first listing after a cold start runs past `MODULES_TIMEOUT`: it has the
+    longer first limit, so the first request to a module's address is the module's."""
+    run = _cold_then()
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)], every=0.05, run=run))
+    try:
+        browser = _browser(shell)
+        assert _get(shell.listeners.port, "/m/snone/api/echo?n=1", browser) == (200, b'{"n":1}')
+        assert shell.snapshot.listed and shell.snapshot.current.error is None
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+    assert run.limits[0] > COLD_LISTING_S
+
+
+def test_a_module_address_is_still_being_listed_until_a_listing_comes_back(site):
+    """A listing that hangs ends at its limit; until one comes back without an error a
+    module's address answers 503 with a `Retry-After`, the shell's own routes answer at
+    once, and a listing after the first good one has `MODULES_TIMEOUT` again."""
+    import moxi_ui.snapshot as snapshot_mod
+
+    answers = ["hang"]
+    run = _cold_then(answers)
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)], every=0.05, run=run))
+    try:
+        browser = _browser(shell)
+        port = shell.listeners.port
+        status, fields, body = _get_with_head(port, "/m/snone/api/echo?n=1", browser)
+        assert (status, json.loads(body)) == (503, {"error": "listing", "module": "snone"})
+        assert fields["retry-after"] == "2" and fields["content-type"] == "application/json"
+        assert _get(port, "/m/nosuch/api/echo", browser)[0] == 503
+        assert _get(port, "/m/snone/api/echo?n=1")[0] == 403, "a request no session admits"
+        began = time.monotonic()
+        status, body = _get(port, "/m/ui/api/modules", browser)
+        assert status == 200 and json.loads(body)["error"]
+        assert time.monotonic() - began < 2.0
+        assert not shell.snapshot.listed
+        answers.clear()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while _get(port, "/m/snone/api/echo?n=1", browser) != (200, b'{"n":1}'):
+            assert time.monotonic() < deadline, "the listing never came back"
+            time.sleep(0.05)
+        assert _get(port, "/m/nosuch/api/echo", browser)[0] == 404
+        os.utime(site)
+        refreshes = shell.snapshot.refreshes
+        deadline = time.monotonic() + PROC_WAIT_S
+        while shell.snapshot.refreshes == refreshes:
+            assert time.monotonic() < deadline, "the changed directory was never read"
+            _get(port, "/m/snone/api/echo?n=1", browser)
+            time.sleep(0.1)
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+    first = snapshot_mod.FIRST_MODULES_TIMEOUT_S
+    assert run.limits[:2] == [first, first]
+    assert run.limits[-1] == snapshot_mod.MODULES_TIMEOUT
+
+
 def test_the_stop_route_refuses_a_cookie_or_a_fetch_header(site):
     shell, thread = _serve()
     try:

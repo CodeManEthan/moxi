@@ -4,10 +4,12 @@
 // gateway it hides the two desk-only acts and shows the phone's confirmed act instead.
 // At `kit` and under it, it is the kit's test page instead: a list in the kit's frame, a
 // pane that reads each item with the Markdown reader, the list keys, the pop-out, toasts
-// with and without an action, and a sheet that confirms a change the page runs.
+// with and without an action, a sheet that confirms a change the page runs, and every
+// icon of the set beside its name.
 // Plain DOM, so it needs no build.
 import {
-  api, confirm, confirmRun, gateway, inWindow, listKeys, navigate, place, popOut, setAddress, subscribe, times, toast,
+  api, confirm, confirmRun, gateway, ICON_NAMES, inWindow, listKeys, navigate, place, popOut, setAddress, subscribe,
+  times, toast,
 } from "/m/ui/client.js";
 
 /** The kit page's items: each one's name and the Markdown its pane reads. */
@@ -43,6 +45,11 @@ kitSheet.replaceSync(`
   button.act { font: inherit; padding: 2px 10px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
                background: var(--moxi-bg); color: var(--moxi-text); cursor: pointer; }
   .margin h3 { margin: 0 0 4px; font-size: 13px; color: var(--moxi-text-dim); }
+  .icons h2 { margin: 24px 0 8px; font-size: 15px; }
+  .icons ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px;
+              margin: 0; padding: 0; list-style: none; }
+  .icons li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px;
+              border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); font-size: 13px; }
 `);
 
 // The moment the panel shows, through `times`, so a test reads which zone and clock drew it.
@@ -131,7 +138,23 @@ class FixturePage extends HTMLElement {
     keyLine.className = "keys";
     const items = document.createElement("div");
     items.className = "items";
-    list.append(tools, keyLine, items);
+    const icons = document.createElement("section");
+    icons.className = "icons";
+    icons.setAttribute("aria-labelledby", "kit-icons");
+    const iconsHead = document.createElement("h2");
+    iconsHead.id = "kit-icons";
+    iconsHead.textContent = "Icons";
+    const iconList = document.createElement("ul");
+    iconList.append(...ICON_NAMES.map((name) => {
+      const cell = document.createElement("li");
+      cell.dataset.icon = name;
+      const icon = document.createElement("moxi-ui-icon");
+      icon.setAttribute("name", name);
+      cell.append(icon, name);
+      return cell;
+    }));
+    icons.append(iconsHead, iconList);
+    list.append(tools, keyLine, items, icons);
     const pane = document.createElement("div");
     pane.slot = "pane";
     frame.append(list, pane);

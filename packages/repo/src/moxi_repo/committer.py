@@ -115,8 +115,9 @@ sits where it was, was too big: a piece of several candidates halves the step, a
 that can't be cut (one candidate, or the whole branch) doubles its limit (`slow`), from
 `PUSH_TIMEOUT` up to `MAX_PUSH_TIMEOUT`. That failure is written for the backoff and the
 doctor's warn row and opens no record, unless the piece can't be cut and timed out at
-`MAX_PUSH_TIMEOUT`. A remote that doesn't answer `ls-remote`, and any other failure, opens
-the push record as before, with the step and `slow` unchanged. A push that exits 0 in under
+`MAX_PUSH_TIMEOUT`; that record gives the command to push the branch once by hand. A
+remote that doesn't answer `ls-remote`, and any other failure, opens the push record as
+before, with the step and `slow` unchanged. A push that exits 0 in under
 half of `PUSH_TIMEOUT` doubles the step, and one in under half the next lower limit takes
 one off `slow`. A push the pre-push hook refused is read as the hook's refusal, and one
 that ran out of time while the hook ran as the hook running past the limit; the push's
@@ -2036,16 +2037,28 @@ def _ancestor(p: _Pass, older: str, newer: str) -> bool:
     return _g(p, "merge-base", "--is-ancestor", older, newer).returncode == 0
 
 
-def _failed(spec: Spec, p: _Pass, piece: _Piece, error: str, lines: list[str]) -> None:
-    """A failed push a person can act on: written for the backoff, with its record."""
+def _failed(spec: Spec, p: _Pass, piece: _Piece, error: str, lines: list[str], *,
+            fix: str | None = None) -> None:
+    """A failed push a person can act on: written for the backoff, with its record, whose
+    way on is `fix` where given."""
     remote, branch = piece.remote, piece.branch
     p.push_errors.append(f"{branch}: {error}" if branch else error)
     p.push_state[branch] = {"failed_at": _now(), "error": error, "lines": lines[-20:]}
     p.push_records[branch] = (
         f"repo: {spec.name} push of {branch} to {remote} failed: {error}"
         + "".join(f"\n  {x}" for x in lines[-20:]),
-        f"fix the remote or what refused the push; the first pass after "
+        fix or f"fix the remote or what refused the push; the first pass after "
         f"{_plain(spec.push_backoff_s)} s tries again (moxi repo commit {quote_arg(p.where.top)})")
+
+
+def _by_hand(spec: Spec, p: _Pass, piece: _Piece) -> str:
+    """The way on for a push that ran out of `MAX_PUSH_TIMEOUT`: the command that pushes
+    the branch once by hand, which has no time limit and runs the same hooks."""
+    remote, branch = piece.remote, piece.branch
+    ref = f"refs/heads/{branch}"
+    return (f"push it once by hand, which has no time limit: git -C "
+            f"{quote_arg(p.where.top)} push {quote_arg(remote)} {quote_arg(f'{ref}:{ref}')}; "
+            f"the first pass after {_plain(spec.push_backoff_s)} s then finds it sent")
 
 
 def _too_big(spec: Spec, p: _Pass, piece: _Piece, lines: list[str], *, held: str | None,
@@ -2054,7 +2067,8 @@ def _too_big(spec: Spec, p: _Pass, piece: _Piece, lines: list[str], *, held: str
     ran), or whose connection broke ("broke"), while the remote answered and didn't take
     it; `held` is the remote's tip when it is on the branch. A piece of several
     candidates: the next try sends half as many. One that can't be cut: the next try
-    waits twice as long, up to `MAX_PUSH_TIMEOUT`, and at that limit the record opens.
+    waits twice as long, up to `MAX_PUSH_TIMEOUT`, and at that limit the record opens,
+    giving the command to push the branch once by hand (`_by_hand`).
     Below it the failure is written for the backoff and the doctor's warn row only."""
     remote, branch, limit = piece.remote, piece.branch, int(piece.limit_s)
     sent = _count(p, piece.sha, f"^{held}") if held else None
@@ -2071,7 +2085,7 @@ def _too_big(spec: Spec, p: _Pass, piece: _Piece, lines: list[str], *, held: str
         p.push_step[branch] = _step_entry(piece.step, piece.slow + 1)
         error = f"{what}; the next try waits up to {int(PUSH_TIMEOUT * 2 ** (piece.slow + 1))} s"
     else:
-        _failed(spec, p, piece, what, lines)
+        _failed(spec, p, piece, what, lines, fix=_by_hand(spec, p, piece))
         return
     p.push_errors.append(f"{branch}: {error}")
     p.push_state[branch] = {"failed_at": _now(), "error": error, "lines": lines[-20:]}

@@ -16,7 +16,10 @@ It runs under `moxi.aio.run(workers=4, slow=0.5)` and:
    a worker's update check under a full cookie jar included, reaches the worker layer;
 6. reads its module snapshot (`moxi modules --json` and the page exports, in fresh
    processes on a worker thread) and serves the table it gives from the next request
-   on, reading it again when a module directory changes.
+   on, reading it again when a module directory changes. Until the snapshot has a
+   listing without an error, a module's address the table doesn't hold answers 503,
+   `{"error": "listing", "module": <name>}` with `Retry-After: 2`, not 404: the modules
+   are still being listed.
 
 The shell's own page (`moxi_ui.page`) is served in process at `/m/ui/`, its export
 mounted there in the table like any module's.
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -47,6 +51,7 @@ from importlib import metadata
 from typing import Any
 
 from moxi import files
+from moxi.names import is_module_name
 from moxi.paths import Layout
 from moxi_ui.loopback.api import (
     Page,
@@ -57,6 +62,7 @@ from moxi_ui.loopback.api import (
     guard,
     prove,
     remove_runtime,
+    response_headers,
     serve,
     write_runtime,
 )
@@ -105,6 +111,9 @@ WORKERS = 4
 SLOW = 0.5
 #: The longest the idle timer sleeps between two looks.
 IDLE_LOOK = 1.0
+#: The `Retry-After` of the 503 a module's address gets while the modules are still being
+#: listed.
+LISTING_RETRY = 2
 
 _log = logging.getLogger("moxi.ui")
 
@@ -481,10 +490,52 @@ class Shell:
                 _log.exception("removing the runtime file failed")
 
 
+def _module_of(raw: bytes) -> str | None:
+    """The module a raw path under `/m/<module>` addresses, the shell's own `ui` aside;
+    None for any other path."""
+    if not raw.startswith(b"/m/"):
+        return None
+    name = raw[3:].split(b"/", 1)[0].split(b"?", 1)[0]
+    if not name.isascii() or name == MODULE.encode("ascii"):
+        return None
+    text = name.decode("ascii")
+    return text if is_module_name(text) else None
+
+
+def _listing(send: Callable[..., Any], module: str,
+             listed: Callable[[], bool]) -> Callable[..., Any]:
+    """`send`, with a 404 sent while `listed()` is false made the 503 that says the
+    modules are still being listed. Every other answer goes out as it is."""
+    turned = False
+
+    async def sending(message: dict[str, Any]) -> None:
+        nonlocal turned
+        kind = message.get("type")
+        if kind == "http.response.start" and message.get("status") == 404 and not listed():
+            turned = True
+            body = json.dumps({"error": "listing", "module": module},
+                              separators=(",", ":")).encode("ascii")
+            message = {"type": "http.response.start", "status": 503,
+                       "headers": response_headers(extra=[
+                           ("Content-Type", "application/json"),
+                           ("Content-Length", str(len(body))),
+                           ("Retry-After", str(LISTING_RETRY))])}
+            await send(message)
+            await send({"type": "http.response.body", "body": body})
+            return
+        if turned and kind == "http.response.body":
+            return
+        await send(message)
+
+    return sending
+
+
 def _needing(snapshot: ModuleSnapshot, inner: ASGIApp) -> ASGIApp:
     """`inner`, with each request that needs the module snapshot (any path under `/m/`
     but the token routes, the worker answer and the sign-in) giving it the chance to look
-    for a changed module directory, and waiting for the first snapshot after the start."""
+    for a changed module directory, and waiting for the first snapshot after the start.
+    Until the snapshot is `listed`, a module's address `inner` answers with a 404 (its
+    checks passed, and the table holds no such route) gets the listing 503 instead."""
 
     async def layer(scope: dict[str, Any], receive: Callable[..., Any],
                     send: Callable[..., Any]) -> None:
@@ -494,6 +545,9 @@ def _needing(snapshot: ModuleSnapshot, inner: ASGIApp) -> ASGIApp:
                 snapshot.touch()
                 if snapshot.current is None:
                     await snapshot.ready()
+                module = _module_of(raw)
+                if module is not None and not snapshot.listed:
+                    send = _listing(send, module, lambda: snapshot.listed)
         await inner(scope, receive, send)
 
     return layer

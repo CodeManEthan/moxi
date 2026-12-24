@@ -27,6 +27,10 @@
 It runs under the install's claim on the core lock and never takes `install.lock`. Every
 manifest write holds loadout's manifest lock, so no lock file lands in the folder.
 
+While the manifest isn't there and loadout holds what it placed
+(`moxi_loadout.ledger.missing_manifest`), steps 1, 3 and 4 are skipped and its lines say
+why, so no example manifest stands in for the missing one.
+
 It returns 0, or one line per step that failed (the install then says setup failed);
 the steps after a failed one still run when they can.
 """
@@ -80,7 +84,16 @@ def setup(*, say: Callable[[str], object] = print,
         return f"loadout: its settings don't read: {exc}"
     loadout_dir = machine.source
     try:
-        if write_example(loadout_dir):
+        gone = ledger.missing_manifest(stores.manifest_path(loadout_dir))
+    except ledger.LedgerError as exc:
+        return f"loadout: {exc}"
+    if gone:
+        say(f"loadout: {gone[0]}; setup wrote no example, took no module skill over and "
+            "asked no global mode")
+        for line in gone[1:]:
+            say(line)
+    try:
+        if not gone and write_example(loadout_dir):
             say(f"loadout: wrote an example manifest, every item commented out: "
                 f"{stores.manifest_path(loadout_dir)}")
     except (OSError, LockTimeout) as exc:
@@ -89,9 +102,9 @@ def setup(*, say: Callable[[str], object] = print,
         harness_row.add(say=say)
     except (ConfigError, ledger.LedgerError, LockTimeout) as exc:
         failed.append(f"loadout: the opencode row wasn't added: {exc}")
-    manifest_ok = True
+    manifest_ok = not gone
     try:
-        for t in adoption.take(loadout_dir=loadout_dir, say=say):
+        for t in ([] if gone else adoption.take(loadout_dir=loadout_dir, say=say)):
             say(f"loadout: took over {t.module}/{t.placed.name} for {t.placed.harness}")
     except (ManifestError, LockTimeout) as exc:
         manifest_ok = False
