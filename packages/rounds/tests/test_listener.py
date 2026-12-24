@@ -97,4 +97,5 @@ def test_the_entry_point_names_a_module_of_the_standard_library_only():
                if name.partition(".")[0] not in sys.stdlib_module_names
                and name not in ("moxi_rounds", "moxi_rounds.listeners")]
     assert outside == []
-    assert listeners.LISTENERS == ((("ready",), "moxi_rounds.listener:ready"),)
+    assert listeners.LISTENERS == ((("ready",), "moxi_rounds.listener:ready"),
+                                   (("start",), "moxi_rounds.listener:start"))

@@ -321,6 +321,16 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unplaced=unplaced)
 
 
+def led_by(listed: Rounds, lead: str) -> Rounds:
+    """`listed` kept to the rounds `lead` leads (`Round.lead`), names compared with any
+    `@scope` left off. A round that can't be read names no lead and is left out."""
+    key = lead.split("@", 1)[0]
+    return dataclasses.replace(listed, rounds=tuple(
+        one for one in listed.rounds
+        if isinstance((one.lead or {}).get("name"), str)
+        and one.lead["name"].split("@", 1)[0] == key))
+
+
 def _not_started(summary, project, rows: list[dict]) -> tuple[dict, ...]:
     """`rows`, the ready rows of the round whose index summary is `summary`, less each
     stage the summary does not hold in its plan, or knows to be on hold (`project` the
@@ -1028,7 +1038,7 @@ def _error(error: RoundsError) -> dict:
 
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
-           "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "led_by", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
            "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",

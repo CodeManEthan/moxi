@@ -1,4 +1,5 @@
-"""The sweep at a session's start: what turns calls on `ready`.
+"""What turns calls at a session's start: the sweep on `ready`, and the start lines on
+`start` (`start_lines`).
 
 turns imports this module in a listener thread of the session's endpoint, at the first
 ask. It starts the sweep of leftover folders (`sweeping`) only when `sweep.at_start` and
@@ -43,6 +44,31 @@ def ready(event) -> None:
     return None
 
 
+def start(event) -> str | None:
+    """The start lines of a lead's or the queue tender's session (`start_lines`), at a
+    start, resume or `/clear`; None at a compaction and for a session they don't name.
+    Never raises into the session's start but the test fence's refusal."""
+    from .errors import UnfencedTest
+
+    if getattr(event, "event", None) != "start":
+        return None
+    from . import start_lines
+
+    if getattr(event, "source", None) not in start_lines.SOURCES:
+        return None
+    env = getattr(event, "env", None) or dict(os.environ)
+    try:
+        found = start_lines.lines(env, cwd=start_lines.cwd_of(event, env))
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a session's start goes on without the lines
+        import logging
+
+        logging.getLogger("moxi.rounds.start_lines").exception("the start lines failed")
+        return None
+    return "\n".join(found) or None
+
+
 def due(started) -> bool:
     """Whether the run whose start time the file `started` holds began more than
     `EVERY_S` ago. A file that is missing or holds no time it can read is due: the
@@ -66,4 +92,4 @@ def _spawn() -> int:
                            detached=True, output=os.devnull)
 
 
-__all__ = ["EVERY_S", "ARGV", "ready", "due"]
+__all__ = ["EVERY_S", "ARGV", "ready", "start", "due"]

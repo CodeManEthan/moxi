@@ -108,7 +108,13 @@ def test_rounds_announces_interface_13_with_next_line_beside_10_and_12():
     assert found.api.next_line is api.next_line
     for iface in (10, 12):
         assert modules.load("rounds", interface=iface).ok
-    assert not modules.load("rounds", interface=14).ok
+
+
+def test_rounds_announces_interface_14_with_drive_due():
+    found = modules.load("rounds", interface=14)
+    assert found.ok
+    assert found.api.drive_due is api.drive_due
+    assert not modules.load("rounds", interface=15).ok
 
 
 # -- queue_work() ------------------------------------------------------------------------

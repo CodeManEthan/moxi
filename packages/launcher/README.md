@@ -2047,6 +2047,13 @@ it lists KEY's handoffs in the folder of KEY's newest launch (that launch's dire
 no launch is read in this directory's folder. It says on stderr which folder it read, and
 `--json` gives the launch it took the folder from as `launch` (null when none).
 
+Other modules read a seat's handoffs through the read API (interface 15):
+`seat_handoff(key)` gives the newest handoff file of KEY, picked or not, in the same folder
+`--key` reads, with when it was last written (`{"path", "written_at"}`, or None), and
+`start_skipped(env)` says whether a session's start shows its seat no lines of its own: a
+headless launch, a fork, or a session started inside a launch another endpoint holds.
+Neither marks a handoff picked or claims a launch; rounds' start lines read both.
+
 ## Acting on launched sessions
 
 The launcher can act on a session it launched: relaunch it, exit it, resume it, recycle it

@@ -30,6 +30,8 @@
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     own_sessions(env) -> frozenset          # interface 9: the caller's launch's session ids
     seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
+    seat_handoff(key) -> dict | None        # interface 15: a seat's newest handoff file
+    start_skipped(env) -> bool              # interface 15: a start that shows a seat nothing
     ask_approval, read_approval, use_approval, free_approval  # interface 11: a module's
                                             # request for one act of the user's (`approvals`)
     ask_approval(..., no_agent=True)        # interface 14: a request no agent asks
@@ -235,6 +237,16 @@ the row took. Names are compared qualified, the global scope bare. It raises `Bu
 (the log held past `timeout_s`), `moxi.store.StoreTooNew` or `moxi.config.ConfigError`
 (the presets file) when it can't read, and writes nothing but an older log's schema
 update.
+
+**A seat's newest handoff** (interface 15): `seat_handoff(key)` gives the newest handoff
+file of the seat `key`, picked or not, in the seat's own handoff folder (the folder of its
+newest launch, else that of `cwd`), as `{"path", "written_at"}`, `written_at` the file's
+last write as the launch log stamps times; None with no such folder or file
+(`handoffs.seat_written`). `start_skipped(env)` says whether a session's start shows its
+seat no lines of its own: a headless launch, a fork, or a session started from inside a
+launch another endpoint holds (`listen_handoff.start_skipped`). Both read only: neither
+marks a handoff picked nor claims a launch, and each writes nothing but an older log's
+schema update.
 
 **A seat's name typed by an agent**: a launch an agent makes itself that types a seat's
 name, without going through that seat, is refused (`seat-name`, exit 3) before comms is
@@ -2370,6 +2382,27 @@ def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
 SeatName = seat_names.SeatName
 
 
+def seat_handoff(key: str, *, cwd: str | Path | None = None, timeout_s: float = 1.0,
+                 env: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """Interface 15: the newest handoff file of the seat `key`, picked or not, as
+    `{"path", "written_at"}`, or None (`handoffs.seat_written`). `cwd` is the folder whose
+    handoff folder a key with no launch is read in, this directory by default;
+    `timeout_s` bounds the wait for the launch log. Marks nothing picked. Raises
+    `moxi.store.StoreTooNew` when a newer launcher wrote the launch log."""
+    return handoffs.seat_written(key, cwd=cwd, env=env, timeout_s=timeout_s)
+
+
+def start_skipped(env: Mapping[str, str] | None = None) -> bool:
+    """Interface 15: whether the start of the session whose environment is given (this
+    process's by default) shows its seat no lines of its own: its launch is headless, a
+    fork, or held by another endpoint that still runs (`listen_handoff.start_skipped`).
+    Claims nothing. Raises `moxi.store.StoreTooNew` when a newer launcher wrote the
+    launch log."""
+    from . import listen_handoff
+
+    return listen_handoff.start_skipped(os.environ if env is None else env)
+
+
 def seat_name(name: str, scope: str | None = None, request_id: str | None = None, *,
               timeout_s: float = 1.0) -> SeatName | None:
     """Interface 10: whether the comms name `name` in `scope` is a seat's, and which name
@@ -2830,11 +2863,13 @@ __all__ = [
     "reports_to_it",
     "reuse_mismatch",
     "running",
+    "seat_handoff",
     "seat_name",
     "session_roots",
     "settable_rows",
     "slots_here",
     "stage_jobs",
+    "start_skipped",
     "stuck",
     "turn_result_path",
     "typed_yes",

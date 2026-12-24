@@ -17,6 +17,10 @@
   or the fix job's session cap fails `marked-run-bound` or `session-cap`. `queue release
   JOB` starts a re-queued job at the next tick; `stage_jobs` rows carry `reason` and
   `requeues` (interface 16).
+- Interface 15 adds `seat_handoff(key)`, the newest handoff file of a seat and when it
+  was written, and `start_skipped(env)`, whether a session's start shows its seat no
+  lines of its own (a headless launch, a fork, a session started inside a launch). Both
+  read only.
 - The sessions shown a request are known by their id and their comms name, never by the
   OS user's name, which every session of that user shares: a yes typed in a session that
   never showed the request doesn't count from another one's showing.
