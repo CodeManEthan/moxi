@@ -442,7 +442,8 @@ def test_one_pass_keeps_the_first_push_error_time(tmp_path, monkeypatch):
     repo_api = types.SimpleNamespace(
         Spec=lambda **kwargs: kwargs,
         commit=lambda spec, wait_s: types.SimpleNamespace(
-            left=(), pushed=(), pushed_part=(), push_error=next(refusals)))
+            status="committed", left=(), pushed=(), pushed_part=(),
+            push_error=next(refusals)))
     monkeypatch.setattr(watch, "_repo_api", lambda: repo_api)
     ticks = iter(datetime.datetime(2026, 1, 1, 0, minute, tzinfo=datetime.UTC)
                  for minute in range(60))

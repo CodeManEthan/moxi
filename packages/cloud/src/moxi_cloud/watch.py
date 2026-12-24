@@ -8,9 +8,11 @@ branch is not pushed: the watcher leaves that clone alone and says so, so
 nothing reaches the host unscanned through the watcher.
 
 The branch's `<id>` is made at the VM's first commit and kept in the state file, so every
-clone and every later watcher in the VM uses the one branch name. A push that failed is
-tried again by a later pass, with or without a new change: repo's committer keeps the
-time between tries, and only the last pass at a stop goes ahead of it.
+clone and every later watcher in the VM uses the one branch name. Each clone the watcher
+makes the branch in holds the id in its own git config too, and a pass whose state has
+none takes it from there. A push that failed is tried again by a later pass, with or
+without a new change: repo's committer keeps the time between tries, and only the last
+pass at a stop goes ahead of it.
 """
 
 from __future__ import annotations
@@ -35,6 +37,9 @@ STATE_FILE = "watch.json"
 PID_FILE = "watch.pid"
 LOCK_FILE = "watch.lock"
 HOOK_FILE = "watch-hook.json"
+#: The key of a clone's own git config that holds the id of the branch made there.
+BRANCH_ID_KEY = "moxi-cloud.notes-branch-id"
+BRANCH_ID = re.compile(r"[0-9]{8}t[0-9]{4}-[0-9a-f]{6}")
 SETTLE_S = 15.0
 SETTLE_MAX_S = 45.0
 STOP_PASS_TIMEOUT_S = 30.0
@@ -43,9 +48,10 @@ PUSH_WARN_S = 300.0
 PUSH_RETRY_S = 60
 #: A commit interval no clone has waited out: a pass with it only pushes.
 PUSH_ONLY_INTERVAL_S = 100 * 365 * 86400
-#: What a clone's row in the state keeps from one pass to the next: the failed push and
-#: when the first of the failures in a row was, the last commit a push sent, and, while
-#: the default branch isn't known, when origin was asked for it and what came of that.
+#: What the state keeps of a clone from one pass to the next, by the clone's path and
+#: through passes that don't find it: the failed push and when the first of the failures
+#: in a row was, the last commit a push sent, and, while the default branch isn't known,
+#: when origin was asked for it and what came of that.
 KEPT_KEYS = ("push_error", "push_error_since", "pushed_tip", "default_asked")
 
 
@@ -121,6 +127,12 @@ def watcher_running(env=None) -> bool:
 def _new_branch_id() -> str:
     now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dt%H%M")
     return f"{now}-{_secrets.token_hex(3)}"
+
+
+def _held_branch_id(clone: str) -> str | None:
+    """The branch id the clone's own git config holds, when it is a well-formed one."""
+    ran = git.run(["config", "--local", "--get", BRANCH_ID_KEY], cwd=clone)
+    return ran.out if ran.ok and BRANCH_ID.fullmatch(ran.out) else None
 
 
 def _now_stamp() -> str:
@@ -259,11 +271,10 @@ def _hand_commit_block(clone: str, rev: str, default_ref: str) -> bool:
     """True when `rev`, the session branch or HEAD, holds a commit the default branch
     doesn't have that the watcher didn't both author and commit, or git can't say: it
     would be pushed unscanned. An amended commit keeps its author; its committer is
-    whoever amended it."""
-    ran = git.run(["log", "--format=%ae%n%ce", f"{default_ref}..{rev}"], cwd=clone)
-    return not ran.ok or any(
-        email.strip() and not email.strip().endswith("@moxi-cloud.invalid")
-        for email in ran.out.splitlines())
+    whoever amended it. Each email is printed in `<>`, so an empty one is still a line."""
+    ran = git.run(["log", "--format=<%ae>%n<%ce>", f"{default_ref}..{rev}"], cwd=clone)
+    return not ran.ok or not all(re.fullmatch(r"<.+@moxi-cloud\.invalid>", line)
+                                 for line in ran.out.splitlines())
 
 
 def _dirty_notes(clone: str) -> list[str]:
@@ -351,11 +362,11 @@ def discover(env=None, cwd=None) -> list:
     return _discovery(env, cwd)[0]
 
 
-def _save_clone(env, state: dict, item, info: dict, *, settled: bool,
-                last: bool) -> str | None:
-    """Commit what changed in one clone, when it has `settled`, and push what its branch
-    has that the remote doesn't. Writes what a reader is told into `info`, and returns
-    why this pass's push failed."""
+def _save_clone(env, state: dict, item, info: dict, *, commit: bool, push: bool,
+                push_retry_s: float) -> str | None:
+    """With `commit`, commit what changed in one clone; with `push`, push what its branch
+    has that the remote doesn't, unless a push failed less than `push_retry_s` ago. Writes
+    what a reader is told into `info`, and returns why this call's push failed."""
     clone = item.path
     branch_id = state.get("branch_id")
     want = BRANCH_PREFIX + (branch_id or "<id>")
@@ -365,12 +376,12 @@ def _save_clone(env, state: dict, item, info: dict, *, settled: bool,
     if branch != want and branch_id and _tip(clone, f"refs/heads/{want}"):
         info["reason"] = elsewhere
         return None
-    committing = settled and bool(_dirty_notes(clone))
+    committing = commit and bool(_dirty_notes(clone))
     due = committing or (
-        branch == want and _unpushed(clone, want, info.get("pushed_tip"))[0] > 0)
+        push and branch == want and _unpushed(clone, want, info.get("pushed_tip"))[0] > 0)
     if due and not _recorded_default(clone):
         asked = info.get("default_asked")
-        if last or not asked or time.time() - asked["at"] >= PUSH_RETRY_S:
+        if not asked or time.time() - asked["at"] >= PUSH_RETRY_S:
             asked = {"at": time.time(), "why": _record_default(clone)}
         if asked["why"]:
             info["default_asked"] = asked
@@ -398,28 +409,35 @@ def _save_clone(env, state: dict, item, info: dict, *, settled: bool,
             # On disk before the branch is: a watcher that ends here is followed by one
             # that knows the branch as its own.
             _write_state(env, state)
-        switched = git.run(["checkout", "-q", "-b", want], cwd=clone)
-        if not switched.ok:
-            info["reason"] = f"can't switch to {want}: {switched.line()}"
-            return None
+        for args in (["config", "--local", "--replace-all", BRANCH_ID_KEY, branch_id],
+                     ["checkout", "-q", "-b", want]):
+            ran = git.run(args, cwd=clone)
+            if not ran.ok:
+                info["reason"] = f"can't switch to {want}: {ran.line()}"
+                return None
     try:
         repo_api = _repo_api()
         if repo_api is None:
             raise RuntimeError("repo is not installed")
         spec = repo_api.Spec(
-            name=SPEC_PREFIX + item.name, root=Path(clone), paths=("notes",),
+            # The committer also pushes each branch whose push failed under the spec's
+            # name. With the id in it, that is only ever this branch, which was checked.
+            name=f"{SPEC_PREFIX}{item.name}.{branch_id}", root=Path(clone),
+            paths=("notes",),
             author=(f"cloud session {branch_id}", f"{branch_id}@moxi-cloud.invalid"),
             # The committer pushes on a pass that is too early to commit as well.
             min_interval_s=0 if committing else PUSH_ONLY_INTERVAL_S,
             message=lambda changes: (f"notes: {len(changes)} paths from cloud "
                                      f"session {branch_id}"),
-            prepare="moxi_cloud.watch:prepare", push="origin",
-            push_backoff_s=0 if last else PUSH_RETRY_S)
+            prepare="moxi_cloud.watch:prepare", push="origin" if push else None,
+            push_backoff_s=push_retry_s)
         result = repo_api.commit(spec, wait_s=5)
     except Exception as exc:  # noqa: BLE001
         return str(exc)
     for path, why in result.left:
         info["held"].append({"path": path, "rule": why})
+    if result.status not in ("committed", "clean", "throttled"):
+        info["reason"] = f"the commit failed: {result.detail or result.status}"
     if result.push_error:
         return result.push_error
     if want in result.pushed:
@@ -447,13 +465,23 @@ def _note_unpushed(state: dict, item, info: dict, error: str | None) -> None:
         info.pop("push_error_since", None)
 
 
+def _may_hold_up(row: tuple) -> tuple[bool, bool, bool]:
+    """The last pass's order: a clone comes later when git's index lock is there, which a
+    commit waits for; when origin must be asked for its default branch; and when its last
+    push failed."""
+    item, info = row
+    return (os.path.exists(os.path.join(item.path, ".git", "index.lock")),
+            _recorded_default(item.path) is None, "push_error" in info)
+
+
 def one_pass(env=None, cwd=None, *, ready_paths: set[str] | None = None,
              starter: str = "watch", last: bool = False) -> dict:
     """One watcher pass. Returns the state dict written.
 
     It commits the clones in `ready_paths` (None: every one) and tries each push that
-    waits. The `last` pass, at a stop, tries them however short ago one failed, and takes
-    the clones whose remote is failing after the others, so none waits on a dead remote."""
+    waits. The `last` pass, at a stop, commits every clone before it pushes any, and then
+    tries each push once, however short ago one failed. A clone that may hold the others
+    up goes after them."""
     from moxi import modules
     state = read_state(env)
     state.setdefault("since", _now_stamp())
@@ -465,24 +493,31 @@ def one_pass(env=None, cwd=None, *, ready_paths: set[str] | None = None,
     elif not modules.available("secrets"):
         missing = "secrets is not installed"
     present, skipped = ([], {}) if missing else _discovery(env, cwd)
-    previous = state.get("clones") if isinstance(state.get("clones"), dict) else {}
-
-    def kept(item) -> dict:
-        old = previous.get(item.name)
-        if not isinstance(old, dict) or old.get("path") != item.path:
-            return {}
-        return {key: old[key] for key in KEPT_KEYS if old.get(key)}
-
+    if not BRANCH_ID.fullmatch(str(state.get("branch_id"))):
+        state.pop("branch_id", None)
+        for held in filter(None, (_held_branch_id(item.path) for item in present)):
+            state["branch_id"] = held
+            break
+    kept = state.get("kept") if isinstance(state.get("kept"), dict) else {}
+    rows = [(item, {"path": item.path, "not_pushed": [], "held": [],
+                    **(kept.get(item.path) or {})}) for item in present]
     if last:
-        present = sorted(present, key=lambda item: bool(
-            kept(item).keys() & {"push_error", "default_asked"}))
+        for _, info in rows:
+            info.pop("default_asked", None)
+    # In the last pass every clone is checked again before its push.
+    for commit, push in ((True, False), (False, True)) if last else ((True, True),):
+        if last:
+            rows.sort(key=_may_hold_up)
+        for item, info in rows:
+            settled = ready_paths is None or os.path.realpath(item.path) in ready_paths
+            error = _save_clone(env, state, item, info, commit=commit and settled,
+                                push=push, push_retry_s=0 if last else PUSH_RETRY_S)
+            _note_unpushed(state, item, info, error)
     clones_state = dict(skipped)
-    for item in present:
-        info = {"path": item.path, "not_pushed": [], "held": [], **kept(item)}
-        settled = ready_paths is None or os.path.realpath(item.path) in ready_paths
-        error = _save_clone(env, state, item, info, settled=settled, last=last)
-        _note_unpushed(state, item, info, error)
+    for item, info in rows:
         clones_state[item.name] = info
+        kept[item.path] = {key: info[key] for key in KEPT_KEYS if info.get(key)}
+    state["kept"] = {path: row for path, row in kept.items() if row}
     state["clones"] = clones_state
     state["watching"] = len(present)
     if missing:
