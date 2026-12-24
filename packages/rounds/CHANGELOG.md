@@ -33,6 +33,8 @@
   history says `park marked` for an old `hold.marked` event as for `stage.parked`. The
   feed's field keeps its name, `on_hold`.
 - A push that runs past its time limit gives the command to push once by hand.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The index's worker processes start the same way from every folder.
 - `moxi usage limits` and the page name the day of both times of a reset ahead of
   schedule when they fall on different days in the shown zone: `reset early at Dec 19
   4:01 PM, 88% used before, ahead of today 6:52 PM`, where the second time had no day.
