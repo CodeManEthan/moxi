@@ -7,7 +7,9 @@
 // - 4.5:1 for `bg` on each solid fill, as on a filled button, and for `on-accent` on
 //   `accent`;
 // - 3:1 (a mark that isn't text) for `border` and `border-strong` on every page
-//   background, and for each chart series on the page's main and raised backgrounds;
+//   background, and for each chart series on `bg-raised`, the card a chart is drawn on;
+//   each series is a colour of its own, none of them a state colour, and the first, which
+//   the Status line page's sample draws a terminal's cyan in, holds 3:1 on `bg-sunken`;
 // - 1.04:1 between `bg-raised` and `bg`, with every text colour still at 4.5:1 on
 //   `bg-raised`;
 // - 3:1 between a meter's used part and `track`. `track` is a quiet ground and has no
@@ -31,9 +33,11 @@ const BACKGROUNDS = ["bg", "bg-raised", "bg-sunken", "bg-hover"];
 const SOFT = ["accent-soft", "error-soft", "warn-soft", "live-soft", "launching-soft", "selected-soft",
               "attention-soft", "add-soft", "del-soft", "state-yours-soft"];
 const FILLS = ["accent", "error", "live", "launching", "selected", "attention"];
-const MARKS = ["border-strong", "series-1", "series-2", "series-3", "series-4", "series-5", "series-6"];
+const MARKS = ["border-strong"];
 const BORDERS = ["border", "border-strong"];
 const METER_USED = ["text-dim", "warn", "error", "text-faint"];
+const SERIES = ["series-1", "series-2", "series-3", "series-4", "series-5", "series-6"];
+const STATES = ["state-done", "state-yours", "state-failed", "ok", "warn", "error", "danger", "attention"];
 
 /** WCAG relative luminance of `#rrggbb`. */
 function luminance(hex) {
@@ -84,6 +88,7 @@ function pairs() {
   for (const fill of FILLS) out.push(["bg", fill, 4.5]);
   out.push(["on-accent", "accent", 4.5]);
   for (const mark of MARKS) for (const bg of ["bg", "bg-raised"]) out.push([mark, bg, 3]);
+  for (const series of SERIES) out.push([series, "bg-raised", 3]);
   return out;
 }
 
@@ -144,6 +149,20 @@ for (const set of Object.keys(tokens.$sets)) {
       if (ratio < 4.5) failed.push(`${name} on its ${TINT_PERCENT}% tint: ${ratio.toFixed(2)} < 4.5`);
     }
     assert.deepEqual(failed, []);
+  });
+
+  test(`${set} draws six chart series apart from each other and from every state colour`, (t) => {
+    const series = SERIES.map(value);
+    assert.equal(new Set(series).size, 6);
+    const states = STATES.map(value);
+    for (const [at, name] of SERIES.entries()) {
+      assert.ok(!states.includes(series[at]), `${name} is a state colour`);
+      const on = (bg) => contrast(series[at], value(bg)).toFixed(2);
+      t.diagnostic(`${set} ${name} ${series[at]}: ${on("bg-raised")}:1 on bg-raised, ${on("bg")}:1 on bg`);
+    }
+    const cyan = contrast(value("series-1"), value("bg-sunken"));
+    t.diagnostic(`${set} series-1 on bg-sunken: ${cyan.toFixed(2)}:1`);
+    assert.ok(cyan >= 3, `series-1 on bg-sunken: ${cyan.toFixed(2)} < 3`);
   });
 
   test(`${set} keeps a meter's used part at 3:1 against its track`, () => {

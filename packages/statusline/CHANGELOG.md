@@ -4,6 +4,8 @@
 
 - Detection makes its throwaway repository through the core's git call (`moxi.git`). A
   `GIT_DIR` in your environment no longer makes it touch the repository that names.
+- The page's sample draws a terminal's cyan in the theme's first chart colour, a blue, as
+  the chart colours become blues, violets and a pink.
 
 ## 0.1.2 (2026-12-19)
 
