@@ -3,8 +3,9 @@
 through the public API. The first line, the record path, the submit window tied at the
 run's start, held steers, the prompt's hold kept open by id and asked or let go later,
 the commands and the live facts; and Claude's prompt hold, which runs in one call. Those
-skip where this Python can't serve the leg (Windows); the endpoint's refusal there, in
-process and as `moxi-turns-endpoint --harness pi`, runs on every system."""
+skip where turns serves no Pi leg (Windows, where Node can't open the socket); the
+endpoint's refusal, in process and as `moxi-turns-endpoint --harness pi`, runs on every
+system."""
 
 from __future__ import annotations
 
@@ -32,9 +33,9 @@ from moxi_turns.listeners import Listener, Registry
 from moxi_turns.pi_endpoint import NAME, RELEASE_REASONS, PiHarness
 from moxi_turns.results import Fired
 
-#: Why a case that serves the leg skips where this Python has no Unix socket server.
-NO_LEG = "Windows: the leg's mod.sock is a Unix socket, which Python can't serve there"
-needs_leg = pytest.mark.skipif(not leg.serves(), reason=NO_LEG)
+#: Why a case that serves the leg skips where turns serves no Pi leg.
+NO_LEG = "Windows: Pi's extension runs in Node, which can't open the leg's Unix socket there"
+needs_leg = pytest.mark.skipif(not pi_endpoint.pi_leg_available(), reason=NO_LEG)
 
 #: What the prompt row fires, per test; `fire` answers it with no text of its own.
 FIRED: list = []
@@ -76,7 +77,7 @@ def firing() -> Registry:
 
 @pytest.fixture
 def pi(turns_env):
-    if not leg.serves():
+    if not pi_endpoint.pi_leg_available():
         pytest.skip(NO_LEG)
     made = []
 
@@ -151,6 +152,8 @@ def test_the_first_line_names_pi_the_leg_and_the_table(pi):
     assert s.info["mod_version"] == "0.1.0"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: Pi is refused there first, in words of its own")
 def test_where_this_python_serves_no_leg_pi_is_refused_in_its_own_words(monkeypatch,
                                                                         tmp_path):
     monkeypatch.setattr(leg, "_Server", None)
@@ -165,11 +168,24 @@ def test_where_this_python_serves_no_leg_pi_is_refused_in_its_own_words(monkeypa
         ClaudeHarness(io.BytesIO(), pid=os.getpid()).serve(str(tmp_path / "mod.sock"))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows: Node there can't open the socket")
+def test_on_windows_pi_is_refused_though_the_leg_is_served(tmp_path):
+    assert leg.serves()
+    assert not turns.pi_leg_available()
+    harness = PiHarness(io.BytesIO(), pid=os.getpid())
+    with pytest.raises(OSError) as caught:
+        harness.serve(str(tmp_path / "mod.sock"))
+    assert str(caught.value) == pi_endpoint.NO_LEG_WINDOWS
+    assert "Node" in str(caught.value) and harness.server is None
+    assert not (tmp_path / "mod.sock").exists()
+
+
 @pytest.mark.parametrize("server", [None, object()])
 def test_the_pi_leg_is_available_where_this_python_serves_the_leg(monkeypatch, server):
     monkeypatch.setattr(leg, "_Server", server)
     assert turns.pi_leg_available is pi_endpoint.pi_leg_available
-    assert turns.pi_leg_available() is (server is not None) is leg.serves()
+    assert leg.serves() is (server is not None)
+    assert turns.pi_leg_available() is (server is not None and sys.platform != "win32")
     assert "pi_leg_available" in turns.__all__
 
 
@@ -188,7 +204,8 @@ def test_where_this_python_serves_no_leg_the_endpoint_starts_failed_naming_mod_s
     first = json.loads(done.stdout.splitlines()[0])
     assert (first["op"], first["leg"]) == (leg.LINE_FAILED, leg.LEG)
     where, why = first["error"].removeprefix("cannot listen on ").rsplit(": ", 1)
-    assert why == pi_endpoint.NO_LEG_SERVER
+    assert why == (pi_endpoint.NO_LEG_WINDOWS if sys.platform == "win32"
+                   else pi_endpoint.NO_LEG_SERVER)
     assert os.path.basename(where) == protocol.MOD_SOCK
     assert where.startswith(os.environ["MOXI_TURNS_RUNTIME_DIR"])
     assert not os.path.exists(where)

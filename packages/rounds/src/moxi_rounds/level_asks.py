@@ -17,7 +17,16 @@ takes the level at once when the build's kind needs its target red and the targe
 `reason` takes it at once when a reason is recorded with the act; `wait` takes nothing.
 The level line written then names the question (`asked`), so the answer (`answered`)
 sets the level on every build whose newest level line still names it: a yes the level
-asked, a no the level option b names, each with `agreed` the ruling.
+asked, a no the level option b names, an option of a hurry question the level it names,
+each with `agreed` the ruling.
+
+**A kind's level whole.** A commission with a kind, and a release from the level that
+never runs of a build with one, give the build its kind's level the same way
+(`kind_placed`): a build of the round's kind takes the level `round_kind` gives, with the
+ruling that agreed to it, or with the open hurry question in `asked`, whose answer then
+moves it; a build of another kind takes its kind's level, unless the newest standing answer
+of the operator's about that level (`answer_about`) is a no, which gives the level option b
+names. Either then does what `placed` does for a level that asks.
 
 **The round's kind.** A ruling of the round may name the kind its work goes in at
 (`build_kind`). The newest such ruling that stands is the round's kind, and `round_kind`
@@ -110,6 +119,23 @@ def agreed(state: states.State, level: str) -> str | None:
             return ruling.id
         if ruling.rules in chosen and chosen[ruling.rules].get(ruling.chose) == level:
             return ruling.id
+    return None
+
+
+def answer_about(state: states.State, level: str) -> tuple[str, str] | None:
+    """The newest standing answer of the operator's about `level` for the round, as the
+    ruling's id and `YES` or `NO`: a yes or a no to a question about it, or the option of
+    a hurry question that gives it, a yes. None when none stands."""
+    asked = {question.id for question in state.questions if question.about == about(level)}
+    chosen = {question.id: hurry_levels(question) for question in state.questions
+              if is_hurry_question(question)}
+    for ruling in reversed(state.rulings):
+        if not stands(ruling):
+            continue
+        if ruling.rules in asked and ruling.chose in (YES, NO):
+            return str(ruling.id), str(ruling.chose)
+        if ruling.rules in chosen and chosen[ruling.rules].get(ruling.chose) == level:
+            return str(ruling.id), YES
     return None
 
 
@@ -379,6 +405,46 @@ def placed(state: states.State, stage: str, *, level: levels.Level,
                   why=f"until the operator answers it goes in at {below.name}")
 
 
+def kind_placed(state: states.State, stage: str, *, kind: kind_guards.Kind,
+                configured: tuple[levels.Level, ...], kinds: dict[str, kind_guards.Kind],
+                rank: int, base: dict, reason: str | None, settings,
+                env=None) -> Placed:
+    """The level line a build of the kind `kind` takes when it is given its kind's level
+    whole: by a commission with the kind, or a release from the level that never runs.
+    A build of the round's kind takes the level `round_kind` gives: with the ruling that
+    agreed to it, or with the open hurry question in `asked`, else as `placed` places it.
+    A build of another kind takes its kind's level, unless the newest standing answer
+    about a level that asks is a no: then the level option b names, agreed by that
+    ruling, and no question is put. `base` holds the line's other fields, as `placed`
+    takes them."""
+    by_name = {one.name: one for one in configured}
+    line = {**base, "rank": rank}
+    given = round_kind(state, configured=configured, kinds=kinds)
+    if given is not None and given.kind == kind.name and given.level in by_name:
+        level = by_name[given.level]
+        fields = {**line, "level": level.name, "as_set": as_set(configured, level)}
+        if given.agreed is not None:
+            return Placed({**fields, "agreed": given.agreed},
+                          why=f"the round's kind {kind.name}, agreed by {given.agreed}")
+        waiting = next((one for one in state.questions if one.id == given.asked), None)
+        if not level.asks:
+            if is_hurry_question(waiting):
+                return Placed({**fields, "asked": waiting.id},
+                              why="the round's kind; the answer sets its level")
+            return Placed(fields)
+    else:
+        level = by_name[kind.level]
+        answer = answer_about(state, level.name) if level.asks else None
+        if answer is not None and answer[1] == NO:
+            below = levels.below(configured)
+            return Placed({**line, "level": below.name, "as_set": as_set(configured, below),
+                           "agreed": answer[0]},
+                          why=f"the operator said no to {level.name} in {answer[0]}, and "
+                              "that answer holds; mark it to ask again")
+    return placed(state, stage, level=level, configured=configured, kind=kind, rank=rank,
+                  base=base, reason=reason, settings=settings, env=env)
+
+
 def _keeps_urgent_place(state: states.State, stage: str, record: dict | None) -> bool:
     """Whether the stage's build holds the urgent place in the merge queue: an urgent mark
     and no level on record, or a level line whose `as_set` keeps it."""
@@ -413,15 +479,21 @@ def answered(state: states.State, question: states.Question, chose: str | None, 
              configured: tuple[levels.Level, ...]) -> list[dict]:
     """The level lines an answer to a level question writes: for every open build whose
     newest level line names the question as `asked`, the level asked on a yes and the
-    level `below` gives on a no, each agreed by the ruling. Nothing for any other
-    answer, or a level no longer configured."""
-    if not is_level_question(question) or chose not in (YES, NO):
+    level `below` gives on a no, and for a hurry question the level its option names,
+    each agreed by the ruling. Nothing for any other answer, or a level no longer
+    configured."""
+    if is_hurry_question(question):
+        given = next((one for one in configured
+                      if one.name == hurry_levels(question).get(chose or "")), None)
+    elif is_level_question(question) and chose in (YES, NO):
+        name = str(question.about)[len(ABOUT):]
+        level = next((one for one in configured if one.name == name), None)
+        given = (None if level is None
+                 else level if chose == YES else levels.below(configured))
+    else:
         return []
-    name = str(question.about)[len(ABOUT):]
-    level = next((one for one in configured if one.name == name), None)
-    if level is None:
+    if given is None:
         return []
-    given = level if chose == YES else levels.below(configured)
     lines = []
     for stage in dict.fromkeys(one.stage for one in builds.builds(state)):
         newest = levels.recorded(state, stage)
@@ -453,12 +525,14 @@ __all__ = [
     "about",
     "above",
     "agreed",
+    "answer_about",
     "answered",
     "as_set",
     "hurry_entry",
     "hurry_levels",
     "is_hurry_question",
     "is_level_question",
+    "kind_placed",
     "move_waiting",
     "open_hurry",
     "open_question",

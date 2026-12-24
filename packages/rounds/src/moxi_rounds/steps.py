@@ -263,7 +263,10 @@ class Seen:
     stage's target systems reads of the repo's settings now (`system_check.Now`), None
     where it was not read; `places_left`, what the check has left at `head` of the places
     its project names, once one of them cut it there and no whole check there counts
-    (`check_places.places_left`), else None. What was read for
+    (`check_places.places_left`), else None; `answered`, the commits since the lead's
+    done-when answer and the ones a merge of the target covered, `(since, covered)`,
+    None where the build has no such answer, and `since` None where git could not give
+    the commits. What was read for
     the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -299,6 +302,7 @@ class Seen:
     render: render_step.Owed | None = None
     systems: system_check.Now | None = None
     places_left: check_places.PlacesLeft | None = None
+    answered: tuple[tuple[str, ...] | None, tuple[str, ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -1047,12 +1051,16 @@ def _is_of_a_stage(step: str) -> bool:
     return flows.STEPS.get(step, flows.STAGE) == flows.STAGE
 
 
-def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -> Step:
+def _read(state: states.State, step: str, entry: Mapping | None, about: Asked, *,
+          ignore_skip: bool = False) -> Step:
     if step == done_when.STEP and about.stage is not None:
         entry = checking.stage_entry(state, step, about.stage) or entry
     # The questions step's own row reads its skip: such a skip lets a stage past the
     # questions it lists, and the stage is held again by one asked afterwards.
-    if step != QUESTIONS and skips.is_skipped(state, step, about.stage):
+    # `ignore_skip` reads the row as if the skip were not there, so a done-when line
+    # can see an answer given before the skip.
+    if (not ignore_skip and step != QUESTIONS
+            and skips.is_skipped(state, step, about.stage)):
         return Step(step, SKIPPED, stage=about.stage, entry=entry)
     row = row_of(step, entry)
     if row is not None:
@@ -1105,15 +1113,19 @@ def of(state: states.State, *, name: str = "ROUND",
 def one(state: states.State, step: str, stage: str | None = None, *,
         name: str = "ROUND", on_closed: Callable[[str], bool] | None = None,
         register: states.State | None = None,
-        seen: Mapping[str, Seen] | None = None) -> Step | None:
+        seen: Mapping[str, Seen] | None = None,
+        ignore_skip: bool = False) -> Step | None:
     """The step `step` of the round, for the stage `stage` when it is a step of one
     stage; None when the round's flow has no such step, or the stage has none. The
-    questions step asked of a stage reads the questions that hold that stage."""
+    questions step asked of a stage reads the questions that hold that stage. With
+    `ignore_skip`, a skip of the step is left out and the row is read."""
     if not _has(step, stage, seen, state):
         return None
     for found, entry in _ordered(state):
         if found == step:
-            return _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
+            return _read(state, step, entry,
+                         Asked(name, stage, on_closed, register, seen),
+                         ignore_skip=ignore_skip)
     return None
 
 

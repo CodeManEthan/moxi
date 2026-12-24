@@ -1060,7 +1060,7 @@ def test_an_open_job_of_the_step_is_listed_and_is_no_wait_of_it(web_build, capsy
     check = _of(_data(capsys), "check")
 
     assert check["jobs"] == [{"job": "job-1", "state": state, "step": "check",
-                              "ended": None}]
+                              "ended": None, "requeued": None}]
     assert (check["state"], check["waits"]) == ("ready", [])
     assert f"queue: job job-1 {state}" in printed
     assert "waits: nothing" in printed
@@ -1084,7 +1084,8 @@ def test_a_job_that_failed_since_the_commission_is_listed_with_its_time_and_olde
     printed = lines(capsys)
 
     assert _of(_data(capsys), "check")["jobs"] == [
-        {"job": "new-1", "state": "failed", "step": "check", "ended": later}]
+        {"job": "new-1", "state": "failed", "step": "check", "ended": later,
+         "requeued": None}]
     assert [line for line in printed if line.startswith("queue:")] == [
         f"queue: job new-1 failed at {times.moment(later)}"]
 
@@ -1238,6 +1239,46 @@ def test_a_step_an_open_job_carries_needs_nobody(web_build, capsys, monkeypatch,
 
     assert next_step.next_line(ROUND, "B1") == {
         "line": f"next: B1 check ready: job job-1 {state}", "step": "check",
+        "state": "ready", "needs": "none", "driver": False}
+
+
+def _requeued(at, count=2, **more) -> dict:
+    """A check job of B1 waiting re-queued, as a launcher at interface 17 gives it."""
+    return queue_job("job-1", "waiting", name=ROUND, step="check", requeued=True,
+                     requeues=count, requeue_at=at, reason="requeued lost", **more)
+
+
+def _requeue_cases():
+    ahead = _stamp(3600)
+    return [
+        (_requeued(ahead), f"waiting: re-queued (2), runs at {times.moment(ahead)}"),
+        (_requeued(_stamp(-60)), "waiting: re-queued (2), due, waiting for room"),
+        (_requeued(None, count=0), "waiting: re-queued"),
+        (_requeued(None, count=1), "waiting: re-queued (1)"),
+        # An older launcher's row: its plain state, nothing read from its reason.
+        (queue_job("job-1", "waiting", name=ROUND, step="check", requeues=2,
+                   reason="requeued-until 2026-03-02 10:05"), "waiting"),
+    ]
+
+
+@pytest.mark.parametrize("case", range(5),
+                         ids=["ahead", "passed", "no-time", "released", "older"])
+def test_a_re_queued_job_says_when_it_runs_again_in_next_and_its_line(
+        web_build, capsys, monkeypatch, case):
+    web_build(CHECKED).commit("tool.py", "print('a tool')")
+    row, words = _requeue_cases()[case]
+    stand_in(monkeypatch, Launcher([row]))
+
+    printed = lines(capsys)
+    check = _of(_data(capsys), "check")
+
+    assert f"queue: job job-1 {words}" in printed
+    assert check["jobs"][0]["requeued"] == (
+        None if "requeued" not in row
+        else {"count": row["requeues"], "at": row["requeue_at"]})
+    assert (check["state"], check["waits"]) == ("ready", [])
+    assert next_step.next_line(ROUND, "B1") == {
+        "line": f"next: B1 check ready: job job-1 {words}", "step": "check",
         "state": "ready", "needs": "none", "driver": False}
 
 

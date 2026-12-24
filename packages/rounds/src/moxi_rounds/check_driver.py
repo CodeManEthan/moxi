@@ -229,7 +229,7 @@ class Driver:
         if not raised:
             self._say(held, f"--first raised nothing: the other check of {self.name} "
                             f"{self.stage} waits in no line now; once it does, moxi rounds "
-                            f"prioritize {self.name} {self.stage}")
+                            f"line --first {self.name} {self.stage}")
         else:
             self._say(held, f"--first put the other check of {self.name} {self.stage} "
                             "ahead in its line")

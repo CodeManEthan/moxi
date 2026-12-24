@@ -51,6 +51,42 @@ def made(store: grants.Store, *, resource=ORIGIN.resource, label="phone") -> str
                            refresh_hash=grants.digest(grants.new_token()))
 
 
+def test_the_file_is_one_line_of_json_without_indentation(config_file):
+    config_file("")
+    store = grants.Store()
+    made(store)
+    raw = store.path.read_bytes()
+    assert raw.endswith(b"}\n") and raw.count(b"\n") == 1
+    assert b": " not in raw and b", " not in raw
+    assert grants.parse(raw)["version"] == grants.VERSION
+
+
+def test_the_new_file_reads_as_an_older_connector_reads_it(config_file):
+    """An older connector reads the file with `json.loads` and builds each client with
+    `OAuthClientInformationFull.model_validate` from its metadata: both take the new form."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    config_file("")
+    store = grants.Store()
+    gid = made(store)
+    data = json.loads(store.path.read_text())
+    assert set(data) == {"version", "clients", "grants"} and data["version"] == 1
+    cid = data["grants"][gid]["client"]
+    client = OAuthClientInformationFull.model_validate(
+        {**data["clients"][cid]["metadata"], "client_id": cid, "client_secret": None})
+    assert [str(u) for u in client.redirect_uris] == list(CALLBACKS)
+
+
+def test_a_client_keeps_only_the_fields_read_again(config_file):
+    config_file("")
+    store = grants.Store()
+    store.add_client("c1", {"client_name": "Claude", "redirect_uris": list(CALLBACKS),
+                            "jwks": {"keys": []}, "logo_uri": "https://app.example.com/l",
+                            "client_id_issued_at": 1}, None)
+    assert store.client("c1")["metadata"] == {"client_name": "Claude",
+                                              "redirect_uris": list(CALLBACKS)}
+
+
 def test_a_grant_keeps_its_last_2000_retired_refresh_tokens(config_file):
     """Past 2000, a rotation forgets the oldest: presented again it is unknown, while the
     next oldest is still reuse."""

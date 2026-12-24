@@ -1,0 +1,396 @@
+"""`commission ROUND B<n> --kind KIND [--rank N] [--unblocks REF] [--reason TEXT]`: the
+kind's guards run once the stage may be commissioned, the build goes in at its kind's level
+(the round's kind's, or what the operator's answers give), the commission and a level line
+after it record it, the block names it in one line and `brief` re-renders it the same; a
+level that asks puts its question and does what its `unanswered` declares; a commission
+with no kind is what it was before kinds."""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+
+import pytest
+from test_level_mark import LEVELS
+from test_queue_join import (  # noqa: F401 -- fixtures
+    ROUND, configure, events, no_lander_process, read_state, repo, round_log)
+
+from moxi_rounds import (briefing, commissioning, dropping, levels, log, marking, on_hold,
+                         queue_file, ruling)
+from moxi_rounds import settings as own
+from moxi_rounds.cli import main
+from moxi_rounds.errors import BadArgument, Refused
+
+
+#: A ruling's pointer, and the operator's words it needs with a sentence.
+PTR = "https://example.com/said/1"
+SAID = 'Asked: "Should the export go in?" Said: "Yes, do it."'
+
+
+@pytest.fixture
+def declare(round_log, _git_template, tmp_path):
+    """`declare(log, stage)`: the stage declared in a repo of its own, since a round of
+    the flow `fix` builds one stage in a repo; B1 is in proj-a."""
+    from moxi import cli
+
+    def make(_log=None, stage: str = "B1") -> None:
+        project = "proj-a"
+        if stage != "B1":
+            project = f"proj-{stage.lower()}"
+            root = tmp_path / f"repo-{stage.lower()}"
+            shutil.copytree(_git_template, root, symlinks=True)
+            assert cli.main(["projects", "add", project, "--root", str(root)]) == 0
+        log.append(round_log, "stage.declared",
+                   {"id": stage, "repo": project, "branch": f"work-{stage.lower()}",
+                    "after": []}, by="planner")
+
+    return make
+
+
+def give_kind(kind: str, text: str = "Build the export.") -> ruling.Ruled:
+    return ruling.rule(ROUND, text=text, said=SAID, record=PTR, by="lead",
+                       build_kind=kind)
+
+
+def commission(stage: str = "B1", **given) -> commissioning.Commissioned:
+    return commissioning.commission(ROUND, stage, builder="coder", by="lead", **given)
+
+
+def refused(stage: str = "B1", **given) -> list[str]:
+    with pytest.raises(Refused) as caught:
+        commission(stage, **given)
+    return [one.reason for one in caught.value.unmet]
+
+
+def lines(round_log) -> list[dict]:
+    return events(round_log, levels.LEVEL)
+
+
+def made(round_log) -> list[dict]:
+    return events(round_log, "build.commissioned")
+
+
+def asked(round_log) -> list[dict]:
+    return events(round_log, "question.asked")
+
+
+def no_branch(repo, branch: str = "work-b1") -> bool:
+    return repo.git("branch", "--list", branch).strip() == ""
+
+
+# -- no kind, and the kind's line ------------------------------------------------------------
+
+def test_no_kind_writes_no_field_no_level_line_and_no_block_line(repo, declare, round_log):
+    declare(round_log)
+    done = commission()
+    assert done.level is None and done.notes == ()
+    assert not {"kind", "level", "rank", "as_set"} & set(made(round_log)[0])
+    assert lines(round_log) == []
+    assert not any(line.startswith("level:") for line in done.block.lines)
+    assert briefing.block_lines(ROUND, "B1") == list(done.block.lines)
+
+
+def test_a_kind_is_recorded_twice_and_named_in_one_line_brief_renders_alike(
+        repo, declare, round_log, capsys):
+    declare(round_log)
+    capsys.readouterr()
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work",
+                 "--reason", "plain work", "--as", "lead"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[2] == "level: normal, kind work, rank 0"
+    one = made(round_log)[0]
+    assert (one["kind"], one["level"], one["rank"], one["reason"]) == (
+        "work", "normal", 0, "plain work")
+    assert one["as_set"]["runs"] == "batched"
+    record = log.read_round(round_log)
+    assert [event["type"] for event in record[-2:]] == ["build.commissioned", levels.LEVEL]
+    line = record[-1]
+    assert (line["stage"], line["build"], line["kind"], line["level"], line["by"]) == (
+        "B1", one["build"], "work", "normal", "lead")
+    assert levels.recorded(read_state(round_log), "B1")["level"] == "normal"
+    block = briefing.block_lines(ROUND, "B1")
+    assert block[2] == "level: normal, kind work, rank 0"
+    assert block == out[:len(block)]
+
+
+def test_rank_unblocks_or_reason_without_a_kind_is_refused_before_anything(repo, declare, round_log):
+    declare(round_log)
+    for given in ({"rank": "3"}, {"unblocks": "B2"}, {"reason": "why"}):
+        with pytest.raises(BadArgument, match="goes with a kind"):
+            commission(**given)
+    assert made(round_log) == [] and no_branch(repo)
+
+
+def test_an_unknown_kind_and_a_bad_rank_are_refused_with_nothing_made(repo, declare, round_log):
+    declare(round_log)
+    assert refused(kind="wip")[0].startswith("no kind wip; the kinds are: red-main")
+    assert refused(kind="work", rank="200") == [
+        "rank must be a whole number from -99 to 99"]
+    assert made(round_log) == [] and no_branch(repo)
+    assert commission(kind="low", rank="-4").level["rank"] == -4
+
+
+def test_the_guards_run_only_once_the_stage_may_be_commissioned(repo, declare, round_log):
+    assert refused("B7", kind="wip") == [f"B7 is not a stage of {ROUND}"]
+
+
+def test_the_refusal_repeats_the_flags_quoted(repo, declare, round_log):
+    declare(round_log)
+    repo.git("branch", "work-b1")
+    with pytest.raises(Refused) as caught:
+        commission(kind="work", rank="4", unblocks='the "old" one', reason="it's red; $HOME")
+    [again] = [one.fix for one in caught.value.unmet if one.fix.endswith(" --existing")]
+    assert shlex.split(again) == [
+        "moxi", "rounds", "commission", ROUND, "B1", "--builder", "coder", "--kind", "work",
+        "--rank", "4", "--unblocks", 'the "old" one', "--reason", "it's red; $HOME",
+        "--existing"]
+
+
+def test_a_refusal_the_same_command_cant_cure_repeats_none(repo, declare, round_log):
+    declare(round_log)
+    with pytest.raises(Refused) as caught:
+        commission(kind="red-main", reason="it's red")
+    assert caught.value.unmet[0].fix == "give another kind"
+    declare(round_log, "B2")
+    commission("B2")
+    with pytest.raises(Refused) as caught:
+        commission("B2", kind="work", reason="it's red")
+    assert caught.value.unmet[0].fix == f"moxi rounds show {ROUND}"
+
+
+# -- the guards ----------------------------------------------------------------------------
+
+def test_red_main_with_the_target_green_is_refused_naming_the_read(repo, declare, round_log):
+    declare(round_log)
+    queue_file.append("proj-a", {"event": queue_file.GREEN, "head": "a" * 40})
+    assert refused(kind="red-main") == [
+        "kind red-main needs proj-a's target red, and the lander's newest read of its "
+        "target is green at commit aaaaaaa"]
+    assert no_branch(repo)
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    done = commission(kind="red-main")
+    assert (done.level["level"], done.question, done.asked) == ("priority", "Q1", True)
+
+
+def test_unblocks_against_a_normal_build_a_priority_build_and_a_question(
+        repo, declare, round_log):
+    declare(round_log, "B2")
+    commission("B2", kind="work")
+    declare(round_log, "B3")
+    assert refused("B3", kind="unblocks", unblocks="B2") == [
+        f"kind unblocks needs what it unblocks at priority or higher, and {ROUND} B2 "
+        "stands at normal"]
+    assert refused("B3", kind="unblocks", unblocks="B3") == ["B3 can't unblock itself"]
+    assert refused("B3", kind="work", unblocks="B2")[0].startswith(
+        "kind work names nothing it unblocks")
+    marking.set_level(ROUND, "B2", level="priority", reason="first", by="lead")
+    assert commission("B3", kind="unblocks", unblocks="B2").level["unblocks"] == "B2"
+    log.append(round_log, "question.asked",
+               {"id": "Q9", "text": "Which way?", "from": "comms:1", "blocks": ["B2"],
+                "state": "open", "asked_by": "lead", "asked_at": "2026-12-24T00:00:00Z"}, by="lead")
+    declare(round_log, "B4")
+    assert commission("B4", kind="unblocks", unblocks="Q9").level["level"] == "priority"
+
+
+def test_a_ruled_kind_needs_the_ruling(repo, declare, round_log):
+    declare(round_log)
+    assert refused(kind="ruled")[0].startswith("kind ruled needs the operator's ruling")
+    ruling.rule(ROUND, item="kind:ruled", record="comms:21", by="lead")
+    assert commission(kind="ruled").level["level"] == "priority"
+
+
+# -- a level that asks ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("unanswered, reason, level", [
+    ("below", None, "priority"), ("reason", None, "priority"),
+    ("reason", "a red fix", "critical"), ("target-red", None, "critical")])
+def test_each_unanswered_value_places_the_build_and_asks(
+        repo, declare, round_log, configure, unanswered, reason, level):
+    configure(LEVELS.format(unanswered=unanswered))
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    declare(round_log)
+    done = commission(kind="red-main", reason=reason)
+    assert (done.level["level"], done.level["asked"], done.asked) == (level, "Q1", True)
+    question = asked(round_log)[0]
+    assert question["about"] == "level:critical" and question["blocks"] == "none"
+    assert question["from"] == f"build:B1@{made(round_log)[0]['base']}"
+    assert done.notes[0].startswith("asked the operator as Q1; ")
+    declare(round_log, "B2")
+    second = commission("B2", kind="lander", record="comms:5")
+    assert (second.question, second.asked) == ("Q1", False)
+    assert second.notes[0].startswith("the operator's question is open: Q1; ")
+    assert len(asked(round_log)) == 1
+
+
+def test_wait_puts_the_question_alone_and_refuses_then_names_it(repo, declare, round_log,
+                                                               configure, tmp_path):
+    configure(LEVELS.format(unanswered="wait"))
+    declare(round_log)
+    with pytest.raises(Refused) as caught:
+        commission(kind="lander")
+    unmet = caught.value.unmet[0]
+    assert "asked the operator as Q1" in unmet.reason
+    assert unmet.fix == f"after a yes to Q1: moxi rounds commission {ROUND} B1 --builder coder --kind lander"
+    assert len(asked(round_log)) == 1 and made(round_log) == [] and no_branch(repo)
+    assert asked(round_log)[0]["from"].startswith("build:B1@")
+    assert refused(kind="lander")[0].endswith("to Q1, so nothing is commissioned yet")
+    assert len(asked(round_log)) == 1
+    ruling.rule(ROUND, item="Q1", chose="a", record="comms:9", by="operator")
+    done = commission(kind="lander")
+    assert done.level["level"] == "critical" and done.question is None
+
+
+def test_wait_with_a_stage_declared_here_needs_a_record_and_names_no_stage(
+        repo, round_log, configure):
+    configure(LEVELS.format(unanswered="wait"))
+    path = round_log
+    with pytest.raises(Refused, match="needs a pointer"):
+        commissioning.commission(ROUND, repo="proj-a", branch="fix-1", builder="coder",
+                                 by="lead", kind="lander")
+    with pytest.raises(Refused, match="asked the operator as Q1"):
+        commissioning.commission(ROUND, repo="proj-a", branch="fix-1", builder="coder",
+                                 by="lead", kind="lander", record="comms:3")
+    record = log.read_round(path)
+    assert [one["type"] for one in record if one["type"] in (
+        "stage.declared", "build.commissioned")] == []
+    question = [one for one in record if one["type"] == "question.asked"][0]
+    assert "B1 now" not in question["text"] and question["from"] == "comms:3"
+
+
+def test_a_yes_on_record_asks_nothing_and_a_no_holds_for_later_commissions(
+        repo, declare, round_log):
+    declare(round_log)
+    commission(kind="lander")
+    no = ruling.rule(ROUND, item="Q1", chose="b", record="comms:9", by="operator")
+    assert lines(round_log)[-1]["level"] == "priority"
+    declare(round_log, "B2")
+    later = commission("B2", kind="lander")
+    assert (later.level["level"], later.level["agreed"], later.question) == (
+        "priority", no.id, None)
+    assert later.notes[0].startswith(f"agreed: {no.id}; the operator said no to critical")
+    assert len(asked(round_log)) == 1
+    marking.set_level(ROUND, "B2", level="low", reason="x", by="lead")
+    assert marking.set_level(ROUND, "B2", kind="lander", reason="again",
+                             by="lead").asked is True
+    yes = ruling.rule(ROUND, item="Q2", chose="a", record="comms:10", by="operator")
+    declare(round_log, "B3")
+    assert commission("B3", kind="lander").level["agreed"] == yes.id
+
+
+# -- the round's kind ----------------------------------------------------------------------
+
+def test_the_rounds_kind_gives_its_level_and_no_kind_is_told_it(repo, declare, round_log):
+    ruling.rule(ROUND, item="kind:ruled", record="comms:2", by="lead")
+    give_kind("ruled", "Build the export.")
+    declare(round_log)
+    assert commission().notes == (
+        f"the round's kind is ruled (priority), and this build has no kind: moxi rounds "
+        f"mark {ROUND} B1 --kind ruled --reason TEXT",)
+    declare(round_log, "B2")
+    assert commission("B2", kind="ruled").level["level"] == "priority"
+
+
+def test_an_open_hurry_question_rides_on_the_build_and_its_answer_moves_it(
+        repo, declare, round_log):
+    give_kind("work", "Do the export asap.")
+    declare(round_log)
+    done = commission(kind="work")
+    assert (done.level["level"], done.level["asked"]) == ("normal", "Q1")
+    declare(round_log, "B2")
+    other = commission("B2", kind="low")
+    assert "asked" not in other.level
+    answer = ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
+    line = lines(round_log)[-1]
+    assert (line["stage"], line["level"], line["agreed"]) == ("B1", "priority", answer.id)
+    declare(round_log, "B3")
+    assert commission("B3", kind="work").level["agreed"] == answer.id
+
+
+def test_a_release_gives_the_level_the_commission_would(repo, declare, round_log):
+    give_kind("work", "Do the export asap.")
+    declare(round_log)
+    commission(kind="work")
+    ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
+    marking.set_hold(ROUND, "B1", held=True, reason="later", by="lead")
+    assert lines(round_log)[-1]["level"] == "parked"
+    marking.set_hold(ROUND, "B1", held=False, reason="now", by="lead")
+    assert lines(round_log)[-1]["level"] == "priority"
+
+
+# -- parked --------------------------------------------------------------------------------
+
+def test_a_never_level_cuts_the_branch_and_says_how_it_is_released(repo, declare, round_log):
+    declare(round_log)
+    done = commission(kind="backlog")
+    assert done.block.lines[2:4] == (
+        "level: parked, kind backlog, rank 0",
+        "parked: nothing launches and the lander takes nothing of it until a lead "
+        f"releases it: moxi rounds mark {ROUND} B1 --kind KIND --reason TEXT")
+    assert not no_branch(repo) and done.worktree.is_dir()
+    state = read_state(round_log)
+    assert on_hold.of(state, None, "B1").whose == on_hold.LEVEL
+    assert briefing.block_lines(ROUND, "B1")[2:4] == list(done.block.lines[2:4])
+
+
+def test_a_stage_parked_by_its_mark_is_released_or_kept_parked_by_its_level(
+        repo, declare, round_log):
+    declare(round_log)
+    declare(round_log, "B2")
+    marking.set_hold(ROUND, "B1", held=True, reason="later", by="lead")
+    marking.set_hold(ROUND, "B2", held=True, reason="later", by="lead")
+    commission(kind="work")
+    commission("B2", kind="backlog")
+    state = read_state(round_log)
+    assert on_hold.of(state, None, "B1") is None
+    assert on_hold.of(state, None, "B2").whose == on_hold.LEVEL
+
+
+# -- again, after a drop, and the self-start -----------------------------------------------
+
+def test_a_dropped_build_leaves_its_kind_behind_and_its_question_is_named(
+        repo, declare, round_log):
+    declare(round_log)
+    commission(kind="lander", rank="5")
+    dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                        run_by="lead")
+    again = commission(existing=True)
+    assert again.level is None and levels.recorded(read_state(round_log), "B1") is None
+    assert "kind" not in made(round_log)[-1]
+    dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654322",
+                        run_by="lead")
+    third = commission(existing=True, kind="lander")
+    assert (third.question, third.asked, third.level["rank"]) == ("Q1", False, 0)
+    assert len(asked(round_log)) == 1
+
+
+def test_a_kind_after_the_self_start_names_the_mark(repo, declare, round_log):
+    declare(round_log)
+    commissioning.commission(ROUND, "B1", builder="coder", by="rounds", self_start=True)
+    with pytest.raises(Refused) as caught:
+        commission(kind="work")
+    assert caught.value.unmet[0].fix == (
+        f"moxi rounds mark {ROUND} B1 --kind work --reason TEXT")
+    assert lines(round_log) == []
+
+
+# -- brief after a mark --------------------------------------------------------------------
+
+def test_brief_keeps_the_block_and_says_the_level_now(repo, declare, round_log):
+    declare(round_log)
+    done = commission(kind="work")
+    marking.set_level(ROUND, "B1", level="low", rank="2", reason="x", by="operator")
+    it = briefing._open_build(ROUND, "B1", own.load())
+    assert briefing._block_lines(it) == list(done.block.lines)
+    assert briefing._changed_lines(it)[0] == "level now: low, kind work, rank 2"
+
+
+def test_a_hurry_option_no_longer_configured_moves_nothing(repo, declare, round_log,
+                                                          configure):
+    give_kind("work", "Do the export asap.")
+    declare(round_log)
+    commission(kind="work")
+    configure(LEVELS.format(unanswered="below").replace("[levels.priority]\norder = 2",
+                                                        "[levels.first]\norder = 2")
+              + '[kinds.work]\nlevel = "normal"\n')
+    ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
+    assert [line["level"] for line in lines(round_log)] == ["normal"]

@@ -44,7 +44,7 @@ UNCOUNTED = (quota.REASON,)
 #: re-queued run's end records its cause under.
 EVENT = "requeued"
 REQUEUED_UNTIL = "requeued-until"
-RUN_MARK = "requeued"
+RUN_MARK = queue_store.RUN_MARK
 #: The job's settings: its counted re-queues and the earliest next start, UTC.
 REQUEUES = queue_store.REQUEUES
 REQUEUE_AT = queue_store.REQUEUE_AT

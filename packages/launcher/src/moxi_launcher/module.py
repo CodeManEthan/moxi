@@ -59,7 +59,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: own (a headless launch, a fork, a session started inside a launch).
 #: Interface 16 adds two fields to each `stage_jobs` row: the job's `reason`, and
 #: `requeues`, how many times the queue re-queued it for a reason not its work's fault.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+#: Interface 17 adds two more: `requeued`, whether the job waits because the queue
+#: re-queued it, for any cause, and `requeue_at`, the earliest time it may run again.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

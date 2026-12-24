@@ -839,6 +839,8 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step,
                                              run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
+            answered = _lead_answered(state, build, now.status, git, head=head,
+                                      settings=settings, run_trial=run_trial, ran=ran)
             private = _private_held(settings, build, commissioned, git, head)
             first_at = first_commit_at(git, build.base, head)
             head_at = committed_stamp(git, head)
@@ -869,7 +871,7 @@ def seen_of(state: states.State, name: str, *, settings,
             check_by=(own.CHECK_BY_CI if by_ci(settings, build.repo)
                       else own.CHECK_BY_CLOUD if by_cloud(settings, build.repo)
                       else own.CHECK_BY_LOCAL),
-            head=head, since=since, drift=moved, reported=reported,
+            head=head, since=since, drift=moved, reported=reported, answered=answered,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
@@ -925,14 +927,24 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
                    step: str = findings.VERIFY_BUILD, run_trial: bool = False,
-                   ran: dict | None = None):
+                   ran: dict | None = None, from_head: str | None = None,
+                   from_base: str | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
     it has no verdict or git does not hold that head; and the build's drift (`drift`),
     its trial merge run with `run_trial`, once for each tip and target `ran` holds
     (`drift.with_trial`). With `step` a report step of the user's own, the same against
-    that step's newest verdict: each step is read on its own reports."""
+    that step's newest verdict: each step is read on its own reports. `from_head` and
+    `from_base` read from that head and merge-base instead of the verdict's."""
     from . import drift
 
+    if from_head is not None:
+        if head is None:
+            return None, None
+        since = (tuple(git.between(from_head, head))
+                 if git.present([from_head]) else None)
+        return since, drift.of_build(
+            state, build, status, git, settings=settings, step=step,
+            run_trial=run_trial, ran=ran, from_head=from_head, from_base=from_base)
     verdict = drift.newest_verdict(state, build, step)
     if verdict is None or head is None:
         return None, None
@@ -940,6 +952,24 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
              if verdict.head and git.present([verdict.head]) else None)
     return since, drift.of_build(state, build, status, git, settings=settings, step=step,
                                  run_trial=run_trial, ran=ran)
+
+
+def _lead_answered(state: states.State, build: builds.Build, status: builds.Status,
+                   git: Git, *, head: str | None, settings, run_trial: bool = False,
+                   ran: dict | None = None):
+    """The commits since the lead's newest done-when answer of `build`, and the ones a
+    merge of the target covered, `(since, covered)`; None where no such answer was
+    given. `since` is None where git could not give the commits."""
+    from . import done_when
+
+    answer = done_when.lead_answer(state, build)
+    if answer is None or not isinstance(answer.get("head"), str):
+        return None
+    since, moved = _since_verdict(
+        state, build, status, git, head=head, settings=settings, run_trial=run_trial,
+        ran=ran, from_head=answer["head"], from_base=answer.get("merge_base"))
+    covered = () if moved is None else tuple(moved.covered)
+    return since, covered
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None,
@@ -1718,13 +1748,13 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     `ask_again` records one request and ends, and is refused beside either of them.
 
     `first` puts the run's tickets ahead of every other waiting check of its build's
-    level and rank, as `moxi rounds line --first` does, and in the line of the checks that
-    wait to be sent to the cloud, whose tickets carry no level, ahead of every other, where
-    the cloud is in the project's list; any other check that takes no place here is not
-    changed by it.
+    level and rank, as `moxi rounds line --first` does, and so in the line of the checks
+    that wait to be sent to the cloud where rounds sends them (`cloud_send`); any other
+    check that takes no place here is not changed by it.
 
     Each ticket the run takes carries its build's urgency level and rank as the round's
-    log has them then (`_LevelWatch`). The check of a parked build, one whose level runs
+    log has them then (`_LevelWatch`), its ticket in the line of the checks that wait to
+    be sent to the cloud too. The check of a parked build, one whose level runs
     `never`, is refused at the start, before anything runs, is pushed or is asked for;
     with `if_due` a run recorded at the tip still answers first. A run that waits in the
     line reads the level again at most every `LEVEL_READ_S`: parked meanwhile, it leaves
@@ -1851,7 +1881,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         return cloud_send.Checked(
             name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
             stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, among_places=True,
-            **more)
+            level=watch, **more)
 
     if cloud_listed:
         from . import cloud_place, cloud_send
@@ -1908,7 +1938,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed}
+        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed,
+                    "first": first, "level": watch}
                    if sends
                    else {"quiet_gate": gate})
         try:

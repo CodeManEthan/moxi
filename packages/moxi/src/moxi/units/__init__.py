@@ -46,13 +46,20 @@ file it did not mark unless told to move it aside (`replace=True`).
     wrap(ref, module=, key=, name=) and unwrap(ref, module=)
                                    a foreign systemd timer's runs behind a switch
     wraps(module)                  the module's wraps, read back
+    put_pause(module, name, until=, by=, why=, replacing=None),
+    end_pauses(module, name, match), end_all_pauses(module, name, force=False)
+                                   add or end a timer's pause entries, giving back
+                                   each one removed (`moxi.units._pause`)
+    pauses(module, name), pause_records(), pause_of(module, name), has_run_out(entry)
+                                   read them, removing none
     is_listener(sock)              whether a socket the supervisor passed is listening
     has_session()                  whether the user's desktop session runs here (launchd)
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `armed_timers`, `definition`, `program`, `written`, `last_runs` and `wraps` change
-no unit and take no core lock. `status` changes no unit; it takes the core lock only when
+`plan`, `armed_timers`, `definition`, `program`, `written`, `last_runs`, `wraps` and the
+pause calls change no unit and take no core lock; a pause write takes only its record's
+own lock. `status` changes no unit; it takes the core lock only when
 that lock is free, to drop a hold entry that was never placed. `apply`, `remove`,
 `put_back`, the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock
 with `nested=True`, so a module or services may call them alone and the settle step calls
@@ -101,14 +108,16 @@ from ._home import unit_env, home_tag
 from ._hold import hold, release
 from ._listener import is_listener
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
+from ._pause import (PauseRecord, PauseUnreadable, end_all_pauses, end_pauses, has_run_out,
+                     pause_of, pause_records, pauses, put_pause)
 from ._fence import TASK_REFS_ENV, FenceError
 from ._plan import plan
 from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, ArmedTimers, DeclarationError, Declarations,
-    Definition, Stopped, UnitChange, PathSource, Program, PutBack, SearchPath, TakenPath,
-    UnitState, Wrapped, Written)
+    Definition, Stopped, UnitChange, PathSource, Pause, Program, PutBack, SearchPath,
+    TakenPath, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -451,6 +460,9 @@ __all__ = [
     "NOT_INSTALLED",
     "NO_SUPERVISOR",
     "PathSource",
+    "Pause",
+    "PauseRecord",
+    "PauseUnreadable",
     "Program",
     "PutBack",
     "Registered",
@@ -479,6 +491,9 @@ __all__ = [
     "digest",
     "disable",
     "enable",
+    "end_all_pauses",
+    "end_pauses",
+    "has_run_out",
     "has_session",
     "hold",
     "home_tag",
@@ -486,9 +501,13 @@ __all__ = [
     "is_listener",
     "last_runs",
     "path_source",
+    "pause_of",
+    "pause_records",
+    "pauses",
     "plan",
     "program",
     "put_back",
+    "put_pause",
     "recorded_path",
     "register_task",
     "release",

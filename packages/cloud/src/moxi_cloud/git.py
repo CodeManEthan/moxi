@@ -1,5 +1,5 @@
 """git, run for cloud: every call through `moxi.proc.run` with a timeout, never asking for
-a password at a terminal.
+a password at a terminal and never taking a lock git can do without.
 
 `run(args, cwd=...)` returns a `Ran`: git's exit code, its output and its error text as
 lines, or, when git couldn't be run or ran past its time, `code` None and `why` saying
@@ -54,6 +54,9 @@ def run(args: list[str], *, cwd: str | os.PathLike | None = None,
 
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # `git status` otherwise locks the index to save what it refreshed: that gets in the
+    # way of a git someone else runs, and a killed one leaves the lock behind.
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         done = proc.run(["git", *args], timeout_s=timeout_s, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:

@@ -122,9 +122,11 @@ def holds_path(places: Places, name: str) -> Path:
 
 def read_file(places: Places, name: str) -> list[Hold]:
     """The holds profile `name`'s hold file lists. A file that can't be read raises
-    `HoldFileDamaged`: it is never taken as no hold."""
+    `HoldFileDamaged`: it is never taken as no hold. On Windows a read refused while the
+    file is being replaced is tried again first (`moxi.files.windows_retry`)."""
+    path = holds_path(places, name)
     try:
-        return _parse(name, holds_path(places, name).read_text(encoding="utf-8"))
+        return _parse(name, files.windows_retry(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:

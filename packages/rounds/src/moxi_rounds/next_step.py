@@ -71,8 +71,12 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   read (`queue_read`, one read from the commission of the round's oldest open build),
   the open queue jobs tied to the stage that carry the group's step, and those that
   ended `failed` since the build was commissioned; for `verify-build` also the jobs
-  of the built-in step `fix`. Each is `{"job", "state", "step", "ended"}`, printed as `queue:
-  job X running` or `queue: job X failed at <time>`. A job of the group's own step is
+  of the built-in step `fix`. Each is `{"job", "state", "step", "ended", "requeued"}`,
+  printed as `queue: job X running` or `queue: job X failed at <time>`. `requeued` is
+  None, or for a job the queue re-queued, where the launcher says so, its counted
+  re-queues and when it may run again (`{"count", "at"}`), printed as `queue: job X
+  waiting: re-queued (2), runs at <time>`, `re-queued (2), due, waiting for room` once
+  that time has passed, and `re-queued` with no time. A job of the group's own step is
   no wait of it: the launcher's pull takes out a waiting job whose step `queue_work`
   no longer lists. An open `fix` job is a wait of `verify-build`, whose group then
   reads `waiting` with the job's `moxi launcher queue show` as its fix: no re-check
@@ -120,6 +124,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 
 from moxi import times
 
@@ -992,12 +997,29 @@ def _fix_waits(one: dict) -> None:
         one["state"] = steps.WAITING
 
 
-def _job_line(group: dict, job: dict) -> str:
+def _job_line(group: dict, job: dict, now: datetime | None = None) -> str:
     """A job of a group's `jobs` as a line: its state word, or when it failed."""
     step = "" if job["step"] == group["step"] else f" ({job['step']})"
     if job["state"] == queue_read.FAILED and job["ended"]:
         return f"queue: job {job['job']}{step} failed at {times.moment(job['ended'])}"
-    return f"queue: job {job['job']}{step} {job['state']}"
+    return f"queue: job {job['job']}{step} {_job_state(job, now)}"
+
+
+def _job_state(job: dict, now: datetime | None = None) -> str:
+    """An open job's state as `next` says it: the state word, and for a job the queue
+    re-queued, its count and when it runs again: `waiting: re-queued (2), runs at
+    <time>`, `... due, waiting for room` once `now` is past that time, and `re-queued`
+    alone where neither a count nor a time is known."""
+    requeued = job.get("requeued")
+    if not requeued:
+        return job["state"]
+    words = "re-queued" + (f" ({requeued['count']})" if requeued.get("count") else "")
+    at = requeued.get("at")
+    if at:
+        now = now or datetime.now(timezone.utc)
+        words += (", due, waiting for room" if queue_read.due(at, now)
+                  else f", runs at {times.moment(at)}")
+    return f"{job['state']}: {words}"
 
 
 # -- the warnings ------------------------------------------------------------------------
@@ -1239,7 +1261,7 @@ def next_line(name: str, stage: str | None = None, *, settings=None,
         needs = NEEDS_LEAD
     told = []
     if carried:
-        told.append(f"job {carried[0]['job']} {carried[0]['state']}")
+        told.append(f"job {carried[0]['job']} {_job_state(carried[0])}")
     elif (driven or {}).get("spent"):
         told.append(f"{driven['spent']}; the driver queues no second job at one tip: "
                     f"commit, or moxi rounds mark {found.name} {stage} --step "
