@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The cleanup warning (`retention()`, the doctor's `retention` row and the setup's lines)
+  answers for each Claude Code and Codex config folder sessions reads: the
+  environment's first, then each configured account of the core `accounts` list, each
+  naming its folder, and an account folder that doesn't exist or can't be read says so.
+  With one account the words are as before. Pi has a line of its own: no setting deletes
+  its sessions by age.
 - An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
   "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
   of "since the snapshot", so a read in a seat no longer speaks of a snapshot.

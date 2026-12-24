@@ -33,8 +33,10 @@ OPTIONAL = {
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
     "slots": "What a stop or restart of slots' server would end: the services page "
-             "reads the sessions, open slots and jobs in its slots, warns with the "
-             "count, and refuses the act while more runs there than was shown.",
+             "and `moxi services stop` and `restart` read the sessions, open slots and "
+             "jobs in its slots, warn with the count, and refuse the act while more runs "
+             "there than was shown; the command asks at the operator's own terminal and "
+             "refuses any other run without --force.",
     "turns": "The schedule guard: an agent's shell command that would turn on a timer, "
              "a scheduled job or a login service is refused and sent to moxi services, "
              "which asks the operator's approval, while schedule_guard.enabled is on; "
