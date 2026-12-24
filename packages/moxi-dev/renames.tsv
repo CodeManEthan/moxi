@@ -4938,6 +4938,7 @@ rounds	packages/rounds/tests/test_check_in_cloud_send.py	one = {"round": ROUND, 
 rounds	packages/rounds/tests/test_check_in_cloud_send.py	request = {"round": ROUND, "stage": "B1", "n": 4}	keep	round	round
 rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": 1})	keep	round	round
 rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": old["n"]})	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": one["n"]})	keep	round	round
 rounds	packages/rounds/tests/test_check_in_cloud_send.py	two = {"round": ROUND, "stage": "B1", "n": 2}	keep	round	round
 rounds	packages/rounds/tests/test_check_parked.py	assert [one.fields["round"] for one in check_line.tickets(lock())] == [	keep	round	round
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").unlink(missing_ok=True)	use	self.folder	self.stub_dir
