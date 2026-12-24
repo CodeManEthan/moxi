@@ -124,8 +124,8 @@ class Git:
         return answer.code, text.replace("\r\n", "\n").replace("\r", "\n")
 
     def _bytes(self, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
-        """What git printed, as the bytes it wrote: for output that names paths, which
-        may hold any bytes."""
+        """What git printed, as the bytes it wrote: for output that names paths or holds
+        a commit's own text, which may hold any bytes."""
         return self._done(args, ok).out
 
     def _done(self, args: Sequence[str], ok: tuple[int, ...],
@@ -262,12 +262,13 @@ class Git:
 
     def _committed_at(self, commit: str) -> int:
         argv = ["git", "-C", str(self.root), "cat-file", "commit", commit]
-        out = self._run("cat-file", "commit", commit)[1]
-        for line in out.split("\n"):
+        # As bytes: the names and the message may be in any encoding, the date is ASCII.
+        out = self._bytes("cat-file", "commit", commit)
+        for line in out.split(b"\n"):
             if not line:
                 break
-            if line.startswith("committer "):
-                stamp = line.rsplit(" ", 2)[-2:]
+            if line.startswith(b"committer "):
+                stamp = line.rsplit(b" ", 2)[-2:]
                 if len(stamp) == 2 and stamp[0].isdigit():
                     return int(stamp[0])
                 break

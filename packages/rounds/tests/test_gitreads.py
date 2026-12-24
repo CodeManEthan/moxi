@@ -12,7 +12,7 @@ import pytest
 from conftest import GitRepo
 
 from moxi import proc
-from moxi_rounds import gitreads
+from moxi_rounds import checking, gitreads, log
 from moxi_rounds.gitreads import Git
 
 
@@ -309,3 +309,16 @@ def test_a_path_is_looked_for_as_written_and_never_as_a_pattern(git_repo):
     assert git.holds_at(head, ":(glob)a") and git.holds_at(head, "[b].txt")
     for path in (":(glob)b*", ":/src", "*.txt", "src/*", ".", "src/../b.txt", "../b.txt"):
         assert not git.holds_at(head, path), path
+
+
+def test_a_commit_whose_message_is_not_utf_8_still_gives_its_date(git_repo):
+    base = git_repo.rev()
+    head = git_bytes(git_repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree",
+                     f"{base}^{{tree}}", "-p", base, stdin=b"caf\xe9\n").strip().decode()
+    assert b"caf\xe9" in git_bytes(git_repo, "cat-file", "commit", head)
+    git = Git(git_repo.root)
+    at = int(git_repo.git("show", "-s", "--format=%ct", head))
+
+    assert git.committed_at(head) == at
+    assert checking.committed_stamp(git, head) == log.stamp(at)
+    assert checking.first_commit_at(git, base, head) == log.stamp(at)
