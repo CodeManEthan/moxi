@@ -420,7 +420,7 @@ from moxi import times
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
                critical_hold, drift, finish_gates, finish_lock, finishing, folders, landed,
                leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
-               removal, retesting,
+               removal, retesting, small_fixes,
                step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
@@ -996,6 +996,7 @@ class _Pass:
         self.resolve_local_check()
         self.resolve_carry()
         retried = self.teller.retry(reread=self.reread_owner)
+        self.retry_timer_notices()
         handled: set[str] = set()
         for ended in retried:
             if ended.get("delivery") != telling.UNSENT:
@@ -1021,6 +1022,23 @@ class _Pass:
         finally:
             self.lift_after_landing()
             self.main_afterwards()
+
+    def retry_timer_notices(self) -> None:
+        """With `notices.timer` off, try again the notices only its pass would: the
+        Landed lines (`landed.retry`) and the small fixes' ones, `broken` among them
+        (`small_fixes.pass_due`'s retry), each within the bound comms keeps for it. With
+        the timer on they are left to it; and comms' write rule makes one try of a send
+        however many passes retry it at once."""
+        comms = self.teller.comms
+        if comms is None or self.settings["notices.timer"]:
+            return
+        try:
+            landed.retry(comms)
+        except UnfencedTest:
+            raise
+        except Exception:  # a later pass retries the same durable teller keys
+            pass
+        small_fixes._retry_told(comms)
 
     def remote_bound(self) -> float | None:
         """The bound of a rerun, a failure log and a ref's removal: `ci.status_timeout_s`

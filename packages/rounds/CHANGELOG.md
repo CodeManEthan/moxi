@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `notices.timer` off, each lander pass tries again the Landed lines and the small
+  fixes' messages (a round opened with `--broken` among them) that comms couldn't take
+  yet, as when the command ran inside a session, each within its bound. Before, only the
+  timer's pass did, so with it off they ended unsent.
 - A full run of the target's head that the lander did not push, such as a nightly one,
   is read to its end once the lander has read it going, also after the target moved,
   and its `green` or `red` is recorded; the lander stays for it. It stops waiting when

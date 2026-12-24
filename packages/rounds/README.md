@@ -575,8 +575,10 @@ in use, that loses messages or data, or that stops other builds from landing now
 flow that has a design step `--broken` is refused, and the refusal gives the options
 that open the round. The reason and the proof are recorded, shown by `show`
 and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
-list's JSON row), and told to the project's lead at once. `--broken` never speaks for
-something that may break later; that goes on the list.
+list's JSON row), and told to the project's lead at once. A message comms couldn't take
+yet, as from inside a session, is tried again by the notice timer's pass, or with
+`notices.timer` off by each lander pass. `--broken` never speaks for something that may
+break later; that goes on the list.
 
 Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
 having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives
@@ -3164,8 +3166,8 @@ once per finish record, under the teller key `landed`, the round, the stage and 
 finished tip, so a finish run again or a lander pass that dies after the send sends no
 second. A lander pass that dies after recording a member landed and before its Landed
 line sends it when the batch's landing is resumed, to the names the recorded notice of
-that landing did not go to. The notice timer retries one comms couldn't take. With
-`landed_to` empty (as shipped) nothing is sent.
+that landing did not go to. The notice timer retries one comms couldn't take, and with
+`notices.timer` off each lander pass does. With `landed_to` empty (as shipped) nothing is sent.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
