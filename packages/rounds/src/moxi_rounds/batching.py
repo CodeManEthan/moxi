@@ -430,6 +430,10 @@ from .gitreads import GitError
 
 #: Who the lander's records name.
 LANDER = "rounds"
+#: The steps of a pass its record of failed passes (`pass_record`) names: reading
+#: rounds' config, and the pass as a whole.
+CONFIG_STEP = "config"
+PASS_STEP = "pass"
 #: The lander's worktree's folder name in `<worktree_dir>/<repo>`.
 QUEUE_PLACE = ".queue"
 #: The folder name, in `<worktree_dir>/<repo>`, of the worktree a carry's check runs in.
@@ -894,23 +898,110 @@ def _takes_now(queue: queue_file.Queue, member: queue_file.Member, *,
             or member.lands_while_paused)
 
 
+@dataclasses.dataclass(frozen=True)
+class Outcome:
+    """How one pass went, for the lander's record of failed passes (`pass_record.end`):
+    `failed` is the step it failed at and the words, None when it failed at none;
+    `through` the steps it got through; `counts` False when it only met a busy round
+    lock, which changes nothing."""
+
+    failed: tuple[str, str] | None = None
+    through: frozenset[str] = frozenset()
+    counts: bool = True
+
+
 def step(repo: str, *, settings=None, candidate_ci=None, env=None,
          comms=telling.LOAD, say: Callable[[str], None] = print,
          clock: Callable[[], float] = time.time,
-         lock_wait_s: float = write.WAIT_S) -> None:
-    """One pass of the lander over `repo`'s queue. `candidate_ci` stands in for the
-    candidate's CI (`queue_ci.QueueCi` from the repo's `ci` setting when left out),
-    `comms` for comms' API (None for none installed; loaded when left out), `clock`
-    for the time now, and `lock_wait_s` for each member round-lock attempt. A failure
-    of rounds or git is said, and the next pass tries again."""
-    settings = own.load() if settings is None else settings
+         lock_wait_s: float = write.WAIT_S) -> Outcome:
+    """One pass of the lander over `repo`'s queue, and how it went. `candidate_ci`
+    stands in for the candidate's CI (`queue_ci.QueueCi` from the repo's `ci` setting
+    when left out), `comms` for comms' API (None for none installed; loaded when left
+    out), `clock` for the time now, and `lock_wait_s` for each member round-lock
+    attempt. Rounds' config that can't be read fails the pass at `CONFIG_STEP`, a
+    failure of rounds or git at `PASS_STEP`; each is said, and the next pass tries
+    again. A pass that only met a busy round lock doesn't count."""
+    if settings is None:
+        try:
+            settings = own.load()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- counted as a failed pass
+            words = f"rounds' config can't be read: {exc}"
+            say(f"lander of {repo}: {words}")
+            return Outcome(failed=(CONFIG_STEP, words))
+    work: _Pass | None = None
     try:
-        _Pass(repo, settings=settings, candidate_ci=candidate_ci, env=env, comms=comms,
-              say=say, clock=clock, lock_wait_s=lock_wait_s).run()
+        work = _Pass(repo, settings=settings, candidate_ci=candidate_ci, env=env,
+                     comms=comms, say=say, clock=clock, lock_wait_s=lock_wait_s)
+        work.run()
     except _MemberWait as exc:
         say(f"lander of {repo}: {exc}; the next pass reads it again")
+        return _outcome(work, waited=True)
     except RoundsError as exc:
         say(f"lander of {repo}: {exc}")
+        return _outcome(work, failed=(PASS_STEP, str(exc)))
+    return _outcome(work, through={PASS_STEP})
+
+
+def _outcome(work: _Pass | None, *, failed: tuple[str, str] | None = None,
+             through: set[str] = frozenset(), waited: bool = False) -> Outcome:
+    """The pass's outcome: the first step it failed at, and the steps it got through."""
+    failed = (work.failed if work is not None else None) or failed
+    done = {CONFIG_STEP, *through, *(work.through if work is not None else ())}
+    return Outcome(failed=failed, through=frozenset(done),
+                   counts=failed is not None or not waited)
+
+
+def pass_telling(repo: str, *, comms=telling.LOAD, env=None,
+                 say: Callable[[str], None] = print,
+                 lock_wait_s: float = write.WAIT_S):
+    """How the lander of `repo` tells that its passes fail (`pass_record.Telling`): to
+    comms' queue owner and the project's director, or, with neither set, to the lead of
+    each round with a member waiting. Rounds' config is read when a name is asked
+    for, so a config that can't be read at the start is no fault here."""
+    from . import pass_record
+
+    if comms is telling.LOAD:
+        try:
+            comms = telling.comms_api()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the count still shows in the doctor
+            say(f"lander of {repo}: comms can't be loaded, so its failed passes are "
+                f"told to nobody: {exc}")
+            comms = None
+
+    def named() -> list[str]:
+        director = own.build_setting(own.load(), repo, "director")
+        return [director] if director else []
+
+    def waiting_leads() -> list[str]:
+        settings = own.load()
+        found: list[str] = []
+        for member in queue_file.read(repo, env).live():
+            lead = _round_lead(member.name, settings, wait_s=lock_wait_s, env=env)
+            if lead:
+                found.append(lead)
+        return found
+
+    return pass_record.Telling(
+        f"the lander of {repo}", comms, named=named, leads=waiting_leads,
+        fix=f"moxi doctor's row queue {repo} shows the count, and {repo}'s lander.log "
+            "the words of each pass.",
+        say=lambda line: say(f"lander of {repo}: {line}"))
+
+
+def _round_lead(name: str, settings, *, wait_s: float, env=None) -> str | None:
+    """The lead of the round `name`, None when none is recorded or it can't be read."""
+    try:
+        project, _slug = folders.split(name)
+        home = folders.home(project, settings)
+        view = write.look(_where(name, settings), wait_s=wait_s, env=env)
+    except RoundsError:
+        return None
+    lead = leads.of(view.state, home.lead)
+    return None if lead is None else lead["name"]
 
 
 def _not_landed(member) -> str:
@@ -948,6 +1039,10 @@ class _Pass:
                  lock_wait_s: float = write.WAIT_S):
         self.repo, self.settings, self.env, self.say, self.clock, self.lock_wait_s = (
             repo, settings, env, say, clock, lock_wait_s)
+        #: The first step this pass failed at and its words, None while none; and the
+        #: steps it got through (`Outcome`).
+        self.failed: tuple[str, str] | None = None
+        self.through: set[str] = set()
         self.teller = telling.Teller(repo, env=env, comms=comms, clock=clock, say=say)
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
@@ -5998,9 +6093,14 @@ class QueueGit(finishing.MergeGit):
         return tuple(one for one in out.split("\0") if one)
 
 
-__all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
+__all__ = ["CONFIG_STEP",
+           "LANDER",
+           "Outcome",
+           "PASS_STEP",
+           "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
            "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",
            "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
            "take_batched",
+           "pass_telling",
            "step", "owed_heads", "main_owed", "QueueGit"]
