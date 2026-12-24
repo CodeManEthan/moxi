@@ -516,26 +516,31 @@ def _plain(body: Mapping) -> dict:
     return json.loads(json.dumps(body))
 
 
-def _fresh(stored: _Stored | None, path: Path, data: bytes) -> bool:
+def _fresh(stored: _Stored | None, path: Path, data: bytes, *,
+           digest: str | None = None) -> bool:
     """Whether the row `stored` was made from exactly the bytes `data` of `path`, by
-    this version's rules."""
+    this version's rules. `digest` is the SHA-256 of `data` where the caller has it."""
     return (stored is not None and stored.derived == DERIVED
             and stored.row.path == str(path) and stored.row.length == len(data)
-            and stored.row.sha256 == hashlib.sha256(data).hexdigest())
+            and stored.row.sha256 == (digest or hashlib.sha256(data).hexdigest()))
 
 
-def _changed_since(stored: _Stored | None, path: Path, data: bytes) -> str | None:
+def _changed_since(stored: _Stored | None, path: Path, data: bytes, *,
+                   digest: str | None = None) -> str | None:
     """Since when the log `path`, now holding `data`, is known to have changed outside
     this machine, or None: the time already kept, else the time the row's bytes were
-    seen when they are no longer how the file starts."""
+    seen when they are no longer how the file starts. `digest` is the SHA-256 of `data`
+    where the caller has it, which is the start's when the length is the row's."""
     if stored is None or stored.row.path != str(path):
         return None
     if stored.changed_since is not None:
         return stored.changed_since
     known = stored.row.length
-    if len(data) < known or hashlib.sha256(data[:known]).hexdigest() != stored.row.sha256:
+    if len(data) < known:
         return stored.seen_at
-    return None
+    start = (digest if digest is not None and len(data) == known
+             else hashlib.sha256(data[:known]).hexdigest())
+    return stored.seen_at if start != stored.row.sha256 else None
 
 
 def _summary(row: _Row, error: Unreadable | None, rounds_dir: Path,
@@ -557,8 +562,9 @@ def _read(conn, project: str, slug: str, rounds_dir: Path) -> Summary:
             raise NoLog(path) from None
         return Summary(project, None, rounds_dir)
     stored = None if conn is None else _stored(conn, project, slug)
-    changed_since = _changed_since(stored, path, data)
-    if _fresh(stored, path, data) and stored.row.readable:
+    digest = hashlib.sha256(data).hexdigest()
+    changed_since = _changed_since(stored, path, data, digest=digest)
+    if _fresh(stored, path, data, digest=digest) and stored.row.readable:
         return _summary(stored.row, None, rounds_dir, changed_since)
     # Stale, or a log that could not be read (its error is not kept): the log itself
     # answers, and the row stays as it is.

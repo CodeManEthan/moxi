@@ -32,23 +32,41 @@ interface 15); with none, no launcher, or a launcher without it, the last day.
 A key that leads no open round, with nothing landed or failed and not the tender, gets
 no lines.
 
-**Time.** One read of the queue serves every round (`queue_read.read`), from
-`QUEUE_DAYS` before now or from the handoff where that is older, so that a round's line
-names a job that failed before the handoff as `moxi rounds next` does; `next_line`
-drops what ended before a build's commission, and runs no trial merge. The rounds are read one by one until half of turns'
-`listen.wait_ms` has passed since the ask came; the ones left then are counted in a last
-line, `rounds: K not read in time`. Each reader may be missing (no launcher, an older
-one, no comms, a log that can't be read): each gives its short line or none, and nothing
-here raises into a session's start.
+**Time.** The whole ask ends at `ASK_SHARE` of turns' `listen.wait_ms` (1.4 s of its 2.0
+s), counted from the ask's arrival. Every read runs in one daemon thread, in this order:
+whose session it is, whether the launch shows a seat nothing (no lines until that is
+read), the index (each round's step, read without git), the seat's handoff, one read of
+the queue for every round (`queue_read.read`, from `QUEUE_DAYS` before now or from the
+handoff where that is older, so that a round's line names a job that failed before the
+handoff as `moxi rounds next` does), the tender's notices, the landings, and then one
+`next_line` per round shown (no trial merge; it drops what ended before a build's
+commission). At the bound the ask answers with what is in hand; a read still running then
+is not waited for, and what it gives later is dropped. The reads write nothing, and the
+thread holds no process open at its exit.
+
+So each round shown has a line whatever the time: its `next_line` where that was read,
+else a short line from the index, which says only what the index knows to be so. A step
+whose state git decides (`git` in the index: every open build), a `commission` step, a
+step with no name, and one held by a question parked until a round that has closed (or
+one the index doesn't know) give the stage alone, `B3 not read in time (moxi rounds next
+<round>)`; any other step gives its state, `next: docket ready (from the index)`. A short
+line says nothing of the queue. The failed jobs come from the one queue read, so they are
+named even where the landings are late; a part of the `since` line not read in time says
+so on that line (`landings not read in time`, `failures not read in time`), and the
+tender's lines read `queue: not read in time`. Each reader may be missing (no launcher,
+an older one, no comms, a log that can't be read): each gives its short line or none, and
+nothing here raises into a session's start but the test fence's refusal.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
+import threading
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -73,6 +91,11 @@ COMMS_INTERFACE = 5
 TURNS_WAIT = "listen.wait_ms"
 #: The bound used when turns' setting can't be read, in milliseconds (turns' default).
 TURNS_WAIT_MS = 2000
+#: The share of turns' `listen.wait_ms` an ask may take, from its arrival to its answer.
+ASK_SHARE = 0.7
+#: How long before its bound an ask stops waiting for its reads, to make its lines and
+#: hand them back inside the bound, in seconds.
+ANSWER_MARGIN_S = 0.05
 #: The events of a round's log that record a landing.
 LANDED = frozenset({"finish.done", "queue.landed"})
 #: How far back, in days, the one read of the queue reaches when the handoff is newer.
@@ -111,54 +134,170 @@ class Led:
 
 
 def lines(env: Mapping[str, str], *, cwd: str | None = None, settings=None,
-          bound_s: float | None = None, clock: Callable[[], float] = time.monotonic
-          ) -> list[str]:
+          bound_s: float | None = None, started: float | None = None) -> list[str]:
     """The start lines of the session whose environment is `env` and whose folder is
-    `cwd`, or none. `bound_s` is how long the rounds may be read, half of turns'
-    `listen.wait_ms` when left out; `clock` reads the time it is measured by."""
-    started = clock()
-    deadline = started + (_bound_s() if bound_s is None else bound_s)
-    key = _key(env)
-    if key is None or _skipped(env):
+    `cwd`, or none. `started` is when the ask came, on `time.monotonic`'s clock (now when
+    left out); `bound_s` is how long after it the ask answers, `ASK_SHARE` of turns'
+    `listen.wait_ms` when left out. The reads run in a daemon thread; at the bound the
+    lines are made from what it has read, and the thread is not waited for."""
+    started = time.monotonic() if started is None else started
+    reading = _Reading(env, cwd, settings)
+    worker = threading.Thread(target=reading.run, name="rounds-start-lines", daemon=True)
+    worker.start()
+    bound = _bound_s() if bound_s is None else bound_s
+    reading.done.wait(max(0.0, started + bound - ANSWER_MARGIN_S - time.monotonic()))
+    got = reading.close()
+    if got.raised is not None:
+        raise got.raised
+    return _compose(got)
+
+
+#: Said of a read the ask did not wait for.
+LATE = "not read in time"
+
+
+@dataclass
+class _Read:
+    """What the reads of one ask have given so far; a field is None until its read ends."""
+
+    key: str | None = None
+    skipped: bool | None = None
+    settings: Mapping | None = None
+    #: The key's open rounds, its closed ones, and every round the index reads as open.
+    led: tuple[list[Led], list[Led], frozenset[str]] | None = None
+    seat: Seat | None = None
+    jobs: queue_read.Read | None = None
+    failed: list | None = None
+    order: list[Led] | None = None
+    touched: list[Led] | None = None
+    tender: list[str] | None = None
+    landed: list[str] | None = None
+    full: dict[str, str] = field(default_factory=dict)
+    raised: BaseException | None = None
+    ended: bool = False
+
+
+class _Reading:
+    """The reads of one ask, in `run`, kept in a `_Read` that `close` hands over once:
+    nothing read after it is kept."""
+
+    def __init__(self, env: Mapping[str, str], cwd: str | None, settings) -> None:
+        self.env, self.cwd, self.given = env, cwd, settings
+        self.done = threading.Event()
+        self._lock = threading.Lock()
+        self._read = _Read()
+        self._closed = False
+
+    def close(self) -> _Read:
+        with self._lock:
+            self._closed = True
+            return dataclasses.replace(self._read, full=dict(self._read.full))
+
+    def _keep(self, **found) -> bool:
+        """Keep `found`; False once the ask has answered, so the reads stop."""
+        with self._lock:
+            if self._closed:
+                return False
+            for name, value in found.items():
+                setattr(self._read, name, value)
+            return True
+
+    def run(self) -> None:
+        try:
+            self._run()
+        except UnfencedTest as exc:
+            self._keep(raised=exc)
+        except Exception:  # noqa: BLE001 -- a session's start goes on with what was read
+            logger.exception("the start lines' reads failed")
+        finally:
+            self._keep(ended=True)
+            self.done.set()
+
+    def _run(self) -> None:
+        key = _key(self.env)
+        if not self._keep(key=key) or key is None:
+            return
+        skipped = _skipped(self.env)
+        settings = own.load() if self.given is None else self.given
+        if not self._keep(skipped=skipped, settings=settings) or skipped:
+            return
+        open_rounds, closed, still_open = _led(key, settings)
+        if not self._keep(led=(open_rounds, closed, still_open),
+                          order=_ordered(open_rounds, [])):
+            return
+        seat = _seat(key, self.cwd)
+        touched = [one for one in open_rounds + closed
+                   if _written(one.round_dir) >= _epoch(seat.since)]
+        if not self._keep(seat=seat, touched=touched):
+            return
+        names = {one.name for one in open_rounds} | {one.name for one in closed}
+        jobs = queue_read.read(_read_from(seat.since))
+        failed = _failed(jobs, names, seat.since)
+        order = _ordered(open_rounds, failed)
+        if not self._keep(jobs=jobs, failed=failed, order=order):
+            return
+        if seat.tender and not self._keep(tender=_tender_lines(seat, jobs)):
+            return
+        if not self._keep(landed=_landed(touched, seat.since)):
+            return
+        self._next_lines(order[:max(1, int(settings["start_lines.rounds"]))], jobs,
+                         settings)
+
+    def _next_lines(self, rounds: list[Led], jobs: queue_read.Read, settings) -> None:
+        from . import needs, next_step
+
+        with needs.reading():
+            for one in rounds:
+                if one.unreadable:
+                    continue
+                stage = (one.step or {}).get("stage")
+                try:
+                    said = next_step.next_line(one.name, stage, settings=settings,
+                                               jobs_read=jobs)
+                except UnfencedTest:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- a round unread is said so
+                    logger.info("next_line of %s failed: %s", one.name, exc)
+                    text = f"rounds: {one.name} unreadable"
+                else:
+                    text = f"{one.name}: {said.get('line')}"
+                with self._lock:
+                    if self._closed:
+                        return
+                    self._read.full[one.name] = text
+
+
+def _compose(got: _Read) -> list[str]:
+    """The lines of what the reads `got` gave: each round shown has its full line, or
+    the short one from the index where that was not read."""
+    if got.key is None or got.skipped is not False or got.settings is None:
         return []
-    seat = _seat(key, cwd)
-    settings = own.load() if settings is None else settings
-    most = max(1, int(settings["start_lines.max"]))
-    shown_most = max(1, int(settings["start_lines.rounds"]))
-    open_rounds, closed = _led(key, settings)
-    names = {one.name for one in open_rounds} | {one.name for one in closed}
-    jobs = queue_read.read(_read_from(seat.since))
-    failed = _failed(jobs, names, seat.since)
+    if got.led is None:
+        return [f"rounds: {LATE} (moxi rounds list --lead {got.key})"]
+    open_rounds, closed, still_open = got.led
+    most = max(1, int(got.settings["start_lines.max"]))
+    shown_most = max(1, int(got.settings["start_lines.rounds"]))
     out: list[str] = []
-    if seat.tender:
-        out += _tender_lines(seat, jobs)
-    touched = [one for one in open_rounds + closed if _written(one.round_dir) >= _epoch(
-        seat.since)]
-    if not open_rounds and not touched and not failed and not out:
+    if got.seat is not None and got.seat.tender:
+        out += got.tender if got.tender is not None else [f"queue: {LATE}"]
+    since_line = _since_line(got, any_rounds=bool(open_rounds or closed))
+    if not open_rounds and since_line is None and not out:
         return []
-    shown: list[str] = []
-    late = 0
     if open_rounds:
-        room = most - len(out) - 1 - bool(touched or failed)
-        ordered = _ordered(open_rounds, failed)
+        room = most - len(out) - 1 - (since_line is not None)
+        ordered = got.order or open_rounds
         count = min(shown_most, room)
         if len(ordered) > count:
             count = min(shown_most, room - 1)
-        read, late = _round_lines(ordered, jobs, settings, count, deadline, clock)
-        more = len(ordered) - len(read) - late
-        shown.append(f"rounds: you lead {len(ordered)} open round"
-                     f"{'' if len(ordered) == 1 else 's'}.")
-        shown += read
-        if more > 0:
-            shown.append(f"and {more} more: moxi rounds list --lead {key}")
-    since_line = _since_line(seat, touched, failed, deadline, clock)
-    if not shown and since_line is None and not out:
-        return []
-    out += shown
+        shown = ordered[:max(count, 0)]
+        out.append(f"rounds: you lead {len(ordered)} open round"
+                   f"{'' if len(ordered) == 1 else 's'}.")
+        out += [got.full.get(one.name) or _short(one, still_open) for one in shown]
+        if len(ordered) > len(shown):
+            out.append(f"and {len(ordered) - len(shown)} more: moxi rounds list --lead "
+                       f"{got.key}")
     if since_line is not None:
         out.append(since_line)
-    if late:
-        out.append(f"rounds: {late} not read in time")
     return out[:most]
 
 
@@ -226,16 +365,20 @@ def _is_tender(key: str) -> bool:
 # -- the rounds ----------------------------------------------------------------------------
 
 
-def _led(key: str, settings) -> tuple[list[Led], list[Led]]:
-    """The key's open rounds, and its rounds that ended, as the index keeps them: read
-    from the index alone, with no git read and nothing written. A round whose log can't
-    be read names no lead of its own, so it is the key's when the key leads its project."""
+def _led(key: str, settings) -> tuple[list[Led], list[Led], frozenset[str]]:
+    """The key's open rounds, its rounds that ended, and the names of every round the
+    index reads as open, whoever leads it: read from the index alone, with no git read
+    and nothing written. A round whose log can't be read names no lead of its own, so it
+    is the key's when the key leads its project."""
     open_rounds: list[Led] = []
     closed: list[Led] = []
+    still_open: set[str] = set()
     try:
         homes, _unplaced = folders.homes(settings)
         for home in homes:
             for summary in index.rounds(home.project, home.rounds_dir):
+                if summary.unreadable is None and summary.status in (states.OPEN, None):
+                    still_open.add(summary.name)
                 lead = leads.chosen(summary.lead, home.lead)
                 if lead is None or lead["name"].split("@", 1)[0] != key:
                     continue
@@ -251,8 +394,8 @@ def _led(key: str, settings) -> tuple[list[Led], list[Led]]:
         raise
     except (RoundsError, OSError) as exc:
         logger.info("the rounds could not be listed: %s", exc)
-        return [], []
-    return open_rounds, closed
+        return [], [], frozenset()
+    return open_rounds, closed, frozenset(still_open)
 
 
 def _ordered(rounds: list[Led], failed: list) -> list[Led]:
@@ -268,35 +411,29 @@ def _ordered(rounds: list[Led], failed: list) -> list[Led]:
     return sorted(rounds, key=rank)
 
 
-def _round_lines(rounds: list[Led], jobs: queue_read.Read, settings, room: int,
-                 deadline: float, clock: Callable[[], float]) -> tuple[list[str], int]:
-    """One `next_line` for each of the first `room` rounds, read while there is time;
-    gives the lines, ready and failed first, and how many were not read in time."""
-    from . import needs, next_step
+#: The steps whose state the index keeps but may not be so: a `commission` step's
+#: state hangs on more than the round's own log (a design that moved, a later standing
+#: ruling, another round's need).
+_STATE_UNSURE = frozenset({"commission"})
 
-    read: list[tuple[bool, str]] = []
-    late = 0
-    with needs.reading():
-        for one in rounds[:max(room, 0)]:
-            if clock() >= deadline:
-                late += 1
-                continue
-            if one.unreadable:
-                read.append((False, f"rounds: {one.name} unreadable"))
-                continue
-            stage = (one.step or {}).get("stage")
-            try:
-                said = next_step.next_line(one.name, stage, settings=settings,
-                                           jobs_read=jobs)
-            except UnfencedTest:
-                raise
-            except Exception as exc:  # noqa: BLE001 -- a round unread is said so
-                logger.info("next_line of %s failed: %s", one.name, exc)
-                read.append((False, f"rounds: {one.name} unreadable"))
-                continue
-            first = said.get("state") == "ready" or " failed at " in str(said.get("line"))
-            read.append((not first, f"{one.name}: {said.get('line')}"))
-    return [text for _late, text in sorted(read, key=lambda item: item[0])], late
+
+def _short(one: Led, still_open: frozenset[str]) -> str:
+    """The line of a round whose `next_line` was not read in time, from the index: with
+    its state where the index knows it to be so (`next: docket ready (from the index)`),
+    else with the stage alone (`B3 not read in time (moxi rounds next ROUND)`).
+    `still_open` names the rounds the index reads as open."""
+    if one.unreadable:
+        return f"rounds: {one.name} unreadable"
+    step = one.step or {}
+    stage = step.get("stage")
+    until = step.get("until") or ()
+    if (step.get("step") is None or step.get("state") is None or step.get("git")
+            or step.get("step") in _STATE_UNSURE
+            or any(name not in still_open for name in until)):
+        lead = f"{stage} " if stage else ""
+        return f"{one.name}: {lead}{LATE} (moxi rounds next {one.name})"
+    lead = f"{stage} " if stage else ""
+    return f"{one.name}: next: {lead}{step['step']} {step['state']} (from the index)"
 
 
 def _written(round_dir: str) -> float:
@@ -317,30 +454,41 @@ def _failed(jobs: queue_read.Read, names: set[str], since: str) -> list:
             and queue_read.ended_after(job, since)]
 
 
-def _since_line(seat: Seat, rounds: list[Led], failed: list, deadline: float,
-                clock: Callable[[], float]) -> str | None:
-    landed = _landed(rounds, seat.since, deadline, clock)
+def _since_line(got: _Read, *, any_rounds: bool) -> str | None:
+    """The `since` line of what `got` holds: what landed and what failed, each part not
+    read in time said so; None where nothing landed or failed, or the key has no
+    rounds."""
+    if not any_rounds:
+        return None
+    said = got.seat.said if got.seat is not None else "since the seat's handoff"
+    # No log written since the handoff holds no landing, read or not.
+    landed = [] if got.landed is None and got.touched == [] else got.landed
+    if landed is None and got.failed is None:
+        return f"{said}: {LATE}"
     parts = []
-    if landed:
+    if landed is None:
+        parts.append(f"landings {LATE}")
+    elif landed:
         parts.append("landed " + _cut(landed))
-    if failed:
+    if got.failed is None:
+        parts.append(f"failures {LATE}")
+    elif got.failed:
         parts.append("failed " + _cut([
             f"{queue_read.field(job, 'job_id')} ({queue_read.field(job, _ROUND)} "
             f"{queue_read.field(job, 'stage') or ''} {queue_read.field(job, 'step') or ''})"
-            .replace("  ", " ").replace(" )", ")") for job in failed]))
-    return f"{seat.said}: " + "; ".join(parts) if parts else None
+            .replace("  ", " ").replace(" )", ")") for job in got.failed]))
+    return f"{said}: " + "; ".join(parts) if parts else None
 
 
-def _landed(rounds: list[Led], since: str, deadline: float,
-            clock: Callable[[], float]) -> list[str]:
+def _landed(rounds: list[Led], since: str) -> list[str]:
     """`<round> B<n>` for each landing the rounds' logs record after `since`, read only
-    from logs written since then, while there is time."""
+    from logs written since then."""
     start = _instant(since)
     if start is None:
         return []
     out: list[str] = []
     for one in rounds:
-        if _written(one.round_dir) < start.timestamp() or clock() >= deadline:
+        if _written(one.round_dir) < start.timestamp():
             continue
         try:
             events = log.read_round(log.round_log(Path(one.round_dir)))
@@ -406,8 +554,8 @@ def _load(name: str, interface: int):
 
 
 def _bound_s() -> float:
-    """Half of turns' `listen.wait_ms`, in seconds; half of its default where it can't be
-    read."""
+    """`ASK_SHARE` of turns' `listen.wait_ms`, in seconds; of its default where it can't
+    be read."""
     from moxi import config
 
     wait_ms = TURNS_WAIT_MS
@@ -422,7 +570,7 @@ def _bound_s() -> float:
         raise
     except Exception:  # noqa: BLE001 -- turns' default bound stands
         pass
-    return wait_ms / 2000
+    return wait_ms * ASK_SHARE / 1000
 
 
 def _read_from(since: str, now: datetime | None = None) -> str:

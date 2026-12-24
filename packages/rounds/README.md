@@ -6280,9 +6280,16 @@ started inside a launch get nothing. The lines, at most `start_lines.max` (8):
 
 The queue is read once for every round, from 30 days back or from the handoff where that
 is older, so a round's `next` line names a job that failed before the handoff as
-`moxi rounds next` does. `next` runs no trial merge, and the rounds are
-read until half of turns' `listen.wait_ms` has passed; the ones left are counted in a
-last line, `rounds: K not read in time`. Without the launcher, comms or a readable log,
+`moxi rounds next` does. `next` runs no trial merge. The whole ask ends at 70% of turns'
+`listen.wait_ms` (1.4 s of its 2.0 s), counted from its arrival, with what has been read
+by then; a read still running is not waited for. So each round shown keeps a line: its
+`next` line where that was read, else a short one from the index, which says only what
+the index knows. A step whose state git decides (every open build's), a `commission`
+step, and one held by a question parked until a round that has closed give the stage
+alone, `B3 not read in time (moxi rounds next ROUND)`; any other gives its state, `next:
+docket ready (from the index)`. The failed jobs come from the one queue read, so they are
+named even where the landings are late, and a part not read in time says so on the
+`since` line (`landings not read in time`). Without the launcher, comms or a readable log,
 each line that needs it is left out or says so; a session's start never fails for them.
 
 ## Install

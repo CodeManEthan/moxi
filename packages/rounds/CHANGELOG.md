@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The start lines end within 70% of turns' `listen.wait_ms` (1.4 s of its 2.0 s), counted
+  from the ask's arrival: the reads run in a daemon thread, and the ask answers with what
+  it has at the bound. Each round shown keeps a line: its `next` line where it was read in
+  time, else a short line from the index (`next: docket ready (from the index)`, or the
+  stage alone, `B3 not read in time (moxi rounds next ROUND)`, for a step git decides, a
+  `commission` step or a step held until a round that has closed). The last line
+  `rounds: K not read in time` is gone; a part of the `since` line not read in time says
+  so there, and the tender's lines read `queue: not read in time`. The index's read of a
+  log hashes it once.
 - `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
   work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
   ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,
