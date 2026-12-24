@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi doctor browsers` gives an `accounts` row: a `warn` when agents' opens are set
+  up and this computer has more than one person's account, since an agent's open browser
+  has its DevTools port on the loopback address; `ok` when the accounts can't be counted,
+  and no row otherwise. The README says not to let agents open a signed-in profile on a
+  computer other people have accounts on.
 - A profile's `agents` list decides which agents open it: when it names any, an agent's
   open is refused, with a refused `open` line in the audit, unless the comms name comms
   proves for its session is on it; a session with no proven name matches none. An empty

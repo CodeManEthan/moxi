@@ -153,6 +153,95 @@ def test_the_doctors_open_row_says_an_agents_open_is_refused_and_why(account_pla
     assert row.state == "off" and row.detail.endswith("the profile-open guard is off")
 
 
+PASSWD_TEXT = """root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+sam:x:1000:1000:Sam:/home/sam:/bin/bash
+kim:x:1001:1001::/home/kim:/bin/zsh
+builder:x:1002:1002::/var/lib/builder:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+odd line
+"""
+
+
+def test_the_passwd_files_people_are_its_signing_in_accounts_in_the_people_range():
+    assert doctor.passwd_people(PASSWD_TEXT, 1000, 60000) == ["kim", "sam"]
+    assert doctor.passwd_people(PASSWD_TEXT, 1001, 60000) == ["kim"]
+    assert doctor._uid_range("") == (1000, 60000)
+    assert doctor._uid_range("# UID_MIN 5\nUID_MIN\t500\nUID_MAX 999\n") == (500, 999)
+
+
+def test_windows_profile_list_people_are_the_person_sids():
+    sids = ["S-1-5-18", "S-1-5-19", "S-1-5-20", "S-1-5-21-1-2-3-1001",
+            "S-1-5-21-1-2-3-1001.bak", "S-1-12-1-4-5-6-7"]
+    assert doctor.profile_people(sids) == ["S-1-12-1-4-5-6-7", "S-1-5-21-1-2-3-1001"]
+
+
+def test_counting_people_reads_each_systems_own_list(tmp_path, monkeypatch):
+    passwd = tmp_path / "passwd"
+    passwd.write_text(PASSWD_TEXT, encoding="utf-8")
+    monkeypatch.setattr(doctor, "PASSWD", passwd)
+    monkeypatch.setattr(doctor, "LOGIN_DEFS", tmp_path / "no-login.defs")
+    assert doctor.count_people("linux") == 2
+    monkeypatch.setattr(doctor, "PASSWD", tmp_path / "no-passwd")
+    assert doctor.count_people("linux") is None
+    entry = lambda name, uid, shell: SimpleNamespace(pw_name=name, pw_uid=uid,
+                                                     pw_shell=shell)
+    fake_pwd = SimpleNamespace(getpwall=lambda: [
+        entry("root", 0, "/bin/sh"), entry("_spotlight", 89, "/usr/bin/false"),
+        entry("sam", 501, "/bin/zsh"), entry("kim", 502, "/bin/zsh"),
+        entry("nobody", 4294967294, "/usr/bin/false"), entry("nobody", 4294967294,
+                                                             "/usr/bin/false")])
+    monkeypatch.setitem(sys.modules, "pwd", fake_pwd)
+    assert doctor.count_people("darwin") == 2
+    monkeypatch.setattr(doctor, "_profile_list", lambda: ["S-1-5-18", "S-1-5-21-1-2-3-500"])
+    assert doctor.count_people("win32") == 1
+
+    def unreadable():
+        raise OSError("access is denied")
+
+    monkeypatch.setattr(doctor, "_profile_list", unreadable)
+    assert doctor.count_people("win32") is None
+
+
+def test_this_computers_people_can_be_counted():
+    count = doctor.count_people()
+    assert count is not None and count >= 0
+
+
+def test_the_doctors_accounts_row_warns_of_other_peoples_accounts_while_agents_may_open(
+        account_places, monkeypatch):
+    live = SimpleNamespace(profiles=[SimpleNamespace(retired=False)])
+    opens = {"state": "ok"}
+    monkeypatch.setattr(doctor, "check_open", lambda places, policy: SimpleNamespace(
+        state=opens["state"]))
+    people = {"count": 3}
+    monkeypatch.setattr(doctor, "count_people", lambda: people["count"])
+    row = doctor.check_accounts(account_places, live)
+    assert row.name == "accounts" and row.state == "warn"
+    assert "3 people's accounts" in row.detail and "loopback" in row.detail
+    assert "don't let agents open a signed-in profile" in row.fix
+    people["count"] = None
+    row = doctor.check_accounts(account_places, live)
+    assert row.state == "ok" and "can't be counted" in row.detail
+    people["count"] = 1
+    assert doctor.check_accounts(account_places, live) is None
+    people["count"] = 3
+    assert doctor.check_accounts(account_places, SimpleNamespace(
+        profiles=[SimpleNamespace(retired=True)])) is None
+    opens["state"] = "off"
+    assert doctor.check_accounts(account_places, live) is None
+
+
+def test_a_check_with_no_row_adds_none_to_the_doctors_rows(account_places, monkeypatch):
+    monkeypatch.setattr(doctor, "of_account", lambda: account_places)
+    monkeypatch.setattr("moxi_browsers.settings.read_at",
+                        lambda places: SimpleNamespace(profiles=[]))
+    monkeypatch.setattr(doctor, "CHECKS", (
+        ("none", lambda places, policy: None),
+        ("one", lambda places, policy: doctor.Row(doctor.MODULE, "one", "ok", "here"))))
+    assert [row.name for row in doctor.rows()] == ["one"]
+
+
 def test_an_agents_open_for_the_person_is_withheld_with_the_command(run, account_places,
                                                                      added):
     code, _, err = run("open", "work", URL, "--person", agent=True)

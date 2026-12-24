@@ -139,6 +139,13 @@ around them, and they catch mistakes and crashes. They don't stop a program that
 to get past them: such a program can edit the files, pose as you at a terminal, or attach
 to an open browser's debugging port.
 
+While an agent's browser is open, its DevTools port is on this computer's loopback
+address, and Chrome asks for no password there. On a computer other people have accounts
+on, don't let agents open a signed-in profile. `moxi doctor browsers` gives a `warn` row when agents' opens are set
+up and this computer has more than one person's account (on Linux, the passwd file's
+accounts with a person's user id and a login shell; on macOS, the accounts from user id
+501; on Windows, the profile list's people).
+
 ## Opening a profile
 
 `open` refuses, changing nothing, unless every check passes: the caller (an agent's
@@ -540,7 +547,8 @@ holds waiting for the person, live and stale opens,
 whether the audit reads whole and in line with the holds, naming the command to run, and
 whether a separate display can be made here, with each one in use, whether an agent's
 open may go ahead or what this computer still lacks for it, with the command for each
-(the profile-open guard off among them), whether
+(the profile-open guard off among them), whether other people have accounts on this
+computer while agents' opens are set up, whether
 this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
 computer, a shut profile stays shut until you can.
 
