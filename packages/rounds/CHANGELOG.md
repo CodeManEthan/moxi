@@ -12,6 +12,21 @@
   was given at, and after it by the same commit rule a verification counts by. `no` is
   refused: a build whose line is not met is not ready.
 
+- The start lines read the key from the environment without loading comms, and read the
+  index in a thread of their own from then on, beside the launcher's reads; the index is
+  read at a glance (`index.glance`: the key's open rounds in full, every other round from
+  its row while its log keeps the row's length). A skip read still running at the bound
+  gives `rounds: not read in time (moxi rounds list --lead KEY)`, and a tender whose
+  handoff is late gets `queue: not read in time`.
+- The start lines end within 70% of turns' `listen.wait_ms` (1.4 s of its 2.0 s), counted
+  from the ask's arrival: the reads run in a daemon thread, and the ask answers with what
+  it has at the bound. Each round shown keeps a line: its `next` line where it was read in
+  time, else a short line from the index (`next: docket ready (from the index)`, or the
+  stage alone, `B3 not read in time (moxi rounds next ROUND)`, for a step git decides, a
+  `commission` step or a step held until a round that has closed). The last line
+  `rounds: K not read in time` is gone; a part of the `since` line not read in time says
+  so there, and the tender's lines read `queue: not read in time`. The index's read of a
+  log hashes it once.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
