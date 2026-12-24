@@ -478,6 +478,9 @@ class Verdict:
 #: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
 HELD = "held"
 RELEASED = "released"
+#: The state a `stage.parked` event gives for waiting on purpose, folded as `HELD`; its
+#: other state is `RELEASED`.
+PARKED = "parked"
 
 
 @dataclass(frozen=True)
@@ -491,6 +494,8 @@ class HoldMark:
     record: str | None
     by: str
     at: str
+    #: The reason in words a `stage.parked` mark gave; None where it gave none.
+    reason: str | None = None
 
 
 @dataclass
@@ -1057,6 +1062,17 @@ def _hold_marked(state: State, event: dict) -> None:
             event["state"], event.get("record"), event.get("actor"), event.get("at"))
 
 
+def _stage_parked(state: State, event: dict) -> None:
+    """The stage the event names, or with none the project, is parked or released from
+    now on, as a `hold.marked` would hold or release it. A state this code does not know
+    changes nothing."""
+    found = {PARKED: HELD, RELEASED: RELEASED}.get(event.get("state"))
+    if found is not None:
+        state.hold_marks[event.get("stage")] = HoldMark(
+            found, event.get("record"), event.get("actor"), event.get("at"),
+            event.get("reason"))
+
+
 def _build_commissioned(state: State, event: dict) -> None:
     """A commission of a stage on hold, by its own mark or its project's, releases it."""
     stage = event.get("stage")
@@ -1268,6 +1284,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "stage.changed": _stage_changed,
     "stage.start_set": _kept,
     "hold.marked": _hold_marked,
+    "stage.parked": _stage_parked,
     "fix.added": _kept,
     "fix.back": _kept,
     "fix.grouped": _kept,
@@ -1325,5 +1342,5 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
            "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
-           "Decided", "Verdict", "HELD", "RELEASED", "HoldMark", "State", "fold", "folding", "without", "BASE", "REPORT",
+           "Decided", "Verdict", "HELD", "PARKED", "RELEASED", "HoldMark", "State", "fold", "folding", "without", "BASE", "REPORT",
            "DIGEST", "REREAD_LISTS", "with_rereads"]

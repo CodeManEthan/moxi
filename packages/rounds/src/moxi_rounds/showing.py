@@ -356,6 +356,10 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
             of += f", also needs {', '.join(map(str, needed))}"
     if event.get("type") == "hold.marked":
         of = f"{event.get('stage')}: {event.get('state')}, record {event.get('record')}"
+    if event.get("type") == "stage.parked":
+        of = ", ".join([f"{event.get('stage')}: {event.get('state')}",
+                        *([f"record {event['record']}"] if event.get("record") else []),
+                        *([f"reason {event['reason']}"] if event.get("reason") else [])])
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":

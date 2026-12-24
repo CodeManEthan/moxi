@@ -153,7 +153,8 @@ def test_an_urgent_mark_and_no_level_reads_old_urgent_at_the_plain_level(a_round
         "as_set": {"runs": "batched", "lands_while_paused": False, "side": "plain"}}]
 
 
-def test_a_stage_with_neither_or_no_open_build_or_only_a_hold_mark_gives_none(a_round):
+def test_a_stage_with_neither_or_no_open_build_or_a_mark_of_no_known_state_gives_none(
+        a_round):
     commission(a_round, "B1")
     by_hand(a_round, "hold.marked", stage="B3", by="lead", reason="backlog")
     commission(a_round, "B4")
@@ -263,3 +264,39 @@ def test_the_core_still_names_the_check_the_note_is_printed_under():
 
     assert inspect.isfunction(config._check_config)
     assert config._check_config.__module__ == "moxi.config"
+
+
+PARKED = {"level": "parked", "order": 5, "rank": 0, "configured": True,
+          "old_urgent": False,
+          "as_set": {"runs": "never", "lands_while_paused": False, "side": "after"}}
+
+
+def test_a_stage_with_no_open_build_that_a_park_mark_covers_is_at_the_never_level(
+        a_round):
+    project_log = log.project_log(a_round.parent.parent)
+    by_hand(a_round, "stage.parked", stage="B1", state="parked", reason="backlog")
+    by_hand(a_round, "hold.marked", stage="B2", state="held", record="comms:1")
+    log.append(project_log, "stage.parked", {"state": "parked", "record": "comms:2"},
+               by="lead")
+    by_hand(a_round, "stage.parked", stage="B4", state="released", record="comms:3")
+    assert levels.build_levels([(ROUND, stage) for stage in ("B1", "B2", "B3", "B4")]
+                               ) == [PARKED, PARKED, PARKED, None]
+
+
+def test_an_open_build_is_read_by_its_level_whatever_mark_covers_it(a_round):
+    commission(a_round, "B1")
+    level_line(a_round, "B1", "low", side="after")
+    by_hand(a_round, "stage.parked", stage="B1", state="parked", reason="backlog")
+    assert levels.build_levels([(ROUND, "B1")])[0]["level"] == "low"
+
+
+def test_a_projects_log_unread_is_raised_only_where_the_answer_needs_it(a_round):
+    from moxi_rounds.errors import Unreadable
+
+    commission(a_round, "B1")
+    by_hand(a_round, "stage.parked", stage="B2", state="parked", reason="backlog")
+    with log.project_log(a_round.parent.parent).open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, PARKED]
+    with pytest.raises(Unreadable):
+        levels.build_levels([(ROUND, "B3")])

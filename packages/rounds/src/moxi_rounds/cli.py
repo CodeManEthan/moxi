@@ -51,8 +51,8 @@
     moxi rounds mark ROUND B<n> [--start-builder NAME]
                      [--start-queued --brief FILE [--harness H[,H...]]] [--as NAME]
     moxi rounds mark ROUND B<n> --start-clear [--as NAME]
-    moxi rounds mark ROUND B<n> --hold|--release --record PTR [--as NAME]
-    moxi rounds mark PROJECT --hold|--release --record PTR [--as NAME]
+    moxi rounds mark ROUND B<n> --park|--release --record PTR|--reason TEXT [--as NAME]
+    moxi rounds mark PROJECT --park|--release --record PTR|--reason TEXT [--as NAME]
     moxi rounds mark ROUND B<n> --brief FILE [--as NAME]
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
@@ -109,10 +109,13 @@ back. Where `start_when_ready` is on, rounds commissions a stage by itself once 
 waits for has finished, and tells the round's lead: `mark ROUND B<n> --start-builder
 NAME` names the builder it gets (else the round's lead), `--start-queued --brief FILE`
 gives the body of its builder's brief, so it is also queued, and `--start-clear` takes
-both back. `mark ROUND B<n> --hold --record PTR` says a stage waits on purpose, PTR the
-ruling that says so, and `--release` takes that off; on a PROJECT either is of every
-stage of it, later ones too, but a stage's own mark wins over its project's. A hold is
-shown and refuses nothing, and a commission of the stage releases it.
+both back. `mark ROUND B<n> --park --record PTR` parks a stage, which waits on purpose,
+PTR where that was said (or `--reason TEXT`), and `--release` takes that off; on a
+PROJECT either is of every stage of it, later ones too, but a stage's own mark wins over
+its project's. A stage with an open build is parked by its level: the build goes to the
+level that never runs, and its release puts it back at its kind's level, or the one it
+had. A park mark is shown and refuses nothing, and a commission of the stage releases it.
+`--hold` is refused, naming `--park`.
 `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
 its data block names the stage and one slice the stage declares, given no more than
 the project's `slice_minutes`, or one verification (`verify = "build"`, `"design"` or
@@ -1333,7 +1336,7 @@ def _declare_mark(verbs) -> None:
     said = ("Change a record in a way that is not the operator's ruling: make a "
             "question of a round hold up more stages, reopen a parked one or one "
             "marked answered, make a "
-            "stage wait for more stages, put a stage or a project on hold, "
+            "stage wait for more stages, park or release a stage or a project, "
             "mark a minor finding of a build fixed, mark "
             "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
@@ -1362,7 +1365,7 @@ def _declare_mark(verbs) -> None:
                              "out for a round's own step; "
                              "with --reread, a recorded report's file; with --tags, "
                              "a ruling, C<n> of a round or S<n> of a project; with "
-                             "--hold or --release, a stage, B<n>, or left out for "
+                             "--park or --release, a stage, B<n>, or left out for "
                              "every stage of a PROJECT; left "
                              "out with --flow, --lead and --restamp, which mark the "
                              "round")
@@ -1391,15 +1394,19 @@ def _declare_mark(verbs) -> None:
                            "now on, as moxi/x:B1,moxi/y:B2, beside the ones it needs "
                            "already; only the operator takes one off (rule "
                            "unafter:B<n>=<project>/<slug>:B<m>)")
-    form.add_argument("--hold", action="store_true",
-                      help="the stage B<n>, or with a PROJECT every stage of it, the "
-                           "ones added later included, waits on purpose; shown as on "
-                           "hold, and refuses nothing; a stage's own mark, held or "
-                           "released, wins over its project's; needs --record")
+    form.add_argument("--park", action="store_true",
+                      help="park the stage B<n>, or with a PROJECT every stage of it, the "
+                           "ones added later included: it waits on purpose, shown as on "
+                           "hold, and refuses nothing; a stage with an open build is set "
+                           "at the level that never runs; a stage's own mark, parked or "
+                           "released, wins over its project's; needs --record or --reason")
+    form.add_argument("--hold", action="store_true", help=argparse.SUPPRESS)
     form.add_argument("--release", action="store_true",
-                      help="take a hold off the stage B<n>, which then stays off hold "
-                           "whatever its PROJECT's mark says, or off a PROJECT; a "
-                           "commission of the stage releases it too; needs --record")
+                      help="release the stage B<n>, which then stays released whatever "
+                           "its PROJECT's mark says, and its open build parked by its "
+                           "level, back at its kind's level or the one it had; or "
+                           "release a PROJECT; a commission of the stage releases it "
+                           "too; needs --record or --reason")
     form.add_argument("--step", metavar="STEP",
                       help="set or clear who works a step of the round or of an open "
                            "build, with --worker NAME|none or --queued --brief FILE "
@@ -1495,7 +1502,8 @@ def _declare_mark(verbs) -> None:
                        help="with --kind, what a kind that names what it unblocks "
                             "unblocks: B<n>, Q<n>, <round>:B<n> or <round>:Q<n>")
     level.add_argument("--reason", metavar="TEXT",
-                       help="with --kind, --level or --rank, why, in words; required")
+                       help="with --kind, --level or --rank, why, in words; required; "
+                            "with --park or --release, why, where no --record says")
     parser.add_argument("--brief", metavar="FILE",
                         help="size a worker's brief for the stage B<n> before the "
                              "worker gets it, or with --step ... --queued the brief "
@@ -1547,19 +1555,23 @@ def _declare_mark(verbs) -> None:
                              "edited the design, of those shapes; "
                              "with --put, a pointer to the message that put the "
                              "question, of those shapes; "
-                             "with --hold or --release, a pointer to the ruling that "
-                             "says so, of those shapes")
+                             "with --park or --release, a pointer to where it was "
+                             "said, of those shapes")
     _writes(parser)
 
 
 def _mark(args, out) -> int:
     from . import marking, questions
 
+    if args.hold:
+        raise BadArgument("the mark is now --park",
+                          f"{args.prog} mark {args.target} {args.id or 'B<n>'} --park "
+                          "--record PTR")
+    if args.park or args.release:
+        return _mark_park(args, out)
     if any(value is not None for value in (args.kind, args.level, args.rank,
                                            args.unblocks, args.reason)):
         return _mark_level(args, out)
-    if args.hold or args.release:
-        return _mark_hold(args, out)
     if args.step is not None:
         return _mark_step(args, out)
     if args.start_builder is not None or args.start_queued or args.start_clear:
@@ -1642,7 +1654,7 @@ def _mark_level(args, out) -> int:
     others = [flag for flag, given in (
         ("--blocks", args.blocks is not None), ("--reopen", args.reopen),
         ("--put", args.put), ("--after", args.after is not None),
-        ("--needs", args.needs is not None), ("--hold", args.hold),
+        ("--needs", args.needs is not None), ("--park", args.park),
         ("--release", args.release), ("--step", args.step is not None),
         ("--fixed", args.fixed), ("--done", args.done), ("--misfiled", args.misfiled),
         ("--accept", args.accept), ("--reject", args.reject), ("--major", args.major),
@@ -1661,6 +1673,13 @@ def _mark_level(args, out) -> int:
     done = marking.set_level(args.target, args.id, by=_actor(args), kind=args.kind,
                              level=args.level, rank=args.rank, unblocks=args.unblocks,
                              reason=args.reason, record=args.record)
+    _say_level(done, out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _say_level(done, out) -> None:
+    """What `mark` prints of a level set on a build (`marking.LevelSet`)."""
     where = f"{done.name} {done.stage}"
     if done.event is None:
         print(f"{where}: level unchanged", file=out)
@@ -1676,8 +1695,12 @@ def _mark_level(args, out) -> int:
         print(f"{put} {done.question}; {done.why}", file=out)
     if done.queue is not None:
         print(done.queue, file=out)
-    _warn_of(done.failed, args.prog, args.verb)
-    return codes.OK
+    if done.leave is not None:
+        print("it lands with that batch if the batch reads green; to take it out now: "
+              f"{done.leave}", file=out)
+    if done.lander is not None:
+        print(f"lander: started for {done.lander}, since a member waits and none ran",
+              file=out)
 
 
 def _mark_step(args, out) -> int:
@@ -1951,24 +1974,34 @@ def _mark_start(args, out) -> int:
     return codes.OK
 
 
-def _mark_hold(args, out) -> int:
-    """`mark ROUND B<n>|PROJECT --hold|--release --record PTR`: a stage, or every stage
-    of a project, waits on purpose, or no longer."""
-    from . import marking, on_hold, state
+def _mark_park(args, out) -> int:
+    """`mark ROUND B<n>|PROJECT --park|--release --record PTR|--reason TEXT`: a stage, or
+    every stage of a project, is parked, or released."""
+    from . import marking, state
 
     if any((args.start_builder is not None, args.start_queued, args.start_clear,
             args.worker is not None, args.queued, args.harness is not None,
-            args.brief is not None, args.commit, args.no_behaviour_change)):
-        raise BadArgument("--hold and --release are a mark of their own, with --record "
-                          "alone", f"{args.prog} mark ROUND B<n> --hold --record PTR")
-    done = marking.set_hold(args.target, args.id, held=args.hold, record=args.record,
-                            by=_actor(args))
-    stands = on_hold.WORDS if done.mark.state == state.HELD else f"not {on_hold.WORDS}"
-    covers = ("" if done.stage is not None
-              else ", every stage with no mark of its own")
-    already = "" if done.event is not None else "   (marked so already: nothing was written)"
-    print(f"{' '.join(filter(None, (done.name, done.stage)))}   {stands}{covers}   "
-          f"record: {done.mark.record}{already}", file=out)
+            args.brief is not None, args.commit, args.no_behaviour_change,
+            args.kind is not None, args.level is not None, args.rank is not None,
+            args.unblocks is not None)):
+        raise BadArgument("--park and --release are a mark of their own, with --record "
+                          "or --reason alone",
+                          f"{args.prog} mark ROUND B<n> --park --record PTR")
+    done = marking.set_hold(args.target, args.id, held=args.park, record=args.record,
+                            reason=args.reason, by=_actor(args))
+    if done.level is not None:
+        _say_level(done.level, out)
+    mark = done.mark
+    if mark is not None and (done.level is None or not args.park):
+        stands = "parked" if mark.state == state.HELD else "released"
+        covers = ("" if done.stage is not None
+                  else ", every stage with no mark of its own")
+        why = "".join([*([f"   record: {mark.record}"] if mark.record else []),
+                       *([f"   reason: {mark.reason}"] if mark.reason else [])])
+        already = ("" if done.event is not None or done.level is not None
+                   else "   (marked so already: nothing was written)")
+        print(f"{' '.join(filter(None, (done.name, done.stage)))}   {stands}{covers}"
+              f"{why}{already}", file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 

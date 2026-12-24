@@ -169,6 +169,11 @@ TYPES = _types(
     # log it names the `stage` it marks; in a project's it names none, and is of every
     # stage of the project. The newest of a stage, or of a project, is what stands.
     EventType("hold.marked", ("stage", "state", "record"), required=("state", "record")),
+    # Work is parked, or released: the mark that replaces `hold.marked`, read the same
+    # way (`parked` as `held`). The `state` it gives (`parked` or `released`), and why:
+    # the pointer to where that was said (`record`), the reason in words (`reason`), or
+    # both. In a round's log it names the `stage`; in a project's it names none.
+    EventType("stage.parked", ("stage", "state", "record", "reason"), required=("state",)),
     # The small fixes' list, in a project's log: a fix put on it with its `name`,
     # `packages`, `files`, `text`, the pointer `see` and the build it comes `after`;
     # a group's claim of fixes, with the group's round, its `packages`, `branch` and the

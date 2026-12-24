@@ -1118,7 +1118,7 @@ def _ready_words(items: list[_Ready], now: float) -> str:
         lines.append(f"- {one.name} {one.scope}: ready since {times.moment(one.since)} "
                      f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: moxi "
                      f"rounds commission {one.name} {one.scope} --builder NAME")
-    lines.append("If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR")
+    lines.append("If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR")
     return "\n".join(lines)
 
 

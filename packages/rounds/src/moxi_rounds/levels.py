@@ -16,7 +16,9 @@ three from the record, never from the config, so a config edit never moves an op
 build across a side, into a batch or out of the never level. `build_levels()` reads,
 for each stage asked, the level its open build is at, by one rule for a build marked
 urgent before levels (`queue_log.urgent_by`): it is old urgent while it has no level on
-record, and once a level is on record the level is all that is read. `changed_notes()`
+record, and once a level is on record the level is all that is read; a stage with no
+open build that a park mark covers (`on_hold.of`) is at the level that never runs.
+`changed_notes()`
 names every open build whose recorded level is gone from the config or now declares
 other values; `settings.check_text` prints them under `moxi config rounds check`.
 """
@@ -168,21 +170,40 @@ def stage_level(state: states.State, stage: str,
 
 def build_levels(stages, *, settings=None) -> list[dict | None]:
     """For each `(round, stage)` of `stages`, the level its open build is at
-    (`stage_level`), in the order asked. Reads each round once; raises as
-    `showing.show` does for a round that can't be read."""
-    from . import showing
+    (`stage_level`), in the order asked; for a stage with no open build that a park mark
+    covers, its own or its project's (`on_hold.of`), the configured level that never
+    runs, at rank 0. Reads each round once; raises as `showing.show` does for a round
+    that can't be read, and its project's log's `Unreadable` when an answer needs it."""
+    from . import on_hold, showing
 
     settings = own.load() if settings is None else settings
     levels = configured(settings)
-    shown: dict[str, states.State] = {}
+    shown: dict[str, object] = {}
     answers: list[dict | None] = []
     for name, stage in stages:
         if name not in shown:
             found = showing.show(name, settings=settings, refresh=False)
             if found.unreadable is not None:
                 raise found.unreadable
-            shown[name] = found.state
-        answers.append(stage_level(shown[name], stage, levels))
+            shown[name] = found
+        found = shown[name]
+        state = found.state
+        if open_build(state, stage) is not None or state.status != states.OPEN:
+            answers.append(stage_level(state, stage, levels))
+            continue
+        if stage not in state.hold_marks and found.register_unreadable is not None:
+            raise found.register_unreadable
+        hold = on_hold.of(state, found.register, stage)
+        if hold is None:
+            answers.append(None)
+            continue
+        never = next(level for level in levels if level.runs == on_hold.NEVER)
+        answers.append({"level": never.name,
+                        "as_set": {"runs": never.runs,
+                                   "lands_while_paused": never.lands_while_paused,
+                                   "side": side(levels, never.name)},
+                        "order": never.order, "rank": 0, "configured": True,
+                        "old_urgent": False})
     return answers
 
 

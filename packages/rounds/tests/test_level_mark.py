@@ -171,8 +171,8 @@ def test_the_verb_prints_the_level_and_refuses_another_mark_beside_it(ready, cap
     assert main(["mark", ROUND, "B1", "--level", "low", "--rank", "2", "--reason",
                  "set by mistake", "--as", "lead"]) == 0
     assert capsys.readouterr().out.splitlines()[0] == f"{ROUND} B1: level low (rank 2)"
-    assert main(["mark", ROUND, "B1", "--level", "low", "--hold", "--reason", "x"]) != 0
-    assert "a mark of their own, and --hold is another" in capsys.readouterr().err
+    assert main(["mark", ROUND, "B1", "--level", "low", "--park", "--reason", "x"]) != 0
+    assert "--park and --release are a mark of their own" in capsys.readouterr().err
 
 
 # -- the merge queue, the joins and the check line ---------------------------------------------
@@ -377,3 +377,145 @@ def test_an_old_urgent_build_raised_under_below_keeps_its_urgent_place(ready, ro
     ruling.rule(ROUND, item="Q1", chose="a", record="comms:51", by="operator")
     assert "keeps_urgent_place" not in lines(round_log)[-1]["as_set"]
     assert member().level == "critical" and member().runs == queue_file.ALONE
+
+
+# -- parked: --park and --release on an open build ------------------------------------------
+
+def park(stage: str = "B1", *, held: bool = True, by: str = "lead", **given):
+    return marking.set_hold(ROUND, stage, held=held, by=by, **given)
+
+
+def parked_marks(path) -> list[tuple]:
+    return [(one.get("stage"), one["state"], one.get("record"), one.get("reason"))
+            for one in events(path, "stage.parked")]
+
+
+@pytest.mark.parametrize("why", [{"record": "comms:61"}, {"reason": "backlog for now"}])
+def test_park_sets_the_never_level_and_release_puts_back_the_level_it_had(
+        ready, round_log, why):
+    ready()
+    mark(level="low", rank="4")
+    done = park(**why)
+    line = lines(round_log)[-1]
+    assert done.level.level == "parked" and line["as_set"]["runs"] == "never"
+    assert (line["rank"], line.get("record"), line.get("reason")) == (
+        4, why.get("record"), why.get("reason", "a reason") if "reason" in why else None)
+    assert parked_marks(round_log) == []
+    again = park(**why)
+    assert again.level.event is None and len(lines(round_log)) == 2
+    released = park(held=False, **why)
+    line = lines(round_log)[-1]
+    assert (line["level"], line["rank"], released.level.level) == ("low", 4, "low")
+    assert line["as_set"] == {"runs": "batched", "lands_while_paused": False,
+                              "side": "after"}
+    assert parked_marks(round_log) == [
+        ("B1", "released", why.get("record"), why.get("reason"))]
+
+
+def test_a_park_with_neither_pointer_nor_reason_and_the_builders_own_are_refused(
+        ready, round_log):
+    ready()
+    with pytest.raises(Refused, match="need a pointer to where it was said, or --reason"):
+        park()
+    with pytest.raises(Refused, match="B1's builder can't change its level"):
+        park(by="coder", reason="mine")
+    assert lines(round_log) == []
+
+
+def test_a_release_with_no_level_before_gives_the_plain_level_and_an_urgent_place(
+        ready, round_log, capsys):
+    ready()
+    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    park(reason="later")
+    assert member().level == "parked"
+    park(held=False, reason="now")
+    line = lines(round_log)[-1]
+    assert line["level"] == "normal" and line["as_set"]["keeps_urgent_place"] is True
+    assert member().band == queue_file.URGENT_BAND
+
+
+def test_a_build_with_a_kind_is_released_to_its_kinds_level_and_one_that_gives_parked_is_not(
+        ready, round_log):
+    ready()
+    mark(kind="low")
+    mark(level="priority")
+    park(reason="later")
+    park(held=False, reason="now")
+    assert (lines(round_log)[-1]["level"], lines(round_log)[-1]["kind"]) == ("low", "low")
+    mark(kind="backlog")
+    with pytest.raises(Refused, match="kind backlog gives parked; release it with --kind "
+                                      "KIND or --level LEVEL"):
+        park(held=False, reason="now")
+
+
+def test_a_level_that_runs_on_a_stage_its_mark_covers_writes_its_released_mark(
+        ready, round_log):
+    ready()
+    marking.set_hold(ROUND, "B1", held=True, record="comms:62", by="lead")
+    # The stage had a build already, so the park went to its level.
+    assert parked_marks(round_log) == []
+    log.append(round_log, "stage.parked", {"stage": "B1", "state": "parked",
+                                           "record": "comms:63"}, by="lead")
+    mark(level="low")
+    assert parked_marks(round_log)[-1] == ("B1", "released", None, "a reason")
+
+
+def test_a_mark_out_of_the_never_level_starts_the_lander_and_one_in_a_batch_names_leave(
+        ready, round_log, capsys, monkeypatch):
+    from moxi_rounds import lander
+
+    started = []
+    monkeypatch.setattr(lander, "ensure", lambda repo, *, env=None, spawn=None: (
+        started.append(repo) or lander.Started("session", lander.log_file(repo))))
+    ready()
+    assert main(["finish", ROUND, "B1"]) == 0
+    capsys.readouterr()
+    assert park(reason="later").level.lander is None and started == []
+    assert mark(level="low").lander == "proj-a" and started == ["proj-a"]
+    tip = member().tip
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.BUILT, "id": "abc-2", "n": 1,
+        "main": "m" * 40, "branch": "queue-abc-2",
+        "members": [{write.ROUND: ROUND, "stage": "B1", "tip": tip}], "candidate": "c" * 40})
+    assert main(["mark", ROUND, "B1", "--park", "--reason", "hold it", "--as",
+                 "lead"]) == 0
+    said = capsys.readouterr().out
+    assert "merge queue: in batch abc-2 at low until it ends" in said
+    assert (f"it lands with that batch if the batch reads green; to take it out now: "
+            f"moxi rounds finish {ROUND} B1 --leave") in said
+
+
+def test_an_answer_given_while_parked_releases_nothing_and_counts_at_the_release(
+        ready, round_log, configure):
+    configure(LEVELS.format(unanswered="below"))
+    ready()
+    mark(level="critical")
+    assert lines(round_log)[-1]["asked"] == "Q1"
+    park(reason="later")
+    assert "asked" not in lines(round_log)[-1]
+    answer = ruling.rule(ROUND, item="Q1", chose="a", record="comms:64", by="operator")
+    assert lines(round_log)[-1]["level"] == "parked"
+    park(held=False, reason="now")
+    line = lines(round_log)[-1]
+    assert (line["level"], line["agreed"], "asked" in line) == ("critical", answer.id,
+                                                                False)
+
+
+def test_an_open_question_goes_back_on_the_line_at_the_release(
+        ready, round_log, configure):
+    configure(LEVELS.format(unanswered="below"))
+    ready()
+    mark(level="critical")
+    park(reason="later")
+    park(held=False, reason="now")
+    line = lines(round_log)[-1]
+    assert (line["level"], line["asked"]) == ("priority", "Q1")
+
+
+def test_hold_is_refused_naming_park(ready, capsys):
+    ready()
+    assert main(["mark", ROUND, "B1", "--hold", "--record", "comms:65", "--as",
+                 "lead"]) == 2
+    err = capsys.readouterr().err
+    assert "the mark is now --park" in err
+    assert f"moxi rounds mark {ROUND} B1 --park --record PTR" in err

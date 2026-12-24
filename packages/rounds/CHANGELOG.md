@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi rounds mark ROUND B<n>|PROJECT --park|--release` parks a stage or a project, or
+  releases it, with `--record PTR` or `--reason TEXT`, as the new `stage.parked` log
+  event; a `hold.marked` line already in a log reads the same, and `--hold` is refused
+  with a line naming `--park`. A stage with an open build is parked by its level (the
+  level that never runs), which `on_hold`'s read, `next`, the list and `show` now name
+  (`level parked`); its release puts it back at its kind's level, or the level it had
+  before. A mark that takes a build out of that level starts its repo's lander, one on a
+  stage a park mark covers writes the stage's `released` mark, and a build parked in a
+  running batch is told `finish --leave`. `build_levels` gives the level that never runs
+  for a stage with no open build that a park mark covers. The index is derived again.
+
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of
