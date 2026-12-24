@@ -24,8 +24,6 @@
   `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
   pytest empties the folder it is given. A test run that a test of that same run starts
   inside the run's own folder is let through.
-- The renames step lets each reading of the tree go before it builds the next, so a
-  tree with a rename left to apply holds one reading at a time instead of two or three.
 - `moxi-dev timed show` names the error and the location of the same exception, the
   last of a chain (`raise ... from ...`, or an error raised while handling another),
   where it used to pair the first exception's error with the last one's line.

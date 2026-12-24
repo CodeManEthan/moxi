@@ -289,10 +289,10 @@ undeclared one. The step takes about 20 s on this repository.
 `moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, release,
 pronoun, machine-text, shown-time and read steps alone, over the whole repository,
 with the lines, summary line and exit codes they give in a full check, and nothing else:
-no lock check, no package picking, no
-stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
-one to two minutes on this repository, longer on a slow or busy machine, so it suits a
-gate run before a push.
+no lock check, no package picking, no stamps, web compare, sync, lint or tests, and
+nothing that needs the network, so it suits a gate run before a push. On a large
+repository it takes minutes, more on a slow or busy machine; its summary line gives the
+total.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does, picks the packages the same way the
