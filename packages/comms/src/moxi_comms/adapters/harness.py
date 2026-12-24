@@ -58,7 +58,8 @@ from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
 from . import binding
 from .claude_shim import (ACTIVITY_METHODS, OFFLINE_MESSAGE, first_hand,
-                          invocation_of, render_digest, survive_supervisor_error)
+                          invocation_of, render_digest, report_kind_of,
+                          survive_supervisor_error, takes_report_kind)
 
 #: The one value of `deliver` that puts a batch back on the queue.
 REQUEUE = object()
@@ -1032,6 +1033,9 @@ class HarnessAdapter:
             report = invocation_of(batch[0]) if batch else None
             if report is None:
                 receipt = self.deliver(text, high, identity, len(batch))
+            elif takes_report_kind(self.deliver):
+                receipt = self.deliver(text, high, identity, len(batch), report=report,
+                                       report_kind=report_kind_of(batch[0]))
             else:
                 receipt = self.deliver(text, high, identity, len(batch), report=report)
         except BaseException:
@@ -1181,13 +1185,18 @@ class HarnessAdapter:
         session answers True. Called under the lock."""
         return True
 
-    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None,
+                report_kind=None):
         """Put the digest in front of the model. `REQUEUE`, or a receipt.
 
-        `report` is the invocation id when the digest is one granted send. A port
-        that hands the digest to a turns session passes it on when that session's
-        method accepts it. The base calls this with the keyword only when the digest
-        has one, so a port that has not taken the keyword still receives ordinary mail.
+        `report` is the invocation id when the digest is one granted send, and
+        `report_kind` that send's kind: `finding` when more may follow, `report` for the
+        final one that ends the call (`report_kind_of`). A port that hands the digest to
+        a turns session passes them on when that session's method accepts them. The base
+        calls this with `report` only when the digest has one, so a port that has not
+        taken the keyword still receives ordinary mail, and with `report_kind` beside it
+        only when this method accepts that keyword (`takes_report_kind`), so a port that
+        takes `report` alone still receives the granted send.
         """
         raise NotImplementedError
 

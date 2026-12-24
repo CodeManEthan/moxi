@@ -817,7 +817,11 @@ example `moxi config set turns guards.removal true`:
   again, and a prompt the person typed, steered into a reporting child, can start the
   seconds again within its turn ("A child's report", below); the calls stay counted. A
   reporting child's listed `moxi turns report` shell command remains available
-  after the bound. The guard fails closed when its stamp or turn start cannot be read.
+  after the bound. In a session whose environment has no `MOXI_TURNS_RUN_LIMIT` at all the
+  guard lets every call through and counts, marks and warns nothing, also when it is on
+  `guards.run`; a launch turns it on, so `moxi doctor` offers no command that does. The
+  guard fails closed when its stamp is there and doesn't read (set but empty, blank or
+  broken), or when the turn start cannot be read.
   Before the bound it warns once a turn, and again for the seconds each time they start
   again: the call that crosses `run_limit.warn_percent`
   (default 80; 0 is no warning) of either bound runs with one added line,
