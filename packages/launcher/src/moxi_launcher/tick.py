@@ -330,8 +330,8 @@ from moxi.config import ConfigError
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, notice_needs, own_key,
                presets, queue, queue_store, queued_check, quota, requeue, room, rotation,
-               round_pull, round_step, run_limit, scratch, share, step_result, store,
-               targets, usage_client, waiter)
+               round_drive, round_pull, round_step, run_limit, scratch, share, step_result,
+               store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -641,11 +641,12 @@ def _get(found: Mapping[str, Any], key: str, default: Any = None) -> Any:
 def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          teller: Any = ..., launch: Callable[..., Any] | None = None,
          at: datetime | None = None, rounds_api: Any = ...,
-         check_api: Any = ..., result_api: Any = ...) -> Ticked:
+         check_api: Any = ..., result_api: Any = ..., drive_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
-    interface 2, `check_api` at interface 12 and `result_api` at interface 10 (None:
-    none); each found as installed when left out."""
+    interface 2, `check_api` at interface 12, `result_api` at interface 10 and
+    `drive_api` at `round_drive.DRIVE_INTERFACE` (None: none); each found as installed
+    when left out."""
     round_dirs = _ROUND_DIRS.set({})
     try:
         with files.lock(lock_path(env), timeout_s=0):
@@ -656,7 +657,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                     ticking = _Tick(conn, env=env, room_api=room_api,
                                     teller=teller, launch=launch, at=at,
                                     rounds_api=rounds_api, check_api=check_api,
-                                    result_api=result_api)
+                                    result_api=result_api, drive_api=drive_api)
                     with _rounds_reading(ticking.rounds_api, ticking.check_api):
                         done = ticking.run()
                 finally:
@@ -700,7 +701,7 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) ->
 class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at,
                  rounds_api: Any = None, check_api: Any = ...,
-                 result_api: Any = ...) -> None:
+                 result_api: Any = ..., drive_api: Any = ...) -> None:
         self.conn, self.env = conn, env
         #: The job and entry whose request the last room check could not resolve.
         self.request_refused: tuple[int, str] | None = None
@@ -710,6 +711,8 @@ class _Tick:
         #: rounds' read API with `launch_results`, looked up when a job not ended has a
         #: run, or a done end asks.
         self.result_api = result_api
+        #: rounds' read API with `drive_due`, looked up once a tick.
+        self.drive_api = drive_api
         self.room_api = room_api
         self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
@@ -751,6 +754,7 @@ class _Tick:
         self.lines += counting.sweep_marks(self.conn)
         self._checks()
         self._results()
+        driven = self._drives()
         self._hold_reminders()
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
@@ -759,6 +763,8 @@ class _Tick:
             sweep_handoffs(self.conn, env=self.env)
         self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env,
                                       levels=self._level_reader())
+        self.lines += round_drive.release(self.conn, driven, self.drive_api,
+                                          at=store.stamp(self.at))
         if not enabled:
             self._allow_answers()
             self.data["told"] = tell_notices(self.conn, self.teller)
@@ -931,6 +937,15 @@ class _Tick:
             line = queued_check.follow(self.conn, job, self.check_api, at=self.at)
             if line:
                 self.lines.append(line)
+
+    def _drives(self) -> list[round_drive.Owed]:
+        """Hand rounds each owed drive and the sweep (`round_drive.drive`): the jobs whose
+        end the tick releases after its pull."""
+        why = None
+        if self.drive_api is ...:
+            self.drive_api, why = round_drive.rounds_api()
+        return round_drive.drive(self.conn, self.drive_api, why, env=self.env,
+                                 at=store.stamp(self.at))
 
     def _settled(self, job: queue_store.Job | None) -> None:
         if job is None:
@@ -2800,14 +2815,22 @@ def cause(reasons: Sequence[str]) -> list[str]:
 
 
 def _stall_words(reason: str) -> str:
+    """A stall reason in a reader's words: `full` says the lane's run slots are busy
+    (not that an account is used up), and a no-room answer that expects room at a time
+    says the queue starts the job then by itself."""
     code, _, rest = reason.partition(" ")
     if code == round_step.NO_TIER_MODEL:
         return f"{rest}: {code}"
-    if code in ("no-room", "row-refused"):
+    if code == "no-room":
         name, _, why = rest.partition(": ")
-        return f"{name}: {why}" if code == "no-room" else f"{name}: row-refused: {why}"
+        later = (", and the queue starts the job by itself then"
+                 if why.endswith(")") and " (room expected " in why else "")
+        return f"{name}: {why}{later}"
+    if code == "row-refused":
+        name, _, why = rest.partition(": ")
+        return f"{name}: row-refused: {why}"
     if code == "full":
-        return f"{rest}: full"
+        return f"{rest}: all of {rest}'s run slots are busy"
     if code == "harness-not-in-rotation":
         return f"{rest}: harness-not-in-rotation"
     return reason
@@ -2828,7 +2851,7 @@ def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     try:
         found = subprocess.run(
             ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, timeout=GIT_WAIT_S, check=False)
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:
@@ -2944,7 +2967,8 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
 def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               text=True, timeout=wait_s, check=False)
+                               stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
+                               check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
@@ -3097,8 +3121,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     that billed the person's own key (`own_key`) is not cut off by its harness's plan.
     `result_api` is rounds' read API at `step_result.ROUNDS_INTERFACE` (None: none), found
     as installed when left out and asked only at an end read `done`; `line_api` is its
-    read API at `notice_needs.NEXT_LINE_INTERFACE`, found the same way and asked only for
-    a round job's `done` end notice (`notice_needs.round_done`)."""
+    read API at `notice_needs.NEXT_LINE_INTERFACE`, found the same way, and no longer
+    asked for a round job, whose end notice is classed at its release."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -3532,7 +3556,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             events += notices(
                 conn, job, f"queue: {job.chain}: {job.job_id} ended done with "
                            f"{len(made)} commits, where one is expected{oids}.",
-                f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER)
+                f"commits:{job.seq}", needs=queue_store.NEEDS_TENDER,
+                extra={queue_store.KEEPS_CLASS: True})
     left_paths = run.get("uncommitted") or {}
     if state == "done" and not job.is_command and left_paths.get("count"):
         events += notices(
@@ -3541,7 +3566,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                        f"{', '.join(left_paths.get('first') or ())}). Its next job reads "
                        "the branch without them: commit them or drop them before that "
                        "job runs.",
-            f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER)
+            f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER,
+            extra={queue_store.KEEPS_CLASS: True})
     if tell:
         if job.is_command and not requeued.requeued:
             shown = queue.command_line(job.command[:3])
@@ -3563,12 +3589,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             text += f" {_held_behind_words(conn, job)}"
         if state == "failed" and not job.is_command:
             text += log_words
-        # Read before the write below: the ending job still reads open to rounds.
-        classed = notice_needs.ended(
-            job, state, str(reason or outcome),
-            rate_limited=turn_result is not None and turn_result.rate_limited,
-            outage=bool(getattr(turn_result, "outage", False)),
-            status=status if job.is_command else None, api=line_api)
+        # A round job's end is classed again at its release, once it reads ended to
+        # rounds (`_Tick._drives`); any other is read before the write below.
+        classing = dict(rate_limited=turn_result is not None and turn_result.rate_limited,
+                        outage=bool(getattr(turn_result, "outage", False)),
+                        status=status if job.is_command else None)
+        if notice_needs.step_of(job) is not None:
+            classed = notice_needs.site(job, state, str(reason or outcome), **classing)
+        else:
+            classed = notice_needs.ended(job, state, str(reason or outcome),
+                                         api=line_api, **classing)
         events += notices(conn, job, classed.text(text),
                           f"{outcome}:{job.seq}:{request_id}", needs=classed.needs,
                           behind=behind, extra=classed.extra())

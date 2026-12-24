@@ -1141,8 +1141,11 @@ def test_a_killed_adapter_is_replaced_at_the_next_prompt_with_no_relaunch(
         assert "adapter had stopped" not in said and "mail has stopped" not in said, \
             "the new adapter serves: no line about it"
         assert checks.adapter_rows() == []
-        log = (session.log_dir() / f"claude-{sid}.log").read_text()
-        assert "respawned adapter for claude pid" in log
+        # The new adapter logs that it is up after its bind and its word, so the line
+        # can come after everything above.
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "respawned adapter for claude pid" in log.read_text(),
+                          timeout=PROC_WAIT_S)
     finally:
         release.touch()
     proc.wait(timeout=PROC_WAIT_S)

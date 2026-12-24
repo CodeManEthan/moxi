@@ -1036,7 +1036,7 @@ An entry is read only while it checks out, from its live file or else its archiv
 Before any file in an archive folder is opened, every archive folder the entries need is
 tested together, one wait of at most `archives.answer_wait_s`, so an archive that doesn't
 answer is a refusal naming it, never a hang. An entry that no longer checks out is refused
-as `changed since the snapshot` with why, never read whole: a listing names it among its
+as `changed since it was listed` with why, never read whole: a listing names it among its
 unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exits 1
 naming the list. A list that can't be read, or isn't a cut list, refuses every read
 rather than fall back to the live roots. `moxi sessions root` prints the list's folders.
@@ -1258,8 +1258,8 @@ glob, variable or `cd`; a guard that needs those reads them with turns' `shell_p
 Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
 every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
 `NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
-Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
-a move. With `reach`, it also gives each root at or under a path the call searches
+Muse's and Antigravity's `write_file` and `edit_file`, and each file of a Codex
+`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
 below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, Grok's
 `grep` and `list_dir`, every shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
