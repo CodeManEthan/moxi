@@ -139,6 +139,15 @@ the job again, a job the store now says launches or runs is counted on its lane 
 place, and the pass goes on with the rest. A job whose `holds` faulted reads as held by
 `fault` at each of its callers (the walk, the displacement pass, the share of lanes) for
 the rest of the pass, and a job that faulted is passed over by the rest of the pick.
+At the pass's end (`_Tick._keep_faults`) each fault is counted on its job's `faults`
+settings key (`queue_store.FAULTS`): the step, the passes in a row it faulted there, since
+when, the words, and whether another job went through that step in a pass of the streak;
+a pass that takes the job through the step removes the key. At the `FAULT_PASSES`th
+fault in a row with another job through the step, a waiting or continuing job is put
+aside: held as `queue hold` holds it, reason `put aside: <words>`, with one notice that
+needs a lead naming `moxi launcher queue release`; a launching, running or ended job keeps
+its state and is told once in the streak. With no other job through the step nothing is
+held or told. A job held when it is read again is left as it is.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -381,6 +390,9 @@ STEPS = ("reap", "check", "holds", "walk", "start", "command", "base", "wrap-up"
          "notice")
 #: What a job whose `holds` faulted in a pass reads as held by, at every caller.
 FAULT = "fault"
+#: The passes in a row a job faults at one step before it is put aside or told, when
+#: another job went through that step in the streak (`_Tick._keep_faults`).
+FAULT_PASSES = 3
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
@@ -860,6 +872,92 @@ class _Tick:
         found = self._guarded("holds", job, self._holds, job, held_places)
         return [FAULT] if isinstance(found, Fault) else found
 
+    def _keep_faults(self) -> None:
+        """Keep this pass's faults on their jobs' `queue_store.FAULTS` keys, remove the
+        key of a job this pass took through its step, and put aside or tell each job at
+        its `FAULT_PASSES`th fault in a row at a step another job went through in the
+        streak; then tell what that wrote."""
+        seqs = set(self.faults).union(*self.through.values())
+        told: list[int] = []
+        for seq in sorted(seqs):
+            fault = self.faults.get(seq)
+            if fault is not None:
+                if self._keep_fault(fault):
+                    told.append(seq)
+                continue
+            job = queue_store.get(self.conn, seq)
+            kept = job.settings.get(queue_store.FAULTS) if job is not None else None
+            if isinstance(kept, Mapping) and seq in self.through.get(str(kept.get("step")),
+                                                                     ()):
+                queue_store.update(self.conn, seq, settings=lambda now: {
+                    k: v for k, v in now.items() if k != queue_store.FAULTS})
+        for seq in told:
+            self.data["told"] += tell_notices(self.conn, self.teller, retry=False, seq=seq,
+                                              guard=self._guarded)
+
+    def _keep_fault(self, fault: Fault) -> bool:
+        """Count `fault` on its job's `FAULTS` key, and at the `FAULT_PASSES`th pass in
+        a row at its step, with another job through that step in the streak, put a
+        waiting or continuing job aside (held, as `queue hold` holds it, reason
+        `put aside: <words>`, one notice that needs a lead with the release command) or
+        tell a job whose run may be alive, or an ended one, once in the streak. A job gone,
+        or held when it is read again, is left as it is. True when it wrote a notice."""
+        job = queue_store.get(self.conn, fault.seq)
+        if job is None or job.state == "held":
+            return False
+        kept = job.settings.get(queue_store.FAULTS)
+        others = any(seq != fault.seq for seq in self.through.get(fault.step, ()))
+        if isinstance(kept, Mapping) and kept.get("step") == fault.step:
+            try:
+                passes = int(kept.get("passes") or 0) + 1
+            except (TypeError, ValueError):
+                passes = 1
+            since = str(kept.get("since") or store.stamp(self.at))
+            others = others or kept.get("others_through") is True
+        else:
+            passes, since = 1, store.stamp(self.at)
+        record = {"step": fault.step, "passes": passes, "since": since,
+                  "words": fault.words, "others_through": others}
+
+        def keep(now: Mapping[str, Any]) -> dict[str, Any]:
+            return {**now, queue_store.FAULTS: record}
+
+        key = f"{job.seq}:{since}"  # noqa: MX7 -- a notice key
+        if passes < FAULT_PASSES or not others:
+            queue_store.update(self.conn, job.seq, expect=(job.state,), settings=keep)
+            return False
+        if job.state in queue_store.PICKABLE:
+            why = f"{queue_store.PUT_ASIDE}: {fault.words}"
+            hold_number = 1 + sum(event.kind == "held"
+                                  for event in queue_store.events(self.conn, job.seq))
+            text = (f"queue: {job.chain}: {job.job_id} put aside after {passes} passes in "
+                    f"a row that fault at {fault.step}, which other jobs got through: "
+                    f"{fault.words}. Jobs after it wait. Once it is fixed, moxi launcher "
+                    f"queue release {job.job_id} lets it go back to {job.state}.")
+            new = queue_store.update(
+                self.conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
+                at=store.stamp(self.at),
+                settings=lambda now: {**keep(now), "held_from": job.state},
+                events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
+                                                       "hold": hold_number,
+                                                       "fault": fault.step}),
+                        *notices(self.conn, job, text, f"put-aside:{key}",
+                                 needs=queue_store.NEEDS_LEAD)])
+            if new is not None:
+                self.lines.append(f"{job.job_id}: put aside: {fault.words}")
+            return new is not None
+        text = (f"queue: {job.chain}: {job.job_id} is {job.state} and faults at "
+                f"{fault.step} {passes} passes in a row, which other jobs got through: "
+                f"{fault.words}. "
+                + ("Its run may be alive, so it keeps its state; "
+                   if job.state in ("launching", "running") else "")
+                + "each pass tries it again.")
+        new = queue_store.update(
+            self.conn, job.seq, expect=(job.state,), settings=keep,
+            events=notices(self.conn, job, text, f"fault:{key}",
+                           needs=queue_store.NEEDS_LEAD))
+        return new is not None
+
     # -- steps ---------------------------------------------------------------------------
 
     def run(self) -> Ticked:
@@ -885,6 +983,7 @@ class _Tick:
         if not enabled:
             self._allow_answers()
             self.data["told"] = tell_notices(self.conn, self.teller, guard=self._guarded)
+            self._keep_faults()
             self.lines.append("the queue is off (queue.enabled): nothing launched")
             self.data["enabled"] = False
             return self._done()
@@ -893,6 +992,7 @@ class _Tick:
         self._wrap_ups()
         self._allow_answers()
         self.data["told"] = tell_notices(self.conn, self.teller, guard=self._guarded)
+        self._keep_faults()
         self._write_room()
         return self._done()
 
@@ -1894,8 +1994,9 @@ class _Tick:
                          extra={"heads_up": subject[:HEADS_UP_MAX]})
 
     def _hold_reminders(self) -> None:
-        """Keep one reminder notice for each manual hold still in force past the queue's
-        stall threshold. A release and later hold has a different `held` event."""
+        """Keep one reminder notice for each hold, by hand or of a job put aside, still in
+        force past the queue's stall threshold. A release and later hold has a different
+        `held` event."""
         minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
                          STALL_MINUTES, 60)
         for job in queue_store.jobs(self.conn, ("held",)):
@@ -1907,8 +2008,14 @@ class _Tick:
         if held is None or (self.at - store.parse_time(held.at)).total_seconds() < \
                 minutes * 60:
             return
-        text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
-                f"{minutes} minutes: {job.reason or 'held by hand'}.")
+        aside = (job.reason or "").startswith(f"{queue_store.PUT_ASIDE}: ")
+        if aside:
+            text = (f"queue: {job.chain}: {job.job_id} remains put aside after {minutes} "
+                    f"minutes: {job.reason.removeprefix(queue_store.PUT_ASIDE + ': ')}; "
+                    f"moxi launcher queue release {job.job_id} lets it go back.")
+        else:
+            text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
+                    f"{minutes} minutes: {job.reason or 'held by hand'}.")
         _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}",
                      needs=queue_store.NEEDS_TENDER)
 
@@ -5185,6 +5292,7 @@ __all__ = ["BACKGROUND_STOPPED",
            "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
            "HEADS_UP_INTERFACE",
            "FAULT",
+           "FAULT_PASSES",
            "Fault",
            "HandoffResult",
            "MARKED_RUNS",
