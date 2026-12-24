@@ -155,6 +155,7 @@ def test_the_page_keeps_the_contract_and_opens_its_add_in_the_panel(seeded, ui_p
 
 
 @pytest.mark.parametrize(("name", "attrs", "route"), [
+    ("home-projects", {}, "/m/projects/api/projects"),
     ("picker", {}, "/m/projects/api/projects"),
     ("picker", {"kind": "agent"}, "/m/projects/api/projects?kind=agent"),
     ("card", {"key": "alpha"}, "/m/projects/api/project?key=alpha"),
@@ -229,13 +230,37 @@ def test_the_card_for_a_missing_key_shows_the_refusal(seeded, ui_page, ui_compon
 def test_the_add_form_hides_create_for_a_refuse_kind(seeded, ui_page, ui_component_check):
     add = ui_component_check(ui_page, "projects", "add", {"kind": "shelf"}, keep=True).locator
     expect(add.locator("form")).to_have_attribute("data-state", "up")
+    add.get_by_role("button", name=re.compile(r"More settings")).click()
     kind = add.get_by_role("combobox", name=re.compile(r"^Kind"))
     expect(kind).to_have_value("shelf")
     expect(add.locator('[data-part="create"]')).to_have_count(0)
     kind.select_option("project")
-    expect(add.get_by_label("Create the root")).to_be_visible()
+    expect(add.locator('[data-part="create"]')).to_be_visible()
+    expect(add.get_by_role("radio", name=re.compile(r"A new folder"))).to_be_visible()
     kind.select_option("shelf")
     expect(add.locator('[data-part="create"]')).to_have_count(0)
+
+
+def test_the_add_form_fills_the_name_from_the_folder_until_typed_in(seeded, ui_page,
+                                                                    ui_component_check):
+    add = ui_component_check(ui_page, "projects", "add", keep=True).locator
+    expect(add.locator("form")).to_have_attribute("data-state", "up")
+    folder = add.get_by_label("Its folder", exact=True)
+    name = add.get_by_label("Name", exact=True)
+    folder.fill("/home/you/code/recipe-box/")
+    expect(name).to_have_value("recipe-box")
+    expect(add.locator('[data-line="name"]')).to_have_text(
+        "Taken from the folder. Change it if you like.")
+    folder.fill(r"C:\Users\you\code\win-box\\")
+    expect(name).to_have_value("win-box")
+    name.fill("my-custom")
+    expect(add.locator('[data-line="name"]')).to_have_count(0)
+    folder.fill("/home/you/code/other-box")
+    expect(name).to_have_value("my-custom")
+    # Even once cleared, the folder never overwrites the name again.
+    name.fill("")
+    folder.fill("/home/you/code/third-box")
+    expect(name).to_have_value("")
 
 
 def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_shell, ui_page,
@@ -245,14 +270,13 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
     expect(picker.locator('button.choice[data-key="fresh"]')).to_have_count(0)
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
     where = root(ui_shell, "fresh")
-    add.get_by_label("Key", exact=True).fill("fresh")
-    add.get_by_label(re.compile(r"^Root")).fill(where)
-    expect(add.get_by_role("combobox", name=re.compile(r"^Kind"))).to_have_value("project")
-    add.get_by_role("button", name="Add").click()
+    add.get_by_label("Its folder", exact=True).fill(where)
+    expect(add.get_by_label("Name", exact=True)).to_have_value("fresh")
+    add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added fresh at {where}.")
-    expect(add.get_by_label("Key", exact=True)).to_have_value("")
+    expect(add.get_by_label("Name", exact=True)).to_have_value("")
     row = shown(ui_shell, "fresh")
     assert row is not None and row["root"] == where and row["kind"] == "project", row
     # The add sent CHANGED, so the picker read its list again.
@@ -262,9 +286,9 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
 def test_a_refused_add_shows_the_reason_and_fix_and_makes_nothing(seeded, ui_shell, ui_page,
                                                                     ui_component_check):
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
-    add.get_by_label("Key", exact=True).fill("relative")
-    add.get_by_label(re.compile(r"^Root")).fill("work/relative")
-    add.get_by_role("button", name="Add").click()
+    add.get_by_label("Its folder", exact=True).fill("work/relative")
+    expect(add.get_by_label("Name", exact=True)).to_have_value("relative")
+    add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "error")
     expect(said).to_contain_text("fix:")
@@ -280,9 +304,9 @@ def test_the_add_form_past_a_contribution_that_wont_load_adds_with_its_warning(
     add = ui_component_check(page, "projects", "add", keep=True).locator
     expect(add.locator('[data-line="broken"]')).to_contain_text("broken:")
     where = root(shell, "skipping")
-    add.get_by_label("Key", exact=True).fill("skipping")
-    add.get_by_label(re.compile(r"^Root")).fill(where)
-    add.get_by_role("button", name="Add").click()
+    add.get_by_label("Its folder", exact=True).fill(where)
+    expect(add.get_by_label("Name", exact=True)).to_have_value("skipping")
+    add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added skipping at {where}.")

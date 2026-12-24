@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
+  many project tiles as fit the column, ordered by last activity, linking each tile to
+  `/m/projects/open/<key>`, with `All N projects` and `Add project` (opening the add form
+  in a dialog). Needs the `moxi-ui` released with it for the desk sections.
+- The `Add a project` component (`<moxi-projects-add>`) puts the folder first (existing or
+  a new folder to create), fills the name from the folder's last segment (POSIX or
+  Windows paths) until someone types in the name field, and folds kind, lead and notes
+  folder under `More settings`.
 - `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
   variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
   the root stayed without one. A `git init` that fails is quoted with all its words, up

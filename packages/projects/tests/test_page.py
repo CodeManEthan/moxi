@@ -262,12 +262,15 @@ def test_each_component_is_a_built_asset_of_the_page():
     from moxi_projects import module
 
     assets = set(LB.export(page.PAGE)["assets"])
-    assert set(module.COMPONENTS) == {"page", "picker", "card", "add"}
+    assert set(module.COMPONENTS) == {"page", "home-projects", "picker", "card", "add"}
     for name, decl in module.COMPONENTS.items():
         assert decl["script"] == f"{name}.js"
         assert decl["script"] in assets
         assert decl["contract"] == 1
         assert (decl["place"] == "page") == (name == "page")
+    home_decl = module.COMPONENTS["home-projects"]
+    assert (home_decl["home"], home_decl["home_as"], home_decl["place"], home_decl["order"]) == (
+        True, "projects", "block", 20)
     assert module.COMPONENTS["card"]["attributes"]["key"]["required"] is True
     assert "{key}" in module.COMPONENTS["picker"]["doc"]
     assert "moxi-change" in module.COMPONENTS["picker"]["doc"]

@@ -119,14 +119,39 @@ export function cardPath(key: string): string {
 
 // -- the add form ---------------------------------------------------------------------------
 
-/** What the add form holds, as typed. */
+/** What the add form holds, as typed. `named` becomes true once someone types in the name
+ * field, and stays true until the form resets so the folder never overwrites it again. */
 export interface AddForm {
   key: string;
   root: string;
+  named?: boolean;
   kind: string;
   lead: string;
   notesRoot: string;
   create: boolean;
+}
+
+/** The last path segment of a typed folder (POSIX or Windows), or `""` when there is none
+ * (empty, root `/`, drive root `C:\`, `~`, `.` or `..`). */
+export function folderName(raw: string): string {
+  const trimmed = raw.trim().replace(/[\\/]+$/, "");
+  if (trimmed === "" || trimmed === "~" || /^[A-Za-z]:$/.test(trimmed)) return "";
+  const parts = trimmed.split(/[\\/]+/);
+  const last = parts[parts.length - 1] ?? "";
+  if (last === "" || last === "." || last === ".." || last === "~" || /^[A-Za-z]:$/.test(last)) return "";
+  return last;
+}
+
+/** `form` after the folder field changed to `root`: fills `key` from the folder's last
+ * segment until someone has typed in the name field, then leaves `key` alone. */
+export function rootTyped(form: AddForm, root: string): AddForm {
+  return form.named === true ? { ...form, root } : { ...form, root, key: folderName(root) };
+}
+
+/** `form` after someone typed `key` in the name field: marks `named` so the folder never
+ * overwrites the name again for this form. */
+export function keyTyped(form: AddForm, key: string): AddForm {
+  return { ...form, key, named: true };
 }
 
 /** The kind the form starts with: `wanted` when it is one of the kinds, else the default
@@ -265,7 +290,7 @@ export function addSaid(acted: Acted<Added>, created: boolean): AddSaid {
 
 /** An empty form, with `kind`. */
 export function emptyForm(kind: string): AddForm {
-  return { key: "", root: "", kind, lead: "", notesRoot: "", create: false };
+  return { key: "", root: "", named: false, kind, lead: "", notesRoot: "", create: false };
 }
 
 // -- the page -------------------------------------------------------------------------------
