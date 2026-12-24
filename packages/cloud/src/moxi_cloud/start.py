@@ -5,7 +5,7 @@ machine, then make the session's link.
 git, for a `how` other than `link` or `cli`, and unless exactly one of `key` and `root`
 is given. The project is the top of the git work tree `root` is in, or the projects
 key's root (with projects installed); its `origin` must name a GitHub `owner/name`
-(`moxi_cloud.github`). That `owner/name` picks its repos row, whose `problem` refuses.
+(`moxi.github`). That `owner/name` picks its repos row, whose `problem` refuses.
 The data repos are the loadout repo (the row's override, else the module key) and the
 row's `memory_repo`, each when set.
 
@@ -69,7 +69,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from urllib.parse import quote, urlencode
 
-from . import clones, git, github, noteslink, repos, session
+from moxi import github
+
+from . import clones, git, noteslink, repos, session
 from .api import (CLI, DONE, HOWS, LINK, NOT_CHECKED, SKIPPED, WARNING, Line,
                   NotesChoice, NotesChoices, NotesGiven, Started)
 from .settings import Cloud
@@ -79,8 +81,8 @@ from .setup import NOTES_LINE
 CODE_URL = "https://claude.ai/code"
 #: The remote forms the project's origin may take, for the refusal.
 REMOTE_FORMS = ("https://github.com/<owner>/<name>, git@github.com:<owner>/<name>, "
-                "ssh://git@github.com/<owner>/<name>, or an SSH host alias whose hostname "
-                "is github.com")
+                "ssh://git@github.com/<owner>/<name>, either SSH form with ssh.github.com, "
+                "or an SSH host alias whose hostname is github.com or ssh.github.com")
 #: The command `how="cli"` runs, `claude --cloud <task>`.
 CLAUDE = "claude"
 #: Claude Code's option on its folder trust question.

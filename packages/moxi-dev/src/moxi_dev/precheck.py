@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence, TextIO
 
-from moxi import proc
+from moxi import git, proc
 
 from . import cap, check, durations, lint, listing, passes, scope
 from .kit_names import SHARD_ENV
@@ -33,6 +33,8 @@ INTERRUPTED = 130
 CUT_MARGIN_S = 5.0
 #: Run again: the generic fix for a pre-check that couldn't read what it was given.
 FIX_AGAIN = "fix what the reason names, then run the command again"
+#: Why a part's result is thrown away when the tree it ran on is no longer there.
+MOVED = "the tip or worktree changed while the pre-check part ran"
 
 
 class PrecheckError(Exception):
@@ -139,8 +141,10 @@ def _positive(raw: str) -> float:
 
 def _root() -> Path:
     try:
-        return Path(check._git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except check.CheckError as exc:
+        return check.checkout_top(Path.cwd())
+    except check.GitError as exc:
+        if exc.answer.state != git.NO_REPO:
+            raise
         raise PrecheckError(f"not in a git checkout ({exc})",
                             "run it from inside the workspace's git checkout") from exc
 
@@ -152,7 +156,9 @@ def _tip(root: Path) -> str:
 def _base(root: Path, revision: str) -> str:
     try:
         return check._git(root, "merge-base", revision, "HEAD").strip()
-    except check.CheckError as exc:
+    except check.GitError as exc:
+        if not exc.answer.answered:
+            raise
         raise PrecheckError(f"no merge base of {revision} and HEAD ({exc})",
                             "pass --base REV naming a revision HEAD shares history "
                             "with") from exc
@@ -357,6 +363,8 @@ def _cannot_tell(exc: Exception) -> dict[str, Any]:
         fix = exc.fix
     elif isinstance(exc, passes.PartsError):
         fix = "hand the parts on stdin with --parts -, one JSON object a line"
+    elif isinstance(exc, check.GitError) and not exc.answer.answered:
+        fix = FIX_AGAIN
     elif isinstance(exc, check.CheckError):
         fix = "run it from the root of a uv workspace's git checkout"
     else:
@@ -700,11 +708,11 @@ def _detached(context_path: Path) -> int:
     with durations.locked(root / RUN_DIR):
         outcome, body = _run_capped(context_path, root, part)
     try:
-        moved = _tip(root) != context.get("tip") or _dirty(root)
-    except check.CheckError:
-        moved = True
+        moved = MOVED if _tip(root) != context.get("tip") or _dirty(root) else None
+    except check.CheckError as exc:
+        moved = f"whether the tip or worktree changed isn't known ({exc})"
     if moved:
-        body["moved"] = True
+        body["moved"] = moved
         _write_json(_result_path(root, part.id), body)
     return outcome.code
 
@@ -776,10 +784,11 @@ def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
         _detached_path(root).unlink(missing_ok=True)
         raise PrecheckError(f"the detached pre-check part {part_id} wrote no result",
                             "run the part again")
-    if body.get("moved") or body.get("tip") != _tip(root):
+    moved = body.get("moved")
+    if moved or body.get("tip") != _tip(root):
         _result_path(root, part_id).unlink(missing_ok=True)
         _detached_path(root).unlink(missing_ok=True)
-        raise PrecheckError("the tip or worktree changed while the pre-check part ran",
+        raise PrecheckError(moved if isinstance(moved, str) else MOVED,
                             "run the part again at the tip")
     one = plan(root, revision, handed, bound_s, given, target)
     _detached_path(root).unlink(missing_ok=True)
@@ -843,7 +852,7 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
         return 2
     if _tip(root) != one.tip or _dirty(root):
         _result_path(root, part.id).unlink(missing_ok=True)
-        raise PrecheckError("the tip or worktree changed while the pre-check part ran",
+        raise PrecheckError(MOVED,
                             "run the part again at the tip")
     after = plan(root, revision, [*handed, {"base": one.base, "commit": one.tip,
                                           "entry": body["entry"], "part": part.id}],

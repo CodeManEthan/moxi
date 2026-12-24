@@ -315,7 +315,7 @@ def _is_data_repo(clone_path: str, env) -> bool:
     url = git.origin(clone_path)
     if not url:
         return False
-    from . import github
+    from moxi import github
     repo = github.repo_of_remote(url)
     return bool(repo and repo.lower() in data)
 
@@ -339,7 +339,7 @@ def _discovery(env=None, cwd=None) -> tuple[list, dict]:
         if record.project:
             # never the session's project clone: present clones have markers,
             # project clones don't, but guard by path repo
-            from . import github
+            from moxi import github
             url = git.origin(item.path)
             repo = item.repo or (github.repo_of_remote(url) if url else None)
             if repo and repo.lower() == record.project.lower():
