@@ -2,7 +2,9 @@
 
 Grok sends no `agentInfo`, so the host knows it by the `x.ai/` extensions its capabilities
 name (`is_grok`). Its private extension layer carries questions, steering, live work and
-client hooks. The hooks judge calls that Grok would run without a permission request. Grok
+client hooks. The hooks judge calls that Grok would run without a permission request. Text
+a guard adds to a call it allows goes out after the call: Grok drops what a hook before
+one adds, and passes on what a hook after one does (`hook_run`). Grok
 takes its permission posture from several config layers and shows it nowhere over ACP, so
 `off_posture` reads those layers before each session the host opens.
 
@@ -27,6 +29,7 @@ import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
+from weakref import WeakKeyDictionary
 from moxi_turns.grok_user import HOST_ENV
 from moxi_turns.results import Agent
 
@@ -441,7 +444,28 @@ def task_stopped(answer: object) -> str | None:
         "Grok's answer to the stop holds no outcome"
 
 
+#: By host, then by the session that called: the texts guards added before a call, held
+#: until a call of that session has run. Changed under the host's lock.
+_HELD: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _hold(host, sid: object, text: str) -> None:
+    """Keep `text` for the next call of `sid` that has run, each text once."""
+    with host._lock:  # noqa: SLF001 -- the profile's state goes under the host's lock
+        texts = _HELD.setdefault(host, {}).setdefault(sid, [])
+        if text not in texts:
+            texts.append(text)
+
+
+def _take_held(host, sid: object) -> list[str]:
+    with host._lock:  # noqa: SLF001 -- as in _hold
+        return _HELD.get(host, {}).pop(sid, [])
+
+
 def hook_run(host, params: Mapping[str, object]) -> dict:
+    """Answer one client hook of Grok's. Text a guard adds before a call is held and given
+    with the answer after the session's next call that ran, since Grok shows its model
+    nothing a hook before a call adds, in any shape (seen on 1.0.116)."""
     sid = _requesting_session(params)
     with host._lock:  # noqa: SLF001 -- the profile reads the host's owned session ids
         own = sid in host._own_session_ids  # noqa: SLF001
@@ -454,12 +478,19 @@ def hook_run(host, params: Mapping[str, object]) -> dict:
         "tool_response": params.get("toolResult"),
         "tool_use_id": params.get("toolUseId"),
     }
-    answer = host.client_hook(str(params.get("hookEventName") or ""), frame)
+    event = str(params.get("hookEventName") or "")
+    answer = host.client_hook(event, frame)
     if answer.get("deny") is not None:
         return {"decision": "deny", "reason": answer["deny"]}
-    if answer.get("context"):
-        return {"additionalContext": answer["context"]}
-    return {}
+    context = answer.get("context")
+    if event == "pre_tool_use":
+        if context:
+            _hold(host, sid, context)
+        return {}
+    texts = _take_held(host, sid) if event == "post_tool_use" else []
+    if context:
+        texts.append(context)
+    return {"additionalContext": "\n".join(texts)} if texts else {}
 
 
 def _state(value: object) -> tuple[str, bool]:
