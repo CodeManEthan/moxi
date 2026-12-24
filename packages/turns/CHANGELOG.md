@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- turns' `session-facts` gives each session's fact for Home a `since`, an ISO time: the
+  open turn's start while it works, the end of its last turn while idle. A session with
+  neither known has no `since`. It needs the moxi-ui released with it, which reads the field.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
