@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.files.Onward.lines` no longer hashes every line it yields: `mark()` hashes the
+  last one when it is taken. A read from the start is about a third faster, and a mark is
+  the same to the byte as before.
 - A table hook's `file()` that raises a `ConfigError`, a `ValueError` or a held lock no
   longer ends `moxi config set` or `unset` of a row, or `moxi config <module> show`, in a
   traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
