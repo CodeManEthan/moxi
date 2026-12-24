@@ -117,7 +117,7 @@ from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.paths import Layout
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
 
 from .source import ROOT_KEYS, root_origin
 
@@ -130,7 +130,8 @@ NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
          MUSE: ("muse", "Muse Code sessions root"),
          GROK: ("grok", "Grok Build sessions root"),
          ANTIGRAVITY: ("antigravity", "Antigravity sessions root"),
-         PI: ("pi", "Pi sessions root")}
+         PI: ("pi", "Pi sessions root"),
+         COPILOT: ("copilot", "Copilot CLI sessions root")}
 
 
 def _why(exc: OSError) -> str:

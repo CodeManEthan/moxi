@@ -95,7 +95,7 @@ def cut_work_dir(cwd: Any, redact: Callable[..., str]) -> str | None:
 
 LIST_DESCRIPTION = (
     "List recent agent sessions on this machine (Claude Code, Codex, OpenCode, Muse "
-    "Code, Grok Build, Antigravity, Pi), newest "
+    "Code, Grok Build, Antigravity, Pi, Copilot CLI), newest "
     "change first: each session's id, harness, kind (main, or program for one a program "
     "started), start, last change, name and the last part of its folder. A stored copy "
     "of a cloud Claude Code session has is_cloud true and its claude.ai/code link. Use "

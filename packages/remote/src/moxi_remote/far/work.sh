@@ -311,7 +311,8 @@ remote_sweep() {
     remote_sweep_dir=$(remote_guard "$1" 0) || return 125
     remote_age_hours=$2
     remote_dry=$3
-    remote_reporting=${4:-1}
+    remote_uv_wanted=${4:-0}
+    remote_reporting=${5:-1}
     remote_now=$(date -u +%s) || return 125
     remote_limit=$((remote_age_hours * 3600))
     remote_seen=$remote_sweep_dir/moxi-sweep.seen
@@ -387,6 +388,124 @@ remote_sweep() {
         fi
     done
     [ "$remote_dry" = 1 ] || remote_seen_write "$remote_seen" "$remote_seen_output"
+    [ "$remote_uv_wanted" != 1 ] || remote_uv_clear "$remote_sweep_dir" "$remote_dry"
+}
+
+# One line on stdout for what the sweep did with uv's cache: `uv`, what it did, a detail,
+# separated by tabs.
+remote_uv_report() {
+    printf 'uv\t%s\t%s\n' "$1" "$2"
+}
+
+remote_uv_find() {
+    if remote_uv_path=$(command -v uv 2>/dev/null) && [ -n "$remote_uv_path" ]; then
+        printf '%s\n' "$remote_uv_path"
+    elif [ -f "$HOME/.local/bin/uv" ] && [ -x "$HOME/.local/bin/uv" ]; then
+        printf '%s\n' "$HOME/.local/bin/uv"
+    else
+        return 1
+    fi
+}
+
+# The marked folders in $1 a run may still use, one name a line: one whose marker names
+# no process, names one that still runs, or one a process holds.
+remote_runs_live() {
+    for remote_child in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -d "$remote_child" ] && [ ! -L "$remote_child" ] || continue
+        remote_is_marker "$remote_child/moxi-work.marker" || continue
+        remote_run_pid=$(remote_marker_value "$remote_child/moxi-work.marker" pid \
+            2>/dev/null || true)
+        if [ -z "$remote_run_pid" ] || remote_is_live "$remote_child"; then
+            printf '%s\n' "${remote_child##*/}"
+        fi
+    done
+}
+
+# uv run with a short wait for its cache lock, so a cache another uv uses fails at once.
+remote_uv_call() {
+    UV_LOCK_TIMEOUT=5 "$remote_uv" "$@" 2>&1
+}
+
+remote_uv_in_use() {
+    case "$1" in *'Timeout ('*|*'in-use'*) return 0 ;; esac
+    return 1
+}
+
+# What runs leave in uv's cache: each editable build under sdists-v*/editable of the
+# folder `uv cache dir` names, then what `uv cache prune` finds unused. Nothing else in
+# the cache is touched by hand, no link is followed, and nothing is done while a run's
+# folder in $1 is live or another uv holds the cache. Builds that appear after the list
+# is read are left.
+remote_uv_clear() {
+    remote_uv_work=$1
+    remote_uv_dry=$2
+    remote_uv=$(remote_uv_find) || { remote_uv_report no-uv -; return 0; }
+    remote_uv_cache=$(UV_LOCK_TIMEOUT=5 "$remote_uv" cache dir 2>/dev/null) || {
+        remote_uv_report other -; return 0; }
+    case "$remote_uv_cache" in /*) ;; *) remote_uv_report other -; return 0 ;; esac
+    if [ -L "$remote_uv_cache" ]; then
+        remote_uv_report link "$remote_uv_cache"; return 0
+    fi
+    remote_uv_real=$(remote_real_dir "$remote_uv_cache") || {
+        remote_uv_report other "$remote_uv_cache"; return 0; }
+    remote_uv_entries=
+    remote_uv_count=0
+    remote_uv_made=0
+    for remote_uv_sdists in "$remote_uv_real"/sdists-v*; do
+        [ -d "$remote_uv_sdists" ] && [ ! -L "$remote_uv_sdists" ] || continue
+        case "${remote_uv_sdists##*/}" in sdists-v*[!0-9]*) continue ;; esac
+        remote_uv_editable=$remote_uv_sdists/editable
+        [ -d "$remote_uv_editable" ] && [ ! -L "$remote_uv_editable" ] || continue
+        remote_uv_made=1
+        for remote_uv_entry in "$remote_uv_editable"/*; do
+            [ -d "$remote_uv_entry" ] && [ ! -L "$remote_uv_entry" ] || continue
+            case "${remote_uv_entry##*/}" in *[!A-Za-z0-9_-]*) continue ;; esac
+            # The list holds names checked to have no space and no pattern character.
+            remote_uv_entries="$remote_uv_entries ${remote_uv_sdists##*/}/editable/${remote_uv_entry##*/}"
+            remote_uv_count=$((remote_uv_count + 1))
+        done
+    done
+    [ "$remote_uv_made" = 1 ] || { remote_uv_report other "$remote_uv_cache"; return 0; }
+    remote_uv_live=$(remote_runs_live "$remote_uv_work" | tr '\n' ' ')
+    if [ -n "$remote_uv_live" ]; then
+        remote_uv_report live "${remote_uv_live% }"; return 0
+    fi
+    if [ "$remote_uv_dry" = 1 ]; then
+        remote_uv_report would-clear "$remote_uv_count"; return 0
+    fi
+    # A clean of no package takes the cache's lock and changes nothing: it fails while
+    # another uv uses the cache.
+    if ! remote_uv_said=$(remote_uv_call cache clean moxi-remote-lock-probe); then
+        if remote_uv_in_use "$remote_uv_said"; then
+            remote_uv_report in-use 0
+        else
+            remote_uv_report failed "$(printf '%s\n' "$remote_uv_said" | tail -n 1)"
+        fi
+        return 0
+    fi
+    remote_uv_before=$(remote_free_bytes "$remote_uv_real" || true)
+    remote_uv_removed=0
+    for remote_uv_name in $remote_uv_entries; do
+        remote_uv_entry=$remote_uv_real/$remote_uv_name
+        [ -d "$remote_uv_entry" ] && [ ! -L "$remote_uv_entry" ] || continue
+        rm -rf -- "$remote_uv_entry" 2>/dev/null || true
+        [ -e "$remote_uv_entry" ] || remote_uv_removed=$((remote_uv_removed + 1))
+    done
+    if ! remote_uv_said=$(remote_uv_call cache prune); then
+        if remote_uv_in_use "$remote_uv_said"; then
+            remote_uv_report in-use "$remote_uv_removed"
+        else
+            remote_uv_report failed "$(printf '%s\n' "$remote_uv_said" | tail -n 1)"
+        fi
+        return 0
+    fi
+    remote_uv_after=$(remote_free_bytes "$remote_uv_real" || true)
+    remote_uv_freed=-
+    if [ -n "$remote_uv_before" ] && [ -n "$remote_uv_after" ]; then
+        remote_uv_freed=$((remote_uv_after - remote_uv_before))
+        [ "$remote_uv_freed" -ge 0 ] || remote_uv_freed=0
+    fi
+    remote_uv_report cleared "$remote_uv_removed $remote_uv_freed"
 }
 
 remote_random() {
@@ -433,6 +552,29 @@ remote_extract() {
     return 1
 }
 
+# The bytes free to this account on the disk that holds $1, from df's POSIX form; it
+# fails when df gives no such number. The field before the first `N%` field is the free
+# one, so a file system or mount name with spaces in it doesn't move it.
+remote_free_bytes() {
+    remote_free_kib=$(df -Pk -- "$1" 2>/dev/null | awk '
+        NR == 2 { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print $(i - 1); exit } }')
+    case "$remote_free_kib" in *[!0-9]*|'') return 1 ;; esac
+    printf '%s\n' $((remote_free_kib * 1024))
+}
+
+# The run stops when the work directory's disk has less free than the archive and its
+# unpacked tree, both there at once, and $2 more. A disk whose free space can't be read
+# passes, and a $2 of 0 reads nothing.
+remote_room() {
+    remote_room_dir=$1
+    remote_room_floor=$2
+    [ "$remote_room_floor" -gt 0 ] || return 0
+    remote_free=$(remote_free_bytes "$remote_room_dir") || return 0
+    remote_needed=$((remote_tar_bytes * 2 + remote_room_floor))
+    [ "$remote_free" -ge "$remote_needed" ] ||
+        remote_fail "too little free space: free=$remote_free needed=$remote_needed"
+}
+
 remote_prepare() {
     remote_work_raw=$1
     remote_job=$2
@@ -440,8 +582,10 @@ remote_prepare() {
     remote_age=$4
     remote_tar_bytes=$5
     remote_silence=$6
+    remote_min_free=$7
     remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
-    remote_sweep "$remote_work" "$remote_age" 0 0 || return
+    remote_sweep "$remote_work" "$remote_age" 0 0 0 || return
+    remote_room "$remote_work" "$remote_min_free" || return 125
     remote_run_dir=$remote_work/$remote_job-$(remote_random)
     (umask 077 && mkdir -- "$remote_run_dir") || {
         remote_fail "work directory exists: $remote_run_dir"; return; }

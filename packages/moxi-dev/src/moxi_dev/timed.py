@@ -703,7 +703,7 @@ def _timed_outer(argv: Sequence[str]) -> int | None:
                                    "is not allowed")
         return None
     plan = proc.cap_plan(scope.core_cap(found, name="run", held=held), os.environ)
-    child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
+    child = proc.spawn([sys.executable, "-P", "-m", "moxi_dev", "timed", *argv],
                        lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=plan,
                        pass_fds=_handed_lock(os.environ))
     if isinstance(child, int):

@@ -15,8 +15,9 @@ the newest sessions, and one session's turns.
 (`moxi_sessions.cloudcli`). `upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
-file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
-in either of Pi's layouts), or every root it
+file of a Codex thread, the OpenCode database that holds the session, a Pi session file
+in either of Pi's layouts, or a Copilot session's `events.jsonl`, whose helpers' lines
+are in it too), or every root it
 probed and why each held none, and exits 1 then. It asks every non-archive root, then the
 archive folders sessions' config names for the harness (`claude.archives`,
 `codex.archives`), then each `--root`. Asking for a session this way is asking the
@@ -117,7 +118,8 @@ LIST_DEFAULT = 30
 #: What `find` calls a harness's record when it finds none.
 RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
-          "antigravity": "transcript file", "pi": "session file"}
+          "antigravity": "transcript file", "pi": "session file",
+          "copilot": "events file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:

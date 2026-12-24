@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
+  read from its own session, found by its own id over turns' ACP host and through turns'
+  hook in Grok's own folder alike, and its context is the size Grok writes on each tool
+  call, which holds that call's output too; a Grok subagent whose record isn't found, or
+  whose tool calls carry no size, is a failed check, and the sum Grok writes when a turn
+  ends is never read as a context. `ceiling.scopes` don't apply on Grok: a Grok subagent
+  is judged by `ceiling.warn_tokens` and `ceiling.hard_tokens`, and with either at 0 one a
+  scope matches is a failed check. On Grok the ceiling reaches the hook in Grok's own
+  folder once `moxi install turns` runs with it on. A Muse subagent is the child its
+  session binds. Past the hard mark the allowlist reads Muse's `bash` as the shell tool
+  and `write_file` and `edit_file` as the hand-off writes, by their `path`, and Grok's
+  `run_terminal_command` and `Shell` as the shell tool and `write` and `search_replace` as
+  the hand-off writes, by their `file_path`; neither has a hand-off read, Muse's
+  `powershell` is refused (on Windows a latched Muse subagent can't commit), and a tool
+  of either spelled as one of the allowlist's is refused as `Muse's <name>` or
+  `Grok's <name>`. turns' launch line and `moxi doctor turns` no longer say the ceiling
+  covers no Grok or Muse call; they still say so for Copilot and Pi.
+- `moxi usage context` on a Grok Build session shows the size of its newest tool call,
+  where it showed the sum over the last turn, and says "the session has made no tool call
+  yet" before it has one. On any harness, a newest request that gives no input count is
+  reported as a record that can't be read, with sessions' reason.
 - The index's worker processes start the same way from every folder.
 - The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
   the same 2 seconds. The folder a tool call runs in now decides which repository is read,
@@ -22,8 +43,7 @@
   reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
   and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
   refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
-  harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
-  list.
+  harness's are refused.
 - `prices.fetch_unknown` (off by default): the launcher's watch has usage fetch the price
   table, as `moxi usage prices update` does, for a model a session was told has
   estimated marks, at most once a day per model. Interface 22 adds

@@ -1814,9 +1814,9 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
 def resume_request(request_id: str, data: Mapping[str, Any], *,
                    launch: Callable[..., Any] | None = None):
     """Resume the session a request file names, into a slot, as the launch `request_id`
-    (`resume.resume`), and return its `Result`. Raises `resume`'s refusals, and `not-run`
-    when the launch it resumes ran in a terminal or the file names no session. `launch`
-    stands in for `api.launch`."""
+    (`resume.resume`, marked `from_page`), and return its `Result`. Raises `resume`'s
+    refusals, and `not-run` when the launch it resumes ran in a terminal or the file names
+    no session. `launch` stands in for `api.launch`."""
     from . import api, resume
 
     session = data.get("session")
@@ -1841,7 +1841,7 @@ def resume_request(request_id: str, data: Mapping[str, Any], *,
                          brief=brief if isinstance(brief, str) else None,
                          brief_file=brief_file if isinstance(brief_file, str) else None,
                          plain=data.get("plain") is True,
-                         request_id=request_id, launch=in_slot)
+                         request_id=request_id, launch=in_slot, from_page=True)
 
 
 def placed(request, env: Mapping[str, str] | None = None):
@@ -1863,16 +1863,17 @@ def placed(request, env: Mapping[str, str] | None = None):
 #: `--off-posture` flag, only its checkbox.
 OFF_POSTURE_HINT = ('tick "Allow a permission posture off your default" to allow it, or '
                     "set it in [defaults]")
-#: The same on an ACP launch, for a row or a file `[defaults]` doesn't change there.
+#: The same on an ACP launch, for a mode row that takes fewer values there or a file the
+#: harness reads.
 ACP_OFF_POSTURE_HINT = 'tick "Allow a permission posture off your default" to allow it'
 #: What a refusal record says for an error with no words of its own.
 UNEXPECTED_JOB = "the launch job hit an unexpected error ({}); its log has the details"
 
 
 def _off_posture_hint(error: catalog.Refused) -> str:
-    """An `off-posture` refusal's hint in the page's words. A mode that takes no
-    `[defaults]` value over ACP, or a file the harness reads, isn't told of `[defaults]`,
-    and a value the mode doesn't take keeps the refusal's own hint."""
+    """An `off-posture` refusal's hint in the page's words. A mode row that takes fewer
+    values over ACP (the refusal's `taken`), or a file the harness reads, isn't told of
+    `[defaults]`, and a value the mode doesn't take keeps the refusal's own hint."""
     from . import presets
 
     taken = getattr(error, "taken", None)

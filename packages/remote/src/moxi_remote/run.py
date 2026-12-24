@@ -32,6 +32,7 @@ HEARTBEAT_S = 10
 END_GRACE_S = 60
 _SAFE_JOB = re.compile(r"[^A-Za-z0-9._-]")
 _EXIT_CODE = re.compile(rb"\s*(-?\d+)\s*")
+_LOW_SPACE = re.compile(re.escape(far.LOW_SPACE) + r" free=(\d+) needed=(\d+)")
 
 
 class RemoteError(Exception):
@@ -232,7 +233,8 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
     job = _job(request, tree)
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
                          job=job, from_name=socket.gethostname(),
-                         age_hours=machine_settings.age_hours, tar_bytes=tree.size, **names)
+                         age_hours=machine_settings.age_hours, tar_bytes=tree.size,
+                         min_free_bytes=machine_settings.min_free_bytes, **names)
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -276,6 +278,8 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
         raise _unreached(machine, b"".join(said_lines))
     if child.returncode:
         said = b"".join(said_lines).decode(errors="replace").strip()
+        if low := _LOW_SPACE.search(said):
+            raise _low_space(machine, machine_settings, int(low[1]), int(low[2]))
         raise RemoteError(said or f"prepare failed with exit {child.returncode}",
                           "correct the work directory or command", exit_code=125)
     lines = b"".join(stdout).decode("utf-8", errors="replace").splitlines()
@@ -289,6 +293,22 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
                           f"run it again; the sweep removes that folder after "
                           f"{machine_settings.age_hours} h", exit_code=125)
     return run_dir
+
+
+def _gib(count: int) -> str:
+    return f"{count / settings.GIB:.2f} GiB"
+
+
+def _low_space(machine, machine_settings: settings.MachineSettings, free: int,
+               needed: int) -> RemoteError:
+    floor = machine_settings.min_free_bytes
+    return RemoteError(
+        f"{machine.name} has {_gib(free)} free on the disk of {machine_settings.work_dir}, "
+        f"and this run needs {_gib(needed)}: {_gib(needed - floor)} for its shipped tree "
+        f"and the floor {settings.MIN_FREE_GIB}, {_gib(floor)}",
+        f"free room there: moxi remote sweep {machine.name} removes stale work; or lower "
+        f"{settings.MIN_FREE_GIB} in the file moxi config remote path prints (0 turns the "
+        "look off)", exit_code=125)
 
 
 def _run_payload(machine, machine_settings, request: Request, tree: Tree,

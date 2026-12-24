@@ -12,6 +12,10 @@
   repository git refuses to read, where they took the folder for one outside git.
 - `moxi-dev timed` exits 2 with git's words when git can't list the tree's changes, where
   it kept the run as the commit's.
+- `moxi-dev check` has a `starts` step (`MX8`): a helper Python starts with `-P` or `-I`.
+  It runs with the static steps and alone as `--only starts`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - `moxi-dev check`, `contract` and `precheck` run git through the core, with a limit of
   ten minutes where a git that hung held them for good. A git that gave no answer
   (out of time, ended, or not on PATH) is said as that, where it could read as "not in a

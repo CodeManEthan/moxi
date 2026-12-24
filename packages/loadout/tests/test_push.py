@@ -23,7 +23,8 @@ from moxi_loadout import api, cli, doctor, push, settings
 
 GLOBS = ("packages/loadout/src/moxi_loadout/push.py",
          "packages/loadout/tests/test_push.py",
-         "packages/repo/src/moxi_repo/added.py")
+         "packages/repo/src/moxi_repo/added.py",
+         "packages/repo/src/moxi_repo/outgoing.py")
 
 
 def token(seed: int = 7) -> str:
@@ -390,6 +391,104 @@ def test_a_remote_with_a_public_second_push_url_is_public(world, monkeypatch, tm
     assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
     assert asked == [str(world.remote), str(public)]
     assert world.remote_tip() is None
+
+
+def held_at_the_fetch_address(world) -> str:
+    """A planted credential committed by hand, then taken out, both on the remote's fetch
+    address already: the commit that holds it."""
+    (world.loadout_dir / "global.md").write_text(f"key {token(21)}\n", encoding="utf-8")
+    planted = commit_by_hand(world.work, "a hand commit")
+    (world.loadout_dir / "global.md").write_text("Be brief.\n", encoding="utf-8")
+    commit_by_hand(world.work, "fixed")
+    run(world.work, "push", "-q", "origin", "main")
+    return planted
+
+
+def bare(tmp_path: Path, name: str) -> Path:
+    path = tmp_path / name
+    run(tmp_path, "init", "-q", "--bare", "-b", "main", str(path))
+    return path
+
+
+def tip_of(remote: Path) -> str | None:
+    done = subprocess.run(["git", "-C", str(remote), "rev-parse", "-q", "--verify",
+                           "refs/heads/main"], capture_output=True, text=True)
+    return done.stdout.strip() or None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_separate_push_address(world, tmp_path):
+    planted = held_at_the_fetch_address(world)
+    other = bare(tmp_path, "other.git")
+    run(world.work, "remote", "set-url", "--push", "origin", str(other))
+    (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")
+
+    result = push.push()
+
+    assert result.status == "refused", result.line()
+    assert [h.commit for h in result.hits] == [planted]
+    assert tip_of(other) is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_second_push_address(world, tmp_path):
+    planted = held_at_the_fetch_address(world)
+    sent = world.remote_tip()
+    other = bare(tmp_path, "other.git")
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(world.remote))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(other))
+
+    result = push.push()
+
+    assert result.status == "refused", result.line()
+    assert [h.commit for h in result.hits] == [planted]
+    assert tip_of(other) is None and world.remote_tip() == sent
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_push_address_that_gives_no_answer_fails_with_nothing_sent(world, tmp_path,
+                                                                      monkeypatch):
+    monkeypatch.setattr("moxi_repo.outgoing._sleep", lambda s: None)
+    gone = tmp_path / "gone.git"
+    run(world.work, "remote", "set-url", "--push", "origin", str(gone))
+    (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")
+
+    result = push.push()
+
+    assert result.status == "failed" and result.exit_code == 1
+    assert result.detail.startswith(f"can't tell what {gone} already has: "), result.line()
+    assert result.fix.startswith("git ls-remote ")
+    assert run(world.work, "rev-parse", "HEAD").strip() == world.first
+    assert world.remote_tip() is None
+
+
+def empty_commits(work: Path, n: int) -> None:
+    """`n` commits on `main` that change nothing, made at once by `git fast-import`."""
+    head = run(work, "rev-parse", "HEAD").strip()
+    script = []
+    for i in range(n):
+        message = f"step {i}\n"
+        script.append(f"commit refs/heads/main\ncommitter Test <test@example.invalid> "
+                      f"{1700000000 + i} +0000\ndata {len(message)}\n{message}"
+                      + (f"from {head}\n" if i == 0 else "") + "\n")
+    subprocess.run(["git", "-C", str(work), "fast-import", "--quiet"],
+                   input="".join(script).encode(), check=True, capture_output=True)
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_long_push_is_judged_in_parts(world, capsys):
+    empty_commits(world.work, 230)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert result.pushed == 231
+    assert "checking 231 commits for origin" in capsys.readouterr().err
+    assert world.remote_tip() == run(world.work, "rev-parse", "HEAD").strip()
 
 
 @pytest.mark.slow
