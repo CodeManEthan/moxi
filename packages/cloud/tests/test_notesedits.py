@@ -551,7 +551,7 @@ def test_a_file_written_while_it_is_read_waits_for_the_next_look(session, monkey
     session.look()
     write(session.note("a.md"), body("half"))
     write(session.note("b.md"), body("mine"))
-    store = notesedits._store_files
+    store = notesedits.store_files
 
     def meanwhile(clone, paths):
         found = store(clone, paths)
@@ -559,7 +559,7 @@ def test_a_file_written_while_it_is_read_waits_for_the_next_look(session, monkey
         return found
 
     with monkeypatch.context() as patch:
-        patch.setattr(notesedits, "_store_files", meanwhile)
+        patch.setattr(notesedits, "store_files", meanwhile)
         session.look()
     assert session.seen.changing == ("notes/a.md",)
     assert session.at_home() == expected({"b.md": "mine"})
