@@ -84,10 +84,12 @@ SITECUSTOMIZE = textwrap.dedent('''\
 
         if _spec.get("person", True):
             # A stand-in for the shell's person mark: the page was opened from the
-            # operator's own terminal.
+            # operator's own terminal, until `unmarked` takes the mark away.
+            import os
+
             import moxi_ui.api
 
-            moxi_ui.api.person = lambda: True
+            moxi_ui.api.person = lambda: not os.path.exists({unmarked!r})
 
         if _spec.get("installed") is not None:
             import moxi.modules
@@ -129,7 +131,7 @@ def fake_site(base: Path, spec: dict[str, Any]) -> Path:
     API answers from `<base>/slots.json`, which `slots_said` writes. `installed`, when
     given, names the only modules the page server finds installed, as on a small install.
     Every request to that server carries the person mark, as from a page opened at the
-    operator's own terminal, unless `person` is false."""
+    operator's own terminal, unless `person` is false or `unmarked` took it away."""
     site = base / "site"
     site.mkdir(parents=True)
     path = base / "units.json"
@@ -137,8 +139,24 @@ def fake_site(base: Path, spec: dict[str, Any]) -> Path:
         spec = {**spec, "slots": str(slots_said(base))}
     path.write_text(json.dumps(spec), encoding="utf-8")
     (site / "sitecustomize.py").write_text(
-        SITECUSTOMIZE.format(tests=str(TESTS), spec=str(path)), encoding="utf-8")
+        SITECUSTOMIZE.format(tests=str(TESTS), spec=str(path), unmarked=str(base / UNMARKED)),
+        encoding="utf-8")
     return site
+
+
+#: The file under a `fake_site` base whose presence takes the person mark away.
+UNMARKED = "unmarked"
+
+
+def unmarked(base: Path, *, gone: bool = True) -> None:
+    """From the next request on, services' page server under the site `fake_site` made
+    under `base` reads no person mark (`gone`), as on a page an agent's session opened, or
+    the mark again."""
+    path = base / UNMARKED
+    if gone:
+        path.write_text("", encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
 
 
 def slots_said(base: Path, *, ok: bool = True, why: str = "", slots: tuple = (),
@@ -244,9 +262,15 @@ def get(shell, path: str) -> Any:
 def removed(shell, name: str) -> dict:
     """Removes the row `name` through services' page, as its Remove does, so the page
     server's supervisor lets go of the unit too; returns the job's end."""
+    return acted(shell, "remove", f"services/{name}")
+
+
+def acted(shell, act: str, ident: str, **fields: Any) -> dict:
+    """`act` on the row `ident` through services' page, as the desk's press sends it, with
+    `fields` in its body; returns the job's end."""
     status, body = session(shell).request(
         "POST", "/m/services/api/act",
-        {"act": "remove", "id": f"services/{name}", "job": uuid.uuid4().hex})
+        {"act": act, "id": ident, "job": uuid.uuid4().hex, **fields})
     assert status == 202, (status, body)
     deadline = time.monotonic() + 30
     while True:

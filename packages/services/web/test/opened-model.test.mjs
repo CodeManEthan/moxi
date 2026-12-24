@@ -4,7 +4,7 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  footLinks, KNOWN, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
+  APPROVAL_WORDS, approving, BLOCK_LONG, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -137,4 +137,36 @@ test("ui's shell says its Stop is done at the terminal, with the command to copy
                                           mono: "moxi services stop ui/shell", copy: true });
   assert.equal(line(openedLines(shell, one(), null, WHEN, PHONE), "Stop"), undefined);
   assert.equal(line(openedLines(moduleRow({ verdict: verdict("ok", "running") }), one(), null, WHEN, DESK), "Stop"), undefined);
+});
+
+const WAITING = { state: "waiting", reason: null, request: "r-1", digest: "d".repeat(64) };
+const BLOCK = { block: ["services/backup runs:", "  /usr/bin/true"], code: "K7Q", request: "r-1",
+                digest: WAITING.digest, why: null };
+const NO_BLOCK = (why) => ({ block: null, code: null, request: null, digest: null, why });
+
+test("the Approval line follows State, with the state's words and why it ended", () => {
+  const waiting = openedLines(timer({ approval: WAITING }), one(), null, WHEN, DESK);
+  assert.deepEqual(labels(waiting).slice(0, 3), ["For", "State", "Approval"]);
+  assert.equal(line(waiting, "Approval").text, "waiting for your approval");
+  const ended = openedLines(timer({ approval: { ...WAITING, state: "ended", reason: "revoked" } }), one(), null, WHEN, PHONE);
+  assert.deepEqual([line(ended, "Approval").text, line(ended, "Approval").dim], [APPROVAL_WORDS.ended, "revoked"]);
+  // A state services adds later is shown as it comes; a row with no approval has no line.
+  const later = openedLines(timer({ approval: { ...WAITING, state: "held" } }), one(), null, WHEN, DESK);
+  assert.equal(line(later, "Approval").text, "held");
+  assert.equal(line(openedLines(timer(), one(), null, WHEN, DESK), "Approval"), undefined);
+});
+
+test("the approve part: the block whole with its code, or why there is no Approve", () => {
+  const waiting = timer({ approval: WAITING });
+  assert.deepEqual(approving(waiting, BLOCK), { block: BLOCK.block, code: "K7Q", note: null, command: null });
+  assert.deepEqual(approving(waiting, NO_BLOCK("mark")), { block: null, code: null, note: NO_MARK, command: null });
+  assert.equal(approving(waiting, NO_BLOCK("unread")).note, BLOCK_UNREAD);
+  assert.deepEqual(approving(waiting, NO_BLOCK("long")),
+                   { block: null, code: null, note: BLOCK_LONG, command: "moxi services approve backup" });
+  assert.equal(approving(moduleRow({ approval: WAITING }), NO_BLOCK("long")).command,
+               "moxi services approve cache/watch");
+  // Nothing to say: already approved, no read yet, or a row with no approval of its own.
+  assert.equal(approving(waiting, NO_BLOCK("approved")), null);
+  assert.equal(approving(waiting, null), null);
+  assert.equal(approving(timer(), BLOCK), null);
 });

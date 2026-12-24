@@ -3,8 +3,9 @@ its page server acting on a fake supervisor (`browser_kit`): with the phone's ac
 rows with no act, no `Open` and no command; with them on, `Open` on every row, each foot
 act of his daemon and his timer through the shell's sheet to its kept confirmed route, a
 Stop and a Run now followed to their ends, slots' server's Stop with the count it ends,
-no `Turn on` or `Turn off` on a Moxi row, no Remove; and no route of services' reached but
-the gateway's reads and the confirmed acts.
+no `Turn on` or `Turn off` on a Moxi row, no Remove; a waiting row's block through the
+gateway whole with the person mark and nothing of it without, and its Approve through the
+sheet; and no route of services' reached but the gateway's reads and the confirmed acts.
 
 The gateway mounts the phone's acts only on its socket endpoint, which no system takes
 yet, so for the acts-on tests the shell's document is served with its acts flag on, and
@@ -23,7 +24,7 @@ import secrets
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, seed, slots_said, written
+from browser_kit import MARKS, acted, fake_site, get, seed, slots_said, unmarked, written
 
 WAIT_MS = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_MS
 _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
@@ -38,18 +39,20 @@ pytestmark = MARKS
 #: a daemon of cache's, slots' server and ui's shell, each running.
 UNITS = {"written": {"web": {"kind": "daemon", "enabled": True, "active": True},
                      "backup": {"kind": "timer", "enabled": True},
-                     "paused": {"kind": "daemon", "enabled": True, "active": True}},
+                     "paused": {"kind": "daemon", "enabled": True, "active": True},
+                     "nightly": {"kind": "timer", "enabled": False}},
          "modules": {"cache/watch": {"kind": "daemon", "enabled": True, "active": True},
                      "slots/server": {"kind": "daemon", "enabled": True, "active": True},
                      "ui/shell": {"kind": "daemon", "enabled": True, "active": True}},
          "health": {"slots/server": ["ok", "tmux answers"], "ui/shell": ["ok", "the shell answers"]},
          "slots": True}
-WEB, BACKUP, PAUSED = "services/web", "services/backup", "services/paused"
+WEB, BACKUP, PAUSED, NIGHTLY = "services/web", "services/backup", "services/paused", "services/nightly"
 SLOTS, CACHE = "slots/server", "cache/watch"
 COMMAND = "/usr/bin/python3"
 #: The routes of services' the phone may reach: the gateway's reads and the confirmed acts.
 REACHED = {"/api/rows", "/api/row", "/api/ends", "/api/status", "/api/events", "/api/start",
-           "/api/stop", "/api/restart", "/api/run", "/api/enable", "/api/disable"}
+           "/api/stop", "/api/restart", "/api/run", "/api/enable", "/api/disable", "/api/approve",
+           "/api/decline"}
 THREE = tuple({"number": n, "state": "occupied", "idle": False, "label": label}
               for n, label in ((1, "kestrel-web"), (3, "planner"), (4, "builder-1")))
 
@@ -70,7 +73,9 @@ def gw(tmp_path_factory, ui_times):
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fake_site(base, UNITS)])
     try:
         seed(shell, written("web"), written("paused"),
-             written("backup", kind="timer", every="5m", argv=["/usr/bin/true"]))
+             written("backup", kind="timer", every="5m", argv=["/usr/bin/true"]),
+             written("nightly", kind="timer", every="1h", argv=["/usr/bin/true", "nightly-run"],
+                     enabled=False))
         bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     except BaseException:
         shell.stop()
@@ -190,6 +195,12 @@ def opened(panel, ident: str, name: str):
     return part
 
 
+def outside_the_block(part) -> str:
+    """The opened row's text but the block a press approves."""
+    return part.evaluate("e => [...e.children].filter((c) => c.dataset.part !== 'approve')"
+                         ".map((c) => c.textContent).join(' ')")
+
+
 def foot(part):
     return part.locator('[data-part="foot"] button')
 
@@ -222,7 +233,10 @@ def test_his_daemons_foot_acts_go_through_the_sheet_and_stop_is_followed_to_its_
     expect(panel.locator('[data-action="add"]')).to_have_count(0)
     part = opened(panel, WEB, "web")
     expect(foot(part)).to_have_text(["Restart", "Stop", "Turn off"])
-    expect(part).not_to_contain_text(COMMAND)
+    # The command line reaches the phone only in the block a press with the person mark
+    # approves (it has never been approved), never in the row's own lines.
+    expect(part.locator('[data-part="approve"] [data-line="block"]')).to_contain_text(COMMAND)
+    assert COMMAND not in outside_the_block(part)
     # Each act's sheet says what it does to which row; Cancel sends nothing.
     for label, path in (("Restart", "/api/restart"), ("Turn off", "/api/disable")):
         foot(part).filter(has_text=label).click()
@@ -308,3 +322,57 @@ def test_the_slots_servers_stop_says_the_count_it_ends_and_sends_it(gw, phone):
     expect(part.locator('[data-part="foot"] button[data-warn="true"]')).to_have_text(["Restart", "Stop"])
     assert "/api/ends" in seen and set(seen) <= REACHED, seen
     assert stand_in.committed == []
+
+
+NO_MARK = ("This page was signed in from a run that isn't the operator's own terminal. "
+           "Approving, declining and turning a timer on need a page opened with "
+           "`moxi ui open` there.")
+APPROVE_SHEET = "This approves what the row shows, as it is now, and turns nothing on."
+
+
+def _row_read(page, ident: str, name: str, panel):
+    """Opens `ident` and returns its own read as it came through the gateway."""
+    with page.expect_response(lambda r: "/m/services/api/row?" in r.url and r.status == 200) as read:
+        part = opened(panel, ident, name)
+    expect(part.locator('[data-part="foot"]')).to_be_visible()
+    return part, read.value.json()
+
+
+def test_a_waiting_rows_block_comes_whole_through_the_gateway_with_the_mark_and_not_without(gw, phone):
+    shell, _, base = gw
+    acts_on(phone)
+    stand_in = StandIn(phone, shell)
+    seen = reached(phone)
+    try:
+        unmarked(base)
+        assert acted(shell, "enable", NIGHTLY)["state"] == "refused"
+        panel = services_on(phone)
+        # Without the mark: nothing of the block, no Approve, and the page says why.
+        part, value = _row_read(phone, NIGHTLY, "nightly", panel)
+        assert value["approve"] == {"block": None, "code": None, "request": None, "digest": None,
+                                    "why": "mark"}, value["approve"]
+        assert value["row"]["approval"]["state"] == "waiting", value["row"]
+        expect(part.locator('[data-line="note"]')).to_have_text(NO_MARK)
+        expect(part.locator('[data-part="approve-acts"]')).to_have_count(0)
+        expect(part).not_to_contain_text("nightly-run")
+        press(row(panel, NIGHTLY).get_by_role("button", name="Close nightly", exact=True))
+        # With it: the block whole, though the row's own command line stays redacted.
+        unmarked(base, gone=False)
+        desk = get(shell, f"api/row?id={NIGHTLY}")["approve"]
+        part, value = _row_read(phone, NIGHTLY, "nightly", panel)
+        assert value["approve"] == desk and desk["block"], (value["approve"], desk)
+        assert any("/usr/bin/true nightly-run" in line for line in desk["block"]), desk
+        assert value["row"]["argv"] is None, value["row"]
+        expect(part.locator('[data-line="block"]')).to_have_text("\n".join(desk["block"]))
+        buttons = part.locator('[data-part="approve-acts"] button')
+        expect(buttons).to_have_text(["Approve", "Decline"])
+        buttons.filter(has_text="Approve").click()
+        expect(sheet(phone).locator("p").nth(0)).to_have_text("Approve nightly.")
+        expect(sheet(phone).locator("p").nth(1)).to_have_text(APPROVE_SHEET)
+        sheet(phone).get_by_role("button", name="Confirm").click()
+        expect(row(panel, NIGHTLY)).to_have_attribute("data-approval", "approved")
+        assert stand_in.committed == [("/api/approve", {"id": NIGHTLY, "request": desk["request"],
+                                                        "digest": desk["digest"]})], stand_in.committed
+        assert set(seen) <= REACHED, seen
+    finally:
+        unmarked(base, gone=False)

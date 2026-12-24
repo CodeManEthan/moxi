@@ -11,7 +11,7 @@
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Ends } from "./acts-model.ts";
-import type { One, Run } from "./opened-model.ts";
+import type { Approve, One, Run } from "./opened-model.ts";
 
 /** A verdict's states, best first. */
 export const VERDICTS = ["ok", "warn", "fail", "off"] as const;
@@ -59,6 +59,17 @@ export interface Timing {
   every: string | null;
   at: string[] | null;
   days: string[] | null;
+}
+
+/** A row's approval: `state` one of services' approval states (`none`, `waiting`,
+ * `declined`, `approved`, `running without approval`, `changed since approved`, `ended`;
+ * services may add more), `reason` why it ended or changed, and the waiting request's id
+ * and digest, each null when none waits. */
+export interface Approval {
+  state: string;
+  reason: string | null;
+  request: string | null;
+  digest: string | null;
 }
 
 /** One row, as `/api/rows` gives it. */
@@ -109,6 +120,8 @@ export interface Row {
   /** True for an adopted Linux timer: services' small file (its drop-in) sits beside its
    * service, and Remove takes it away. */
   wrapped: boolean;
+  /** Its approval; null for a row with no on and off of its own. */
+  approval: Approval | null;
 }
 
 /** A module whose run-time declarations failed. */
@@ -228,6 +241,13 @@ function timingOf(value: unknown): Timing | null | undefined {
            days: value.days === null ? null : [...value.days] };
 }
 
+function approvalOf(value: unknown): Approval | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isStr(value.state) || !isStrOrNull(value.reason) || !isStrOrNull(value.request)
+      || !isStrOrNull(value.digest)) return undefined;
+  return { state: value.state, reason: value.reason, request: value.request, digest: value.digest };
+}
+
 /** One row, or null when it isn't one. */
 export function parseRow(value: unknown): Row | null {
   if (!isObj(value)) return null;
@@ -237,7 +257,8 @@ export function parseRow(value: unknown): Row | null {
   const checked = checkedOf(v.checked);
   const streak = streakOf(v.streak);
   const timing = timingOf(v.timing);
-  if (!isStr(v.id) || !isStr(v.module) || !isStr(v.name) || !isStr(v.form) || !FORMS.has(v.form)
+  const approval = approvalOf(v.approval);
+  if (approval === undefined || !isStr(v.id) || !isStr(v.module) || !isStr(v.name) || !isStr(v.form) || !FORMS.has(v.form)
       || !isStr(v.kind) || !KINDS.has(v.kind) || !isStrOrNull(v.doc) || !isStrOrNull(v.project)
       || !isBool(v.launches_session) || !isBoolOrNull(v.flag) || !isStrOrNull(v.switch)
       || !isBool(v.has_switch) || verdict === null || !isStrOrNull(v.state) || !isBoolOrNull(v.enabled)
@@ -254,7 +275,7 @@ export function parseRow(value: unknown): Row | null {
     ends_slots: v.ends_slots, has_settings: v.has_settings,
     argv: v.argv === null ? null : [...v.argv], cwd: v.cwd, unit: v.unit, schedule: v.schedule,
     health: v.health === null ? null : [...v.health], stopped: v.stopped, removing: v.removing,
-    platform: v.platform, wrapped: v.wrapped,
+    platform: v.platform, wrapped: v.wrapped, approval,
   };
 }
 
@@ -307,6 +328,15 @@ function runOf(value: unknown): Run | null {
   return { at: value.at, result: value.result, exit: value.exit, seconds: value.seconds };
 }
 
+function approveOf(value: unknown): Approve | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !(value.block === null || (Array.isArray(value.block) && value.block.every(isStr)))
+      || !isStrOrNull(value.code) || !isStrOrNull(value.request) || !isStrOrNull(value.digest)
+      || !isStrOrNull(value.why)) return undefined;
+  return { block: value.block === null ? null : [...value.block], code: value.code, request: value.request,
+           digest: value.digest, why: value.why };
+}
+
 /** `/api/row`'s value less its row, which the list already has, or null when it isn't
  * one. */
 export function parseOne(data: unknown): One | null {
@@ -321,7 +351,9 @@ export function parseOne(data: unknown): One | null {
   const t = data.today;
   if (t !== null && (!isObj(t) || !Number.isInteger(t.runs) || !Number.isInteger(t.failed) || !isBool(t.more))) return null;
   const today = t === null ? null : { runs: t.runs as number, failed: t.failed as number, more: t.more as boolean };
-  return { runs, log: data.log, unit: data.unit, units: [...data.units], today };
+  const approve = approveOf(data.approve);
+  if (approve === undefined) return null;
+  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve };
 }
 
 /** `/api/ends`' value, or null when it isn't one. Unread counts stay null, never 0. */
