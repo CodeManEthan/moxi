@@ -691,3 +691,89 @@ def test_the_ready_line_is_today_s_with_drive_off_and_names_the_driver_with_it_o
               "fixes, re-checks, landing")
     assert told.text == (driven if drive else today)
     assert done.line == told.text
+
+
+# -- the hand-in at an end ----------------------------------------------------------------
+
+def _build_end(**fields) -> dict:
+    row = {**ended("b-1", "build", "req-build"),
+           "started": "2026-01-01T00:00:00.000000Z", **fields}
+    return row
+
+
+def test_an_end_with_a_hand_off_file_hands_in_that_file(built, comms, tmp_path, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    handoff = tmp_path / "1.md"
+    handoff.write_text("state: left\nleft: the second slice\n", encoding="utf-8")
+    (built / "b1-build.md").write_text("# B1\n\n## Hand-in\n\nstate: done\n",
+                                       encoding="utf-8")
+
+    driving.drive_due([_build_end(state="continuing", handoff=str(handoff))], comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["left"], one["block"]) == ("left", "the second slice",
+                                                         hand_in.HAND_OFF)
+
+
+def test_an_end_with_no_hand_off_hands_in_the_report_written_after_the_start(
+        built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    (built / "b1-build.md").write_text("# B1\n\n## Hand-in\n\nstate: done\nowed: a deploy\n",
+                                       encoding="utf-8")
+
+    driving.drive_due([_build_end()], comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["owed"], one["block"]) == ("done", "a deploy", hand_in.REPORT)
+
+
+def test_a_report_older_than_the_start_is_not_the_hand_in_and_the_end_state_is(
+        built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    (built / "b1-build.md").write_text("# B1\n\n## Hand-in\n\nstate: done\n",
+                                       encoding="utf-8")
+
+    driving.drive_due([_build_end(state="continuing", started="2999-01-01T00:00:00Z")],
+                      comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["left"], one["owed"], one["block"], one["file"]) == (
+        "left", "", "", hand_in.NONE, None)
+
+
+def test_a_report_without_a_hand_in_section_leaves_the_end_state(built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    (built / "b1-build.md").write_text("# B1\n\nstate: done\n", encoding="utf-8")
+
+    driving.drive_due([_build_end(state="failed")], comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["block"]) == ("failed", hand_in.NONE)
+
+
+@pytest.mark.parametrize("fields", [{"state": "removed"}, {"started": None},
+                                    {"step": "verify-build"}])
+def test_a_removed_or_never_started_or_check_end_hands_in_nothing(built, comms,
+                                                                    monkeypatch, fields):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+
+    driving.drive_due([_build_end(**fields)], comms=comms)
+
+    assert events(built, hand_in.HANDED_IN) == []
+
+
+def test_with_every_switch_off_and_no_end_the_due_file_is_not_written(
+        built, comms, write_config, monkeypatch):
+    write_config("[defaults]\n")
+    writes = []
+    real = driving._update_due
+    monkeypatch.setattr(driving, "_update_due", lambda *a, **k: writes.append(1) or real(*a, **k))
+
+    assert driving.drive_due((), comms=comms) == []
+
+    assert writes == [] and not driving.due_file().exists()

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `drive_due` hands in each build or fix job that ran, also when its run left no
+  hand-off file: then from the build report, when it holds a `## Hand-in` section
+  written after the run started, else from the end's own state with nothing left or
+  owed (`block` `none`). `hand_in.hand_in` takes `state=` with no file for that. A
+  removed job hands in nothing. With every switch off and no job ended, `drive_due`
+  writes nothing; with only `start_when_ready` on, each tick's call may run the
+  self-start.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest
