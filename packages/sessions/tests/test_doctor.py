@@ -23,8 +23,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(home))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME",
-                 "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_DATA_HOME",
+                 "GROK_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"):
         monkeypatch.delenv(name, raising=False)
     return home
 
@@ -53,7 +53,7 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "claude", "off"), ("sessions", "codex", "off"),
         ("sessions", "opencode", "off"), ("sessions", "muse", "off"),
         ("sessions", "grok", "off"), ("sessions", "antigravity", "off"),
-        ("sessions", "pi", "off"),
+        ("sessions", "pi", "off"), ("sessions", "copilot", "off"),
         ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
@@ -71,10 +71,11 @@ def test_readable_roots_are_ok(home):
     db.write()
     (home / ".grok" / "sessions").mkdir(parents=True)
     (home / ".pi" / "agent" / "sessions").mkdir(parents=True)
+    (home / ".copilot" / "session-state").mkdir(parents=True)
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
         "claude": "ok", "codex": "ok", "opencode": "ok", "muse": "off",
-        "grok": "ok", "antigravity": "off", "pi": "ok"}
+        "grok": "ok", "antigravity": "off", "pi": "ok", "copilot": "ok"}
     assert "nothing was imported" in rows["codex"].detail
     assert "read only" in rows["opencode"].detail
 
@@ -278,11 +279,12 @@ def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
                              f'[codex]\nsessions = {toml_string(tmp_path / "gone2")}\n'
                              f'[opencode]\ndatabase = {toml_string(tmp_path / "gone.db")}\n'
                              f'[grok]\nsessions = {toml_string(tmp_path / "gone3")}\n'
-                             f'[pi]\nroot = {toml_string(tmp_path / "gone4")}\n')
+                             f'[pi]\nroot = {toml_string(tmp_path / "gone4")}\n'
+                             f'[copilot]\nsessions = {toml_string(tmp_path / "gone5")}\n')
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
         "claude": "warn", "codex": "warn", "opencode": "warn", "muse": "off",
-        "grok": "warn", "antigravity": "off", "pi": "warn"}
+        "grok": "warn", "antigravity": "off", "pi": "warn", "copilot": "warn"}
     assert rows["claude"].detail == (f"claude.projects names {tmp_path / 'gone'}, "
                                      "which does not exist")
     assert "codex.sessions names" in rows["codex"].detail

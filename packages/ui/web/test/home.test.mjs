@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, FIGURES_MAX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -182,6 +182,25 @@ test("beside a side panel the column's centre is the centre of the window less t
 test("no panel leaves the column centred, and the panel moves it from 1100 px of window", () => {
   assert.equal(sideMargin(0), "");
   assert.equal(SIDE_FROM_PX, 1100);
+  assert.equal(COLUMN_PX, 680);
+  assert.equal(CLEAR_PX, 700);
+});
+
+test("the column centres in the page area less what the options panel still covers", () => {
+  assert.equal(optionsReserve(400, 44), 356);
+  assert.equal(optionsReserve(400, 340), 60);
+  assert.equal(optionsReserve(40, 44), 0);
+  assert.equal(optionsReserve(0, 0), 0);
+  assert.equal(columnMoves(820, 60), true);
+  assert.equal(columnMoves(700, 0), true);
+  assert.equal(columnMoves(700, 356), false);
+  // Both sides docked: at 1440 the room is 756 and the column stays 680; at 1280 the room
+  // is 596 and the column narrows to it. At 1024, left docked and the right a strip, the
+  // room is 636.
+  assert.deepEqual(columnBox(820, 0), { room: 756, width: 680 });
+  assert.deepEqual(columnBox(660, 0), { room: 596, width: 596 });
+  assert.deepEqual(columnBox(700, 0), { room: 636, width: 636 });
+  assert.deepEqual(columnBox(820, 60), { room: 696, width: 680 });
 });
 
 test("a facts report: each fact by key with its fields, and null for nothing to report", () => {

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
+  sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
+  or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,
+  `list`, `read`, `root`, the doctor, the page and the connector, with the title from
+  `workspace.yaml`. A source names its agent as well as its file, so the session's read
+  gives the main agent's lines only and a helper, listed by `subagents()` from the
+  file's `subagent.started` lines, reads as the session's file with its `agent_id`.
+  `records` and `records_since` take `helpers=True` to read every agent's lines of a
+  Copilot file; for another harness it changes nothing. `records_since` carries each
+  agent's turn in its cursor. A helper whose parent can't be told is named among the
+  listing's unreadable parts. The resume line is `copilot --resume <session>`. The
+  transcript-read guard refuses a session folder's `events.jsonl` and `workspace.yaml`
+  under `session-state` for every harness, and a search of that folder or of
+  `session-state`, and leaves the rest of the session folder and Copilot's other files
+  alone. A cut list leaves Copilot out, and archive
+  folders, cloud pulls and subagent ends don't take it.
 - Interface 21: Grok Build's and Muse Code's helpers. `subagents()` lists a Grok
   session's from its `subagents/<id>/meta.json` files and a Muse session's from the
   `child_session_bound` lines of its file; both were `unsupported`. `sources()` gives a
@@ -16,8 +32,7 @@
   size a source gives, a `ContextSize`. The page opens a Muse helper under its parent's
   session, at `muse/<session>/<agent>`, and a Grok helper at its own id.
 - A mapper for GitHub Copilot CLI's `events.jsonl` (`moxi_sessions.copilot`, checked on
-  1.0.129), tested on its own: Copilot isn't yet among sessions' harnesses. Every agent's
-  lines are in the one file, so a mapper gives the lines of the agent it was made for
+  1.0.129). Every agent's lines are in the one file, so a mapper gives the lines of the agent it was made for
   only, the main agent's when it names none, and all of them with `helpers=True`, each
   record naming its agent. Each `session.usage_record` is one request, its id
   `accounting.usageId`; the sums in `session.shutdown` and `subagent.completed` are not

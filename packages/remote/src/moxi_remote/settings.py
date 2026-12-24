@@ -1,8 +1,9 @@
-"""remote's config: guarded work directories, the stale-run age and the roles a bare
-sweep reaches."""
+"""remote's config: guarded work directories, the free space a run leaves, the stale-run
+age, whether a sweep clears uv's cache and the roles a bare sweep reaches."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,10 @@ AGE_MIN_HOURS = 1
 AGE_MAX_HOURS = 8760
 ROLES = "sweep.roles"
 ENABLED = "sweep.enabled"
+PRUNE_UV_CACHE = "sweep.prune_uv_cache"
+MIN_FREE_GIB = "run.min_free_gib"
+MIN_FREE_MAX_GIB = 1024 * 1024
+GIB = 1024 ** 3
 DEFAULT_WORK_DIR = "~/moxi-work"
 _SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -31,6 +36,13 @@ class MachineSettings:
 
     work_dir: str
     age_hours: int
+    min_free_gib: float
+    prune_uv_cache: bool = False
+
+    @property
+    def min_free_bytes(self) -> int:
+        """`min_free_gib` in bytes; 0 turns the run's look at free space off."""
+        return int(self.min_free_gib * GIB)
 
 
 def schema() -> config.Schema:
@@ -99,6 +111,15 @@ def _age(value: object, file) -> int:
     return value
 
 
+def _min_free(value: object, file) -> float:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not 0 <= value <= MIN_FREE_MAX_GIB):
+        raise _refuse(file, MIN_FREE_GIB,
+                      f"is {value!r}, not a number of GiB from 0 to {MIN_FREE_MAX_GIB}",
+                      "set it from 0 (no look at free space) up, such as 1")
+    return float(value)
+
+
 def _roles(value: object, file) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(
             isinstance(role, str) and _ROLE.fullmatch(role) for role in value):
@@ -112,6 +133,7 @@ def check_text(text: str) -> None:
     settings = config.check_text(MODULE, schema(), text)
     _tables(settings[MACHINES], settings.file)
     _age(settings[AGE_HOURS], settings.file)
+    _min_free(settings[MIN_FREE_GIB], settings.file)
     _roles(settings[ROLES], settings.file)
 
 
@@ -127,6 +149,12 @@ def sweep_enabled(env: Mapping[str, str] | None = None) -> bool:
     return bool(settings[ENABLED])
 
 
+def prune_uv_cache(env: Mapping[str, str] | None = None) -> bool:
+    """Whether a sweep by hand or by the hour clears what runs leave in uv's cache."""
+    settings = config.load(MODULE, schema(), env=env)
+    return bool(settings[PRUNE_UV_CACHE])
+
+
 def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
     """Settings for a machine already resolved through machines' record."""
     settings = config.load(MODULE, schema(), env=env)
@@ -134,9 +162,12 @@ def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
     work_dir = tables.get(machine.name.casefold(), DEFAULT_WORK_DIR)
     work_dir = _work_dir(work_dir, settings.file, f"machines.{machine.name}.work_dir")
     return MachineSettings(work_dir=work_dir,
-                           age_hours=_age(settings[AGE_HOURS], settings.file))
+                           age_hours=_age(settings[AGE_HOURS], settings.file),
+                           min_free_gib=_min_free(settings[MIN_FREE_GIB], settings.file),
+                           prune_uv_cache=bool(settings[PRUNE_UV_CACHE]))
 
 
 __all__ = ["AGE_HOURS", "AGE_MAX_HOURS", "AGE_MIN_HOURS", "DEFAULT_WORK_DIR", "ENABLED",
-           "MACHINES", "MODULE", "MachineSettings", "ROLES", "check_text", "read", "schema",
+           "GIB", "MACHINES", "MIN_FREE_GIB", "MIN_FREE_MAX_GIB", "MODULE", "MachineSettings",
+           "PRUNE_UV_CACHE", "ROLES", "check_text", "prune_uv_cache", "read", "schema",
            "sweep_enabled", "sweep_roles"]

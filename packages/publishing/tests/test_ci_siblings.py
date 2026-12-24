@@ -6,6 +6,7 @@ as a test sets; the site-packages check runs for real in its own pytest.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -111,7 +112,10 @@ def tagged(released_repo, fake, monkeypatch, tmp_path):
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "Test tools")
     git(repo, "tag", "-a", TAG, "-m", "proj-a-extra 0.2.0")
-    monkeypatch.setattr("shutil.which", lambda name: f"/fake/bin/{name}")
+    # The repository is read with the machine's own git.
+    found = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: found(name, *a, **k)
+                        if name == "git" else f"/fake/bin/{name}")
     monkeypatch.delenv("MOXI_PUBLISHING_PYPI_URL", raising=False)
     wheel(tmp_path / "dist")
     return repo, tmp_path / "dist"

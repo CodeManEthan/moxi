@@ -1,7 +1,8 @@
 """The kit's reading pieces in a browser, on the fixture's kit page (`/m/fixture/kit`):
 the frame and its pane, the window form a pop-out opens, the list keys, the toasts, the
-Markdown reader, the confirm sheet before an act the page runs and the icon set. Each piece is seen at
-the desk's width and at a phone's, in the light and the dark scheme.
+Markdown reader, the confirm sheet before an act the page runs, the icon set, and the table of rows
+that open, the plain marks, the empty state and the notices that kitStyles frames. Each piece is
+seen at the desk's width and at a phone's, in the light and the dark scheme.
 
 The test shell serves `ui` and the `fixture` module (tests/conftest.py)."""
 
@@ -11,7 +12,7 @@ import re
 
 import pytest
 from playwright.sync_api import Error, expect
-from moxi_ui.testing.browser import tab
+from moxi_ui.testing.browser import check_clipped, tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -101,6 +102,257 @@ def test_an_icon_named_chevron_draws_and_a_name_the_set_lacks_draws_nothing(ui_c
     })""")
     assert seen == [{"name": "chevron", "svgs": 1, "width": 16}, {"name": "pin", "svgs": 0, "width": 0},
                     {"name": "", "svgs": 0, "width": 0}], seen
+
+
+def test_an_icon_the_set_lacks_takes_no_room_in_a_flex_row_either(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    gaps = page.evaluate("""() => ["pin", "chevron", null].map((name) => {
+      const line = document.createElement("div");
+      line.style.cssText = "display: flex; gap: 8px; width: max-content";
+      const first = document.createElement("span");
+      first.textContent = "a";
+      const last = document.createElement("span");
+      last.textContent = "b";
+      line.append(first);
+      if (name !== null) {
+        const icon = document.createElement("moxi-ui-icon");
+        icon.setAttribute("name", name);
+        line.append(icon);
+      }
+      line.append(last);
+      document.body.append(line);
+      const gap = last.getBoundingClientRect().left - first.getBoundingClientRect().right;
+      line.remove();
+      return gap;
+    })""")
+    assert gaps == [8, 8 + 16 + 8, 8], gaps
+
+
+# --- the table, the marks, the empty state and the notices ------------------------------
+
+WIDTHS = [390, 720, 1280, 1440, 1920]
+
+
+def _table(page):
+    return page.get_by_role("table", name="Table")
+
+
+def _row(page, name: str):
+    return page.locator(f"moxi-fixture-page moxi-ui-row[data-name='{name}']")
+
+
+def _chevron(page, name: str):
+    return _row(page, name).locator(".chev button")
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_kit_page_passes_the_clipped_text_check_at_the_four_widths(ui_contexts, scheme):
+    page = _kit(ui_contexts, scheme, DESK)
+    expect(_table(page)).to_be_visible()
+    read = check_clipped(page)
+    assert sorted({one["width"] for one in read}) == [390, 1280, 1440, 1920]
+    page.set_viewport_size({"width": 720, "height": 900})
+    check_clipped(page, widths=(720,), toggle_band=False)
+
+
+def test_found_by_role_the_table_is_one_table_with_its_column_headers_rows_and_cells(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    expect(page.get_by_role("table")).to_have_count(1)
+    table = _table(page)
+    expect(table.get_by_role("columnheader")).to_have_text(
+        ["Name", "State", "Group", "Last active", "Count", "Act", "Open"])
+    # The label row, two group rows, eight rows and one problem line; the opened rows are
+    # not shown until a row opens.
+    expect(table.get_by_role("row")).to_have_count(12)
+    # A row element draws one row of its six cells and the chevron's; the host takes no role.
+    atlas = _row(page, "atlas")
+    expect(atlas.get_by_role("row")).to_have_count(1)
+    expect(atlas.get_by_role("cell")).to_have_count(7)
+    expect(atlas.get_by_role("cell").nth(1)).to_have_text("working")
+    assert atlas.get_attribute("role") is None
+    expect(_row(page, "builder-1").get_by_role("row")).to_have_count(2)
+    expect(_row(page, "builder-1").get_by_role("row").nth(1)).to_have_text(
+        "The last read failed: the store is held by another shell.")
+    expect(table.get_by_role("row").filter(has_text="Working now")).to_have_count(1)
+    # Every state a row's mark takes is in the table, each drawn by its own shape.
+    states = table.locator("moxi-ui-mark[plain]").evaluate_all(
+        "(marks) => marks.map((mark) => mark.getAttribute('state'))")
+    assert sorted(states) == sorted(["running", "scheduled", "yours", "idle", "held", "off", "done", "failed"])
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_a_plain_mark_is_no_button_and_is_hidden_from_a_screen_reader(ui_contexts, scheme):
+    page = _kit(ui_contexts, scheme, DESK)
+    marks = _table(page).locator("moxi-ui-mark[plain]")
+    expect(marks).to_have_count(8)
+    drawn = marks.evaluate_all("""(marks) => marks.map((mark) => {
+      const root = mark.shadowRoot;
+      const svg = root.querySelector("svg");
+      const box = svg.getBoundingClientRect();
+      const word = mark.nextElementSibling.getBoundingClientRect();
+      return {buttons: root.querySelectorAll("button, [role]").length, hidden: root.firstChild.getAttribute("aria-hidden"),
+              width: box.width, height: box.height, before: box.right <= word.left,
+              shapes: svg.innerHTML};
+    })""")
+    for mark in drawn:
+        assert mark["buttons"] == 0 and mark["hidden"] == "true", mark
+        assert mark["width"] == 11 and mark["height"] == 11 and mark["before"], mark
+    assert len({mark["shapes"] for mark in drawn}) == 8
+    expect(_table(page).get_by_role("img")).to_have_count(0)
+    expect(_table(page).get_by_role("button", name="working")).to_have_count(0)
+
+
+def test_a_row_opens_by_its_chevron_its_one_control(ui_contexts, ui_press):
+    page = _kit(ui_contexts, "light", DESK)
+    row = _row(page, "kestrel")
+    # One tab stop of its own and one element with aria-expanded, both the chevron.
+    own = row.evaluate("""(row) => {
+      const all = [...row.querySelectorAll("*"), ...row.shadowRoot.querySelectorAll("*")];
+      const stops = all.filter((node) => node.tabIndex >= 0 && !node.hidden && node.getClientRects().length > 0);
+      return {stops: stops.map((node) => node.localName),
+              expanded: all.filter((node) => node.hasAttribute("aria-expanded")).length};
+    }""")
+    assert own == {"stops": ["button"], "expanded": 1}, own
+    chevron = _chevron(page, "kestrel")
+    expect(chevron).to_have_attribute("aria-expanded", "false")
+    expect(chevron).to_have_accessible_name("Open kestrel")
+    opened = row.locator(".opened-text")
+    expect(opened).to_be_hidden()
+    ui_press(chevron)
+    expect(row).to_have_attribute("open", "")
+    expect(chevron).to_have_attribute("aria-expanded", "true")
+    expect(chevron).to_have_accessible_name("Close kestrel")
+    expect(opened).to_be_visible()
+    chevron.focus()
+    page.keyboard.press("Enter")
+    expect(row).not_to_have_attribute("open", "")
+    expect(opened).to_be_hidden()
+    # A click on the line opens it too.
+    ui_press(row.locator("[slot=cell].c-at"))
+    expect(row).to_have_attribute("open", "")
+    assert page.evaluate("() => window.__kit.toggles") == ["kestrel", "kestrel", "kestrel"]
+
+
+def test_a_button_in_a_cell_does_not_toggle_the_row(ui_contexts, ui_press):
+    page = _kit(ui_contexts, "light", DESK)
+    ui_press(_row(page, "atlas").get_by_role("button", name="Refresh"))
+    assert page.evaluate("() => window.__kit.cellActs") == ["Refresh atlas"]
+    assert page.evaluate("() => window.__kit.toggles") == []
+    expect(_row(page, "atlas")).not_to_have_attribute("open", "")
+
+
+def test_a_row_without_toggles_has_no_chevron_and_keeps_its_column(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    seen = _row(page, "lantern").evaluate("""(row) => {
+      const before = row.querySelector("[slot=cell]").getBoundingClientRect().width;
+      row.removeAttribute("toggles");
+      const button = row.shadowRoot.querySelector(".chev button");
+      const out = {shown: button.getClientRects().length, expanded: row.shadowRoot.querySelectorAll("[aria-expanded]:not([hidden])").length,
+                   width: row.querySelector("[slot=cell]").getBoundingClientRect().width === before};
+      row.setAttribute("toggles", "");
+      return out;
+    }""")
+    assert seen == {"shown": 0, "expanded": 0, "width": True}, seen
+
+
+@pytest.mark.parametrize("width", [720, 390])
+def test_at_720_px_and_under_the_table_stacks_each_row_into_a_card(ui_contexts, width):
+    page = _kit(ui_contexts, "dark", {"width": width, "height": 900})
+    expect(page.locator("moxi-fixture-page .moxi-labels")).to_be_hidden()
+    card = page.locator("moxi-fixture-page moxi-ui-row[data-name='billing-export']").evaluate("""(row) => {
+      const cells = [...row.querySelectorAll("[slot=cell]")].filter((cell) => cell.getClientRects().length > 0);
+      return {lefts: [...new Set(cells.map((cell) => Math.round(cell.getBoundingClientRect().left)))].length,
+              tops: cells.map((cell) => cell.getBoundingClientRect().top),
+              labels: cells.map((cell) => getComputedStyle(cell, "::before").content)};
+    }""")
+    assert card["lefts"] == 1 and card["tops"] == sorted(card["tops"]), card
+    # The box is under 960 px, so the page's container query has dropped its Group column;
+    # the empty Act cell takes no line.
+    assert card["labels"] == ["none", '"State"', '"Last active"', '"Count"'], card
+    _no_side_scroll(page, width)
+    ui_page_chevron = _chevron(page, "billing-export")
+    expect(ui_page_chevron).to_be_visible()
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_empty_state_draws_its_parts_and_an_act_only_when_the_page_gives_one(ui_contexts, scheme):
+    page = _kit(ui_contexts, scheme, DESK)
+    empty = page.locator("moxi-fixture-page moxi-ui-empty")
+    expect(empty.locator(".line")).to_have_text("No services yet")
+    expect(empty.locator(".detail")).to_have_text("A module's services show here once one of them runs.")
+    expect(empty.get_by_role("button", name="Start one")).to_be_visible()
+    drawn = empty.evaluate("""(empty) => {
+      const box = empty.shadowRoot.querySelector(".box");
+      const ring = empty.shadowRoot.querySelector(".ring").getBoundingClientRect();
+      const bare = document.createElement("moxi-ui-empty");
+      bare.setAttribute("line", "Nothing here");
+      empty.after(bare);
+      const act = bare.shadowRoot.querySelector(".act").getClientRects().length;
+      bare.remove();
+      const sunken = getComputedStyle(document.documentElement).getPropertyValue("--moxi-bg-sunken");
+      const probe = document.createElement("div");
+      probe.style.background = sunken;
+      document.body.append(probe);
+      const want = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return {bg: getComputedStyle(box).backgroundColor === want, ring: [ring.width, ring.height], act,
+              left: Math.round(box.getBoundingClientRect().left - empty.getBoundingClientRect().left)};
+    }""")
+    assert drawn == {"bg": True, "ring": [40, 40], "act": 0, "left": 0}, drawn
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_failure_notice_folds_its_detail_and_copy_copies_it(ui_contexts, ui_press, scheme):
+    page = _kit(ui_contexts, scheme, DESK)
+    page.evaluate("""() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, "clipboard", {configurable: true,
+        value: {writeText: async (text) => { window.__copied.push(text); }}});
+    }""")
+    notice = page.locator("moxi-fixture-page moxi-ui-notice[kind=failure]")
+    expect(notice.locator(".summary")).to_have_text("3 reads failed: the store is held")
+    expect(notice.locator(".cause")).to_have_text("Another shell holds the store. Close it, then read again.")
+    reads = notice.locator("li")
+    expect(reads.first).to_be_hidden()
+    fold = notice.get_by_role("button", name="Show the 3 reads")
+    expect(fold).to_have_attribute("aria-expanded", "false")
+    ui_press(fold)
+    expect(reads).to_have_count(3)
+    expect(reads.first).to_be_visible()
+    expect(notice.get_by_role("button", name="Hide the 3 reads")).to_have_attribute("aria-expanded", "true")
+    ui_press(notice.get_by_role("button", name="Copy"))
+    expect(notice.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("() => window.__copied") == [
+        "sessions: the store is held\nusage: the store is held\ncomms: the store is held"]
+    colours = notice.evaluate("""(notice) => {
+      const probe = document.createElement("div");
+      probe.style.color = "var(--moxi-state-failed)";
+      document.body.append(probe);
+      const failed = getComputedStyle(probe).color;
+      probe.remove();
+      const root = notice.shadowRoot;
+      return {icon: getComputedStyle(root.querySelector(".mark moxi-ui-icon")).color === failed,
+              summary: getComputedStyle(root.querySelector(".summary")).color === failed,
+              border: getComputedStyle(root.querySelector(".box")).borderTopColor === failed};
+    }""")
+    assert colours == {"icon": True, "summary": False, "border": False}, colours
+
+
+def test_the_waiting_notice_draws_the_amber_diamond_before_its_bold_words(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    notice = page.locator("moxi-fixture-page moxi-ui-notice[kind=waiting]")
+    expect(notice.locator(".summary")).to_have_text("billing-export waits on you: a question")
+    mark = notice.locator("moxi-ui-mark[plain][state=yours]")
+    expect(mark).to_have_count(1)
+    assert mark.bounding_box()["x"] < notice.locator(".summary").bounding_box()["x"]
+    expect(notice.get_by_role("button")).to_have_count(0)
+
+
+def test_the_toast_buttons_take_the_kits_button_and_the_pages_font(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK)
+    fonts = page.locator("moxi-fixture-page .tools button").evaluate_all(
+        "(buttons) => buttons.map((b) => [getComputedStyle(b).fontFamily, getComputedStyle(b.getRootNode().host).fontFamily])")
+    assert len(fonts) == 3 and all(mine == host for mine, host in fonts), fonts
 
 
 # --- the frame ---------------------------------------------------------------------------
