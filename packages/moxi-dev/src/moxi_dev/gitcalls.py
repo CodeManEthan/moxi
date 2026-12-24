@@ -1,8 +1,9 @@
 """The git calls moxi-dev's steps share, each through the core's `moxi.git.run`.
 
 `ask` runs one git and returns its `moxi.git.Answer`. `read` is for a step that needs
-git's output: the answer when git exited 0, else the step's own error. `files` lists the
-files git knows, which most steps start from.
+git's output: the answer when git exited 0, else the step's own error. `answered` is for a
+step that goes on where git says no: any answer git gave, and the step's error only when it
+gave none. `files` lists the files git knows, which most steps start from.
 
 Three things are the same for every call:
 
@@ -46,6 +47,14 @@ def read(root: str | os.PathLike, *args: str, refusal: Refusal | None = None,
                    tell_no_repo=tell_no_repo), refusal)
 
 
+def answered(root: str | os.PathLike, *args: str,
+             refusal: Refusal | None = None) -> git.Answer:
+    """`ask`'s answer when git gave one, a no included. A git that gave none (out of time,
+    not started, ended before it finished) raises as `read` does."""
+    answer = ask(root, *args)
+    return answer if answer.answered else _ok(answer, refusal)
+
+
 def _ok(answer: git.Answer, refusal: Refusal | None) -> git.Answer:
     if not answer.ok:
         if refusal is not None:
@@ -82,6 +91,7 @@ __all__ = [
     # keep-sorted start
     "Refusal",
     "TIMEOUT_S",
+    "answered",
     "ask",
     "files",
     "read",

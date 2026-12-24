@@ -50,7 +50,8 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi_dev import check
+from moxi import git
+from moxi_dev import check, gitcalls
 
 #: The file the index is written to, in `--out`, and the index's version.
 INDEX_FILE = "index.json"
@@ -194,25 +195,25 @@ def is_page_path(path: str) -> bool:
         (parts[4] == "web" and len(parts) > 5) or (len(parts) == 5 and parts[4] in PAGE_FILES))
 
 
+def _git(root: Path, *args: str, what: str) -> git.Answer:
+    def refusal(answer: git.Answer) -> ShotsError:
+        if answer.state == git.NOT_RUN:
+            return ShotsError(f"could not run git ({answer.error})")
+        return ShotsError(f"git {what}: {gitcalls.words(answer)}")
+
+    return gitcalls.read(root, *args, refusal=refusal)
+
+
 def changed_since(root: Path, rev: str) -> list[str]:
     """The paths the commits from `rev` to HEAD change, sorted."""
-    try:
-        done = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", rev,
-                               "HEAD"], cwd=root, capture_output=True, encoding="utf-8")
-    except OSError as exc:
-        raise ShotsError(f"could not run git ({exc})") from exc
-    if done.returncode != 0:
-        raise ShotsError(f"git diff {rev} HEAD: {done.stderr.strip()}")
-    return sorted(name for name in done.stdout.split("\0") if name)
+    out = _git(root, "diff", "--name-only", "--no-renames", "-z", rev, "HEAD",
+               what=f"diff {rev} HEAD").text
+    return sorted(name for name in out.split("\0") if name)
 
 
 def head_of(root: Path) -> str:
     """The commit HEAD names in `root`."""
-    done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
-                          encoding="utf-8")
-    if done.returncode != 0:
-        raise ShotsError(f"git rev-parse HEAD in {root}: {done.stderr.strip()}")
-    return done.stdout.strip()
+    return _git(root, "rev-parse", "HEAD", what=f"rev-parse HEAD in {root}").line
 
 
 def _pytest_args(request: Request, work_dir: Path, pages: Sequence[str]) -> list[str]:

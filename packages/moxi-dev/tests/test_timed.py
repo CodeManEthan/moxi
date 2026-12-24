@@ -19,11 +19,12 @@ from pathlib import Path
 import pytest
 from moxi import _win, proc
 
-from moxi_dev import check, schedule, scope, tick, timed, timed_record, timed_show
+from moxi_dev import (check, gitcalls, schedule, scope, tick, timed, timed_record,
+                      timed_show)
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from moxi_dev.durations import fcntl, msvcrt
-from test_check import LAYOUT, git, write_workspace
+from test_check import LAYOUT, git, silent, write_workspace  # noqa: F401 -- a fixture
 from test_scope import LineRig
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
@@ -1229,3 +1230,67 @@ def test_a_timed_run_keeps_its_temp_on_disk(repo, monkeypatch, capsys):
     bad = go(repo, Stand(PLAN), env={"MOXI_TEST_TEMP": "RAM"})
     assert bad.code == 2
     assert "MOXI_TEST_TEMP must be disk or ram" in capsys.readouterr().err
+
+
+# --- a git that gives no answer ----------------------------------------------------------
+
+@pytest.mark.parametrize("start", [
+    ("rev-parse", "--show-toplevel"), ("rev-parse", "--path-format=absolute"),
+    ("rev-parse", "HEAD"), ("status",)], ids=" ".join)
+def test_a_tree_git_gives_no_answer_about_is_not_measured(repo, silent, capsys, start):
+    silent(*start)
+    stand = Stand(PLAN)
+    assert go(repo, stand).code == 2 and stand.sessions() == []
+    err = capsys.readouterr().err
+    assert f"moxi-dev timed: git {' '.join(start)}" in err
+    assert "git gave no answer in 600 seconds" in err
+
+
+def test_a_tree_whose_changes_git_cannot_list_is_not_read_as_clean(repo):
+    assert timed.find_tree(repo).dirty is False
+    (repo / "new.txt").write_text("x\n")
+    assert timed.find_tree(repo).dirty is True
+    (repo / ".git" / "index").write_bytes(b"no index")
+    with pytest.raises(timed.TimedError, match="^git status --porcelain -z: "):
+        timed.find_tree(repo)
+
+
+def test_only_git_s_word_makes_a_tree_one_outside_git(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    root = tmp_path / "synced"
+    root.mkdir()
+    write_workspace(root, LAYOUT)
+    put(root / timed.TREE_TIMED_DIR / timed.COMMIT_JSON, {"commit": SHA1})
+    tree = timed.find_tree(root)
+    assert (tree.has_git, tree.commit) == (False, SHA1)
+    assert timed.common_record_dir(root) is None
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    with pytest.raises(timed.TimedError, match="git gave no answer"):
+        timed.find_tree(root)
+
+
+def test_the_record_s_verbs_say_a_silent_git_and_need_none_with_record_dir(
+        repo, host, rec, monkeypatch, capsys):
+    monkeypatch.chdir(repo)
+    put(host / f"{SHA1}.json", commit_file("host-b", SHA1, [run("a")], {}))
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert timed.main(["show"]) == 2
+    assert timed.main(["take", str(host), "--machine", "host-b"]) == 2
+    err = capsys.readouterr().err
+    assert err.count("git gave no answer in 0 seconds") == 2
+    assert "moxi-dev timed show: git rev-parse" in err
+    assert "moxi-dev timed take: git rev-parse" in err and "not in a git checkout" not in err
+    assert timed.main(["take", str(host), "--machine", "host-b", "--record-dir",
+                       str(rec)]) == 0
+    assert (rec / "host-b" / f"{SHA1}.json").is_file()
+    with pytest.raises(schedule.ScheduleError, match="git gave no answer"):
+        schedule._lock(repo, repo, has_git=True)
+
+
+def test_a_walk_git_cannot_read_says_why(repo, silent):
+    with pytest.raises(timed_show.ShowError, match="^git log nosuch: fatal: "):
+        timed_show.walk(repo, "nosuch", 7)
+    silent("log")
+    with pytest.raises(timed_show.ShowError,
+                       match="^git log main: git gave no answer in 600 seconds$"):
+        timed_show.walk(repo, "main", 7)

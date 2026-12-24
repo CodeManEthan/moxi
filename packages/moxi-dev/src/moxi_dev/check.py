@@ -139,7 +139,8 @@ package name stops it there, before any step runs. Then, in order:
    on a pass at an earlier commit gets no lint and runs only its test files that list
    installed modules, as its suite would run them (named on pytest's command line), or
    nothing when it has none. On a worktree with changes nothing is skipped, and the
-   check says so. The lock, the static steps, the stamps, the sync and the finder run
+   check says so. Nothing stands on a pass git gave no answer about, and a line says so
+   with git's words. The lock, the static steps, the stamps, the sync and the finder run
    whatever stands. A list that can't be read stops the check (exit 2).
 4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
    working tree), whatever the pick: built files that lag their sources fail here, with
@@ -706,11 +707,17 @@ class GitError(CheckError):
         self.answer = answer
 
 
-def _git(root: Path, *args: str, tell_no_repo: bool = False) -> str:
+def git_refusal(*args: str) -> gitcalls.Refusal:
+    """Makes the `GitError` of a `git <args>` that wasn't `ok`."""
     def refusal(answer: git.Answer) -> GitError:
         return GitError(f"git {' '.join(args)}: {gitcalls.words(answer)}", answer)
 
-    return gitcalls.read(root, *args, refusal=refusal, tell_no_repo=tell_no_repo).text
+    return refusal
+
+
+def _git(root: Path, *args: str, tell_no_repo: bool = False) -> str:
+    return gitcalls.read(root, *args, refusal=git_refusal(*args),
+                         tell_no_repo=tell_no_repo).text
 
 
 def checkout_top(root: Path) -> Path:
@@ -1274,7 +1281,8 @@ def _standing(root: Path, text: str, base: str, chosen: Sequence[Package],
         print("moxi-dev check: the worktree has changes, so nothing is skipped", flush=True)
         return {}, {}
     tip = _git(root, "rev-parse", "HEAD").strip()
-    stands, listed = passes.judge(root, tip, fork_point(root, base), given, chosen, members)
+    stands, listed = passes.judge(root, tip, fork_point(root, base), given, chosen, members,
+                                  say=lambda text: _say(f"moxi-dev check: {text}"))
     for name, found in stands.items():
         files = len(listed.get(name, ()))
         if found.how == "tip":
@@ -1619,7 +1627,12 @@ class _Steps:
         if not every:
             return
         result.durations = durations.summarize(every)
-        records_dir = durations.records_dir(self.root)
+        try:
+            records_dir = durations.records_dir(self.root)
+        except durations.DurationsError as exc:
+            print(f"moxi-dev check: durations: keeping no record, and no delta ({exc})",
+                  file=sys.stderr, flush=True)
+            return
         if records_dir is None:
             return
         clean = not result.commit.endswith("+dirty")
@@ -1637,7 +1650,7 @@ class _Steps:
             try:
                 result.delta = durations.against_main(self.root, records_dir, passed,
                                                       self.base)
-            except OSError as exc:
+            except (OSError, durations.DurationsError) as exc:
                 print(f"moxi-dev check: durations: no delta ({exc})", file=sys.stderr,
                       flush=True)
 
