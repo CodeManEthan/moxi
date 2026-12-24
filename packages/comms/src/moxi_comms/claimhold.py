@@ -785,7 +785,7 @@ class ClaimServer:
         else:
             r, w = os.pipe()
             try:
-                proc = subprocess.Popen([sys.executable, "-c", _GATE, str(r), *argv],
+                proc = subprocess.Popen([sys.executable, "-P", "-c", _GATE, str(r), *argv],
                                         env=child_env, pass_fds=(r,), **popen)
             finally:
                 os.close(r)

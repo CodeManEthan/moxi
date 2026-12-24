@@ -380,6 +380,18 @@ def test_an_extra_whose_ready_sibling_the_index_lacks_is_built_from_the_tree(tag
     assert not any(line.startswith("floor raised: proj-b") for line in result.lines)
 
 
+def test_a_tree_sibling_is_built_with_the_trees_build_constraints(tagged, fake):
+    repo, artifact = tagged
+    write(repo, release.BUILD_CONSTRAINTS, "hatchling==1.27.0 --hash=sha256:" + "0" * 64 + "\n")
+    tree(repo, {"bee": ["proj-b>=0.3,<0.4"]})
+    runner = Runner({"proj-a": ["0.0.9", []], "proj-b": ["0.3.0", []]})
+    assert siblings(repo, artifact, fake, runner).code == 0
+    (build,) = runner.of("build")
+    flag, pins, hashes = build["argv"][-3:]
+    assert (flag, hashes) == ("--build-constraints", "--require-hashes")
+    assert Path(pins) == repo / ".github" / "build-constraints.txt"
+
+
 def test_a_tree_siblings_required_member_the_index_lacks_is_built_too(tagged, fake):
     repo, artifact = tagged
     tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4", "proj-a>=0.0.9"])

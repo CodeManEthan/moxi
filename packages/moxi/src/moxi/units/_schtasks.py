@@ -13,7 +13,8 @@ the one-command timers `moxi.units.register_task` registers (`moxi.units._task`)
 take their triggers from the same `_triggers`.
 
 The action is the gate under a window-less interpreter, so no console window opens at
-logon: `pythonw.exe -m moxi run --record <module>/<name> --log <log> ... -- <command>`.
+logon: `pythonw.exe -P -m moxi run --record <module>/<name> --log <log> ... --
+<command>`.
 A task has no environment of its own, so a tagged home's gate is given `--home <path>`, the
 home's real path, and sets `MOXI_HOME` for itself and the command.
 A task's PATH is the user's stored environment: the system PATH then the user PATH from
@@ -346,7 +347,7 @@ class SchtasksBackend:
                                          "runs the gate under it so no window opens")
         daemon = spec.kind == "daemon"
         log = self.log_path(spec.module, spec.name)
-        gate = ["-m", "moxi", "run"]
+        gate = ["-P", "-m", "moxi", "run"]
         home = dict(spec.env).get(HOME_ENV)
         if home:
             gate += ["--home", home]

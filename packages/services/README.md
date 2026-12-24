@@ -38,7 +38,8 @@ moxi services add NAME --unit REF (--enable | --disable)
                        [--doc TEXT]
 moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
 moxi services remove ID
-moxi services start|stop|restart ID...
+moxi services start ID...
+moxi services stop|restart ID... [--force]
 moxi services enable ID...
 moxi services enable ID --approved comms:<id>
 moxi services enable ID --request RID
@@ -242,7 +243,11 @@ NAME`). Each pass runs `moxi doctor --json` as a child process, bounded at 300 s
 reads services' own verdicts, and tells the queue owner, under services' send-only name,
 when a doctor row reads `fail` (or a timer's last run failed) in two passes in a row. It
 reminds once a day while the row keeps failing and says once when it clears. A pass
-that can't run doctor, or a previous pass that did not finish, is told too. An alert the
+that can't run doctor, or a previous pass that did not finish, is told too. A pass that
+couldn't read where a row comes from (the doctor child failed or ran past its bound, the
+supervisor gave no unit a state, or services' store can't be read) says nothing of that
+row: it is neither cleared nor counted, and an alert already told is not told again when
+the source answers. An alert the
 owner doesn't read now (its session is cold, or the send was refused) is copied to
 comms' connector identity and rings the operator's chat once, if ringing is on in comms.
 
@@ -440,7 +445,17 @@ first while one fails, and its `Services` link opens this page filtered to the p
   When the slots can't be read, no count is given: the act may end sessions in them, so
   it goes ahead only after you confirm that. The row is known by its id,
   `slots/server`: no other module says what stopping its daemon ends, so no other row is
-  guarded this way.
+  guarded this way. `moxi services stop slots/server` and `restart slots/server` read the
+  same and judge by the same rule. With nothing in use they go ahead. Otherwise they say
+  how many sessions, open slots and jobs would end, or, when the slots can't be read,
+  that stopping it may end sessions in them, and at your own terminal (the test
+  `approve` asks under) they ask `Stop it? [y/N]` or `Restart it? [y/N]`; the end of the
+  input is a no. After a yes the slots are read again, and when more is in use than you
+  were shown, the command says the new count and asks again. Any other run, an agent's
+  session or a pipe among them, is refused (exit 3) with nothing stopped, and the
+  refusal names `--force`, which acts without reading or asking. Given several ids, the
+  command asks, or refuses, before it acts on any of them, and a refusal acts on none;
+  `--force` changes nothing for the other rows.
 - **One at a time.** The page server runs its acts one at a time, each as a job, and
   answers at once with the job's status. The page follows that status until the job ends,
   shows what the command printed, and keeps every act's control off while one runs. If

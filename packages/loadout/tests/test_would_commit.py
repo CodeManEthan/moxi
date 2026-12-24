@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 import loadout_kit as kit
 import pytest
@@ -97,6 +98,85 @@ def test_an_ignore_file_whose_header_is_gone_becomes_the_users(tmp_path):
     assert ignores.records(data) == {}
     assert path.read_text() == mine
     assert len(said) == 1 and "drop loadout's lines" in said[0] and "delete" not in said[0]
+
+
+# -- a git that gives no answer -----------------------------------------------------------
+
+#: The code the system gives for a git that was ended before it finished.
+ENDED = 0xC000013A if sys.platform == "win32" else -9
+NO_ANSWER = [pytest.param(ENDED, id="ended"),
+             pytest.param(OSError("made up"), id="not-started"),
+             pytest.param(subprocess.TimeoutExpired("git", 1.0), id="out-of-time")]
+
+
+class StandInGit:
+    """`moxi.proc.run` for git: each call recorded, and answered by the entry of `answers`
+    for its command (an exit code, or what to raise), else with exit 0 and, for
+    `rev-parse`, the folder it was given as the top of a work tree."""
+
+    def __init__(self, monkeypatch):
+        from moxi import proc
+
+        self.calls: list[dict] = []
+        self.answers: dict[str, int | Exception] = {}
+        monkeypatch.setattr(proc, "run", self.run)
+
+    def run(self, argv, **kwargs):
+        self.calls.append({"argv": list(argv), **kwargs})
+        root, command = argv[2:4]
+        answer = self.answers.get(command, 0)
+        if isinstance(answer, Exception):
+            raise answer
+        out = os.fsencode(root) + b"\n" if command == "rev-parse" and not answer else b""
+        return subprocess.CompletedProcess(argv, answer, out, b"")
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    return StandInGit(monkeypatch)
+
+
+@pytest.mark.parametrize("answer", NO_ANSWER)
+@pytest.mark.parametrize("command", ["rev-parse", "check-ignore"])
+def test_a_target_git_gave_no_answer_for_is_unchecked(stand_in, tmp_path, command, answer):
+    stand_in.answers[command] = answer
+    target = str(tmp_path / "review")
+    git = ignores.Git()
+    verdict = ignores.check([target], git)[target]
+    assert verdict.state == "unchecked" and verdict.line
+    # An answer that never came isn't kept as one: the next question asks git again.
+    stand_in.answers.clear()
+    assert ignores.check([target], git)[target].state == "needs"
+
+
+def test_a_check_ignore_that_git_refused_reads_would_commit(stand_in, tmp_path):
+    stand_in.answers["check-ignore"] = 128
+    target = str(tmp_path / "review")
+    verdict = ignores.check([target], ignores.Git())[target]
+    assert verdict.state == "would-commit" and "git exited 128" in verdict.line
+
+
+def test_every_call_gets_what_is_left_of_the_budget(stand_in, tmp_path):
+    git = ignores.Git(timeout=5.0, budget=8.0)
+    git.run(tmp_path, "status")
+    git._start -= 6.0
+    git.run(tmp_path, "status")
+    assert stand_in.calls[0]["timeout_s"] == pytest.approx(5.0, abs=0.1)
+    assert 0 < stand_in.calls[1]["timeout_s"] <= 2.0
+    git._start -= 2.0
+    with pytest.raises(ignores.GitError) as caught:
+        git.run(tmp_path, "status")
+    assert caught.value.timed_out and not caught.value.answered
+    assert len(stand_in.calls) == 2
+
+
+def test_the_checks_git_gets_no_variable_that_carries_settings(stand_in, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.excludesFile'='/elsewhere'")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
+    ignores.check([str(tmp_path / "review")], ignores.Git())
+    assert len(stand_in.calls) == 2
+    for call in stand_in.calls:
+        assert not {"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} & set(call["env"])
 
 
 # -- with real git ------------------------------------------------------------------------

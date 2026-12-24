@@ -235,30 +235,22 @@ def _mint(planned: Planned, git: str | None, command: str,
                          left) from exc
     if git is None:
         return top
-    import moxi.proc
+    import moxi.git
 
-    try:
-        done = moxi.proc.run([git, "init", root], timeout_s=timeout)
-        why = None if done.returncode == 0 else _git_said(done)
-    except subprocess.TimeoutExpired:
-        why = f"it ran past {timeout:g} s and was stopped"
-    except OSError as exc:
-        why = f"it could not run: {exc.strerror or exc}"
-    if why is None:
+    answer = moxi.git.run(None, "init", root, timeout_s=timeout, program=git)
+    if answer.ok:
         return top
+    if answer.state == moxi.git.TIMED_OUT:
+        why = f"it ran past {timeout:g} s and was stopped"
+    elif answer.state == moxi.git.FAILED and answer.answered and answer.err.strip():
+        why = f"exit {answer.code}: {answer.said}"
+    else:
+        why = answer.said
     left = top if top is not None else root
     what = (f"{top} is left as made" if top is not None
             else f"{root} was there before and is left")
     raise MintFailed(f"`git init {root}` failed ({why}); {what}, and no project was added",
                      f"finish by hand: {by_hand}", left)
-
-
-def _git_said(done: subprocess.CompletedProcess) -> str:
-    err = done.stderr or b""
-    if isinstance(err, bytes):
-        err = err.decode("utf-8", "replace")
-    first = next((line.strip() for line in err.splitlines() if line.strip()), "")
-    return f"exit {done.returncode}" + (f": {first}" if first else "")
 
 
 def _made_words(planned: Planned, made: str | None) -> str:

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
 - In a cloud session, the notes watcher keeps saving: every change to your notes goes to
   the session's one `notes-cloud/<id>` branch, where each save could end on a branch of
   its own or not be made at all. A push that failed is tried again about every minute

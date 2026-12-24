@@ -1,7 +1,7 @@
 """The backup pass: the walk and its fingerprint, the command, the taken state, the two
 locks, the settle minute, the 24-hour bound, retries and the retry wait, the timeout, a
-missing program, the emptied log, the records, the root's marker, settings read again,
-and the trigger."""
+missing program, the emptied log, the records, the root's marker and the first backup by
+hand, settings read again, and the trigger."""
 
 from __future__ import annotations
 
@@ -59,6 +59,17 @@ def with_files(*names: str):
         target = media_root() / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(name, encoding="utf-8")
+
+
+def agree(notice) -> bool:
+    """A yes to a run by hand's `NewRoot`, as a person gives one."""
+    return True
+
+
+def first_backup() -> backup.Outcome:
+    """Kind media's first backup, by hand with a word: an automatic pass runs nothing on
+    a root no backup has taken."""
+    return backup.by_hand("media", on_new_root=agree)
 
 
 @contextmanager
@@ -182,7 +193,7 @@ def test_a_same_size_replacement_under_a_kept_modified_time_moves_the_fingerprin
 def test_a_run_replaces_placeholders_as_literal_text_in_the_state_dir():
     set_row("media.backup", recorder("{root}", "{name}", "{other}", "x{root}y", "~/x"))
     with_files("a.png")
-    outcome = backup.go_round(media(), automatic=True)
+    outcome = first_backup()
     assert outcome.state == "taken"
     [(cwd, args)] = runs()
     assert os.path.samefile(cwd, state.state_dir())
@@ -194,7 +205,7 @@ def test_a_taken_state_records_the_walk_root_command_and_marker_and_clears_the_r
     moxi.doctor.record("directories", "old", key="backup.media")
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     taken = state.read("media")["taken"]
     assert taken["root"] == str(media_root())
     assert taken["fingerprint"] == backup.walk(media_root()).fingerprint
@@ -207,7 +218,7 @@ def test_a_taken_state_records_the_walk_root_command_and_marker_and_clears_the_r
 def test_an_unchanged_walk_runs_nothing_and_a_change_runs_again():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     assert backup.go_round(media(), automatic=True).state == "skipped"
     assert len(runs()) == 1
     with_files("b.png")
@@ -215,10 +226,10 @@ def test_an_unchanged_walk_runs_nothing_and_a_change_runs_again():
     assert len(runs()) == 2
 
 
-def test_a_changed_command_is_not_taken(monkeypatch):
+def test_a_changed_command_on_the_same_marked_root_runs_by_itself():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     set_row("media.backup", recorder("new-remote"))
     assert backup.go_round(media(), automatic=True).state == "taken"
     assert runs()[-1][1] == ["new-remote"]
@@ -227,7 +238,7 @@ def test_a_changed_command_is_not_taken(monkeypatch):
 def test_an_unchanged_walk_holds_24_hours(monkeypatch):
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     taken_at = state.read("media")["taken"]["at"]
     monkeypatch.setattr(backup, "_now", lambda: taken_at + backup.STALE_S - 1)
     assert backup.go_round(media(), automatic=True).state == "skipped"
@@ -256,9 +267,11 @@ def test_a_hand_edited_kind_with_both_runs_no_command():
 
 
 def test_a_failure_is_recorded_and_the_retry_wait_holds_an_automatic_pass(monkeypatch):
-    monkeypatch.setenv("MOXI_TEST_EXIT", "3")
     set_row("media.backup", recorder())
     with_files("a.png")
+    first_backup()
+    with_files("b.png")
+    monkeypatch.setenv("MOXI_TEST_EXIT", "3")
     outcome = backup.go_round(media(), automatic=True)
     assert (outcome.state, outcome.detail) == ("failed", "exited 3: a line of output")
     assert state.read("media")["failed"]["reason"] == "exited 3: a line of output"
@@ -274,7 +287,7 @@ def test_a_failure_is_recorded_and_the_retry_wait_holds_an_automatic_pass(monkey
 def test_a_missing_program_fails_with_the_fix():
     set_row("media.backup", '["no-such-backup-program-here", "{root}"]')
     with_files("a.png")
-    outcome = backup.go_round(media(), automatic=True)
+    outcome = first_backup()
     assert outcome.state == "failed"
     assert "no-such-backup-program-here is not found on this PATH" in outcome.detail
 
@@ -284,7 +297,7 @@ def test_a_run_past_its_timeout_is_stopped_and_fails():
                                         "import time; time.sleep(30)"]))
     with_files("a.png")
     kind = replace(media(), backup_timeout_minutes=0.02)
-    outcome = backup.go_round(kind, automatic=True)
+    outcome = backup.go_round(kind, automatic=False)
     assert outcome.state == "failed"
     assert outcome.detail.startswith("stopped after")
 
@@ -292,7 +305,7 @@ def test_a_run_past_its_timeout_is_stopped_and_fails():
 def test_the_log_holds_the_last_run_only():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     with_files("b.png")
     backup.go_round(media(), automatic=True)
     assert state.log_file("media").read_text().splitlines() == ["a line of output"]
@@ -300,10 +313,10 @@ def test_the_log_holds_the_last_run_only():
 
 # --- the root's marker -------------------------------------------------------------------
 
-def test_a_root_missing_its_marker_is_refused_until_backed_up_by_hand():
+def test_a_root_missing_its_marker_is_refused_until_backed_up_by_hand_with_a_word():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     for name in os.listdir(media_root()):
         target = media_root() / name
         target.unlink()  # the disk is gone: an empty folder is left
@@ -312,19 +325,34 @@ def test_a_root_missing_its_marker_is_refused_until_backed_up_by_hand():
     assert state.MARKER in outcome.detail
     assert len(runs()) == 1
     assert "not the folder last backed up" in records()["backup.media"]["text"]
-    assert backup.by_hand("media").state == "taken"
+    assert records()["backup.media"]["fix"] == backup.marker_fix(media())
+    stopped = backup.by_hand("media")
+    assert stopped.state == "asked" and backup.marker_fix(media()) in stopped.detail
+    assert len(runs()) == 1
+    assert backup.by_hand("media", on_new_root=agree).state == "taken"
     assert state.read_marker(media_root()) == state.read("media")["taken"]["marker"]
     assert "backup.media" not in records()
 
 
-def test_a_new_root_is_not_held_to_the_old_roots_marker():
+def test_a_new_root_runs_nothing_by_itself_until_a_backup_by_hand():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.go_round(media(), automatic=True)
+    first_backup()
     set_row("media.root", "~/media-new")
     (home() / "media-new").mkdir()
     (home() / "media-new" / "x.png").write_text("x")
-    assert backup.go_round(media(), automatic=True).state == "taken"
+    outcome = backup.go_round(media(), automatic=True)
+    assert outcome.state == "asked"
+    assert f"the root is now {home() / 'media-new'}" in outcome.detail
+    assert "moxi directories backup media by hand" in outcome.detail
+    held = state.read("media")
+    assert held["asked"]["root"] == str(home() / "media-new")
+    assert "failed" not in held and "backup.media" not in records()
+    assert len(runs()) == 1
+    assert backup.by_hand("media", on_new_root=agree).state == "taken"
+    assert "asked" not in state.read("media")
+    assert backup.go_round(media(), automatic=True).state == "skipped"
+    assert len(runs()) == 2
 
 
 # --- settings read again -----------------------------------------------------------------
@@ -340,21 +368,23 @@ def test_a_failure_after_the_kind_turns_to_backed_up_elsewhere_writes_no_record(
         return False, "exited 1"
 
     monkeypatch.setattr(backup, "_run", failing)
-    assert backup.go_round(media(), automatic=True).state == "skipped"
+    assert backup.go_round(media(), automatic=False).state == "skipped"
     assert "failed" not in state.read("media")
     assert "backup.media" not in records()
 
 
 def test_retries_twice_more_after_the_retry_wait_and_stops_when_settings_change(
         monkeypatch):
-    monkeypatch.setenv("MOXI_TEST_EXIT", "1")
     set_row("media.backup", recorder())
     set_row("media.backup_retry_minutes", "7")
     with_files("a.png")
+    first_backup()
+    with_files("b.png")
+    monkeypatch.setenv("MOXI_TEST_EXIT", "1")
     slept = []
     monkeypatch.setattr(backup, "_sleep", slept.append)
     assert backup.run_pass("media", settle=False) == 1
-    assert len(runs()) == 3
+    assert len(runs()) == 4
     assert slept == [420.0, 420.0]
 
     slept.clear()
@@ -370,7 +400,7 @@ def test_retries_twice_more_after_the_retry_wait_and_stops_when_settings_change(
     set_row("media.backup", recorder("again"))
     state.change("media", lambda held: {k: v for k, v in held.items() if k != "failed"})
     assert backup.run_pass("media", settle=False) == 0
-    assert len(runs()) == 4
+    assert len(runs()) == 5
     assert "backup.media" not in records()
 
 
@@ -387,6 +417,7 @@ def test_a_pass_exits_when_another_holds_the_wait_lock():
 def test_a_turn_in_the_settle_minute_starts_nothing_and_its_change_is_walked(monkeypatch):
     set_row("media.backup", recorder())
     with_files("a.png")
+    first_backup()
     spawned = []
     monkeypatch.setattr(backup, "_spawn", lambda name, *, settle: spawned.append(name))
     slept = []
@@ -435,10 +466,10 @@ def test_by_hand_exits_on_a_held_run_lock_and_says_so_for_a_kind_backed_up_elsew
     assert runs() == []
 
 
-def test_by_hand_runs_an_unchanged_root_again():
+def test_by_hand_runs_an_unchanged_root_again_with_no_word():
     set_row("media.backup", recorder())
     with_files("a.png")
-    backup.by_hand("media")
+    first_backup()
     assert backup.by_hand("media").state == "taken"
     assert len(runs()) == 2
 
@@ -497,8 +528,10 @@ def test_a_detached_pass_runs_the_console_script_to_a_taken_state():
 
     set_row("media.backup", recorder())
     with_files("a.png")
+    first_backup()
+    with_files("b.png")
     backup._spawn("media", settle=False)
     deadline = time.monotonic() + 30
-    while "taken" not in state.read("media") and time.monotonic() < deadline:
+    while state.read("media")["taken"]["files"] != 2 and time.monotonic() < deadline:
         time.sleep(0.1)
-    assert state.read("media")["taken"]["files"] == 1
+    assert state.read("media")["taken"]["files"] == 2

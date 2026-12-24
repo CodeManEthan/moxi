@@ -96,8 +96,18 @@ jobs:
       - run: uv sync --locked
       # The distribution is the tag up to its last -v, which the gate has matched to a
       # workspace member.
+      # With .github/build-constraints.txt in the repo, the build tools are the versions
+      # it names, each checked against its hashes; without it, the newest the package's
+      # [build-system] admits, and a warning says so.
       - name: build the sdist and the wheel, once
-        run: uv build --package "${TAG%-v*}" --out-dir dist
+        run: |
+          if [ -f .github/build-constraints.txt ]; then
+            uv build --package "${TAG%-v*}" --out-dir dist \
+              --build-constraints .github/build-constraints.txt --require-hashes
+          else
+            echo "::warning::the build tools aren't pinned: there is no .github/build-constraints.txt"
+            uv build --package "${TAG%-v*}" --out-dir dist
+          fi
       # The notes list each job the tag excuses that is still not green on main's run,
       # and each sibling the test below builds from this checkout.
       - name: the release notes, the CHANGELOG section of the version

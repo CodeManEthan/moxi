@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `moxi services stop slots/server` and `restart slots/server` ask first. They read what
+  is in use in slots' server's slots as the page does; with nothing in use they go
+  ahead, and otherwise, or when the slots can't be read, they say how many sessions,
+  open slots and jobs would end and ask `[y/N]` at the operator's own terminal, asking
+  again after a yes when more is in use than was shown. Any other run is refused (exit 3)
+  with nothing stopped, and `--force` acts without asking. With several ids the question
+  or the refusal comes before any is acted on.
+- The alert pass no longer clears, or tells again, a failure only because it could not
+  read where the row comes from: a pass whose doctor child failed or ran past its bound,
+  whose supervisor read gave no unit a state, or whose store can't be read leaves each
+  row of that source as it was. `alerts.json` keeps each episode's sources; a record
+  without them reads as before.
 - services' guards name the settings each of them reads, in `SETTING_KEYS` beside
   `GUARDS`: each guard's switch, and no other setting.
 - The services page approves. A page opened from the operator's own terminal carries

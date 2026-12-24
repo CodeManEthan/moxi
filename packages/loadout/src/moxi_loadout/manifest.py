@@ -111,7 +111,8 @@ class ManifestError(Exception):
     """The manifest can't be read or used: one line per problem, each naming the file.
 
     `exit_code` is 2 (usage: a key, a value or a name the manifest can't hold) unless the
-    file couldn't be read at all (1).
+    file couldn't be read at all (1), or a write is refused while the manifest isn't
+    there and loadout holds what it placed (3, `moxi_loadout.ledger.missing_manifest`).
     """
 
     def __init__(self, path, lines: Iterable[str], *, exit_code: int = USAGE):
