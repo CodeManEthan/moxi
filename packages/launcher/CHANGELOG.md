@@ -11,6 +11,10 @@
   parts not yet taken (all of them to a door that changed) and then the question, one call
   at a time sends it, and a request ended, answered or out of time meanwhile gets no
   question. The log shows a request's first line and its length. The store takes step 17.
+- Interface 15 adds `seat_handoff(key)`, the newest handoff file of a seat and when it
+  was written, and `start_skipped(env)`, whether a session's start shows its seat no
+  lines of its own (a headless launch, a fork, a session started inside a launch). Both
+  read only.
 - The sessions shown a request are known by their id and their comms name, never by the
   OS user's name, which every session of that user shares: a yes typed in a session that
   never showed the request doesn't count from another one's showing.
