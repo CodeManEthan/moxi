@@ -9,13 +9,19 @@ from typing import Any, Callable
 
 
 class Chat:
-    """Latest chat items plus a cursor-ordered change log."""
+    """The latest state of each chat item, with the cursor of its last change.
+
+    Only each item's newest state is kept, so memory grows with the chat's text and not
+    with the number of changes that made it.
+    """
 
     def __init__(self, publish: Callable[[list[dict[str, Any]], int], None]):
         self._publish = publish
         self._lock = threading.RLock()
+        # Every item, in the order it was made: `append` grows the newest one.
         self._items: dict[str, dict[str, Any]] = {}
-        self._changes: list[dict[str, Any]] = []
+        # Each item's id and the cursor of its last change, in cursor order.
+        self._changed: dict[str, int] = {}
         self._cursor = 0
         self._next = 0
 
@@ -25,10 +31,17 @@ class Chat:
             return not self._items
 
     def read(self, since: int = 0) -> dict[str, Any]:
+        """The items that changed after cursor ``since``, each at its latest state, in
+        cursor order, and the newest cursor."""
         with self._lock:
+            newer: list[tuple[str, int]] = []
+            for item_id, cursor in reversed(self._changed.items()):
+                if cursor <= since:
+                    break
+                newer.append((item_id, cursor))
             return {
-                "items": [copy.deepcopy(item) for item in self._changes
-                          if item["cursor"] > since],
+                "items": [{**copy.deepcopy(self._items[item_id]), "cursor": cursor}
+                          for item_id, cursor in reversed(newer)],
                 "cursor": self._cursor,
             }
 
@@ -73,12 +86,14 @@ class Chat:
         return str(item["id"])
 
     def _record(self, item: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """Under the lock, keep one change without calling into the endpoint."""
+        """Under the lock, give ``item`` the next cursor without calling into the endpoint,
+        and return the change to publish."""
         self._cursor += 1
-        changed = copy.deepcopy(item)
-        changed["cursor"] = self._cursor
-        self._changes.append(changed)
-        return copy.deepcopy(changed), self._cursor
+        item_id = str(item["id"])
+        # Out and in again, so the order of `_changed` stays the order of its cursors.
+        self._changed.pop(item_id, None)
+        self._changed[item_id] = self._cursor
+        return {**copy.deepcopy(item), "cursor": self._cursor}, self._cursor
 
 
 __all__ = ["Chat"]

@@ -85,12 +85,28 @@ def test_contiguous_chunks_join_and_each_change_takes_the_next_cursor():
     feed = chat.read()
     assert feed["cursor"] == 4
     assert [(item["id"], item["text"], item["cursor"]) for item in feed["items"]] == [
-        (first, "Hel", 1), (first, "Hello", 2), (other, "next", 3),
-        (feed["items"][3]["id"], "!", 4)]
+        (first, "Hello", 2), (other, "next", 3), (feed["items"][2]["id"], "!", 4)]
     assert [item["cursor"] for item in chat.read(2)["items"]] == [3, 4]
+    assert [item["text"] for item in chat.read(1)["items"]] == ["Hello", "next", "!"]
     assert chat.read(4) == {"items": [], "cursor": 4}
     assert chat.change(first, state="done") and not chat.change("nope", state="done")
-    assert chat.read(4)["items"][0]["state"] == "done"
+    assert [(item["id"], item["state"], item["cursor"]) for item in chat.read(4)["items"]] == [
+        (first, "done", 5)]
+    assert [item["id"] for item in chat.read()["items"]] == [
+        other, feed["items"][2]["id"], first]
+
+
+def test_a_long_answer_in_small_pieces_is_kept_and_read_once():
+    chat = Chat(lambda items, cursor: None)
+    piece = "abcdefgh"
+    for _ in range(2_500):
+        chat.append("message", piece, group="g1", role="agent")
+    feed = chat.read()
+    assert feed["cursor"] == 2_500
+    assert [(item["text"], item["cursor"]) for item in feed["items"]] == [
+        (piece * 2_500, 2_500)]
+    assert len(json.dumps(feed)) < 2 * len(piece) * 2_500
+    assert [item["cursor"] for item in chat.read(1_000)["items"]] == [2_500]
 
 
 def test_a_self_started_turns_first_item_already_carries_its_turn(turns_env, tmp_path):
@@ -102,9 +118,8 @@ def test_a_self_started_turns_first_item_already_carries_its_turn(turns_env, tmp
         turn = endpoint.ledger.open
         assert turn is not None
         changes = host.chat()["items"]
-        assert [item["text"] for item in changes] == ["thinking ", "thinking aloud"]
-        assert {item["id"] for item in changes} == {changes[0]["id"]}
-        assert [item["turn_id"] for item in changes] == [turn.turn_id, turn.turn_id]
+        assert [item["text"] for item in changes] == ["thinking aloud"]
+        assert [item["turn_id"] for item in changes] == [turn.turn_id]
         assert host.release(turn.turn_id)
 
 
