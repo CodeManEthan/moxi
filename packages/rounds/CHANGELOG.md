@@ -29,6 +29,17 @@
   running on this machine holds the repo's finish lock; another machine's holder, or a
   ref in no format it reads, stays exit 3.
 
+- A lead's or the queue tender's session starts with a few lines of its rounds, through a
+  new `start` row on turns: each round's next step (its `next` line), what landed or
+  failed since the seat's newest handoff (else in the last day), and for the tender the
+  queue notices that need it and how many rounds the queue carries. turns asks it only
+  with `rounds` on its `start.order`, which ships without it. New keys `start_lines.max`
+  (8) and `start_lines.rounds` (5). `moxi rounds list --lead NAME` keeps the rounds
+  listing to one lead's rounds.
+- A check that starts on this machine because a lane named ahead of it ran out of its
+  time to answer now always says why the lane was passed over: its run's `passed_over`
+  names the lane with "gave no answer from its check lock", also where the time ran
+  out between the lane's read and the next look at the clock.
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of

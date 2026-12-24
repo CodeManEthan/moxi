@@ -275,7 +275,7 @@ def _ready(places, monkeypatch, found):
 @pytest.mark.parametrize(("found", "words"), [
     (None, "finds no Muse session"),
     (_Muse({"interaction-guards"}, None), "no turns hooks at its tool calls"),
-    (_Muse({"guards"}, None), "doesn't say which guards this Muse session runs"),
+    (_Muse({"guards"}, None), "can't say which guards this Muse session runs"),
     (_Muse({"guards"}, frozenset({"turns.removal"})), "started before the profile-open"),
     (_Muse({"guards"}, frozenset({guard.GUARD_ID})), "which Muse version"),
 ], ids=["no-session", "no-hooks", "guards-unread", "guard-not-held", "version-unread"])

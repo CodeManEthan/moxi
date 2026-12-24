@@ -386,11 +386,12 @@ class Choice:
     """The places of one check (`fitting`), and what each has said to it so far. This
     machine is among the places it would start at once every lane named ahead of it has had
     its say: any answer but a place, a failure to reach it, a turn that is another check's,
-    or no answer by the time it had (`asked`). That is once in a command: a lane asked
-    again later holds this machine back no more. A lane that is not ready is `drop`ped for
-    the rest of the command. The places the log says are used up are out too, and one that
-    cut the check once stands behind the others (`go_by`); such a cloud is asked once no
-    other place is left, or each lane left was out of reach for its time (`cloud_waits`)."""
+    or no answer by the time it had (`asked`), which `let_pass` makes its say. That is once
+    in a command: a lane asked again later holds this machine back no more. A lane that is
+    not ready is `drop`ped for the rest of the command. The places the log says are used up
+    are out too, and one that cut the check once stands behind the others (`go_by`); such
+    a cloud is asked once no other place is left, or each lane left was out of reach for
+    its time (`cloud_waits`)."""
 
     def __init__(self, found: Fitting) -> None:
         self.fitting = found
@@ -404,6 +405,7 @@ class Choice:
         #: The places that cut this check once and are asked once more, after the others.
         self.once_cut: frozenset[str] = frozenset()
         self._answer_by: dict[str, float] = {}
+        self._silent: dict[str, str] = {}
         self._reach_by: dict[str, float] = {}
 
     @property
@@ -450,6 +452,11 @@ class Choice:
         """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
         first call for a lane counts, but after `asks_ended`."""
         self._answer_by.setdefault(lane, answer_by_s)
+
+    def if_silent(self, lane: str, why: str) -> None:
+        """`why` is what `lane` says where its time to answer (`asked`) runs out with no
+        say (`let_pass`)."""
+        self._silent[lane] = why
 
     def tried(self, lane: str, reach_by_s: float) -> None:
         """`lane`, which gave no answer since `reached`, is tried, and counts as out of
@@ -511,6 +518,23 @@ class Choice:
                 if place not in self._had_say:
                     held_back |= now_s < self._answer_by.get(place, float("inf"))
         return tuple(found)
+
+    def let_pass(self, now_s: float) -> dict[str, str]:
+        """Each lane named ahead of this machine whose time to answer (`asked`) ran out by
+        `now_s` with no say, and so holds it back no more by `takes` at the same `now_s`,
+        has its say first: the words `if_silent` gave it. Those lanes, each with its words,
+        in order."""
+        if not self.here:
+            return {}
+        noted: dict[str, str] = {}
+        for place in self.places[:self.places.index(own.PLACE_HERE)]:
+            why = self._silent.get(place)
+            if (why is None or place in self._dropped or place in self._had_say
+                    or now_s < self._answer_by.get(place, float("inf"))):
+                continue
+            self.said(place, why)
+            noted[place] = why
+        return noted
 
     def is_here_before(self, lane: str) -> bool:
         """Whether the project names this machine ahead of `lane`."""

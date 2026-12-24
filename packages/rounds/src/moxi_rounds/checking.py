@@ -2706,6 +2706,19 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
         return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
+def _takes_now(choice: check_places.Choice,
+               on_silent: Callable[[str, str], None] = lambda _lane, _why: None
+               ) -> tuple[str, ...]:
+    """The machines `choice` would start the check at now, by one look at the clock. Each
+    lane that holds this machine back no more only because its time to answer ran out has
+    that as its say first (`Choice.let_pass`), and is given to `on_silent` with its words,
+    so a check that starts here says why the lane was passed over."""
+    now = _monotonic()
+    for lane, why in choice.let_pass(now).items():
+        on_silent(lane, why)
+    return choice.takes(now)
+
+
 def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
             lane: str | None) -> tuple:
     """Where the run goes, and its run: on `lane` when one is named; else here when a
@@ -2746,7 +2759,7 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
                               else held.count.leave)
     if cloud is not None and cloud.goes_first(choice):
         machines = choice.before_cloud()
-    if choice is None or HERE in machines.takes(_monotonic()):
+    if choice is None or HERE in _takes_now(machines):
         try:
             taken = keep.enter_context(_check_lock(
                 held, found, memory_mib=found.memory_mib, workers=found.workers,
@@ -2904,7 +2917,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         """Whether the check would start here now, its ticket saying so first."""
         if choice is None:
             return True
-        takes = choice.takes(_monotonic())
+        takes = _takes_now(choice, on_silent=tell)
         return check_line.rewrite_takes(
             lock_path, mine[0], takes,
             for_cloud=None if cloud is None else for_cloud()) and HERE in takes
@@ -2936,14 +2949,17 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     last_progress = _monotonic()
     previous_state: tuple | None = None
 
+    def tell(lane: str, reason: str) -> None:
+        if last_reason.get(lane) != reason:
+            say(f"{reason}; {still}")
+            last_reason[lane] = reason
+
     def lane_failed(lane: str, exc: Exception) -> None:
         if isinstance(exc, sending.Unreachable):
             unreached[lane] = exc.reason
         if choice is not None:
             choice.said(lane, exc.reason)
-        if last_reason.get(lane) != exc.reason:
-            say(f"{exc.reason}; {still}")
-            last_reason[lane] = exc.reason
+        tell(lane, exc.reason)
 
     def close_all(except_lane: str | None = None) -> None:
         for lane, poll in tuple(polls.items()):
@@ -3039,6 +3055,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         poll.ask(now)
                         next_try[lane] = now + LANE_POLL_S
                         if choice is not None and poll.answer_by is not None:
+                            choice.if_silent(lane, poll.no_answer)
                             choice.asked(lane, poll.answer_by)
                             choice.tried(lane, poll.answer_by)
                     except sending.LaneError as exc:
@@ -3067,9 +3084,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
                     if choice is not None:
                         choice.said(lane, reason)
-                    if last_reason.get(lane) != reason:
-                        say(f"{reason}; {still}")
-                        last_reason[lane] = reason
+                    tell(lane, reason)
                 elif kind == "placed":
                     placed = lane, poll
                     break
@@ -3183,7 +3198,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         """The run made here, None where it can't start here now or a lane ahead of this
         machine has not had its say."""
         if choice is not None:
-            takes = choice.takes(_monotonic())
+            takes = _takes_now(choice)
             if not check_line.rewrite_takes(lock_path, mine[0], takes) or HERE not in takes:
                 return None
         return _local_coordinated(found, fix, held=held, keep=keep, ticket=mine[0],
@@ -3213,6 +3228,8 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             lane_said(lane, exc.reason)
             check_line.release_lanes(lock_path, check_line.ticket_at(mine[0]) or {})
             continue
+        if choice is not None:
+            choice.if_silent(lane, poll.no_answer)
         try:
             while True:
                 _look_at_gate(held)

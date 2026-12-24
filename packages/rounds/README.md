@@ -152,7 +152,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer) and its holds; each row of `--json` also has the round's `lead` and `ready_stages` |
+| `moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; `--lead` keeps it to the rounds NAME leads (its own lead, else its project's, any `@scope` left off); an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer) and its holds; each row of `--json` also has the round's `lead` and `ready_stages` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -6204,6 +6204,33 @@ the one notes gives it by default.
 rounds works without the turns module too. With turns, rounds' listener on a session's
 `ready` event runs the sweep of leftover folders when `sweep.at_start` is on; rounds
 imports nothing of turns, and turns finds the listener by its entry point.
+
+**The start lines.** With turns, rounds also answers a session's `start` (its start,
+resume or `/clear`, not a compaction) with a few lines for a lead or the queue's tender,
+worked out fresh from the records. turns asks it only while `rounds` is on turns'
+`start.order`, and the shipped list does not hold it: add it after `launcher`, with
+`moxi config set turns start.order`, to see them. The session is named by the comms name
+in its environment, any `@scope` left off; a headless launch, a fork and a session
+started inside a launch get nothing. The lines, at most `start_lines.max` (8):
+
+- `rounds: you lead N open rounds.` and one `next` line for each of at most
+  `start_lines.rounds` (5) of them, the ones whose step is ready or that have a failed
+  queue job first, then by the newest write to their log; the rest are counted, with
+  `moxi rounds list --lead NAME`. A round whose log can't be read, in a project the
+  name leads, reads `rounds: <round> unreadable`, among the first;
+- `since <time>: landed <round> B<n>, ...; failed <job> (<round> B<n> <step>), ...`, from
+  the time of the seat's newest handoff file (the launcher's `seat_handoff`), else
+  `in the last day`;
+- for the queue's tender (comms' queue owner): `queue: F need you since <time>; first:
+  <job>, ...` from the queue's notices that need the tender, and `rounds waiting on the
+  queue: N`.
+
+The queue is read once for every round, from 30 days back or from the handoff where that
+is older, so a round's `next` line names a job that failed before the handoff as
+`moxi rounds next` does. `next` runs no trial merge, and the rounds are
+read until half of turns' `listen.wait_ms` has passed; the ones left are counted in a
+last line, `rounds: K not read in time`. Without the launcher, comms or a readable log,
+each line that needs it is left out or says so; a session's start never fails for them.
 
 ## Install
 

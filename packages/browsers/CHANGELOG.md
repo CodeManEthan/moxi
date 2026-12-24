@@ -5,8 +5,14 @@
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
-  agent's open in a Muse session is still refused, naming what is missing: turns doesn't
-  yet say which guards a Muse session runs or which Muse version it is.
+  agent's open in a Muse session is still refused, naming what is missing: nothing yet
+  reads which Muse version a session runs.
+- The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
+  into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
+  `write_file` and `call_mcp_tool`, for the main agent, its subagents and the agents a
+  workflow's `agent()` starts. A `call_mcp_tool` whose `Arguments` is a JSON string is
+  judged as the object it holds. An agent on Antigravity may open a profile once turns
+  says its session runs the guard.
 - `moxi browsers record-network NAME --label LABEL`, your act, records the network this
   computer is on now for a profile, by the link address of each address family's web
   route's router; an agent's open needs this computer on one of the profile's networks,
@@ -17,6 +23,14 @@
   so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
   `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
   row. The doctor's `open` row names a profile-open guard that is off.
+- The profile-open guard covers Grok: its run_terminal_command and monitor (read in sh,
+  and on Windows in PowerShell too), write and search_replace, and an MCP
+  `browser_navigate` or `browser_tabs` run through use_tool, the main agent's and each
+  subagent's. An agent's open in a Grok session is still refused, naming what is
+  missing: turns' Grok hook in place and naming the guard's tools, Grok listing it, and
+  the Grok version turns tested come first; with all three, nothing can yet read which
+  toolset and which route the session runs. Run `moxi install turns` again after
+  installing this version, so that Grok's hook names the guard's tools.
 - `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
   Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
   On Windows each is a copy of the new `moxi-browsers-shim` launcher.

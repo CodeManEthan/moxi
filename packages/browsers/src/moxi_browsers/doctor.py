@@ -34,8 +34,10 @@ opens a browser, takes a profile's mutex or writes a profile's state.
 - guard: the profile-open guard (`guard`). `off` with neither its switch nor turns'
   `guards.run` turning it on, naming the command the person runs; `fail` when it is on
   but turns is not installed, its loader reports a problem with it, or doesn't run it;
-  `ok` naming the harnesses it covers, and that an agent on any other, or on a Codex
-  session Moxi's launcher didn't start, can't open a profile.
+  `ok` naming the harnesses it covers, and that an agent on any other, on a Codex
+  session Moxi's launcher didn't start, on Grok, whose session's toolset and route
+  can't be read yet, or on Muse, whose running version isn't read yet, can't open a
+  profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
   person's open is available and an agent's is refused, naming the profile-open guard
   when it is off or not run (what `guard.guard_state` and `guard.profile_open` say,
@@ -381,9 +383,11 @@ def check_guard(places: Places, policy) -> Row:
                    f"the profile-open guard is on ({on}) but turns doesn't run it")
     return Row(MODULE, "guard", "ok",
                f"the profile-open guard is on ({on}); turns judges "
-               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, "
-               "on Codex not started by Moxi's launcher, or on Muse, whose session's "
-               "guards turns doesn't report yet, can't open a profile")
+               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, on "
+               "Codex not started by Moxi's launcher, on Antigravity whose session turns "
+               "can't say runs the guard, on Grok, whose session's toolset and route "
+               "can't be read yet, or on Muse, whose running version isn't read yet, "
+               "can't open a profile")
 
 
 def check_shim(places: Places, policy) -> Row:
