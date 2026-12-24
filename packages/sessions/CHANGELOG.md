@@ -33,6 +33,9 @@
   naming its folder, and an account folder that doesn't exist or can't be read says so.
   With one account the words are as before. Pi has a line of its own: no setting deletes
   its sessions by age.
+- The git repository a cloud pull runs in is made through the core's `moxi.git`. When git
+  can't make it, the pull's line says what happened: git's own words, no answer in 30
+  seconds, or why git couldn't be started.
 - An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
   "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
   of "since the snapshot", so a read in a seat no longer speaks of a snapshot.

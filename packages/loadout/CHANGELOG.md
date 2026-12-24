@@ -12,6 +12,10 @@
   `take`, setup and a module's install write no new manifest in its place. An empty
   `loadout.toml` that is there still removes everything, and `moxi uninstall loadout`
   still takes everything out.
+- loadout's git calls go through the core's `moxi.git`. A git that was ended before it
+  finished counts as no answer, like one that ran out of time: `install` doesn't place the
+  target, and `status` says the would-commit check was skipped for it. Before, it read as
+  a folder outside git.
 - With usage installed, the page shows how often each skill was loaded in the last 30
   days: a sparkline and count on its shelf row, the figure, the sessions and the last load
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with
