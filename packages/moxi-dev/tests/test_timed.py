@@ -177,9 +177,24 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
                         lambda command, **kwargs: calls.append((command, kwargs)) or Child())
     assert timed._timed_outer(["--no-record"]) == 7
     command, kwargs = calls[0]
-    assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
+    assert command == [sys.executable, "-P", "-m", "moxi_dev", "timed", "--no-record"]
     cap = kwargs["cap"].cap
     assert (cap.high_mib, cap.max_mib, cap.group, cap.name) == (5312, 6848, "tests", "run")
+
+
+def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(timed.subprocess, "run", run)
+    monkeypatch.setenv("MADE_UP_SETTING", "one")
+    timed._git(tmp_path, "status", "--porcelain", "-z")
+    env = calls[0]["env"]
+    assert env == dict(os.environ) and env is not os.environ
+    assert env["MADE_UP_SETTING"] == "one"
 
 
 @pytest.mark.parametrize("held_s, rising, code", [(scope.LINE_HOLD_S, True, 1),

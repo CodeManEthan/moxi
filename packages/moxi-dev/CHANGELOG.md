@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev check` has a `starts` step (`MX8`): a helper Python starts with `-P` or `-I`.
+  It runs with the static steps and alone as `--only starts`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - The contract check counts `git` among the core modules another module may import, and
   the names check reads its surface.
 - The browser jobs' apt retry moves each later try to another of Ubuntu's own archive

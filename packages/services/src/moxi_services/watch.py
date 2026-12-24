@@ -109,7 +109,7 @@ def argv() -> list[str]:
     try:
         return [str(moxi.paths.script(SCRIPT))]
     except (FileNotFoundError, OSError):
-        return [sys.executable, "-m", "moxi_services.watch"]
+        return [sys.executable, "-P", "-m", "moxi_services.watch"]
 
 
 def entry() -> dict[str, object]:

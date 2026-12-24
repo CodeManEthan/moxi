@@ -631,7 +631,7 @@ def _bounded(context_path: Path) -> int:
         return _inner(context_path)
     deadline = time.time() + float(bound_s)
     try:
-        done = proc.run([sys.executable, "-m", "moxi_dev", "precheck", "_inner",
+        done = proc.run([sys.executable, "-P", "-m", "moxi_dev", "precheck", "_inner",
                          str(context_path), repr(deadline)], timeout_s=float(bound_s),
                         env=os.environ, cwd=context["root"], capture=True,
                         end_leftovers=True)
@@ -666,7 +666,7 @@ def _run_capped(context_path: Path, root: Path, part: Part
         with log.open("a", encoding="utf-8") as fh:
             print(line, file=fh)
 
-    outcome = cap.run([sys.executable, "-m", "moxi_dev", "precheck", "_bounded",
+    outcome = cap.run([sys.executable, "-P", "-m", "moxi_dev", "precheck", "_bounded",
                        str(context_path)], os.environ, kind="precheck",
                       description=f"moxi-dev precheck {part.id} in {root}", say=say)
     context = _read_json(context_path) or {}
@@ -710,7 +710,7 @@ def _detached(context_path: Path) -> int:
 
 
 def _start_detached(context_path: Path, root: Path, part: Part) -> None:
-    command = [sys.executable, "-m", "moxi_dev", "precheck", "_detached",
+    command = [sys.executable, "-P", "-m", "moxi_dev", "precheck", "_detached",
                str(context_path)]
     options: dict[str, Any] = {"cwd": root, "env": dict(os.environ),
                                "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
