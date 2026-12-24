@@ -651,6 +651,177 @@ def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
                               f"it on; commit and push {world['out']} yourself")
 
 
+def _reader(monkeypatch, *, answer):
+    monkeypatch.setattr("moxi_repo.api.reads_anonymously", lambda url: answer(url)
+                        if callable(answer) else answer)
+
+
+def _project(path, *urls):
+    """A real git checkout whose remotes are `urls`, each `name=url`."""
+    path.mkdir(parents=True)
+    git("init", "-q", cwd=path)
+    for spec in urls:
+        name, url = spec.split("=", 1)
+        git("-C", str(path), "remote", "add", name, url)
+    return path
+
+
+def _with_userinfo(secret: str, rest: str) -> str:
+    """An https URL with `secret` in the userinfo. The scheme is split in two."""
+    return "https:/" + f"/user:{secret}@{rest}"
+
+
+def test_a_push_address_that_reads_with_no_credentials_is_refused(world, clone,
+                                                                   monkeypatch):
+    clone_dir, _remote = clone
+    kept = "https://example.invalid/acme/mem-kept.git"
+    opened = _with_userinfo("s3cret", "example.invalid/acme/mem-open.git")
+    git("-C", str(clone_dir), "remote", "set-url", "origin", kept)
+    git("-C", str(clone_dir), "remote", "set-url", "--add", "--push", "origin", opened)
+    _reader(monkeypatch, answer=lambda url: "mem-open" in url)
+    done = export.export(world["a"], to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/acme/mem-open" in done.refused
+    assert "reads with no credentials" in done.refused and "--no-push" in done.refused
+    assert "s3cret" not in done.refused and "user:" not in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_a_push_address_of_the_projects_own_repo_is_refused(tmp_path, clone, monkeypatch):
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/else.git",
+                    "upstream=ssh://git@example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/api/")
+    _reader(monkeypatch, answer=False)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/acme/api" in done.refused
+    assert "own repo" in done.refused and "--no-push" in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
+def test_without_repo_an_address_of_the_projects_own_repo_is_still_refused(
+        tmp_path, clone, monkeypatch):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@example.invalid:acme/api.git")
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and "own repo" in (done.refused or "")
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
+def test_a_remote_that_could_not_be_asked_is_written_and_the_next_export_pushes(
+        world, clone, monkeypatch):
+    clone_dir, remote = clone
+    url = "https://example.invalid/acme/mem.git"
+    git("-C", str(clone_dir), "remote", "set-url", "origin", url)
+    asked = []
+
+    def answer(one):
+        asked.append(one)
+        return None
+
+    _reader(monkeypatch, answer=answer)
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=clone_dir)
+    assert asked == [url]
+    assert not done.ok and done.commit is None
+    assert "could not be asked" in done.lines[-1] and "not pushed" in done.lines[-1]
+    assert "next export" in done.lines[-1]
+    assert (clone_dir / export.MANIFEST).is_file()
+    import subprocess
+
+    listed = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r",
+                             "--name-only", "main"], capture_output=True, text=True)
+    assert "export.json" not in listed.stdout
+    git("-C", str(clone_dir), "remote", "set-url", "origin", str(remote))
+    asked.clear()
+    _reader(monkeypatch, answer=False)
+    again = export.export(world["a"], to=clone_dir)
+    assert asked == []
+    assert again.ok and again.commit is not None and "pushed" in again.commit
+    pushed = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main")
+    assert "export.json" in pushed.split()
+
+
+def test_a_local_push_address_is_still_pushed_when_the_ask_answers_none(
+        world, clone, monkeypatch):
+    _reader(monkeypatch, answer=None)
+    session(world["a"], "work to push")
+    run()
+    done = export.export(world["a"], to=clone[0])
+    assert done.ok and done.commit is not None and "pushed" in done.commit
+
+
+def test_no_push_writes_the_files_and_asks_nothing_of_a_public_origin(
+        world, clone, monkeypatch):
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/mem.git")
+    asked = []
+    _reader(monkeypatch, answer=lambda url: asked.append(url) or True)
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=clone_dir, push=False)
+    assert done.ok and done.commit is None and asked == []
+    assert (clone_dir / export.MANIFEST).is_file()
+    assert git("-C", str(clone_dir), "status", "--porcelain").strip()
+
+
+def test_the_doctor_names_a_push_address_that_reads_with_no_credentials(
+        world, clone, monkeypatch):
+    from moxi_memory import doctor
+
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        _with_userinfo("s3cret", "example.invalid/acme/mem.git"))
+    _reader(monkeypatch, answer=True)
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn"
+    assert "https://example.invalid/acme/mem" in row.detail
+    assert "reads with no credentials" in row.detail
+    assert "s3cret" not in row.detail and "each pushed" not in row.detail
+
+
+def test_the_doctor_names_an_address_of_the_projects_own_repo(tmp_path, monkeypatch):
+    from moxi_memory import doctor
+
+    proj = _project(tmp_path / "api", "origin=git@example.invalid:acme/api.git")
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote))
+    clone_dir = tmp_path / "clone"
+    git("clone", "-q", str(remote), str(clone_dir))
+    git("-C", str(clone_dir), "checkout", "-q", "-b", "main")
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/api.git")
+    _reader(monkeypatch, answer=False)
+    configure(f'[export.dirs]\n{q(proj)} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn"
+    assert "https://example.invalid/acme/api" in row.detail and "own repo" in row.detail
+    assert "each pushed" not in row.detail
+
+
+def test_the_doctor_names_a_remote_it_could_not_ask(world, clone, monkeypatch):
+    from moxi_memory import doctor
+
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/mem.git")
+    _reader(monkeypatch, answer=None)
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    row = next(r for r in doctor.rows() if r.name == "export")
+    assert row.state == "warn" and "could not be asked" in row.detail
+    assert "each pushed" not in row.detail
+
+
 # -- the import ------------------------------------------------------------------------------
 
 def fresh_machine():
