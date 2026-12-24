@@ -37,12 +37,12 @@ class Removing(Fake):
         self.teardown_code = 0
         self.teardown_signals: tuple = ()
 
-    def run(self, argv, env=None):
-        if argv[1:3] == ["pip", "uninstall"] or argv[2:4] == ["pip", "uninstall"]:
+    def run(self, argv, env=None, cwd=None):
+        if argv[1:3] == ["pip", "uninstall"] or argv[3:5] == ["pip", "uninstall"]:
             self.runs.append(argv)
             self._remove(argv[-1])
             return 0
-        code = super().run(argv, env)
+        code = super().run(argv, env, cwd)
         if code == 0 and self.kind == install.TOOL:
             kept = self._closure([_requirement(t) for t in self._texts(argv)])
             for name in sorted(self.installed - kept):
@@ -139,7 +139,7 @@ def test_plain_env_removes_with_uv_or_pip(monkeypatch):
         "/u/uv", "pip", "uninstall", "--python", sys.executable, "moxi-comms"]
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert uninstall.uninstall_command("moxi-comms") == [
-        sys.executable, "-m", "pip", "uninstall", "-y", "moxi-comms"]
+        sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-comms"]
 
 
 # -- step 0 and step 1: refusals --------------------------------------------------------------

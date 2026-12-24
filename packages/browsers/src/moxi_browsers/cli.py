@@ -482,6 +482,7 @@ def _open(args) -> int:
     if shut:
         raise Refusal(f"{shut}. Nothing was opened")
     if session is not None:
+        _agents_list(found, profile, comms, who, url)
         this = machine.read()
         if not machine.granted(profile, this):
             raise Refusal(f"profile {name} doesn't open on this computer ("
@@ -582,6 +583,24 @@ def _open(args) -> int:
             launch.mark_open(found, name)
     _say_open(profile, ready.endpoint, url, reused=False)
     return codes.OK
+
+
+def _agents_list(found: places.Places, profile: settings.Profile, comms: str,
+                 who: audit.Who, url: str) -> None:
+    """Refuses an agent's open, with a refused `open` line in the audit, when the
+    profile's `agents` list doesn't name the comms name its session holds."""
+    if settings.agent_listed(profile, comms):
+        return
+    caller_name = (f"this session's comms name {comms}" if comms
+                   else "this session holds no comms name that comms proves")
+    why = (f"profile {profile.name} opens only for the agents its agents list names "
+           f"({', '.join(profile.agents)}), and {caller_name}"
+           + (" isn't one of them" if comms else ""))
+    audit.append(found, audit.line("open", "refused", who, profile=profile.name, url=url,
+                                   detail={"why": why}))
+    raise Refusal(f"{why}. The person changes the list at [profiles.{profile.name}] agents "
+                  f"in {found.config_file}; an empty list lets any agent. Nothing was "
+                  "opened")
 
 
 def _account_check(found: places.Places, name: str, store, who: audit.Who) -> None:

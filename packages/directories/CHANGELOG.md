@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A backup pass after a turn or on the timer now runs the command only on the root the
+  last backup that worked was taken of, while it holds that backup's marker file. With no
+  such backup on this machine (a first backup, a new machine), a changed root or a state
+  file that can't be read, it runs nothing, writes nothing over that state file, and
+  doctor's backup row asks for one `moxi directories backup KIND`. That backup says first
+  what it will back up (the folder, its files and bytes, the last backup's root and file
+  count) and that a command that deletes at the destination, such as `rclone sync`,
+  leaves only these files there; it asks `[y/N]` at a terminal, and elsewhere stops with
+  exit 3 unless given the new `--new-root`, which takes one KIND. A root missing its
+  marker goes on by hand only with `--new-root`, and its fix now says to mount the disk
+  first. A backup that works today goes on as before, with no question.
 - Setting, changing or taking away a kind's `backup` command is now the operator's: an
   agent's `moxi config set` or `unset` of `kinds.<kind>.backup` asks their approval and
   writes nothing, and `--request ID` after a yes makes that change once. The kinds table's

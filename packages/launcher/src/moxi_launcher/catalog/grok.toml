@@ -3,10 +3,11 @@
 # composer launches it from this file alone. Modes: interactive (grok, in a terminal or a
 # slot, its first turn on the command line) and single (grok --prompt-file, headless, its
 # first turn in a run file). On the acp target turns' shared ACP host runs it
-# (compose/acp.py, mode acp), which takes the launch's directory and the permission mode
-# (default, auto or bypassPermissions, as the host's own --mode) and none of the other
-# rows here. `moxi doctor` checks the rows against the installed grok --help and
-# grok agent --help; the host's --mode is not grok agent's, so that check leaves it out.
+# (compose/acp.py, mode acp), which takes the launch's directory, the permission mode
+# (default, auto or bypassPermissions, as the host's own --mode), the model (the host's
+# own --model, set on the open session) and none of the other rows here. `moxi doctor`
+# checks the rows against the installed grok --help and grok agent --help; the host's
+# --mode and --model are not grok agent's, so that check leaves them out.
 
 [cwd]
 type = "path"
@@ -26,7 +27,7 @@ group = "model"
 label = "Model"
 flag = "-m"
 aliases = ["--model"]
-modes = ["interactive", "single"]
+modes = { interactive = "-m", single = "-m", acp = "--model" }
 
 [effort]
 type = "string"

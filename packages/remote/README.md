@@ -15,7 +15,11 @@ By default, remote ships the tracked and unignored files of the git worktree con
 the current directory. Uncommitted and untracked files go too. Ignored files, build
 output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR` chooses
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
-directory.
+directory. The directory alone decides the worktree, not a `GIT_DIR` set in the shell.
+
+When git can't list the files, nothing is sent, and the refusal says which it was: the
+directory is outside a git worktree, git failed there (with all it wrote), no git could be
+started, or git gave no answer in five minutes.
 
 A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
 only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says

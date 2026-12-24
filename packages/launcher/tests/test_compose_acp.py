@@ -64,6 +64,26 @@ def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
     assert caught.value.row == row
 
 
+@pytest.mark.parametrize("harness", ["codex", "grok", "muse", "opencode"])
+@pytest.mark.parametrize("chosen", [frozenset({"model"}), frozenset()])
+def test_a_model_typed_or_from_defaults_goes_to_the_host(harness, chosen):
+    got = compose.compose(values(harness=harness, model="made-up/one"), ctx(chosen=chosen))
+    argv = list(got.argv)
+    assert argv[argv.index("--model") + 1] == "made-up/one"
+    assert "--agent-arg=--model" not in argv and "model" not in got.not_applied
+    assert got.values["model"] == "made-up/one"
+
+
+def test_the_help_check_of_opencode_acp_does_not_expect_the_hosts_model():
+    from test_catalog import FakeHarness, expected_flags, help_text, matching
+
+    helps = matching("opencode")
+    own = ("opencode", "acp", "--help")
+    helps[own] = help_text(expected_flags("opencode", "acp") - {"--model"}, "opencode")
+    result = catalog.diff("opencode", read=FakeHarness(helps))
+    assert result.clean, result
+
+
 def test_a_plain_harness_refuses_skills_over_acp_as_elsewhere():
     with pytest.raises(acp.NotCarried) as caught:
         compose.compose(values(harness="muse", skills=["one"]), ctx())

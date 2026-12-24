@@ -32,10 +32,12 @@ def raw_git(
     return done
 
 
-def reader(repo: Path, commands: list[tuple[str, ...]] | None = None):
-    def run(*args: str, stdin_data=None, binary: bool = True):
+def reader(repo: Path, commands: list[tuple[str, ...]] | None = None, limits=None):
+    def run(*args: str, stdin_data=None, binary: bool = True, **more):
         if commands is not None:
             commands.append(args)
+        if limits is not None:
+            limits.append(more)
         return raw_git(repo, *args, stdin_data=stdin_data, binary=binary)
 
     return run
@@ -455,7 +457,7 @@ def test_an_octopus_is_compared_with_every_parent(repo):
 # -- pre-push and index sources ------------------------------------------------------------
 
 
-def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(repo):
+def test_ref_updates_union_several_tips_and_skip_a_delete(repo):
     base = oid(repo)
     first = commit(repo, "first", {"first.md": b"first\n"})
     second = commit(repo, "second", {"second.md": b"second\n"})
@@ -470,18 +472,11 @@ def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(re
     batches = added.read_added(
         reader(repo), remote="", updates=updates, want=("message",)
     )
-    expected = [second]
-    for commit_id in (
-        raw_git(repo, added.NO_REPLACE, "rev-list", side, check=True)
-        .stdout.decode()
-        .split()
-    ):
-        if commit_id not in expected:
-            expected.append(commit_id)
-    assert [batch.commit for batch in batches] == expected
+    # The deleted ref's old tip was given too: what it reaches is there.
+    assert sorted(batch.commit for batch in batches) == sorted([side])
 
 
-def test_updates_use_the_remote_and_fall_back_from_an_unknown_tip(repo):
+def test_updates_without_a_configured_remote_ask_nothing(repo, tmp_path):
     base = oid(repo)
     raw_git(repo, "update-ref", "refs/remotes/origin/main", base, check=True)
     first = commit(repo, "first", {"first.md": b"first\n"})
@@ -489,16 +484,55 @@ def test_updates_use_the_remote_and_fall_back_from_an_unknown_tip(repo):
     empty = oid(repo)
     unknown = "1" * 40
     updates = (SimpleNamespace(local_sha=empty, remote_sha=unknown),)
+    # origin is no configured remote and no url is given: nothing is asked.
+    commands: list = []
     batches = added.read_added(
-        reader(repo), remote="origin", updates=updates, want=("message",)
+        reader(repo, commands), remote="origin", updates=updates, want=("message",)
     )
-    assert [batch.commit for batch in batches] == [empty, first]
+    assert sorted(batch.commit for batch in batches) == sorted([empty, first, base])
+    assert not any("ls-remote" in args for args in commands)
 
     known = (SimpleNamespace(local_sha=empty, remote_sha=first),)
     [batch] = added.read_added(
         reader(repo), remote="origin", updates=known, want=("message",)
     )
     assert batch.commit == empty and batch.message == "empty\n"
+
+
+def test_url_asks_that_address_alone_with_a_limit(repo, tmp_path):
+    listed = tmp_path / "listed.git"
+    raw_git(tmp_path, "init", "-q", "--bare", str(listed), check=True)
+    raw_git(repo, "push", "-q", str(listed), "main", check=True)
+    raw_git(repo, "remote", "add", "origin", str(tmp_path / "empty.git"), check=True)
+    tip = commit(repo, "more", {"more.md": b"more\n"})
+    updates = (SimpleNamespace(local_sha=tip, remote_sha="0" * 40),)
+    commands: list = []
+    limits: list = []
+    [batch] = added.read_added(
+        reader(repo, commands, limits), remote="origin", updates=updates,
+        url=str(listed), want=("message",),
+    )
+    assert batch.commit == tip
+    asked = [i for i, args in enumerate(commands)
+             if "ls-remote" in args and "--get-url" not in args]
+    assert [commands[i][-1] for i in asked] == [str(listed)]
+    assert all("timeout_s" in limits[i] for i in asked)
+    with pytest.raises(ValueError, match="url is only for the updates source"):
+        added.read_added(reader(repo), commits=(tip,), url=str(listed))
+
+
+def test_without_url_the_callable_gets_no_limit(repo, tmp_path):
+    listed = tmp_path / "listed.git"
+    raw_git(tmp_path, "init", "-q", "--bare", str(listed), check=True)
+    raw_git(repo, "remote", "add", "origin", str(listed), check=True)
+    tip = oid(repo)
+    limits: list = []
+    batches = added.read_added(
+        reader(repo, limits=limits), remote="origin",
+        updates=(SimpleNamespace(local_sha=tip, remote_sha="0" * 40),), want=(),
+    )
+    assert [batch.commit for batch in batches] == [tip]
+    assert limits and all(more == {} for more in limits)
 
 
 def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tmp_path):

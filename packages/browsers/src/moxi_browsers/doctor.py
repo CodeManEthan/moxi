@@ -1,7 +1,7 @@
 """browsers' doctor checks: `rows()`, which the announcement's `DOCTOR` names.
 
 Each row is one entry of `CHECKS`, a name and a function of the account's places and
-policy; a check that raises gives a `fail` row of its own and hides no other. No row
+policy, which gives one row or, where its text below says so, none; a check that raises gives a `fail` row of its own and hides no other. No row
 opens a browser, takes a profile's mutex or writes a profile's state.
 
 - profiles: each registered profile that isn't retired: its store, its engine's binary
@@ -47,6 +47,11 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   guard's, asked with no session) and a separate display it can't have (on macOS,
   `display_mac.REASON`); each profile's machines and networks are the network row's.
   Starts nothing and asks no session.
+- accounts: a row only while an agent's open may go ahead (the open row is `ok`) for a
+  registered profile that isn't retired. `warn` when this computer has more than one
+  person's account (`count_people`), since an agent's open browser serves its DevTools
+  port on this computer's loopback address, which asks for no password; `ok` saying the
+  accounts can't be counted. No row with one account, or while agents' opens are off.
 - network: for each registered profile that isn't retired, whether this computer is
   among its `machines`, the networks it records and whether this computer is on one of
   them now (`network.read` of the neighbour table as it is: the doctor sends nothing,
@@ -69,7 +74,9 @@ profile stays shut while the person can't reach a terminal of their own on this 
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 from moxi import files
 from moxi.doctor import Row
@@ -104,9 +111,12 @@ def rows() -> Iterator[Row]:
         return
     for name, check in CHECKS:
         try:
-            yield check(places, policy)
+            row = check(places, policy)
         except Exception as exc:  # noqa: BLE001 - one broken check never hides the rest
             yield Row(MODULE, name, "fail", f"the check failed: {exc}")
+            continue
+        if row is not None:
+            yield row
 
 
 def _names(policy) -> list[str]:
@@ -277,6 +287,107 @@ def check_open(places: Places, policy) -> Row:
         return Row(MODULE, "open", "ok", "a person's open and an agent's are available")
     return Row(MODULE, "open", "off", "a person's open is available; an agent's is "
                "refused: " + "; ".join(missing), "; ".join(fixes))
+
+
+#: Where Linux keeps its accounts and the range of user ids it gives people.
+PASSWD = Path("/etc/passwd")
+LOGIN_DEFS = Path("/etc/login.defs")
+#: The ProfileList key Windows keeps a profile under for each account that signed in.
+PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+#: The SID prefixes of a person's account: a local or domain one, and a Microsoft Entra one.
+PERSON_SIDS = ("S-1-5-21-", "S-1-12-1-")
+#: A shell that lets no one sign in, which marks a service's account.
+NO_LOGIN = ("nologin", "false")
+#: The user id macOS gives its first person; ids from `NOBODY_UID` up are no person's.
+MAC_FIRST_UID = 501
+NOBODY_UID = 65534
+
+
+def _uid_range(text: str) -> tuple[int, int]:
+    """The people's user ids `login.defs` text gives, as UID_MIN to UID_MAX inclusive;
+    1000 to 60000 where it names neither."""
+    found = {"UID_MIN": 1000, "UID_MAX": 60000}
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0] in found and words[1].isdigit():
+            found[words[0]] = int(words[1])
+    return found["UID_MIN"], found["UID_MAX"]
+
+
+def _is_person(name: str, uid: int, shell: str, first: int, last: int) -> bool:
+    return (first <= uid <= last and not name.startswith("_")
+            and not shell.rstrip().endswith(NO_LOGIN))
+
+
+def passwd_people(text: str, first: int, last: int) -> list[str]:
+    """The names of a passwd file's people: a user id from `first` to `last` and a shell
+    that lets them sign in."""
+    out = []
+    for line in text.splitlines():
+        fields = line.split(":")
+        if len(fields) < 7 or not fields[2].isdigit():
+            continue
+        if _is_person(fields[0], int(fields[2]), fields[6], first, last):
+            out.append(fields[0])
+    return sorted(set(out))
+
+
+def profile_people(sids: list[str]) -> list[str]:
+    """The SIDs of Windows' profile list that are a person's account."""
+    return sorted({sid for sid in sids if sid.startswith(PERSON_SIDS)
+                   and not sid.endswith(".bak")})
+
+
+def _profile_list() -> list[str]:
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PROFILE_LIST, 0,
+                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        count = winreg.QueryInfoKey(key)[0]
+        return [winreg.EnumKey(key, index) for index in range(count)]
+
+
+def count_people(system: str | None = None) -> int | None:
+    """How many people's accounts this computer has, read without starting a program:
+    Linux's passwd file, macOS's accounts from user id 501, Windows' profile list. None
+    when it can't tell."""
+    system = sys.platform if system is None else system
+    try:
+        if system == "win32":
+            return len(profile_people(_profile_list()))
+        if system == "darwin":
+            import pwd
+
+            return len({one.pw_name for one in pwd.getpwall() if _is_person(
+                one.pw_name, one.pw_uid, one.pw_shell, MAC_FIRST_UID, NOBODY_UID - 1)})
+        try:
+            defs = LOGIN_DEFS.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            defs = ""
+        first, last = _uid_range(defs)
+        return len(passwd_people(PASSWD.read_text(encoding="utf-8", errors="replace"),
+                                 first, last))
+    except (OSError, ImportError, ValueError):
+        return None
+
+
+def check_accounts(places: Places, policy) -> Row | None:
+    if not any(not one.retired for one in policy.profiles):
+        return None
+    if check_open(places, policy).state != "ok":
+        return None
+    count = count_people()
+    if count is None:
+        return Row(MODULE, "accounts", "ok", "agents' opens are set up; this computer's "
+                   "accounts can't be counted")
+    if count <= 1:
+        return None
+    return Row(MODULE, "accounts", "warn",
+               f"agents' opens are set up and this computer has {count} people's accounts: "
+               "while an agent's browser is open, its DevTools port is on this computer's "
+               "loopback address, which asks for no password",
+               "on a computer other people have accounts on, don't let agents open a "
+               "signed-in profile")
 
 
 def check_network(places: Places, policy) -> Row:
@@ -455,6 +566,7 @@ CHECKS = (
     ("display", check_display),
     ("guard", check_guard),
     ("open", check_open),
+    ("accounts", check_accounts),
     ("network", check_network),
     ("shim", check_shim),
     ("places", check_places),
@@ -463,6 +575,7 @@ CHECKS = (
 
 __all__ = [
     "CHECKS",
+    "check_accounts",
     "check_audit",
     "check_display",
     "check_guard",
@@ -474,5 +587,8 @@ __all__ = [
     "check_profiles",
     "check_shim",
     "check_stores",
+    "count_people",
+    "passwd_people",
+    "profile_people",
     "rows",
 ]

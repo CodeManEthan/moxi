@@ -102,6 +102,10 @@ commands:
   default, one line counts the choices left for the Settings page or `moxi config set`,
   and a later install at a terminal asks them. A question whose setting `needs` a module
   that isn't installed waits for that module: it isn't asked or counted until then.
+  In a plain environment `moxi install` runs the same from every folder: it reads your
+  own uv settings, and a relative `--from` path still starts where you are. An index
+  named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
+  install`; name it in your own uv settings, and write a path in them in full.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -191,7 +195,7 @@ commands:
 
 An environment installed from a source tree (a checkout of this repository, installed with
 uv) can record which tree and commit it came from. Run with the environment's own Python
-after each update, `python -m moxi.source write --root ~/src/moxi` writes
+after each update, `python -P -m moxi.source write --root ~/src/moxi` writes
 `moxi-source.json` in the environment's root: each tree's path, the repo it follows (its
 origin when that is a local path, else the tree itself), the branch it follows there, its
 commit, whether it held uncommitted changes under the installed paths, and those paths
@@ -200,7 +204,7 @@ commit, whether it held uncommitted changes under the installed paths, and those
 them, so one write records an environment built from several trees, each with its own:
 
 ```
-python -m moxi.source write \
+python -P -m moxi.source write \
     --root ~/src/moxi --branch main --paths packages/moxi pyproject.toml uv.lock \
     --root ~/src/addons --branch main --paths addon
 ```
@@ -461,6 +465,12 @@ clears any that failed. A cap in the `tests` group sets that slice's MemoryMax t
 command runs in a job object, and elsewhere under a watching process. Every cap ships
 off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
 names the backend this machine gets.
+
+A module that runs git does it with `moxi.git.run(root, *args)`. Its answer's `state` says
+whether git did it, refused, found no repository, ran out of time or couldn't be started,
+and `said` holds the reason in one line. The folder given decides the repository: git's own
+variables in the shell (`GIT_DIR`, `GIT_INDEX_FILE` and the rest) are left out. git asks for
+no password unless the call says a person may answer (`asks=True`).
 
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 

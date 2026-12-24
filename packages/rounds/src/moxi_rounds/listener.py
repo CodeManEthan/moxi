@@ -47,7 +47,9 @@ def ready(event) -> None:
 def start(event) -> str | None:
     """The start lines of a lead's or the queue tender's session (`start_lines`), at a
     start, resume or `/clear`; None at a compaction and for a session they don't name.
-    Never raises into the session's start but the test fence's refusal."""
+    Never raises into the session's start but the test fence's refusal. The lines' time
+    is counted from this call."""
+    started = time.monotonic()
     from .errors import UnfencedTest
 
     if getattr(event, "event", None) != "start":
@@ -58,7 +60,8 @@ def start(event) -> str | None:
         return None
     env = getattr(event, "env", None) or dict(os.environ)
     try:
-        found = start_lines.lines(env, cwd=start_lines.cwd_of(event, env))
+        found = start_lines.lines(env, cwd=start_lines.cwd_of(event, env),
+                                  started=started)
     except UnfencedTest:
         raise
     except Exception:  # noqa: BLE001 -- a session's start goes on without the lines

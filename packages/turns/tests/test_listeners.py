@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import subprocess
 import time
 import types
 
@@ -1192,3 +1193,47 @@ def test_the_start_plan_lists_a_run_entry_and_runs_none(installed, turns_env, tm
     assert dict(got.skipped) == {f"run:{tmp_path / 'gone'}": "does not exist"}
     time.sleep(0.2)
     assert not marker.exists()
+
+
+def _seen_env(monkeypatch):
+    """The env each `Popen` in this process is given, in call order."""
+    seen = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        seen.append(kwargs.get("env", None))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return seen
+
+
+def test_a_run_entry_with_an_empty_env_is_given_a_copy_of_this_env(tmp_path, monkeypatch):
+    """An event with an empty env starts its program with a copy of this process's env."""
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    seen = _seen_env(monkeypatch)
+    prog = _program(tmp_path, "show",
+                    "print(os.environ.get('MOXI_START_MARK', 'absent'))")
+    reg = registry(order=(f"run:{prog}",))
+    ev = dataclasses.replace(event("start", source="startup"), env={})
+    assert listeners.ask(reg, ev, 5.0) == "from-this-process\n"
+    assert len(seen) == 1
+    got = seen[0]
+    assert isinstance(got, dict) and got is not os.environ
+    assert got == dict(os.environ)
+    assert got["MOXI_START_MARK"] == "from-this-process"
+
+
+def test_a_run_entry_with_an_env_is_given_that_env_alone(tmp_path, monkeypatch):
+    """An event that names an env starts its program with that env and nothing else."""
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    seen = _seen_env(monkeypatch)
+    prog = _program(tmp_path, "show",
+                    "print(os.environ.get('ONLY', ''), "
+                    "os.environ.get('MOXI_START_MARK', 'absent'))")
+    reg = registry(order=(f"run:{prog}",))
+    given = {"HOME": "/h", "ONLY": "this"}
+    ev = dataclasses.replace(event("start", source="startup"), env=given)
+    assert listeners.ask(reg, ev, 5.0) == "this absent\n"
+    assert seen == [dict(given)]
+    assert "MOXI_START_MARK" not in seen[0]

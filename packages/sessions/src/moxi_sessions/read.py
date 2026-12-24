@@ -42,7 +42,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from moxi import files
 
@@ -1109,6 +1109,87 @@ def last_request(source: Any, *, synthetic: bool = False, limit: int = BACK_LIMI
     return LastRequest(None, back.ended, back._header)
 
 
+class ContextSize(NamedTuple):
+    """A size a source's own chain gives (`last_context`, `first_context`): `tokens`,
+    the size its harness wrote, cached tokens included (None when the read found none);
+    `time`, the time of the record it stands on; `holds_output`, True where the size holds
+    the output of the model call too (Grok Build's); and `ended`, how a read that found
+    none ended, as `LastRequest.ended` says (None when it found one)."""
+
+    tokens: int | None
+    time: Any
+    holds_output: bool
+    ended: str | None
+
+
+def _sized(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _own(src: Source, record: Any, *, synthetic: bool) -> bool:
+    """Whether a record is on the source's own chain, as `last_request` takes one."""
+    if src.agent_id is None and record.sidechain is True:
+        return False
+    return not (record.synthetic is True and not synthetic)
+
+
+def _grok_context(src: Source, records: Iterable[Any], ended: Callable[[], str | None],
+                  ) -> ContextSize:
+    called = False
+    for record in records:
+        called = True
+        if _sized(record.context_tokens):
+            return ContextSize(record.context_tokens, record.time, holds_output=True,
+                               ended=None)
+    if called:
+        raise Unreadable(f"{src.path}: its tool calls carry no size")
+    return ContextSize(None, None, holds_output=True, ended=ended())
+
+
+def _request_context(src: Source, request: Any) -> ContextSize:
+    if not _sized(request.input_tokens):
+        raise Unreadable(f"{src.path}: its request {request.request_id} gives no input "
+                         "count")
+    return ContextSize(request.input_tokens, request.time, holds_output=False, ended=None)
+
+
+def last_context(source: Any, *, limit: int = BACK_LIMIT, block: int = BLOCK
+                 ) -> ContextSize:
+    """The newest size the source's own chain gives. On Grok Build it is the newest tool
+    call's `context_tokens` (`holds_output` true), the size of the model call that made
+    it, since Grok writes a request only when a turn ends, as a sum over the turn. On
+    every other harness it is the input count of the request `last_request` gives.
+
+    Raises Unreadable when the source can't be read, when a Grok source has tool calls
+    and none carries a size, and when the newest request gives no input count. A source
+    with neither gives `tokens` None, with how the read ended."""
+    src, bound = unpack(source)
+    if src.harness != GROK:
+        last = last_request(source, limit=limit, block=block)
+        if last.request is None:
+            return ContextSize(None, None, holds_output=False, ended=last.ended)
+        return _request_context(src, last.request)
+    back = _file_back(src, end=bound, wanted=frozenset({"tool_call"}), block=block,
+                      limit=limit, read_head=False, keep_raw=False)
+    with back:
+        return _grok_context(src, back, lambda: back.ended)
+
+
+def first_context(source: Any) -> ContextSize:
+    """The first size the source's own chain gives, read forward: on Grok Build the first
+    tool call's `context_tokens`, elsewhere the first request's input count, a
+    synthetic request passed over. It raises as `last_context` does."""
+    src, _bound = unpack(source)
+    wanted = ("tool_call",) if src.harness == GROK else ("request",)
+    with records(source, kinds=wanted) as read:
+        if src.harness == GROK:
+            return _grok_context(src, read, lambda: START)
+        for record in read:
+            if _own(src, record, synthetic=False):
+                return _request_context(src, record)
+    return ContextSize(None, None, holds_output=False, ended=START)
+
+
 # --- the forward cursor --------------------------------------------------------------------
 
 def _encode(obj: dict) -> str:
@@ -1705,7 +1786,7 @@ def _opencode_window(src: Source, turns: int, before: Any) -> Window:
 
 __all__ = [
     "CURSOR_VERSION", "FINGERPRINT_BYTES", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT",
-    "Read", "Back", "LastRequest", "Batch", "Window",
-    "records", "records_back", "last_request", "records_since", "window", "typed_title",
+    "Read", "Back", "LastRequest", "Batch", "Window", "ContextSize",
+    "records", "records_back", "last_request", "last_context", "first_context", "records_since", "window", "typed_title",
     "last_turn_title",
 ]
