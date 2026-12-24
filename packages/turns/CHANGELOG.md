@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
+  the guards as the call's `command`, and the session's answer names the guards it runs
+  (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy
+  version turns read its tools from.
 - A Codex window that is closed or killed just after it opens, while the host's launch
   is still finishing, ends the session as any window's end does: the host exits 0 and
   logs why the session ended. It used to say the launch failed ("the Codex endpoint

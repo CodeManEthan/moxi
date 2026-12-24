@@ -328,6 +328,22 @@ What it refuses, saying why:
   list or outside its profile's sites.
 - inline code (`python -c`, `node -e`, `perl -e`, `ruby -e`) whose text names a protected
   path, and a `moxi browsers` command run behind a loader variable or a namespace wrapper.
+- on Antigravity: `run_command`, and the text `manage_task` types into a shell already
+  running (`send_input`), each read as a shell command (in PowerShell's form too on
+  Windows); a `run_workflow` whose script, given in the call or read from the file it
+  names, or one of whose arguments names a protected path, and one whose script file it
+  can't read or is over 256 KiB; `edit_file` and `write_file` into protected places; and
+  `call_mcp_tool`, whose server and tool are read from its input, with `Arguments` given
+  as an object or as a JSON string holding one (a navigation on a profile's server whose
+  `Arguments` is neither is refused).
+- on Antigravity, the agents a `run_workflow` script starts with `agent()`, awaited or
+  called, in the `inherit` or `branch` workspace: agy runs Moxi's hook for each of their
+  tool calls, and the guard judges them as the main agent's. This was run with agy 1.6.1
+  offline through turns' host, a refused and an allowed `run_command` and `write_file`
+  side by side, and the same for `invoke_subagent` in each `Workspace`. A workflow agent
+  in the `share` workspace never starts there: agy can't share the folder Moxi's hook
+  comes in by, so the workflow fails. A script's `call_tool` is not defined in 1.6.1;
+  agy's guide says a pre-tool hook can deny its calls, which is read, not tried.
 
 Unrelated work passes: throwaway browsers and ports, the same words in `rg` or a commit
 message, work in your home folder, and programs that only name a folder above.
@@ -338,7 +354,10 @@ in one command; unknown programs given only a folder above; archives unpacked ab
 state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; the names `xargs`
 reads from a file (`xargs -a list rm`, `xargs rm < list`); an MCP navigation
 whose server no profile is associated with (nothing records that association yet); text
-typed into a program a Codex shell let open; calls that bypass turns; and any call it
+typed into a program a Codex shell let open; text typed into a running Antigravity
+shell in pieces, since each `send_input` is judged alone and a line split across two
+passes; what a `run_workflow` script does that its text doesn't name, a library workflow
+it imports, and a script file changed after the check; calls that bypass turns; and any call it
 can't check, which turns lets run with a line saying so. Code loaded before
 `moxi browsers` runs its checks also gets past: the loader variables `PYTHONPATH`,
 `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
@@ -348,15 +367,19 @@ another way before the command starts.
 
 An agent may open a profile only from a session the guard covers: Claude Code (a session
 started or cleared after the guard came on), Codex where Moxi's launcher started it, so
-that typing into its running shell isn't a way round, OpenCode and Pi. A Grok session
-is refused, saying what is missing. Its calls reach the guard through turns' Grok hook,
-which must be in place and name the guard's tools (`moxi install turns` places it
-again), Grok must list that hook, and Grok must be the version turns has tested. With
-all three, it is still refused: Grok's model list, which its server sends, can give the
-model another set of tools whose names and fields the guard doesn't read, a Grok build
-may run its tools through a daemon of its own, and nothing yet reads which toolset and
-which route a session runs. Antigravity and Muse sessions are refused until their
-guards land. `moxi doctor
+that typing into its running shell isn't a way round, OpenCode, Pi, and Antigravity
+where turns says the session runs the guard: Moxi's hook was heard from that session and
+agy is the version turns read its tools from (1.6.1). agy falls back to its own asks
+without a word when the hook is lost, so an answer turns can't give refuses. Antigravity
+was shown with agy itself on Linux only; on macOS and Windows only Moxi's side, with a
+stand-in for agy, is tested. A Grok session is refused, saying what is missing. Its
+calls reach the guard through turns' Grok hook, which must be in place and name the
+guard's tools (`moxi install turns` places it again), Grok must list that hook, and Grok
+must be the version turns has tested. With all three, it is still refused: Grok's model
+list, which its server sends, can give the model another set of tools whose names and
+fields the guard doesn't read, a Grok build may run its tools through a daemon of its
+own, and nothing yet reads which toolset and which route a session runs. Muse sessions
+are refused until their guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
