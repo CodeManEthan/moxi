@@ -1097,8 +1097,8 @@ class ConfiguredCut:
 
     def not_held(self, what: str) -> str:
         """Why something the list doesn't hold is not read, in words."""
-        return (f"{what} is not in the cut list {self.path} (cut_list): while it is set, "
-                "past sessions are read only from it")
+        return (f"{what} is not among the sessions shown here: past sessions are read only "
+                f"from those listed in {self.path}")
 
 
 _cut_lock = threading.Lock()

@@ -1605,16 +1605,17 @@ def test_sessions_read_by_id_prints_only_up_to_the_entrys_byte(cut_roots, capsys
 
 
 def test_sessions_read_by_id_refuses_an_entry_that_changed_and_a_session_not_in_the_list(
-        cut_roots, capsys):
+        cut_roots, capsys, tmp_path):
     path = claude_session(cut_roots["claude"]).write()
     claude_session(cut_roots["claude"], SESSION_B, start=AT + 10).write()
     cut(cut_roots)
 
     code, out, err = read_cli(capsys, SESSION_B)
     assert (code, out) == (1, "")
-    assert f"is not in the cut list {cut_roots['list']}" in err
+    assert "is not among the sessions shown here" in err and str(cut_roots["list"]) in err
+    assert "cut" not in err.replace(str(cut_roots["list"]), "").replace(str(tmp_path), "")
     path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
     code, out, err = read_cli(capsys, SESSION_A)
     assert (code, out) == (1, "")
-    assert f"session {SESSION_A} is in the cut list {cut_roots['list']}" in err
+    assert f"session {SESSION_A} is listed in {cut_roots['list']} but can't be read" in err
     assert "changed since the snapshot: the file's bytes before its cut differ" in err
