@@ -908,6 +908,8 @@ subprocess.Popen(
 with open(os.path.join(state, "self"), "w", encoding="utf-8") as fh:
     fh.write(str(os.getpid()))
 """
+#: The same, and the stand-in itself never answers within a bound either.
+HANGING_CLAUDE_WINDOWS = HELD_CLAUDE_WINDOWS + "import time\ntime.sleep(60)\n"
 
 
 def _alive(pid: int) -> bool:
@@ -956,16 +958,19 @@ def test_the_reach_is_none_without_posix_process_groups(placed, fake_claude, mon
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the job that ends a hanging claude is Windows")
+@pytest.mark.parametrize("source", [
+    pytest.param(HANGING_CLAUDE_WINDOWS, id="claude-hangs"),
+    pytest.param(HELD_CLAUDE_WINDOWS, id="its-child-holds-the-output")])
 def test_the_reach_is_none_past_its_bound_and_ends_a_hanging_claude_and_its_child(
-        placed, fake_claude):
-    """A `claude` that sleeps, and a child of it that keeps the output open, are both
-    gone once the bound passes, and the reach has an answer."""
+        placed, fake_claude, source):
+    """A `claude` that sleeps, or one that has ended, and a child of it that keeps the
+    output open are both gone once the bound passes, and the reach has an answer."""
     import time
 
     from moxi_dev.testing import console_script
 
     exe = Path(shutil.which("claude"))
-    console_script(exe.parent, "claude", HELD_CLAUDE_WINDOWS)
+    console_script(exe.parent, "claude", source)
     claude_setup.write_endpoint_file()
     began = time.monotonic()
     assert claude_setup.reach(timeout_s=3.0) is None
