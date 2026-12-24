@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- rounds' reads of a repo's git go through `moxi.git`. The environment, the time limit and
+  the words of each failure stay as they were. On Windows, output of git's that is not
+  UTF-8 now fails the read, where it was read as empty.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs

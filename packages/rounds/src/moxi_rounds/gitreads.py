@@ -21,6 +21,10 @@ for another repo or another git never steers what is read here. `git_env` gives 
 environment, less `PASSED_ENV` too, and every command rounds runs gets its environment
 from it: a list of passing checks a caller's shell holds reaches none of them.
 
+Every call goes through `moxi.git.run`, with that environment and with `asks=True`: in a
+repo that leaves objects out until they are needed, a read may fetch one, and a filter
+may fetch what a checkout writes, so git or ssh may ask the person at the terminal.
+
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.
 A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitError`.
@@ -30,11 +34,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from moxi import proc
+from moxi import git as core_git
 
 from .errors import RoundsError
 
@@ -63,6 +66,19 @@ def git_env() -> dict[str, str]:
     every `GIT_` variable and `PASSED_ENV`."""
     return {name: value for name, value in os.environ.items()
             if not name.startswith("GIT_") and name != PASSED_ENV}
+
+
+def failure(answer: core_git.Answer) -> str:
+    """How the call behind `answer` failed, for a sentence that starts with the command:
+    "gave no answer in 60 seconds", "could not run: no git is on PATH", "exited 128" and
+    the start of git's words."""
+    if answer.state == core_git.TIMED_OUT:
+        return f"gave no answer in {answer.timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        missing = isinstance(answer.error, FileNotFoundError)
+        return f"could not run: {'no git is on PATH' if missing else answer.error}"
+    said = " ".join(answer.err.decode("utf-8", "replace").split())[:200]
+    return f"exited {answer.code}" + (f": {said}" if said else "")
 
 
 def is_id(value: object) -> bool:
@@ -100,36 +116,34 @@ class Git:
 
     def _run(self, *args: str, ok: tuple[int, ...] = (0,),
              stdin_data: str | None = None) -> tuple[int, str]:
-        done = self._done(args, ok, "" if stdin_data is None else stdin_data)
-        return done.returncode, done.stdout or ""
+        """git's exit code and what it printed, each line end a line feed. Raises
+        `UnicodeDecodeError` when that is not UTF-8, so no name is read as another."""
+        answer = self._done(args, ok, stdin_data)
+        text = answer.out.decode("utf-8")
+        return answer.code, text.replace("\r\n", "\n").replace("\r", "\n")
 
     def _bytes(self, *args: str, ok: tuple[int, ...] = (0,)) -> bytes:
         """What git printed, as the bytes it wrote: for output that names paths, which
         may hold any bytes."""
-        return self._done(args, ok, b"").stdout or b""
+        return self._done(args, ok).out
 
     def _done(self, args: Sequence[str], ok: tuple[int, ...],
-              stdin_data: str | bytes) -> subprocess.CompletedProcess:
-        """git run with `args`, fed `stdin_data`; its output is text for text and bytes
-        for bytes (`proc.run`). Raises `GitError` when it can't run or exits other than
-        `ok`."""
-        argv = ["git", "-C", str(self.root), *args]
-        try:
-            done = proc.run(argv, timeout_s=GIT_TIMEOUT_S, env=git_env(),
-                            stdin_data=stdin_data)
-        except FileNotFoundError:
-            raise GitError(argv, "could not run: no git is on PATH") from None
-        except OSError as exc:
-            raise GitError(argv, f"could not run: {exc}") from None
-        except subprocess.TimeoutExpired:
-            raise GitError(argv, f"gave no answer in {GIT_TIMEOUT_S:g} seconds") from None
-        if done.returncode not in ok:
-            err = done.stderr or ""
-            if isinstance(err, bytes):
-                err = err.decode(errors="replace")
-            said = " ".join(err.split())[:200]
-            raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
-        return done
+              stdin_data: str | bytes | None = None) -> core_git.Answer:
+        """The answer of git run with `args`, fed `stdin_data`. Raises `GitError` when it
+        can't run, gives no answer in time or exits other than `ok`."""
+        answer = self.answer(*args, stdin_data=stdin_data)
+        if answer.code not in ok:
+            raise GitError(["git", "-C", str(self.root), *args], failure(answer))
+        return answer
+
+    def answer(self, *args: str, timeout_s: float | None = None,
+               stdin_data: str | bytes | None = None) -> core_git.Answer:
+        """What came of git run with `args` at the root, whatever it was: for a caller
+        that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
+        when None."""
+        return core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                            timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
+                            asks=True)
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -390,10 +404,9 @@ class Git:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,
         or None when the commit holds no file there; every line ends in a line feed,
         whatever ends it in the file. Raises `UnicodeDecodeError` when the file is not
-        UTF-8 text. It is decoded here: Windows reads a command's output in a thread,
-        where that error would be lost and the output read as empty."""
-        out = self._done(("cat-file", "--batch"), (0,), f"{commit}:{path}\n".encode()).stdout
-        head, _newline, body = (out or b"").partition(b"\n")
+        UTF-8 text."""
+        out = self._done(("cat-file", "--batch"), (0,), f"{commit}:{path}\n").out
+        head, _newline, body = out.partition(b"\n")
         parts = head.split()
         if len(parts) != 3 or parts[1] != b"blob":
             return None
@@ -446,5 +459,5 @@ class Snapshots:
         return self._made[key]
 
 
-__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "git_env",
-           "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "failure",
+           "git_env", "is_id"]
