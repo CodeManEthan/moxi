@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The command a refused person act prints is the core's `moxi.terminal.pasted_line`, the
+  same line as before, except that a word that starts with `=` and holds a `'` is now
+  quoted whole for a POSIX shell; before, the line broke at that quote.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.terminal.pasted_line(words)` is the one line that runs `words` when a person
+  pastes it into this system's shell: a POSIX shell's on Linux and macOS, PowerShell's on
+  Windows. The command `moxi config` gives when it leaves a change for the operator is that
+  line. On Windows it is now one line that runs the same in Windows PowerShell 5.1 and in
+  PowerShell 7; before, a word 5.1 passes otherwise gave two lines, one for each.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

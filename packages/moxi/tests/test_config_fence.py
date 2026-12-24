@@ -9,16 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
-from conftest import WINDOWS
-from moxi_dev.testing import PROC_WAIT_S
 
-from moxi import _operator_change, cli, config, modules
+from moxi import _operator_change, cli, config, modules, terminal
 
 #: The core's own way to the launcher, before the stand-in takes its place.
 REAL_LOAD = _operator_change.modules_load
@@ -303,7 +298,7 @@ def seed(d, capsys, *argv):
 
 
 def shown(*words: str) -> str:
-    return _operator_change.shown(list(words))
+    return terminal.pasted_line(words)
 
 
 #: Each way of writing that is judged: the command, and the key's words.
@@ -727,74 +722,6 @@ def test_judged_gives_the_file_stamp_the_change_takes_as_base(demo, capsys):
     assert config.judged("demo", "other", "set", "x").words is None
     row = config.judged("demo", "rows.backup", "set", "tar")
     assert row.table and row.words.startswith("Changing `rows.backup`")
-
-
-# -- the command, quoted for the shell ----------------------------------------------------
-
-def test_shown_quotes_for_sh():
-    argv = ["moxi", "config", "set", "demo", "name", "it's \"q\" $HOME"]
-    assert _operator_change.shown(argv, windows=False) == (
-        "moxi config set demo name 'it'\"'\"'s \"q\" $HOME'")
-
-
-def test_shown_quotes_for_powershell_7_and_5_1_where_a_word_holds_a_double_quote():
-    plain = ["moxi", "config", "set", "demo", "name", "it's $HOME", "--add=a b"]
-    assert _operator_change.shown(plain, windows=True) == (
-        "moxi config set demo name 'it''s $HOME' '--add=a b'")
-    quoted = ["moxi", "config", "set", "demo", "name", 'say "hi" \\']
-    assert _operator_change.shown_lines(quoted, windows=True) == [
-        "in PowerShell 7: moxi config set demo name 'say \"hi\" \\'",
-        "in Windows PowerShell 5.1: moxi config set demo name '\"say \"\"hi\"\" \\\\\"'"]
-
-
-@pytest.mark.parametrize(("word", "seven", "legacy"), [
-    ('"b c"', "'\"b c\"'", "'\"\"\"b c\"\"\"'"),
-    ('x"y z', "'x\"y z'", "'\"x\"\"y z\"'"),
-    ('x"y\tz', "'x\"y\tz'", "'\"x\"\"y\tz\"'"),
-    ('x\\"y z', "'x\\\"y z'", "'\"x\\\\\"\"y z\"'"),
-    ('a\\\\" b\\', "'a\\\\\" b\\'", "'\"a\\\\\\\\\"\" b\\\\\"'"),
-    ('"', "'\"'", "'\"\"\"\"'"),
-    ("it's \"q\"", "'it''s \"q\"'", "'\"it''s \"\"q\"\"\"'"),
-    # No double quote, and 5.1 changes it all the same.
-    ("a b\\", "'a b\\'", "'\"a b\\\\\"'"),
-    ("", "''", "'\"\"'"),
-])
-def test_shown_for_powershell_5_1_holds_a_word_together(word, seven, legacy):
-    assert _operator_change.shown_lines(["moxi", "demo", word], windows=True) == [
-        f"in PowerShell 7: moxi demo {seven}",
-        f"in Windows PowerShell 5.1: moxi demo {legacy}"]
-
-
-#: Words a PowerShell line has to pass on whole.
-WORDS = ['"b c"', 'x"y z', 'x"y\tz', 'x\\"y z', 'a "b c" d "e f"', '"', '" ', ' "', '"a" "b"',
-         '\\"', 'a\\\\" b\\', 'say "hi" \\', '{"a": {"b c": [1, "d e"]}}', "it's \"q r\"",
-         "$HOME `\"b c\"`; x", "a b\\", "", "caf\u00e9\u2019s \"b c\"", "plain", "two words"]
-
-
-@pytest.mark.skipif(not WINDOWS, reason="PowerShell's own passing of words on Windows")
-@pytest.mark.parametrize(("program", "name"), [
-    ("powershell", "in Windows PowerShell 5.1: "), ("pwsh", "in PowerShell 7: ")])
-def test_a_shown_line_passes_each_word_whole(tmp_path, program, name):
-    shell = shutil.which(program)
-    if shell is None:
-        pytest.skip(f"no {program} on PATH")
-    echo = tmp_path / "echo.py"
-    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    lines = []
-    for word in WORDS:
-        argv = [sys.executable, "-I", str(echo), word, f"--add={word}", 'the "end"']
-        line, = (line for line in _operator_change.shown_lines(argv, windows=True)
-                 if line.startswith(name))
-        lines.append(line.removeprefix(name))
-    script = tmp_path / "lines.ps1"
-    script.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
-    done = subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive",
-                           "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                          capture_output=True, text=True, encoding="utf-8",
-                          timeout=PROC_WAIT_S, cwd=tmp_path, check=False)
-    assert done.returncode == 0, (done.stdout, done.stderr)
-    assert [json.loads(line) for line in done.stdout.splitlines()] == [
-        [word, f"--add={word}", 'the "end"'] for word in WORDS]
 
 
 def test_a_refusal_shows_the_command_whole(demo, capsys):

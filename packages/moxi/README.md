@@ -254,6 +254,13 @@ Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `
 names no harness, so a test run started in an agent's session answers as one in CI; a
 process merely called `pytest` passes nothing.
 
+A command a module gives the person to run, such as the one a refusal prints, is
+`moxi.terminal.pasted_line(words)`: one line that runs those words when pasted into this
+system's shell, a POSIX shell on Linux and macOS and PowerShell on Windows, where the line
+reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One word reads back the
+same in PowerShell 7 only: one with a space after an odd number of double quotes that each
+come right after a backslash. An empty list of words has no line (`ValueError`).
+
 ## The harness table
 
 Moxi knows each harness by one row of facts (`moxi.harnesses`):
