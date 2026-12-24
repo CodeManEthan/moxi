@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from moxi import exit as codes
 from moxi import modules, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
-from moxi_dev.testing import time_settings
+from moxi_dev.testing import short_dir, time_settings
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -53,6 +54,16 @@ def no_turns(monkeypatch):
 @pytest.fixture
 def harness(tmp_path, monkeypatch) -> Harness:
     return Harness.on_path(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def short_home(monkeypatch) -> Iterator[Path]:
+    """The launcher's home in a short folder. A headless launch makes its scratch folder in
+    the launcher's cache, which on Windows is in the test's profile under `tmp_path`; with a
+    long temp folder that path passes Windows' 260-character limit."""
+    with short_dir() as home:
+        monkeypatch.setenv("MOXI_LAUNCHER_HOME", str(home))
+        yield home
 
 
 @pytest.fixture
@@ -379,7 +390,8 @@ def test_run_prints_a_first_turn_outcome_the_launch_sent(work, monkeypatch, caps
     assert out.splitlines() == ["launch r-1 started", outcome.line()]
 
 
-def test_run_headless_starts_the_harness_and_logs_the_launch(work, harness, capsys):
+def test_run_headless_starts_the_harness_and_logs_the_launch(work, harness, short_home,
+                                                            capsys):
     code, out, err = run(["run", "--target", "headless", "--brief", BRIEF], capsys)
     assert code == codes.OK, err
     launched = harness.one()
@@ -390,8 +402,8 @@ def test_run_headless_starts_the_harness_and_logs_the_launch(work, harness, caps
                                            f"{first.actor()}\n\n{BRIEF}"]
 
 
-def test_run_whose_start_fails_exits_1_and_the_row_says_why(work, harness, monkeypatch,
-                                                            capsys):
+def test_run_whose_start_fails_exits_1_and_the_row_says_why(work, harness, short_home,
+                                                            monkeypatch, capsys):
     def no_spawn(argv, **kwargs):
         raise OSError("no room")
     monkeypatch.setattr(targets, "_spawn", no_spawn)
