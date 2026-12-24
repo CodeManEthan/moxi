@@ -1,9 +1,10 @@
 """One timer pass: close the install steps this environment carries, retry the lander
 notices of each repo that has one owed (`_owed`) and the Landed lines, start the stages
-the self-start finds ready, make the due groups of small fixes in each project whose
-`small_fixes` setting is `grouped` and tell its lead of each, then, while
-`notices.tell_stalls` is true, record and tell work that has started and then sat free,
-and list the stages that read ready with nobody on them.
+the self-start finds ready and drive the rounds the driver's sweep finds due, make the
+due groups of small fixes in each project whose `small_fixes` setting is `grouped` and
+tell its lead of each, then, while `notices.tell_stalls` is true, record and tell work
+that has started and then sat free, and list the stages that read ready with nobody on
+them.
 
 A stall is work that started (an open build, a recorded start whose commission is
 ready, a round's own step that was claimed or whose design is frozen, or a switch the
@@ -53,7 +54,7 @@ from dataclasses import dataclass, field
 
 from moxi import times
 
-from . import (builds, cut_notices, ending, flows, folders, gitreads, landed, leads, log,
+from . import (builds, cut_notices, driving, ending, flows, folders, gitreads, landed, leads, log,
                needs, next_step, notices, on_hold, open_builds, places, queue_file,
                queue_read, showing, small_fixes, stages, starting, steps, switches, telling,
                versions, write)
@@ -1452,11 +1453,12 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float,
 
 
 def _start_ready(*, settings, env, comms) -> None:
-    """The self-start's pass: every stage that reads ready in a project where it is on
-    is started (`starting.start_ready`), before stalls are read, so a stage it
-    commissions is not a stall of this pass."""
+    """The driver's pass, before stalls are read, so a stage it commissions or a step
+    it queues is not a stall of this pass: every stage that reads ready in a project
+    where the self-start is on is started, then the driver's sweep drives its due rounds
+    (`driving.notices_pass`)."""
     try:
-        starting.start_ready(by=telling.SENDER, settings=settings, comms=comms, env=env)
+        driving.notices_pass(by=telling.SENDER, settings=settings, comms=comms, env=env)
     except UnfencedTest:
         raise
     except Exception:  # one failed start cannot hide the stalls this pass tells

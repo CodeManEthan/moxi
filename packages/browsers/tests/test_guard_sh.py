@@ -377,6 +377,20 @@ def test_a_call_past_the_reader_s_limit_passes_what_it_can_place(guarded):
     assert guarded(f"{long}; rm -r {guarded.home}/project") is None
 
 
+def test_a_call_past_the_reader_s_limit_places_what_tee_truncate_and_sed_i_write(guarded):
+    long = _past_the_limit(guarded)
+    config_dir = shlex.quote(str(guarded.places.config_file.parent))
+    name = guarded.places.config_file.name
+    for write in (f"echo x | tee -a {name}", f"truncate -s 0 {name}",
+                  f"sed -i s/a/b/ {name}", f"sed -i -e s/a/b/ {name}"):
+        assert "too long to check whole" in guarded(f"{long}; cd {config_dir} && {write}"), \
+            write
+        assert guarded(f"{long}; {write}", cwd=guarded.places.config_file.parent), write
+    assert guarded(f"{long}; echo x | tee notes.txt") is None
+    assert guarded(f"{long}; truncate -s 0 notes.txt") is None
+    assert guarded(f"{long}; sed -i s/{name}/b/ notes.txt") is None
+
+
 def test_an_unresolved_word_in_a_whole_call_stays_a_named_miss(guarded):
     name = guarded.places.config_file.name
     assert guarded(f"rm \"$SOMEDIR\"/{name}") is None

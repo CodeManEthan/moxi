@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- A driver: rounds runs the steps of a build that need no judgment by itself, through
+  the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
+  as shipped) it writes the check brief and queues `verify-build` once the newest
+  hand-in at the tip reads `state: done`, queues each fix below
+  `defaults.drive_fix_passes` (2) passes on a stage with no slices, and queues each
+  re-check; with `defaults.land_command` set (empty as shipped) it marks a ready
+  `finish` for the queue with no brief, and `queue_work` gives that row the command,
+  filled for the build, and its tip (a queued `finish` with no brief is refused where
+  `land_command` is empty). It leaves a step a person marked or named, or an open job
+  carries, and a build claimed since its commission until the queue run that claimed it
+  ends (a `drive.ended` carrying the claim's `launch`; a claim by hand holds until a
+  `--worker none` of the step); queues one job per step at one tip; and records
+  `drive.did` and `drive.ended` under the actor `driver`. It runs the self-start too,
+  whose ready line, with `drive` on, says what the driver takes from the hand-in. Woken
+  after a finish, after `verdict`, `hand-in`, `rule` and `drop` where `drive` or
+  `land_command` is on, at each pass of the
+  round notice timer, by the sweep (`drive.sweep_minutes`, 30) and by the new `moxi
+  rounds drive [ROUND] [--dry-run] [--json]`, at most `drive.per_tick` (4) rounds a call.
+  The read API's interface 14 adds `drive_due(ended)`, for the launcher's queue.
+- `next_line`'s `driver` is true where the driver queued the step at the tip and no job
+  carries it yet, which makes `needs` `none`; a step whose key a job's end spent names
+  the job and how to free it.
+- `finish` exits 75, not 3, when a round's lock holds it out before it recorded anything
+  or ran an action, the merge queue's join and leave included, and when another finish
+  running on this machine holds the repo's finish lock; another machine's holder, or a
+  ref in no format it reads, stays exit 3.
+
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of
@@ -33,6 +60,25 @@
   `usual` entries gain `guess`, and `gitreads.Git` gains `file_count`.
 - The watched-paths guard sees Antigravity's `write_file` and `edit_file`. Grok's writes
   aren't seen, since the names of its write tools aren't known.
+- `moxi rounds mark ROUND B<n>` takes `--kind KIND [--unblocks REF]`, `--level LEVEL`
+  and `--rank N`, with a required `--reason` and an optional `--record`: a lead or the
+  operator, never the build's own builder, sets the open build's kind and the level it
+  gives, its level, or its rank, after the kind's guards, with one `build.level` line.
+  `--rank N` alone keeps the urgent place in the merge queue of a build marked urgent
+  before levels. A member waiting in the merge queue moves at once with a queue `level`
+  event; one in a running batch stays at the level the batch was built with until the
+  batch ends, and the mark names that level. A level that asks puts one
+  question for the round and level (tags `urgency`, `level-ask`, `kind:permission`;
+  `about` `level:<name>`; options a and b, and the reason it has no recommendation), or
+  names the open one, and the level's `unanswered` decides what the build takes until
+  the operator answers; under `unanswered = "wait"` the mark says to mark again after a
+  yes. The operator's answer sets the level of every build it was asked for
+  in the same append, and moves those waiting. `build.level` gains an optional `asked`.
+- `moxi rounds rule ROUND kind:KIND` opens a configured kind that declares
+  `needs_ruling` to the round's builds; `revoke:` takes it back. `corrections.KINDS`
+  gains `a kind opened`.
+- `finish --urgent` is refused for a build with a level on record, with the `mark
+  --level` fix; before, it was taken and did nothing.
 - A build with an urgency level on record joins the queue with it at every join, its
   `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
   `finish --urgent` on it marks nothing. Every check ticket carries the build's level

@@ -711,6 +711,80 @@ def test_acp_wrapper_binds_the_name_before_it_execs_the_host(rig, tmp_path):
     assert wait_until(lambda: WORKER not in rig.daemon.bindings)
 
 
+_WRAPPER_CHILD = textwrap.dedent("""
+    import json, sys
+    from moxi_comms.adapters import acp_wrapper
+
+    execs = []
+
+    def exec_(binary, argv, env):
+        execs.append(list(argv))
+        print(json.dumps({"execs": execs}), flush=True)
+        sys.stdin.readline()
+        return 0
+
+    args = acp_wrapper.build_parser().parse_args([
+        "--harness", "muse", "--name", "worker", "--scope", "proj-a",
+        "--cwd", sys.argv[1], *sys.argv[2:]])
+    item = acp_wrapper.plan(args, endpoint=lambda: (None, ""))
+    code = acp_wrapper.start(item, "/opt/acp-host", exec_=exec_, roster={})
+    print(json.dumps({"code": code, "execs": execs}), flush=True)
+""")
+
+
+def _wrapper(tmp_path, *words):
+    """comms' real ACP wrapper for WORKER, its host a stand-in that says it was started
+    and waits for a line on stdin."""
+    return subprocess.Popen(
+        [sys.executable, "-c", _WRAPPER_CHILD, str(tmp_path), *words],
+        env=dict(os.environ), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True)
+
+
+@LAUNCHES
+def test_acp_wrapper_refuses_a_name_another_session_holds_and_starts_no_host(
+        rig, tmp_path):
+    """A launch into a name another session holds ends with 3 and the daemon's words,
+    and its host never starts: it doesn't wait for the name and run without it."""
+    holder = _launch_adapter(rig, tmp_path)
+    try:
+        assert rig.daemon.bindings[WORKER].adapter == "muse"
+        wrapper = _wrapper(tmp_path)
+        try:
+            out, err = wrapper.communicate("\n", timeout=60)
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+                wrapper.wait()
+        told = json.loads(out.strip().splitlines()[-1])
+        assert (wrapper.returncode, told) == (0, {"code": moxi_exit.REFUSED, "execs": []})
+        assert "worker@proj-a was not launched" in err
+        assert rig.daemon.bindings[WORKER].adapter == "muse", "the holder keeps it"
+    finally:
+        holder.stop()
+
+
+@LAUNCHES
+def test_acp_wrapper_resumes_its_own_name_once_the_earlier_session_let_it_go(
+        rig, tmp_path):
+    """The launch's own name, held by its earlier session until that ended, binds again
+    for its resume, and the host starts told to resume."""
+    earlier = _launch_adapter(rig, tmp_path)
+    earlier.stop()
+    assert wait_until(lambda: WORKER not in rig.daemon.bindings)
+    wrapper = _wrapper(tmp_path, "--resume", "acp-ses-1")
+    try:
+        line = wrapper.stdout.readline()
+        assert line, wrapper.stderr.read()
+        (argv,) = json.loads(line)["execs"]
+        assert argv[argv.index("--resume") + 1] == "acp-ses-1"
+        assert rig.daemon.bindings[WORKER].adapter == "muse"
+    finally:
+        _out, err = wrapper.communicate("\n", timeout=60)
+    assert wrapper.returncode == 0, err
+    assert wait_until(lambda: WORKER not in rig.daemon.bindings)
+
+
 # ----------------------------------------------------------------- end-to-end with real ACP host
 
 _STUB_ACP_AGENT = textwrap.dedent("""

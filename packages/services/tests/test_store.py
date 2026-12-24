@@ -565,7 +565,7 @@ def test_a_step_four_store_migrates_keeping_every_row(store_path):
     assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "note", "web"]
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     conn.close()

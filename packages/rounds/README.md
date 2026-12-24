@@ -83,6 +83,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
+| `moxi rounds drive [ROUND] [--dry-run] [--json]` | run the driver now: for ROUND, row 1 and the rows whose switch is on (see The driver, under Stages); with no round, the rounds due, the sweep's included, up to `drive.per_tick`; `--dry-run` writes and tells nothing and says what each row would do, for every open round with a switch on where no round is named; exits 3 when a row's verb was refused |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
@@ -107,6 +108,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
+| `moxi rounds rule ROUND kind:KIND --record PTR` | open a configured kind that declares `needs_ruling` to the round's builds, so `mark --kind KIND` may give it; `revoke:` takes it back (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
 | `moxi rounds rule ROUND N<n>=on\|off --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | the operator's answer for a switch: `on` approves turning it on, `off` keeps it off; a second answer names the first with `--supersedes` (see Switches) |
@@ -132,6 +134,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
 | `moxi rounds mark ROUND thread:NAME --close\|--accept-risk --record PTR` | the lead's decision on a design that was sent back twice in a row |
+| `moxi rounds mark ROUND B<n> --kind KIND [--unblocks REF] \| --level LEVEL \| --rank N --reason TEXT [--record PTR]` | change the kind of a stage's open build and the level it gives, its level alone, or its rank, as a lead or the operator, never its own builder; a member waiting in the merge queue moves at once, and a level that asks the operator puts its question first (see Urgency levels and kinds) |
 | `moxi rounds mark ROUND B<n> --resync` | read a build's base again from git: moved only after the target's history was rewritten under it |
 | `moxi rounds mark ROUND REPORT.md --reread` | read a recorded report again and add the findings, waiting items and decisions its verdict's record lacks; never removes or changes one |
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
@@ -142,7 +145,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--here \| --lane NAME] [--if-due [--early]] [--first] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its `place` (`here`, a lane's name, `ci` or `cloud`), the words the settings gave for a check here before anything was filled in (`declared`), its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first, then by the build's urgency level and rank. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` or `--if-due` waiting for the result (and sending the check to a cloud session where `cloud_check.start` is set), and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--here` (or `--urgent`, its other name, which has nothing to do with a build's urgency level) keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project that sets `check_places` a check goes to the first place of that list, a machine or a cloud session, that fits the build and can take it, one check at a time for each build, and `--local` keeps it here (see A project's own order, under Lanes). The check of a parked build, one whose level never runs, is refused before anything runs, is pushed or is asked, with the fix to release it; a waiting check whose build is parked leaves the line until it is released (see Urgency levels and kinds). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when the build is finished or a run recorded at the tip stands, green or red: the newest one that ran to its end, wherever it ran, or the newest of all where every one was cut. A green here that no longer counts, because the project's command has changed since, doesn't stand (What a green counts for, under The merge queue); for `--step NAME` and a check by CI the newest run at the tip stands, whatever it gave. The check reads this before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. In a project with a pre-check it first runs every part the build owes, one after another, then the check; `--early` runs only the parts that may run before the build's verification and never the check (see The pre-check, under Config). `--first` puts the run's tickets ahead of every check of its own level and rank waiting in the line, a lander's aside. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
 | `moxi rounds precheck [ROUND B<n>] [--part ID \| --wait]` | in a project whose check table names `precheck_run` and `settings`: run one part of the build's pre-check at its tip, in its worktree, and record the part's result in the round's log as `precheck.ran` (see The pre-check, under Config). It waits for one place of the machine's check lock and holds it for its run; a part it leaves running detached holds none, `--wait` takes none, and inside a place already held it runs at once. With no round, in a build's worktree, it runs a part of that build; it exits as the part's command did |
 | `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` | run the project's `render.command` for a build at its tip, in its worktree, to take a set of screenshots of the pages it changes for the render judge, and record the run as `render.ran`. It is refused, with nothing run, unless the build is open and has work (it reads `building` or `merged`), it owes the render step at its tip (open findings never refuse it), the project sets `render.command`, the worktree was made on this machine, is there and is on the build's branch with nothing uncommitted, its scratch folder is there, and no commit from the tip not on the target holds a private file of the repo. The command holds a place of the machine's check lock while it runs, as a check does, under `render.timeout_s`, with its output in `render-<n>.log` in the build's scratch folder; `--no-wait` refuses at once when no place can be taken now. Nothing is recorded when the tip or the worktree changed while it ran. It checks the set's `index.json`, copies it into the round's folder and prints the set's folder, the index and the copy, with a line for each page the index names missing; a set with no page and no missing page, taken while no render finding is open, prints `nothing to shoot at <tip>` and is the render verdict at that tip. With no set (a non-zero exit, or an index missing or failing a check) it prints the index's problems, or else the command's last 20 lines, and exits 1. `--max-pages` sets the cap of the shared-kit sample for one run; `--at base` shoots the pages of the open render findings marked `before` at the build's merge base. It names each older set it removed, and each folder it could not remove, with why (see The render index). With no round, in a build's worktree, it shoots that build |
-| `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Whatever became of the merge, it removes the build's screenshot sets, its folder in rounds' `shots` store (see The render index). Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), and the build's shots folder when it can't be removed, each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
+| `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it, and finish exits 75 for a live holder on this machine (another finish running) and 3 for any other. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Whatever became of the merge, it removes the build's screenshot sets, its folder in rounds' `shots` store (see The render index). Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), and the build's shots folder when it can't be removed, each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. A finish whose merge is on the target sends the Landed line to the `landed_to` names (see The merge queue). With no round, in a build's worktree, it finishes that build |
 | `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` | record the hand-in of a build or fix pass: the block FILE holds (a hand-off file, or a report's last `## Hand-in` section) and the count of the files the build changed, read from git (see The hand-in) |
 | `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
@@ -1040,6 +1043,46 @@ writes the block and brief again, queues the build unless it is marked for the q
 already, and tells the lead, who hears it once. A build given its worker by hand
 meanwhile is left alone. A design that lists again a need the operator took off does
 not add it back.
+
+**The driver.** With `defaults.drive` on (off as shipped; a project's own table may set
+it), rounds runs the steps of a build that need no judgment by itself, through the verbs
+that own them, as `moxi rounds next` names them: once the newest hand-in at the build's
+tip reads `state: done`, it writes the check brief and marks `verify-build` for the
+queue; a ready `fix` gets a fix brief from the newest verdict's report and is queued,
+while the build has had fewer than `defaults.drive_fix_passes` fix passes and its stage
+declared no slices (else the lead is told once); and a re-check after a verdict is
+queued the same way. With `defaults.land_command` set (empty as shipped), a ready
+`finish` is marked for the queue with no brief, the command filled for the build, while
+the repo's merge queue is not paused. The driver also runs the self-start where it is on.
+It writes no build brief, records no verdict, ruling, switch, skip or drop, and gives no
+harness, level or place: the queue's config routes what it adds.
+
+It leaves a step alone that a person marked or named a worker for, or that an open queue
+job carries, and declines every row while the launcher's queue can't be read (with no
+launcher installed, the lead is told once). A claim of the build since its commission
+holds it off until the queue run that made the claim has ended: the claim stops holding
+once a `drive.ended` of its stage, written after it, carries the same `launch`, the
+launcher's request id of the run. A claim or an end with no `launch` matches nothing, so
+every other claim holds: a person's, a lead's, one from a queue job that carries no step
+of the stage, and one whose run has not ended. A claim by hand stops holding a step once
+`moxi rounds mark ROUND B<n> --step STEP --worker none` is written after it, by anyone but
+the driver; it still holds the other steps. It queues one job per step at one
+tip: a step it queued, or whose job ended done, failed or removed, at the tip it reads
+now is spent, and `next` names the job that spent it. A commit frees it, as does
+`moxi rounds mark ROUND B<n> --step STEP --worker none`. A refused verb is recorded as a
+`drive.did` with its code and told to the lead once. Each act and event is written under
+the actor `driver`.
+
+It is woken after a finish, after `verdict`, `hand-in`, `rule` and `drop` in this
+process, at each pass of the round notice timer, and by `moxi rounds drive`. The sweep
+puts every open round of a project with a switch on in the due set at most every
+`drive.sweep_minutes`, and each call drives up to `drive.per_tick` rounds of it; a round
+another process drives is put back. With only `start_when_ready` on, a verb drives
+nothing in its process and the notice timer's sweep does nothing past the self-start.
+Until the launcher calls the driver at the end of each queue job, a sweep or `moxi rounds
+drive` by hand is what wakes it after a job ends, and as no end is handed over, the
+claim of a queued builder or checker keeps holding: the driver goes no further than the
+first job that claimed.
 
 A round whose flow does not verify its design builds one stage in a repo: `fold`
 refuses a second stage in one repo, and `commission` refuses a second build in a repo
@@ -2609,11 +2652,12 @@ pause and every check again, until it lands or is dropped. The mark counts only 
 the build has no level on record (see Urgency levels and kinds): once a `build.level` of
 its stage stands after its commission, whether written before the mark or after it, the
 round's log no longer reads the build as urgent, and `show`, `next` and `queue` no
-longer say it stays urgent. `finish --urgent` on a build with a level is not refused but
-does nothing more: no `queue.urgent`, no `urgent` event in the queue file, and its join
-stays at its level.
-`finish --urgent` on a build
-already waiting at its tip and not urgent makes that member urgent where it stands, so it
+longer say it stays urgent. `finish --urgent` on a build with a level on record, its
+own or one a level that asks gave it while the operator's answer is out, is refused
+before anything is written, with the fix `moxi rounds mark ROUND B<n> --level LEVEL
+--reason TEXT`; a plain finish of it joins at its level.
+`finish --urgent` on a build with no level on record,
+already waiting at its tip and not urgent, makes that member urgent where it stands, so it
 is taken ahead of every member that is not. While the mark holds, `show` gives the
 build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
 out of the queue (`queue` lists it under `urgent, out of the queue`), and the lander's
@@ -3826,6 +3870,9 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
 | `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
+| `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
+| `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
+| `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
@@ -3844,6 +3891,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), `check_places`, the places its checks may run, in order (see A project's own order, under Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
+| `drive.per_tick` | `4` | how many due rounds one call of the driver drives; the rest stay due; at least 1 |
+| `drive.sweep_minutes` | `30` | how often the sweep puts every open round of a project with a driver switch on in the due set; 0, no sweep |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
@@ -5374,8 +5423,9 @@ shipped default, and nothing in rounds reads a level's or a kind's name to decid
 to do, only what the table declares. `moxi config rounds init` writes both defaults.
 This version ships the tables, their check, two reads in the read API (interface
 11), the lander's order by level, joins and check tickets that carry a build's level,
-and the refusal of a parked build's check; no command sets a build's level yet, so every
-build stands where it stood before.
+the refusal of a parked build's check, and `moxi rounds mark ROUND B<n> --kind`,
+`--level` and `--rank`, the command that sets a build's level (see Setting a level).
+A build nothing sets a level on stands where it stood before.
 
 **The lander's order.** A queue member carries the level its join, or a later `level`
 event in the queue file, records, with the `as_set` it was recorded with and its rank;
@@ -5408,19 +5458,20 @@ where it stands against the plain level, and `keeps_urgent_place` for a build ma
 urgent before levels raised to a level that asks, which keeps its place in the queue
 while the operator's answer is out), its `rank` within the level, what it unblocks
 (`unblocks`), why (`reason`), the pointer to where that was said (`record`), the ruling
-that agreed to a level that asks (`agreed`) and who set it (`by`). A `queue.join` of a
+that agreed to a level that asks (`agreed`), the level question it was written under
+while the operator's answer is out (`asked`) and who set it (`by`). A `queue.join` of a
 build with a level on record may name the `level` it joined at, with its `as_set` and
-`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. No
-command writes a `build.level` or a `stage.start_set` yet; the log accepts them, and the
-reads take a level as it stands on record.
+`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. `mark`
+and the operator's answer to a level question write a `build.level`; no command writes a
+`stage.start_set` yet, and the reads take a level as it stands on record.
 
 **What joins and tickets carry.** `finish` in a queue project reads the build's level in
 the read of its gates. A build with a level on record joins with it at every join (the
 first, after its branch moved, and a finish again after an ejection, a leave or a hold):
 its `level`, its `as_set` as recorded, `keeps_urgent_place` included, and its `rank`, in
 the queue file's `join` and in `queue.join` alike, with `urgent` false; `finish --urgent`
-on it writes no `urgent` event and no `queue.urgent`, and a finish again of a member
-already waiting at its tip writes nothing about its level. A build with no level joins
+on it is refused, and a finish again of a member already waiting at its tip writes
+nothing about its level. A build with no level joins
 as before, with none of these fields. Every ticket a check takes in the machine's check
 line (a check waiting, a coordinated check's, a restored one, each pre-check part's)
 carries the build's level as `level_order` and `rank` (see The machine's check lock).
@@ -5439,6 +5490,54 @@ so. A read that fails keeps the level read last. A level or rank set otherwise r
 its ticket in place. The time out of the line counts toward neither the stall notice nor
 the line's stall clock. A run that holds a place, or that a lane has placed, runs to its
 end and records.
+
+**Setting a level.** `moxi rounds mark ROUND B<n> --kind KIND --reason TEXT` gives the
+stage's open build a kind, the level it gives and the rank it starts at; `--level LEVEL`
+sets the level alone and keeps the kind and rank, and `--rank N` sets the rank, alone or
+beside either. `--rank N` alone keeps the build's urgent place in the merge queue where it
+holds one: a build marked urgent with no level on record, or one whose level line keeps
+it (`keeps_urgent_place`). `--unblocks REF` goes with `--kind` and names
+what a kind that names what it unblocks unblocks. `--reason` is required, and
+`--record PTR` names where it was given. The mark is a lead's or the operator's: it is
+refused to the build's own builder, for a round that ended, a stage with no open build
+or one whose build ended, a kind or level not configured (with the list), any guard of
+the kind that doesn't hold, a rank outside -99 to 99 and a bad pointer, and `--kind`
+with `--level`, or with any other form of `mark`, is refused before anything is read.
+It writes one `build.level` line. A member of the build waiting in the merge queue is
+moved in the same call with a queue `level` event, and the mark says `merge queue: moved
+at once to LEVEL`; a member inside a running batch stays at its level until that batch
+ends (`in batch N at LEVEL until it ends`, the level the batch was built with). `--level parked` holds the build in every
+line, and any other level releases it.
+
+**A level that asks.** A level that declares `asks` is given only once the operator says
+yes to it for the round. A mark that would give it, with no standing yes of the operator's
+for the round and level, puts one question on the round's record, or names the one open already:
+one question for each round and level while it is open, `about` `level:<name>`, tagged
+`urgency`, `level-ask` and `kind:permission`, holding up no stage, with the options `a`
+(yes, the level) and `b` (no, the highest batched level that doesn't ask), and the reason
+it has no recommendation at the end of its text. Its origin is `--record`, else the
+stage at the build's newest commit, else its base. Until the operator answers, the build takes
+what the level's `unanswered` says: `below` (the shipped value) the highest batched level
+that doesn't ask, at once, but never lower than the level it stands at, and a build
+marked urgent before levels keeps its place in the merge queue (`keeps_urgent_place`);
+`target-red` the level itself, at once, when the kind needs its target red and the target
+reads red, else as `below`; `reason` the level itself when a reason is recorded with the
+mark; and `wait` nothing, so the mark says `level unchanged` and `it waits for the
+answer; after a yes, mark it again`. The `build.level` line
+written then names the question as `asked`. The answer, `moxi rounds rule ROUND Q<n>
+--chose a|b --record PTR`, writes in the same append a `build.level` line, with `agreed`
+the ruling, for every open build whose newest level line still names the question: the
+level asked on a yes, the level `b` names on a no; each such member waiting in the merge
+queue moves as a mark moves it. While that yes stands, a later mark gives the level at
+once, with `agreed`. Under `wait` no line names the question, so after a yes the lead
+marks the build again.
+
+**A kind that needs a ruling.** A kind that declares `needs_ruling` is given to a round's
+builds only while the operator's ruling `moxi rounds rule ROUND kind:KIND --record PTR`
+stands for that round. The kind must be configured and declare `needs_ruling`, else the
+ruling is refused; it may be ruled again, and `revoke:` takes one back, which closes the
+kind to the round's builds unless another such ruling stands. A build given the kind
+keeps it.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its
@@ -5501,8 +5600,8 @@ wrong and the fix:
 
 Any kind not configured is refused with the list of kinds; a change of a build's kind,
 level or rank needs a reason and is refused to the build's own builder; a rank is a
-whole number from -99 to 99. The guards are in `kind_guards.py`; no command runs them
-yet.
+whole number from -99 to 99. The guards are in `kind_guards.py`; `mark --kind` runs
+them.
 
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never

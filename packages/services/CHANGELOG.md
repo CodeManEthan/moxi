@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The schedule guard refuses `moxi launcher answer` handed on by another program
+  (`script -c`, `ssh`, `setsid`, `sudo`, `systemd-run`, `tmux`, `screen` and the like),
+  `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a
+  terminal is now refused without a request's code too, by `xdotool`, `wtype`, `wezterm`
+  and `kitty`'s `send-text`, PowerShell's `SendKeys` and osascript's `keystroke` as by
+  `tmux send-keys`, and so is one with quotes inside its words or a line continuation
+  between them. An agent's own `moxi launcher answer ID yes --said WORDS` runs as before.
+- The schedule guard's pre-filter reads a long command in a time that grows with its
+  length: a word such as `systemctl` or `brew` said many times over no longer makes it
+  read to the end from each one.
+- With the launcher at interface 14, an agent's turn-on that finds the ask open asks the
+  launcher again under the same id, so that a yes typed to that agent counts; its refusal
+  says nobody can tell it of the answer unless it is the agent the launcher tells.
+- The approval watch's message is the ask: with the launcher at interface 14 and a comms
+  that keeps replies to it, the launcher sends it with no agent behind it, and a plain yes
+  to it does at the next pass what it asked, for the version it showed: turn a changed
+  timer on, start a held daemon's new version, or approve a running row as it is. A row
+  changed since stays off and gets a new message; a no is a decline. Joined messages, an
+  agent's ask there first and a launcher or comms without it keep the mail with the code.
+  A run inside an agent's session no longer sends what is owed, nor counts a try for it.
+  The store migrates to schema 9.
 - A plain yes approves a timer or a daemon. With the launcher installed (the new
   `launcher` extra), an agent's refused turn-on also asks the operator through the
   launcher, and the request keeps that ask's id beside its code; `moxi services enable ID

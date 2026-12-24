@@ -245,16 +245,18 @@ TYPES = _types(
     # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
     # level declared when it was set (`as_set`: `{runs, lands_while_paused, side}`, and
     # `keeps_urgent_place` true for a build marked urgent before levels raised to a level
-    # that asks, which keeps its place in the queue while the operator's answer is out),
+    # that asks, which keeps its place in the queue while the operator's answer is out, or
+    # given a rank alone, which keeps it),
     # its `rank` within the level (a whole number from -99 to 99, higher first), what the
     # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said
-    # (`record`), the ruling that agreed to a level that asks (`agreed`) and who set it
-    # (`by`). The newest after the build's commission is what stands; a later edit of the
-    # config changes nothing of it.
+    # (`record`), the ruling that agreed to a level that asks (`agreed`), the question
+    # put to the operator for a level that asks while the answer is out (`asked`, `Q<n>`)
+    # and who set it (`by`). The newest after the build's commission is what stands; a
+    # later edit of the config changes nothing of it.
     EventType("build.level",
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
-               "record", "agreed", "by"),
+               "record", "agreed", "asked", "by"),
               required=("stage", "level", "as_set", "rank", "by")),
     # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
     # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what
@@ -268,6 +270,20 @@ TYPES = _types(
               ("stage", "job", "run", "state", "left", "owed", "files", "files_typed",
                "block", "base", "tip", "file", "uncounted"),
               required=("stage", "state", "block")),
+    # The driver acted on a step of an open build: the `row` that matched, the `stage`
+    # and `step`, what it did (`act`, `queued`), the `brief` it wrote (None for a queued
+    # finish), the tip guard's `key` (`[stage, step, tip]`, with the target's head for a
+    # drift re-check), the `result` (`marked` or `refused`) and the refusal's `code`.
+    EventType("drive.did",
+              ("row", "stage", "step", "act", "brief", "key", "result", "code"),
+              required=("row", "stage", "step", "act", "key", "result")),
+    # A queue job that carried a step of an open build ended: the `stage`, `step`, `job`
+    # and its `run`, the end `state` (`done`, `failed`, `removed`), the tip guard's
+    # `key` read when it ended (None where the tip could not be read), and the
+    # launcher's request id of the run that ended (`launch`) where the launcher gave it.
+    EventType("drive.ended",
+              ("stage", "step", "job", "run", "state", "key", "launch"),
+              required=("stage", "step", "job", "run", "state")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found
     # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's
