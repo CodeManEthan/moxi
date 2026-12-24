@@ -638,6 +638,20 @@ the run of `check-job` that the push of `main` starts.
   The file's opening
   comment says which re-run is for which failure.
 
+The build takes its build tools from `.github/build-constraints.txt` when the repo has
+that file: `uv build --build-constraints .github/build-constraints.txt --require-hashes`,
+so each tool the packages' `[build-system]` needs, and each of its own requirements, is
+the version the file names and must match one of its hashes; one missing or not matching
+stops the build. Without the file the build takes the newest versions the packages admit,
+as before, and a warning on the run says the build tools aren't pinned. The siblings
+`ci siblings` builds from the tagged tree take the same file. Make or refresh it at the
+repo's root with one command, naming what your packages' `[build-system]` requires and
+the Python the release job uses:
+
+```sh
+echo hatchling | uv pip compile - --generate-hashes --universal --python-version 3.12 --output-file .github/build-constraints.txt
+```
+
 Each job holds `contents: read` only, but for `actions: read` where the gate runs and
 where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
 upload uses no stored token: it needs a trusted publisher on the index for each package
