@@ -275,6 +275,43 @@ def test_the_separator_moves_16_px_and_a_double_click_restores_the_width(ui_page
     _expect_side(ui_page, "left", _LEFT - 16)
 
 
+def test_a_side_scrolls_only_its_content_and_its_separator_stays_at_the_edge(ui_page):
+    _open(ui_page, 1440)
+    _kept(ui_page, left_open=True, right_open=True)
+    ui_page.reload()
+    expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+    settled(ui_page)
+    _seed(ui_page, 0)
+    for side in ("left", "right"):
+        aside = ui_page.locator(f"#moxi-side-{side}")
+        expect(aside).to_have_attribute("data-pose", "docked")
+        got = aside.evaluate(
+            """(aside) => {
+              const open = aside.querySelector(".moxi-open");
+              const tall = document.createElement("div");
+              tall.style.height = "3000px";
+              open.append(tall);
+              open.scrollTop = 1500;
+              const sep = aside.querySelector(".moxi-sep").getBoundingClientRect();
+              const box = aside.getBoundingClientRect();
+              const middle = box.top + box.height / 2;
+              return {
+                scrolled: open.scrollTop,
+                sideways: open.scrollWidth - open.clientWidth,
+                bars: getComputedStyle(aside).overflow,
+                top: sep.top - box.top, bottom: sep.bottom - box.bottom,
+                grabs: [sep.left + 1, sep.right - 1].map(
+                  (x) => document.elementFromPoint(x, middle)?.className),
+              };
+            }""")
+        assert got["scrolled"] == 1500, (side, got)
+        assert got["bars"] == "visible", (side, got)
+        assert got["sideways"] == 0, (side, got)
+        _near(got["top"], 0, f"{side} separator top")
+        _near(got["bottom"], 0, f"{side} separator bottom")
+        assert got["grabs"] == ["moxi-sep", "moxi-sep"], (side, got)
+
+
 def test_opening_the_right_side_is_a_call_and_a_covered_side_does_not_count(ui_page):
     _open(ui_page, 1440)
     _seed(ui_page, 0)

@@ -173,7 +173,8 @@ a:focus-visible, button:focus-visible {
 
 /* The side panels, drawn only while a section fills a side. The top line stays full
    width; under it the window is the left side, the page area and the right side, each
-   scrolling on its own. */
+   scrolling on its own. What scrolls in a side is its strip or its open content, never the
+   side itself, so its separator stays at the edge and adds nothing to scroll to. */
 #moxi-shell[data-panels] {
   height: 100vh;
   height: 100dvh;
@@ -228,9 +229,10 @@ a:focus-visible, button:focus-visible {
 
 .moxi-side {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: none;
   min-height: 0;
-  overflow: auto;
   background: var(--moxi-bg-sunken);
 }
 
@@ -242,7 +244,6 @@ a:focus-visible, button:focus-visible {
   z-index: 4;
   top: var(--moxi-side-top, 0px);
   bottom: 0;
-  overflow: auto;
 }
 
 .moxi-side[data-pose="over"][data-side="left"] { left: 0; }
@@ -266,6 +267,9 @@ a:focus-visible, button:focus-visible {
 
 .moxi-strip {
   display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   flex-direction: column;
   align-items: center;
   gap: 6px;
@@ -306,7 +310,12 @@ a:focus-visible, button:focus-visible {
   text-align: center;
 }
 
-.moxi-open { padding: 12px 16px 24px; }
+.moxi-open {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 24px;
+}
 
 .moxi-panel-block { margin: 0 0 16px; }
 .moxi-panel-block h2 {
@@ -319,8 +328,10 @@ a:focus-visible, button:focus-visible {
   line-height: 20px;
 }
 
+/* Over the page area's edge too, so its whole width drags. */
 .moxi-sep {
   position: absolute;
+  z-index: 1;
   top: 0;
   bottom: 0;
   width: 8px;

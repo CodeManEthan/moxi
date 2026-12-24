@@ -3,9 +3,19 @@
 // the URL to this file. Written by `npm run build` from packages/ui/web/src/client.ts;
 // edit that file, not this one.
 
-export { panels } from "./panels.ts";
 /** The component contract version this script speaks. */
 export declare const CONTRACT: number;
+/** What the right side can be asked for: `needs`, `live` or `all`. */
+export type PanelSection = "needs" | "live" | "all";
+/** Home's right side, as a page asks it. */
+export interface Panels {
+    /** True only while the right side is docked open on Home and has `section` drawn. */
+    shows(section: PanelSection): boolean;
+    /** Opens the right side at `section` and moves the focus there. False, and nothing done,
+     * where the side can't show it. */
+    open(section: PanelSection): boolean;
+}
+export declare const panels: Panels;
 /** One attribute a component declares; a host passes it as an HTML attribute. */
 export interface AttributeInfo {
     name: string;

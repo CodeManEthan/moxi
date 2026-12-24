@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import test from "node:test";
 
 import {
@@ -199,4 +200,9 @@ test("a strip item's count reads 999+ above 999", () => {
 test("a window is a phone up to 720, narrow up to 1023, and wide from 1024", () => {
   assert.deepEqual([390, 720, 721, 1023, 1024, 1920, Number.NaN].map(windowKind),
     ["phone", "phone", "narrow", "narrow", "wide", "wide", "phone"]);
+});
+
+test("a closed side is as wide as the theme's strip", () => {
+  const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
+  assert.equal(tokens["strip-width"].$value, `${STRIP_PX}px`);
 });
