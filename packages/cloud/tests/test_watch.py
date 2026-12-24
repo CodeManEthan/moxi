@@ -1319,7 +1319,8 @@ def test_a_lost_state_still_saves_a_gone_clones_tree(tmp_path, clock):
 
 
 @pytest.mark.parametrize("how", ["the folder", "by git", "its branch too", "half made",
-                                 "on another branch"])
+                                 "on another branch", "its branch alone", "its git folder",
+                                 "another repository"])
 def test_a_lost_tree_is_made_again(tmp_path, how):
     bare, clone = export(tmp_path)
     write(clone, "one.md", "first\n")
@@ -1334,6 +1335,13 @@ def test_a_lost_tree_is_made_again(tmp_path, how):
         git("read-tree", "--empty", cwd=tree)
     elif how == "on another branch":
         git("checkout", "-q", "-b", "mine", cwd=tree)
+    elif how == "its branch alone":
+        git("update-ref", "-d", f"refs/heads/{branch}", cwd=clone)
+    elif how == "its git folder":
+        shutil.rmtree(notestree.find(tree).git_dir)
+    elif how == "another repository":
+        (tree / ".git").unlink()
+        git("init", "-q", "--template=", cwd=tree)
     else:
         git("worktree", "remove", "--force", str(tree), cwd=clone)
         if how == "its branch too":
@@ -1344,6 +1352,290 @@ def test_a_lost_tree_is_made_again(tmp_path, how):
     assert row(passes(clone), clone)["waiting"] == {}
     assert held_texts(bare) == {branch: {"a.md": "hello", "one.md": "second",
                                          "two.md": "written"}}
+
+
+def refuse_git(patch, tree, *starts, code=None, times=None):
+    """Have git not run, or end with `code`, in the watcher's tree at `tree`: every call
+    whose arguments begin with one of `starts`, the first `times` of them."""
+    real, left = watch.git.run_bytes, [times]
+
+    def run_bytes(args, *, cwd=None, **how):
+        if (os.path.realpath(cwd or ".") == os.path.realpath(tree) and left[0] != 0
+                and any(args[:len(start)] == list(start) for start in starts)):
+            if left[0]:
+                left[0] -= 1
+            return watch.git.RanBytes(code, err="" if code is None else "fatal: not today",
+                                      why="git took too long" if code is None else "")
+        return real(args, cwd=cwd, **how)
+
+    patch.setattr(watch.git, "run_bytes", run_bytes)
+
+
+@pytest.mark.parametrize("taken_away", ["stash", "reset"])
+@pytest.mark.parametrize("code, times", [(None, None), (None, 1), (128, None)])
+def test_a_tree_git_cannot_read_for_now_keeps_its_notes(tmp_path, clock, monkeypatch, said,
+                                                        taken_away, code, times):
+    bare, clone = export(tmp_path)
+    write(clone, "a.md", "mine\n")
+    state = passes(clone, settle=True)
+    tree = tree_of(state, clone)
+    git(*{"stash": ["stash", "-q"], "reset": ["reset", "-q", "--hard"]}[taken_away],
+        cwd=clone)
+    assert branches(bare) == []
+    with monkeypatch.context() as patch:
+        refuse_git(patch, tree, ["rev-parse"], code=code, times=times)
+        info = row(passes(clone, settle=True), clone)
+    assert "a.md" in str(notestree.on_disk(tree)) and info["id"] == tree.name
+    if times is None:
+        assert "git can't read the watcher's work tree" in info["reason"]
+        assert said()[0] == "warn"
+    for _ in range(2):
+        clock.at += 20
+        info = row(passes(clone, settle=True), clone)
+    assert held_texts(bare) == {branches(bare)[0]: {"a.md": "mine"}}
+    assert info["waiting"] == {} and said()[0] == "ok"
+
+
+def test_a_tree_whose_files_cannot_be_read_for_now_is_not_lost(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "a.md", "mine\n")
+    tree = tree_of(passes(clone, settle=True), clone)
+    git("reset", "-q", "--hard", cwd=clone)
+    read = watch.Path.read_bytes
+
+    def refuses(path):
+        if path.name == notestree.ABOUT_FILE:
+            raise PermissionError(13, "not today")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watch.Path, "read_bytes", refuses)
+        assert "not today" in row(passes(clone), clone)["reason"]
+    assert notestree.on_disk(tree) == ["notes/a.md"]
+    passes(clone)
+    assert remote_text(bare, "a.md") == "mine"
+
+
+def test_notes_that_cannot_be_listed_are_not_deleted(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    tree = tree_of(passes(clone), clone)
+    scandir = os.scandir
+
+    def refuses(path="."):
+        if os.fspath(path) == str(tree / "notes"):
+            raise OSError(24, "not today")
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", refuses)
+        assert "not today" in row(passes(clone), clone)["reason"]
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_a_gone_clones_tree_waits_while_git_cannot_read_it(tmp_path, clock, monkeypatch, said,
+                                                           again):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md", "the helper's\n")
+    state = passes(clone, settle=True)
+    tree = tree_of(state, helper)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    if again:
+        write(linked(clone), "one.md", "the next one's\n")
+    write(clone, "two.md")
+    with monkeypatch.context() as patch:
+        refuse_git(patch, tree, ["rev-parse"])
+        state = passes(clone)
+        assert said()[0] == "warn"
+    # The other clone was saved, and the tree is as it was.
+    assert on_remote(bare) == {"notes/a.md", "notes/two.md"}
+    info = row(state, helper)
+    assert info["id"] == tree.name and "can't read the watcher's work tree" in info["reason"]
+    assert state["retired"] == {} and notestree.on_disk(tree) == ["notes/one.md"]
+    state = passes(clone)
+    assert state["retired"] == {} and not tree.exists()
+    assert sorted(texts.get("one.md", "") for texts in held_texts(bare).values()) == [
+        "", "the helper's", *(["the next one's"] if again else [])]
+
+
+def test_a_retired_tree_waits_while_git_cannot_read_it(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md")
+    away(bare)
+    tree = tree_of(passes(clone), helper)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    passes(clone)
+    with monkeypatch.context() as patch:
+        refuse_git(patch, tree, ["rev-parse"])
+        info = passes(clone)["retired"][tree.name]
+    assert "lost" not in info and "can't read the watcher's work tree" in info["reason"]
+    back(bare)
+    clock.at += 61
+    assert passes(clone)["retired"] == {}
+    assert "notes/one.md" in on_remote(bare)
+
+
+@pytest.mark.parametrize("call", ["rev-parse", "ls-files"])
+def test_a_tree_no_row_knows_waits_while_git_cannot_read_it(tmp_path, clock, monkeypatch,
+                                                            said, call):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md")
+    tree = tree_of(passes(clone, settle=True), helper)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    lose_state("missing")
+    write(clone, "two.md")
+    with monkeypatch.context() as patch:
+        refuse_git(patch, tree, [call])
+        state = passes(clone)
+        assert said()[0] == "warn"
+    assert on_remote(bare) == {"notes/a.md", "notes/two.md"}
+    assert state["retired"] == {} and str(tree) not in state["clones"]
+    assert "git took too long" in state["skipped"][str(tree)]["reason"]
+    assert str(tree) not in passes(clone)["skipped"]
+    assert any("one.md" in texts for texts in held_texts(bare).values())
+
+
+@pytest.mark.parametrize("cut", ["the look does not count", "the pass is cut off"])
+def test_a_lost_tree_is_filled_again_by_a_later_pass(tmp_path, clock, monkeypatch, cut):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    away(bare)
+    tree = tree_of(passes(clone), clone)
+    write(clone, "two.md")
+    passes(clone, settle=True)
+    shutil.rmtree(tree)
+    back(bare)
+    if cut == "the look does not count":
+        lock = clone / ".git" / "index.lock"
+        lock.touch()
+        os.utime(lock, (clock.at, clock.at))
+        assert "a git command is running" in row(passes(clone, settle=True),
+                                                 clone)["look_why"]
+        lock.unlink()
+    else:
+        def killed(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(notesedits, "read_look", killed)
+            passes(clone)
+    clock.at += 61
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
+
+
+def one_branch_only(clone):
+    """Have the clone fetch main alone, so that it tracks no branch it pushes."""
+    git("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main",
+        cwd=clone)
+
+
+def test_a_lost_tree_waits_while_git_cannot_say_what_was_pushed(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    one_branch_only(clone)
+    write(clone, "one.md")
+    info = row(passes(clone), clone)
+    branch = watch.BRANCH_PREFIX + info["id"]
+    git("worktree", "remove", "--force", str(tree_of(watch.read_state(), clone)), cwd=clone)
+    git("branch", "-D", branch, cwd=clone)
+    write(clone, "two.md")
+    with monkeypatch.context() as patch:
+        refuse_git(patch, clone, ["rev-parse", "-q", "--verify",
+                                  info["pushed_tip"] + "^{commit}"])
+        info = row(passes(clone, settle=True), clone)
+    assert f"git can't say what of {branch} is pushed" in info["look_why"]
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
+
+
+def test_what_waits_stays_while_git_cannot_say_what_was_pushed(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    state = passes(clone)
+    branch = watch.BRANCH_PREFIX + row(state, clone)["id"]
+    with monkeypatch.context() as patch:
+        refuse_git(patch, tree_of(state, clone), ["rev-parse", "-q", "--verify",
+                                                  f"refs/remotes/origin/{branch}^{{commit}}"])
+        info = row(passes(clone), clone)
+        assert info["waiting"] == {} and "is pushed (git took too long)" in info["reason"]
+        # What waits is still pushed.
+        away(bare)
+        write(clone, "two.md")
+        passes(clone)
+        back(bare)
+        clock.at += 61
+        passes(clone)
+        assert "notes/two.md" in on_remote(bare)
+    info = row(passes(clone), clone)
+    assert "reason" not in info and info["waiting"] == {}
+
+
+def test_a_push_is_remembered_though_the_tip_cannot_be_read(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    one_branch_only(clone)
+    tip = watch._tip
+    monkeypatch.setattr(watch, "_tip", lambda work_dir, ref: (
+        None if ref.startswith("refs/heads/") else tip(work_dir, ref)))
+    write(clone, "one.md")
+    info = row(passes(clone), clone)
+    first = git("rev-parse", branches(bare)[0], cwd=bare)
+    assert info["pushed_tip"] == first and info["waiting"] == {}
+    # A push with no commit of its own leaves the last one known.
+    away(bare)
+    write(clone, "two.md")
+    passes(clone)
+    back(bare)
+    clock.at += 61
+    info = row(passes(clone), clone)
+    assert info["pushed_tip"] == first and list(info["waiting"]) == ["notes/two.md"]
+
+
+def test_a_recorded_default_branch_is_read_once(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    monkeypatch.setattr(watch, "_default_ref", lambda clone: None)
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert "notes/one.md" in on_remote(bare)
+
+
+def test_a_note_whose_text_git_cannot_give_is_held(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    run = subprocess.run
+
+    def refuses(args, **how):
+        if args[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(args, -9, b"", b"")
+        return run(args, **how)
+
+    monkeypatch.setattr(watch.subprocess, "run", refuses)
+    info = row(passes(clone), clone)
+    assert [held["rule"] for held in info["held"]] == ["dropped: credentials/unscanned"]
+    assert "notes/one.md" not in on_remote(bare)
+
+
+def test_a_tree_git_cannot_finish_is_made_again(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    git("sparse-checkout", "set", "--no-cone", "/notes/a.md", f"/{marker.MARKER}", cwd=clone)
+    (clone / "notes" / "sub").mkdir()
+    write(clone, "sub/new.md")
+    run = watch.git.run
+
+    def refuses(args, **how):
+        if args[-1] == "extensions.worktreeConfig":
+            return watch.git.Ran(None, why="git took too long")
+        return run(args, **how)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watch.git, "run", refuses)
+        assert "can't be made (git took" in row(passes(clone), clone)["reason"]
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/sub/new.md"}
 
 
 @pytest.mark.parametrize("cut", ["the tree is made", "its files are written",

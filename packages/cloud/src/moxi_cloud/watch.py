@@ -238,8 +238,9 @@ def prepare(ctx):
         try:
             done = subprocess.run(["git", "cat-file", "-p", change.blob], cwd=clone,
                                   capture_output=True, timeout=15)
-            text = done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
-        except (OSError, subprocess.TimeoutExpired):
+            done.check_returncode()
+            text = done.stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
             drop.append((change.path, "credentials/unscanned"))
             continue
         tip = _tip_text(clone, change.path)
@@ -286,16 +287,27 @@ def _tip(clone: str, ref: str) -> str | None:
 
 def _pushed(work_dir, branch: str, pushed_tip: str | None) -> str | None:
     """The newest commit of `branch` its remote is known to have; None when it has none. A
-    clone that doesn't track the branch goes by `pushed_tip`, the last commit a push sent."""
-    return (_tip(work_dir, f"refs/remotes/origin/{branch}")
-            or (_tip(work_dir, pushed_tip) if pushed_tip else None))
+    clone that doesn't track the branch goes by `pushed_tip`, the last commit a push sent.
+    Raises `notesedits.NotCounted` when git can't say."""
+    for ref in filter(None, (f"refs/remotes/origin/{branch}", pushed_tip)):
+        ran = git.run(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=work_dir)
+        if ran.code not in (0, 1):
+            raise notesedits.NotCounted(f"git can't say what of {branch} is pushed "
+                                        f"({ran.line()})")
+        if ran.out:
+            return ran.out
+    return None
 
 
 def _note_pushed(info: dict, tree: notestree.Tree) -> bool:
     """Returns whether the remote has every commit of the tree's branch; for a branch never
     pushed, whether they are all on the remote's other branches. When git can't say, it
     hasn't, and the row's `reason` gets to say so."""
-    there = _pushed(tree.path, tree.branch, info.get("pushed_tip"))
+    try:
+        there = _pushed(tree.path, tree.branch, info.get("pushed_tip"))
+    except notesedits.NotCounted as exc:
+        info.setdefault("reason", str(exc))
+        return False
     ref = f"refs/heads/{tree.branch}"
     # Without the `--`, git first looks for a file of that name, which fails on Windows
     # where the whole path gets too long.
@@ -421,7 +433,8 @@ def _work_trees(path: str) -> list[str]:
 def _known_default(work_dir, info: dict) -> str | None:
     """The default branch's ref. A clone that doesn't record it asks origin, at most once a
     minute; while it can't be known, None, and `info` says why."""
-    if not _recorded_default(work_dir):
+    ref = _recorded_default(work_dir)
+    if ref is None:
         asked = info.get("default_asked")
         if not asked or time.time() - asked["at"] >= PUSH_RETRY_S:
             asked = {"at": time.time(), "why": _record_default(work_dir)}
@@ -430,7 +443,7 @@ def _known_default(work_dir, info: dict) -> str | None:
             info["reason"] = f"nothing is saved here: {asked['why']}"
             return None
     info.pop("default_asked", None)
-    return _default_ref(work_dir)
+    return ref or _default_ref(work_dir)
 
 
 def _tree_path(env, info: dict) -> Path:
@@ -456,6 +469,9 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
         # Cut off before it was made, or lost: what was in it is read again.
         base = memory.base if memory else notesedits.base_commit(clone, default_ref)
         memory = None
+        # Forgotten before the tree is there again, for a look that doesn't count now.
+        info.pop("memory", None)
+        _write_state(env, state)
         branch = BRANCH_PREFIX + info["id"]
         pushed = _pushed(clone.path, branch, info.get("pushed_tip"))
         if pushed or clone.commit(f"refs/heads/{branch}"):
@@ -622,7 +638,8 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
     if result.status not in ("committed", "clean", "throttled"):
         info["reason"] = f"the commit failed: {result.detail or result.status}"
     if tree.branch in result.pushed:
-        info["pushed_tip"] = _tip(tree.path, f"refs/heads/{tree.branch}")
+        info["pushed_tip"] = (_tip(tree.path, f"refs/heads/{tree.branch}")
+                              or result.sha or info.get("pushed_tip"))
     if tree.branch in result.pushed or any(part[0] == tree.branch
                                            for part in result.pushed_part):
         info.pop("push_error", None)
@@ -632,19 +649,18 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
 
 # -- trees and their clones ---------------------------------------------------------------
 
+#: What one clone's part of a pass raises when it leaves the clone's tree for a later pass.
+_CANT_SAY = (notesedits.NotCounted, notestree.TreeError, OSError)
+
+
 def _retire(env, state: dict, key: str) -> None:
     """Take the clone's row out of the clones, because it is gone or another one stands
     there. Its tree gets back the deletions it holds uncommitted and is marked retired; a
-    tree that went with the clone leaves a row only when something in it wasn't pushed."""
-    info = state["clones"].pop(key)
-    if not info.get("id"):
-        return
-    info.pop("memory", None)
-    info.pop("changing", None)
-    tree = notestree.find(_tree_path(env, info))
-    if tree is None:
-        _keep_lost(env, state, info)
-    else:
+    tree that went with the clone leaves a row only when something in it wasn't pushed.
+    When the tree can't be read or written it raises, and the row stays as it is."""
+    info = state["clones"][key]
+    tree = notestree.find(_tree_path(env, info)) if info.get("id") else None
+    if tree is not None:
         reader = notesedits.Clone(tree.path)
         before = notestree.load(tree)
         saved = reader.texts(reader.commit(f"refs/heads/{tree.branch}"))
@@ -654,8 +670,16 @@ def _retire(env, state: dict, key: str) -> None:
             if path not in home.texts and home.clash(path) is None:
                 home.texts[path] = text
         notestree.write(tree, before, home.texts)
-        info["deletions"] = {}
         notestree.retire(tree)
+    del state["clones"][key]
+    if not info.get("id"):
+        return
+    info.pop("memory", None)
+    info.pop("changing", None)
+    if tree is None:
+        _keep_lost(env, state, info)
+    else:
+        info["deletions"] = {}
         state["retired"][info["id"]] = info
     _write_state(env, state)
 
@@ -672,7 +696,8 @@ def _keep_lost(env, state: dict, info: dict) -> None:
 
 def _adopt_trees(env, state: dict) -> None:
     """Give each tree no row knows back to its clone, or retire it when the clone is gone or
-    has another tree: a watcher that lost its state finds them all again."""
+    has another tree: a watcher that lost its state finds them all again. A tree that can't
+    be read for now is named among the clones skipped."""
     known = {info.get("id") for info in state["clones"].values()} | state["retired"].keys()
     try:
         paths = sorted(notestree.trees_dir(env).iterdir())
@@ -681,20 +706,29 @@ def _adopt_trees(env, state: dict) -> None:
     for path in paths:
         if path.name in known:
             continue
-        tree = notestree.find(path)
-        if tree is None:
-            notes = notestree.on_disk(path)
-            _keep_lost(env, state, {
-                "path": str(path), "name": path.name, "mark": "", "id": path.name,
-                "waiting": {note: {"since": time.time(), "there": None} for note in notes}})
-            continue
-        info = state["clones"].get(tree.clone)
-        if info is None or tree.retired or info.get("id") or info["mark"] != tree.mark:
-            info = {"path": tree.clone, "name": path.name, "mark": tree.mark}
-            state["clones"][str(path)] = {**info, "id": path.name}
-            _retire(env, state, str(path))
-        else:
-            info["id"] = path.name
+        try:
+            _adopt_tree(env, state, path)
+        except _CANT_SAY as exc:
+            state["clones"].pop(str(path), None)
+            state["skipped"][str(path)] = {"path": str(path), "name": path.name,
+                                           "unsaved": True, "reason": str(exc)}
+
+
+def _adopt_tree(env, state: dict, path: Path) -> None:
+    tree = notestree.find(path)
+    if tree is None:
+        notes = notestree.on_disk(path)
+        _keep_lost(env, state, {
+            "path": str(path), "name": path.name, "mark": "", "id": path.name,
+            "waiting": {note: {"since": time.time(), "there": None} for note in notes}})
+        return
+    info = state["clones"].get(tree.clone)
+    if info is None or tree.retired or info.get("id") or info["mark"] != tree.mark:
+        info = {"path": tree.clone, "name": path.name, "mark": tree.mark}
+        state["clones"][str(path)] = {**info, "id": path.name}
+        _retire(env, state, str(path))
+    else:
+        info["id"] = path.name
 
 
 def _save_retired(env, state: dict, branch_id: str, **how) -> None:
@@ -788,9 +822,18 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     state.pop("off_reason", None)
     present, state["skipped"] = _discovery(env, cwd, state["clones"])
     items = {os.path.realpath(item.path): item for item in present}
+    for info in (*state["clones"].values(), *state["retired"].values()):
+        info.pop("reason", None)
+        if last:
+            info.pop("default_asked", None)
+    kept = set()        # the rows of clones that are gone whose tree can't be read for now
     for key, info in list(state["clones"].items()):
         if key not in items or notestree.mark_of(info["path"]) != info["mark"]:
-            _retire(env, state, key)
+            try:
+                _retire(env, state, key)
+            except _CANT_SAY as exc:
+                info["reason"] = str(exc)
+                kept.add(key)
     for key, item in items.items():
         if key not in state["clones"]:
             state["clones"][key] = _new_row(item)
@@ -798,11 +841,7 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
             state["clones"][key]["listed"] = True
     _adopt_trees(env, state)
     state["watching"] = len(present)
-    for info in (*state["clones"].values(), *state["retired"].values()):
-        info.pop("reason", None)
-        if last:
-            info.pop("default_asked", None)
-    keys = [("clones", key) for key in state["clones"]] + [
+    keys = [("clones", key) for key in state["clones"] if key not in kept] + [
         ("retired", key) for key in state["retired"]]
     # In the last pass every tree is committed before a push can hang.
     for commit, push in ((True, False), (False, True)) if last else ((True, True),):
@@ -820,7 +859,7 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
                                 wait_s=0 if settle else LAST_LOOK_S, **how)
                 else:
                     _save_retired(env, state, key, **how)
-            except (notesedits.NotCounted, notestree.TreeError, OSError) as exc:
+            except _CANT_SAY as exc:
                 state[kind].get(key, info)["reason"] = str(exc)
             _write_state(env, state)
     state["passed_at"] = time.time()

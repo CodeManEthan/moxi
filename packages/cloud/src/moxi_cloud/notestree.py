@@ -118,8 +118,10 @@ def make(clone: notesedits.Clone, env, branch_id: str, base: str, *, mark: str,
     git_dir = Path(os.fsdecode(_git(path, "rev-parse", "--absolute-git-dir")).rstrip("\r\n"))
     # git gives a new work tree the clone's sparse checkout, which would hide notes here.
     (git_dir / "info" / "sparse-checkout").unlink(missing_ok=True)
-    if git.run(["config", "--type=bool", "--get", "extensions.worktreeConfig"],
-               cwd=path).out == "true":
+    ran = git.run(["config", "--type=bool", "--get", "extensions.worktreeConfig"], cwd=path)
+    if ran.code not in (0, 1):
+        raise TreeError(f"the watcher's work tree can't be made ({ran.line()})")
+    if ran.out == "true":
         _git(path, "config", "--worktree", "core.sparseCheckout", "false")
     _git(path, "read-tree", "HEAD")
     _git(path, "update-index", "-z", "--skip-worktree", "--stdin",
@@ -138,21 +140,30 @@ def _write_about(tree: Tree) -> None:
 
 
 def find(path: Path) -> Tree | None:
-    """The tree at `path`; None when there is none, when git can't read it, when it was
-    never finished, or when it isn't on its branch."""
-    if not os.path.lexists(path / ".git"):
-        return None
-    ran = git.run(["rev-parse", "--absolute-git-dir", "--symbolic-full-name", "HEAD"],
-                  cwd=path)
-    git_dir, _, head = ran.out.partition("\n")
-    if not ran.ok or head.strip() != f"refs/heads/{BRANCH_PREFIX}{path.name}":
-        return None
-    git_dir = Path(git_dir.strip())
+    """The tree at `path`; None when there is none, when its git folder is gone, when it was
+    never finished, when it isn't on its branch or when that branch is gone. Raises
+    `notesedits.NotCounted` when that can't be told, so that no tree is taken for lost
+    because git couldn't run."""
+    dot_git = path / ".git"
     try:
-        about = json.loads((git_dir / ABOUT_FILE).read_text(encoding="utf-8"))
-        return Tree(path=path, git_dir=git_dir, **about)
-    except (OSError, ValueError, TypeError):
+        if not stat.S_ISREG(os.lstat(dot_git).st_mode):
+            return None
+        said = os.fsdecode(dot_git.read_bytes()).rstrip("\r\n").removeprefix("gitdir: ")
+        git_dir = Path(os.path.normpath(path / said))
+        tree = Tree(path=path, git_dir=git_dir,
+                    **json.loads((git_dir / ABOUT_FILE).read_bytes()))
+    except (FileNotFoundError, NotADirectoryError, ValueError, TypeError):
         return None
+    except OSError as exc:
+        raise notesedits.NotCounted(f"the watcher's work tree can't be read ({exc})") from exc
+    branch = f"refs/heads/{tree.branch}"
+    ran = git.run(["rev-parse", "--symbolic-full-name", "HEAD"], cwd=path)
+    if ran.ok:
+        return tree if ran.out == branch else None
+    # git fails here too when the branch is gone, and says so when it is asked for it.
+    if git.run(["rev-parse", "-q", "--verify", branch], cwd=path).code == 1:
+        return None
+    raise notesedits.NotCounted(f"git can't read the watcher's work tree ({ran.line()})")
 
 
 def retire(tree: Tree) -> Tree:
@@ -177,9 +188,14 @@ def _discard(path: Path, common_dir: Path) -> None:
 
 
 def on_disk(path: Path) -> list[str]:
-    """The notes that are files in the tree at `path`, read without git."""
+    """The notes that are files in the tree at `path`, read without git. Raises `OSError`
+    when a folder can't be read: its notes aren't gone."""
+    def unread(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            raise exc
+
     out = []
-    for notes_dir, _, names in os.walk(path / NOTES_DIR):
+    for notes_dir, _, names in os.walk(path / NOTES_DIR, onerror=unread):
         for name in names:
             full = Path(notes_dir, name)
             if stat.S_ISREG(os.lstat(full).st_mode):
