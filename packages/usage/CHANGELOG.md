@@ -8,8 +8,8 @@
   the switch gets no file.
 - The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
   file), so a check that is a process of its own loads it before the judge's time starts.
-- The stop reads the model table once for each call it judges, not once for each request
-  the call's record gained.
+- The stop and a ceiling scope read the model table once for each call they judge, not once
+  for each request the call's record gained.
 - The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
   read from its own session, found by its own id over turns' ACP host and through turns'
   hook in Grok's own folder alike, and its context is the size Grok writes on each tool

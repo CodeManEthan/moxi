@@ -249,6 +249,21 @@ def test_a_scope_matches_only_from_a_lines_start_and_an_unmatched_agent_keeps_de
     assert ceiling._agent("claude", SESSION, AGENT).scope is None
 
 
+def test_a_scopes_batch_reads_the_model_table_once_and_the_next_call_reads_it_again(
+        tmp_path, monkeypatch):
+    from moxi_usage import models
+
+    write_config(scope_config())
+    reads, real = [], models.table
+    monkeypatch.setattr(models, "table", lambda env=None: reads.append(1) or real(env))
+    a = scoped(tmp_path)                                   # four requests, one call
+    assert len(reads) == 1
+    a.context(40_000)
+    a.context(40_000)
+    assert ceiling.judge(a.call()) is None
+    assert len(reads) == 2
+
+
 @pytest.mark.parametrize("root", ["relative/report", "missing/report"])
 def test_a_relative_or_missing_scope_root_is_not_a_hand_off_root(tmp_path, root):
     captured = root if root.startswith("relative") else str(tmp_path / root)

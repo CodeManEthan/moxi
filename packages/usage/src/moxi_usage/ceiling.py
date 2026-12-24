@@ -358,8 +358,8 @@ def load_first(call) -> None:
         return
     from .stop import load_reading
 
-    load_reading(call, ("Source", "find", "last_request", "records", "records_since",
-                        "subagents"),
+    load_reading(call, ("Source", "find", "first_context", "last_context", "records",
+                        "records_since", "subagents"),
                  commits=any(scope.stop_at_commit for scope in r.scopes))
 
 
@@ -551,6 +551,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
 
     from . import thresholds
     from .mark import bound_thresholds
+    from .stop import _table as model_table
 
     has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
     watch, head = None, None
@@ -587,11 +588,18 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     hard_crossed = False
     compacted_past_warn = False
 
+    # One model table for the whole batch: a price or window that changes counts at the
+    # next call.
+    table = None
+
     def point_for(scope: Scope):
-        point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), env=env)
+        nonlocal table
+        table = model_table(env) if table is None else table
+        point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), table=table,
+                                 env=env)
         bound_thresholds(point, hard_mark=scope.stop_at,
                          reported_window=agent.context_window,
-                         provider=agent.provider, env=env)
+                         provider=agent.provider, env=env, table=table)
         return point
 
     for record in batch.records:

@@ -11,6 +11,7 @@ import pytest
 
 from moxi_usage import guards, stop
 
+import test_ceiling_grok_muse as records
 from conftest import write_config
 
 #: What a judge still imports in its own time: sessions' reader of its shipped lists,
@@ -104,15 +105,31 @@ from types import SimpleNamespace
 from moxi_usage import ceiling
 harness, path, sid, agent, tool = json.loads(sys.argv[1])
 call = SimpleNamespace(harness=harness, session_id=sid, agent_id=agent, tool=tool,
-                       tool_use_id="c", input={"command": "ls"}, cwd=str(Path(path).parent),
+                       tool_use_id="c", input={"command": "ls"}, cwd=str(Path.cwd()),
                        record_path=path, env={}, prompts=())
 start = set(sys.modules)
 ceiling.load_first(call)
 before = set(sys.modules)
 if tool == "Bash":
-    ceiling.judge(call)
+    try:
+        ceiling.judge(call)
+    except ceiling.Unchecked:
+        if harness != "grok":                    # a scope there is one it can't check
+            raise
 print(json.dumps([sorted(before - start), sorted(set(sys.modules) - before)]))
 """
+
+
+def child_of(harness, prompt):
+    """The record path, session id and agent id of a subagent that has made one request."""
+    if harness not in ("grok", "muse"):
+        return run(CHILD, harness, prompt)
+    made = records.Grok(prompt) if harness == "grok" else records.Muse(prompt=prompt)
+    made.context(20_000)
+    ids = (records.PARENT, records.CHILD) if harness == "grok" \
+        else (records.M_PARENT, records.M_AGENT)
+    return None, *ids
+
 
 PLAIN = "[ceiling]\nenabled = true\nwarn_tokens = 500000\nhard_tokens = 600000\n"
 SCOPE = """[[ceiling.scopes]]
@@ -125,10 +142,12 @@ stop_at = "1.5x"
 
 @pytest.mark.parametrize("rules,git", [(PLAIN, False), (PLAIN + SCOPE, False),
                                        (PLAIN + SCOPE + "stop_at_commit = true\n", True)])
-@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
-def test_the_ceilings_judge_finds_what_it_imports_loaded(harness, rules, git):
+@pytest.mark.parametrize("harness", ["claude", "codex", "grok", "muse", "opencode"])
+def test_the_ceilings_judge_finds_what_it_imports_loaded(tmp_path, monkeypatch, harness,
+                                                         rules, git):
     write_config(rules)
-    path, sid, agent = run(CHILD, harness, "Brief for a build")
+    monkeypatch.setenv("MUSE_SESSIONS_DIR", str(tmp_path / "m"))     # Windows' path limit
+    path, sid, agent = child_of(harness, "Brief for a build")
     first, late = run(CEILING, harness, path, sid, agent, "Bash")
     late = {name for name in late if name.startswith(("moxi", "psutil", "sqlite3"))}
     assert late <= LATE, sorted(late - LATE)
