@@ -479,6 +479,58 @@ def test_question_mode_reads_the_turns_prompts(turns_env, home, tmp_path):
         assert '"accept"' in endpoint.wait(asked.id, "ended", WAIT_S).answer
 
 
+@pytest.mark.parametrize("given, command", [
+    ({"Action": "send_input", "TaskId": "t1", "Input": "rm -rf sub\n"}, "rm -rf sub\n"),
+    ({"Action": "list"}, None),
+    ({"Action": "kill", "TaskId": "t1"}, None),
+    ({"Action": "send_input", "TaskId": "t1", "Input": ["rm"]}, None),
+])
+def test_text_typed_into_a_running_shell_reads_as_its_command(given, command):
+    assert antigravity.tool_input("manage_task", given).get("command") == command
+
+
+def test_the_typed_text_reaches_a_guard_at_the_hook_with_a_subagents(turns_env, home,
+                                                                     tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    given = json.dumps({"Action": "send_input", "TaskId": "t1", "Input": "ls\n"})
+    with hosted(tmp_path) as (host, endpoint, log):
+        seen = []
+        judged = host.pre_tool
+        host.pre_tool = lambda frame: (seen.append(frame), judged(frame))[1]
+        for text in (f"call manage_task {given}", f"child calls manage_task {given}"):
+            sent = endpoint.deliver(text, by="page")
+            # Nothing refuses `ls`, so agy asks the person; the test says no.
+            [record] = until(lambda: [r for r in endpoint.interactions()
+                                      if r["closed_at"] is None])
+            endpoint.answer_interaction(record["interaction"], {"option": "deny"})
+            endpoint.wait(sent.id, "ended", WAIT_S)
+        assert [(f["tool_name"], f.get("agent_id"), f["tool_input"]["command"])
+                for f in seen] == [("manage_task", None, "ls\n"),
+                                   ("manage_task", "kid-3", "ls\n")]
+
+
+def test_the_session_names_its_guards_once_its_hook_is_heard(turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        assert host.held_guards() is None
+        endpoint.wait(endpoint.deliver("hello", by="page").id, "ended", WAIT_S)
+        assert host.held_guards() == ("turns.removal",)
+        assert endpoint.session()["guards"] == ["turns.removal"]
+
+
+@pytest.mark.parametrize("config, env", [
+    ('[guards]\nrun = ["turns.removal"]\n', {"FAKE_AGY_VERSION": "1.6.2"}),
+    ("", {}),
+])
+def test_a_session_on_an_untested_agy_or_with_no_hook_names_no_guards(
+        turns_env, home, tmp_path, config, env):
+    write_config(turns_env, config)
+    with hosted(tmp_path, env=env) as (host, endpoint, log):
+        endpoint.wait(endpoint.deliver("hello", by="page").id, "ended", WAIT_S)
+        assert host.held_guards() is None
+        assert "guards" not in endpoint.session()
+
+
 def hook_dir_of(log) -> Path:
     argv = log()[0]["argv"]
     return Path(argv[argv.index("--add-dir") + 1])

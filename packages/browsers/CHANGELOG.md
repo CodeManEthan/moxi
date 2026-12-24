@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
+  into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
+  `write_file` and `call_mcp_tool`, for the main agent and its subagents. An agent on
+  Antigravity may open a profile once turns says its session runs the guard.
 - `open` and the deny list read an address as the browser does: an http or https
   address that could be read two ways (a backslash, a user part, an escape or other
   letters in the host, a space or a control character, no `//` after the scheme) is

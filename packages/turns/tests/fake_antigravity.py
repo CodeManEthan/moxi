@@ -152,6 +152,14 @@ for line in sys.stdin:
         elif text.startswith("run "):
             open_prompts.append((session_id, request_id))
             ask(session_id, "call-1", "run_command", "execute", {"CommandLine": text[4:]})
+        elif text.startswith(("call ", "child calls ")):
+            # `call TOOL JSON`: one call of any tool with that input; `child calls TOOL
+            # JSON`, a subagent's.
+            child = text.startswith("child ")
+            *_words, name, given = text.split(" ", 3 if child else 2)
+            open_prompts.append((session_id, request_id))
+            ask(session_id, "kid-3:call-5" if child else "call-5", name, "execute",
+                json.loads(given))
         elif text.startswith("child runs "):
             open_prompts.append((session_id, request_id))
             ask(session_id, "kid-1:call-2", "run_command", "execute",

@@ -1,7 +1,8 @@
 """browsers' guard for turns: the profile-open guard (`moxi_browsers.guard`).
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `browsers`, so the guard's id is
-`browsers.profile-open`. It covers Claude Code's Bash, Write, Edit, MultiEdit and
+`browsers.profile-open`. It covers Antigravity's run_command, manage_task, run_workflow,
+edit_file, write_file and call_mcp_tool, Claude Code's Bash, Write, Edit, MultiEdit and
 NotebookEdit, Codex's shell call and `apply_patch`, OpenCode's bash, write and edit, and
 Pi's bash, powershell, write and edit, with each harness's MCP `browser_navigate` and
 `browser_tabs` tools, the main loop's and every subagent's. It runs only when turned on:

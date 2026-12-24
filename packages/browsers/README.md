@@ -269,6 +269,12 @@ What it refuses, saying why:
   list or outside its profile's sites.
 - inline code (`python -c`, `node -e`, `perl -e`, `ruby -e`) whose text names a protected
   path, and a `moxi browsers` command run behind a loader variable or a namespace wrapper.
+- on Antigravity: `run_command`, and the text `manage_task` types into a shell already
+  running (`send_input`), each read as a shell command (in PowerShell's form too on
+  Windows); a `run_workflow` whose script, given in the call or read from the file it
+  names, or one of whose arguments names a protected path, and one whose script file it
+  can't read or is over 256 KiB; `edit_file` and `write_file` into protected places; and
+  `call_mcp_tool`, whose server and tool are read from its input.
 
 Unrelated work passes: throwaway browsers and ports, the same words in `rg` or a commit
 message, work in your home folder, and programs that only name a folder above.
@@ -279,7 +285,10 @@ in one command; unknown programs given only a folder above; archives unpacked ab
 state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; the names `xargs`
 reads from a file (`xargs -a list rm`, `xargs rm < list`); an MCP navigation
 whose server no profile is associated with (nothing records that association yet); text
-typed into a program a Codex shell let open; calls that bypass turns; and any call it
+typed into a program a Codex shell let open; text typed into a running Antigravity
+shell in pieces, since each `send_input` is judged alone and a line split across two
+passes; what a `run_workflow` script does that its text doesn't name, a library workflow
+it imports, and a script file changed after the check; calls that bypass turns; and any call it
 can't check, which turns lets run with a line saying so. Code loaded before
 `moxi browsers` runs its checks also gets past: the loader variables `PYTHONPATH`,
 `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
@@ -289,8 +298,12 @@ another way before the command starts.
 
 An agent may open a profile only from a session the guard covers: Claude Code (a session
 started or cleared after the guard came on), Codex where Moxi's launcher started it, so
-that typing into its running shell isn't a way round, OpenCode and Pi. Grok,
-Antigravity and Muse sessions are refused until their guards land. `moxi doctor
+that typing into its running shell isn't a way round, OpenCode, Pi, and Antigravity
+where turns says the session runs the guard: Moxi's hook was heard from that session and
+agy is the version turns read its tools from (1.6.1). agy falls back to its own asks
+without a word when the hook is lost, so an answer turns can't give refuses. Antigravity
+was shown with agy itself on Linux only; on macOS and Windows only Moxi's side, with a
+stand-in for agy, is tested. Grok and Muse sessions are refused until their guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
