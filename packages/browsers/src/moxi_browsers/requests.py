@@ -32,7 +32,9 @@ command asks the person through the launcher's shared approval, `moxi.modules.lo
 No launcher, one too old to offer `CALLS`, words longer than it takes, or a request no
 door could tell the person: nothing is asked, and the refusal is the person's command
 alone, as without this module, with the reason (`approval.Withheld`, exit 3). A request
-the launcher kept `untold` is ended then, so no later yes acts by surprise.
+this call kept `untold`, because comms is down or the send failed, is ended then, so no
+later yes acts by surprise. When the launcher says another call is sending this
+request's parts now, that request is left as it is and the command exits 75.
 `reach()` says whether an agent's request can reach the person, for the doctor.
 
 These checks guide agents that follow their rules; they are not a security boundary.
@@ -578,10 +580,28 @@ def _refused(request: str, state: State, found, why: str):
 
 # -- asking and reading ----------------------------------------------------------------------
 
+#: The launcher's lines when another call is still sending this request's parts.
+#: A failed send is also a no-door answer marked for later, and its lines are the
+#: door's own reason and hint, so these lines are what tells the two apart.
+_SENDING_NOW = (
+    "no-door: another call is sending this request's parts now",
+    "ask again in a minute",
+)
+
+
+def _sending_now(asked) -> bool:
+    """Whether `asked` is another call still sending this request, not a send that failed."""
+    lines = tuple(getattr(asked, "lines", ()) or ())
+    return (getattr(asked, "outcome", None) == "no-door"
+            and bool(getattr(asked, "later", False))
+            and all(line in lines for line in _SENDING_NOW))
+
+
 def ask(state: State, refusal, *, places=None, comms: str | None = None) -> None:
     """Ask the person for `state`'s act through the launcher; always raises
-    `approval.Withheld`: exit 75 with the request's id once it was sent, else `refusal`,
-    the person's command alone (exit 3), with why nothing was asked."""
+    `approval.Withheld`: exit 75 with the request's id once it was sent, or exit 75
+    with nothing changed when another call is still sending the same request; else
+    `refusal`, the person's command alone (exit 3), with why nothing was asked."""
     from .approval import Withheld, command_line
 
     found = refusal.caller
@@ -604,6 +624,10 @@ def ask(state: State, refusal, *, places=None, comms: str | None = None) -> None
             from None
     rid = getattr(asked, "id", None)
     lines = [str(one) for one in getattr(asked, "lines", ()) or ()]
+    if _sending_now(asked):
+        raise Withheld("moxi browsers: the same act is being asked for right now. "
+                       "Nothing has changed. Ask again in a minute.",
+                       code=exit_codes.TEMPFAIL, command=refusal.command, caller=found)
     if getattr(asked, "outcome", None) == "no-door" or not rid:
         # The row's own reason, when there is a row: the no-door line goes on to say the
         # request waits untold, which the end below makes no longer so.

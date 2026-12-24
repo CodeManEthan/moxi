@@ -147,8 +147,9 @@ person act asks you instead, through the launcher's shared approval, and changes
    arguments, reads the state the act depends on and sends the request: what the act
    does, its command, that state, and the agent's session; the launcher adds who asks,
    from which folder and computer, the request's id and until when it waits. The command
-   prints the id and that nothing has changed yet, and exits 75. An act that is so
-   already asks nothing.
+   prints the id and that nothing has changed yet, and exits 75. When the same act is
+   being asked for right now, it changes nothing, says to ask again in a minute, and
+   exits 75. An act that is so already asks nothing.
 2. You answer in one of the ways the launcher counts: a plain yes or no where the request
    reached you, or `moxi launcher answer ID yes` (or `no`) at your own terminal.
 3. The agent runs the same command with `--request ID`. With no answer yet it exits 75.

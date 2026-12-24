@@ -25,7 +25,8 @@ refusal is made in one place, `_withhold`, and the caller only shows it.
 state: the person's own command is approved at once, as by `gate`, and an agent's is
 `Pending` until the verb gives it the state (`Pending.settle`). Without `--request` an
 agent's command then asks the person through the launcher (`requests.ask`) and changes
-nothing: exit 75 with the request's id. With `--request ID` it reads the answer
+nothing: exit 75 with the request's id, or exit 75 with no id while another call is
+still sending that request. With `--request ID` it reads the answer
 (`requests.read`) and gives the yes, not yet used, as a `requests.Granted`, which the
 verb uses under its mutexes. Where nothing can ask the person (no launcher, one too old,
 no door), the refusal is `gate`'s own, with the reason. The person's own command reads

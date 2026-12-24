@@ -15,8 +15,10 @@
   gave them and who answered, and names the agent; a request and a refusal of one are
   refused lines. An approved `open --person` gives the agent no DevTools endpoint.
   Without the launcher, with one too old, or with no door to the person, the refusal is
-  the one before, with the reason; a request the launcher kept untold is ended. The
-  person's own command at their own terminal is unchanged. A new `launcher` extra names
+  the one before, with the reason; a request this call kept untold is ended, and a
+  request another call is still sending is left as it is (ask again in a minute, exit
+  75). The person's own command at their own terminal is unchanged. A new `launcher`
+  extra names
   the launcher; `moxi doctor browsers` gives a `requests` row, and its holds and audit
   rows name the agent's way too while that row is `ok`.
 - On Windows an open no longer fails, and ends its ready browser, when it reads the

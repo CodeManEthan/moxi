@@ -27,6 +27,16 @@ def a_state(**parts):
     return requests.State(("clear", "work"), {"holds": ["h1"], **parts}, ("holds: h1",))
 
 
+def long_state():
+    """One act whose words are longer than one message, so the launcher sends them in parts."""
+    return requests.State(("clear", "work"), {"holds": ["h1"]},
+                          ("holds: " + ("h" * 14001),))
+
+
+#: The launcher's line when another call is still sending this request's parts.
+SENDING_NOW = "no-door: another call is sending this request's parts now"
+
+
 # -- the state and its words -------------------------------------------------------------------
 
 
@@ -377,6 +387,149 @@ def test_the_launchers_approvals_of_two_takers_at_once_one_acts(real):
     assert sorted(results, key=len)[0] == rid
     assert sum(1 for one in results if one == rid) == 1
     assert any("used already" in one for one in results)
+
+
+def hurry_parts(monkeypatch):
+    """The parts wait, shortened: a second caller meets the lock at once, and no test
+    waits out the launcher's own wait."""
+    approvals = launcher_module("approvals")
+    monkeypatch.setattr(approvals, "PARTS_WAIT_S", 0.25)
+    return approvals
+
+
+def watch_asks(real, monkeypatch):
+    """The approvals `requests.ask` got back, in the order the launcher returned them."""
+    seen = []
+    own = real.api.ask_approval
+
+    def wrapped(*args, **kwargs):
+        got = own(*args, **kwargs)
+        seen.append(got)
+        return got
+
+    monkeypatch.setattr(real.api, "ask_approval", wrapped)
+    return seen
+
+
+def ask_box(state, box):
+    """Run `requests.ask` for `state` and keep what it raised, for a second thread."""
+    try:
+        requests.ask(state, refusal())
+    except approval.Withheld as exc:
+        box["got"] = exc
+    except Exception as exc:  # noqa: BLE001 -- the test thread reports it and the join sees it
+        box["error"] = exc
+
+
+def test_a_second_caller_of_one_long_request_asks_again_and_leaves_the_first_open(
+        real, monkeypatch):
+    allow = launcher_module("allow")
+    state = long_state()
+    assert len(requests.words_of(state, AGENT)) > allow.PART_CAP
+    hurry_parts(monkeypatch)
+    seen = watch_asks(real, monkeypatch)
+    held, release = threading.Event(), threading.Event()
+    own_send = real.send
+
+    def send(sender, to, text, *, posture, reply_to=None, **kwargs):
+        if text.startswith("Part ") and not held.is_set():
+            held.set()
+            release.wait(10)
+        return own_send(sender, to, text, posture=posture, reply_to=reply_to, **kwargs)
+
+    real.send = send
+    first = {}
+    thread = threading.Thread(target=ask_box, args=(state, first))
+    thread.start()
+    assert held.wait(10), first
+    try:
+        with pytest.raises(approval.Withheld) as second:
+            requests.ask(state, refusal())
+        asked = second.value
+    finally:
+        release.set()
+    thread.join(15)
+    assert not thread.is_alive()
+    assert "error" not in first, first.get("error")
+    busy = seen[0]
+    assert busy.later is True and busy.outcome == "no-door" and busy.id
+    assert SENDING_NOW in busy.lines
+    assert asked.code == 75, asked.text
+    assert "the same act is being asked for right now" in asked.text
+    assert "Ask again in a minute" in asked.text
+    assert "No request was made" not in asked.text
+    assert asked.command == "moxi browsers clear work"
+    assert real.api.read_approval("browsers", busy.id).state != "ended"
+    assert first["got"].code == 75, first["got"].text
+    rid = first["got"].command.rsplit("--request ", 1)[1].strip("'\"")
+    assert rid == busy.id
+    assert real.api.read_approval("browsers", rid).state == "asked"
+    real.say(_asked_message(rid), "yes")
+    assert requests.read(rid, state, refusal()).take(state).approval.request == rid
+
+
+def test_a_second_caller_before_the_long_row_exists_asks_again_and_makes_none(
+        real, monkeypatch):
+    approvals = hurry_parts(monkeypatch)
+    seen = watch_asks(real, monkeypatch)
+    state = long_state()
+    inside, release = threading.Event(), threading.Event()
+    own_ask = approvals._ask
+
+    def waited(*args, **kwargs):
+        if not inside.is_set():
+            inside.set()
+            release.wait(10)
+        return own_ask(*args, **kwargs)
+
+    monkeypatch.setattr(approvals, "_ask", waited)
+    first = {}
+    thread = threading.Thread(target=ask_box, args=(state, first))
+    thread.start()
+    assert inside.wait(10), first
+    assert _rows() == []
+    try:
+        with pytest.raises(approval.Withheld) as second:
+            requests.ask(state, refusal())
+        asked = second.value
+    finally:
+        release.set()
+    thread.join(15)
+    assert not thread.is_alive()
+    assert "error" not in first, first.get("error")
+    busy = seen[0]
+    assert busy.later is True and busy.outcome == "no-door" and busy.id is None
+    assert SENDING_NOW in busy.lines
+    assert asked.code == 75, asked.text
+    assert "Ask again in a minute" in asked.text
+    assert "No request was made" not in asked.text
+    assert first["got"].code == 75, first["got"].text
+    rid = first["got"].command.rsplit("--request ", 1)[1].strip("'\"")
+    assert real.api.read_approval("browsers", rid).state == "asked"
+    real.say(_asked_message(rid), "yes")
+    assert requests.read(rid, state, refusal()).take(state).approval.request == rid
+
+
+def test_a_long_request_whose_send_fails_is_ended(real, monkeypatch):
+    seen = watch_asks(real, monkeypatch)
+    own_send = real.send
+
+    def send(sender, to, text, *, posture, reply_to=None, **kwargs):
+        if text.startswith("Part "):
+            return SimpleNamespace(message_id=None, outcome="refused",
+                                   refusal=SimpleNamespace(code="down", text="not taken"))
+        return own_send(sender, to, text, posture=posture, reply_to=reply_to, **kwargs)
+
+    real.send = send
+    with pytest.raises(approval.Withheld) as none:
+        requests.ask(long_state(), refusal())
+    got = seen[0]
+    assert got.later is True and got.outcome == "no-door" and got.id
+    assert SENDING_NOW not in got.lines
+    assert none.value.code == 3, none.value.text
+    assert "No request was made" in none.value.text
+    assert "Ask again in a minute" not in none.value.text
+    assert real.api.read_approval("browsers", got.id).state == "ended"
 
 
 def test_the_launchers_approvals_free_a_use_and_end_an_untold_request(real, monkeypatch):
