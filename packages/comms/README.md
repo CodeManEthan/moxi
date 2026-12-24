@@ -144,7 +144,9 @@ moxi comms claude --name reviewer
 (it binds the name before `claude` starts, and its log is under comms' state directory)
 and starts `claude`; everything after `--` goes to `claude` unchanged. A name another
 session holds, or one a module reserved, is refused before `claude` starts: the wrapper
-prints why and exits 3. With the daemon not running it starts nothing and exits 75, so
+prints why and exits 3. The Codex, OpenCode, ACP, terminal and Pi wrappers refuse it the
+same way, with the same words and exit code, before their harness starts. With the daemon
+not running `moxi comms claude` starts nothing and exits 75, so
 try again once the daemon is up. A bind the daemon doesn't answer in 15 seconds also ends
 the launch with 75, before `claude` starts, and the Codex wrapper does the same. The
 launch names its session id to `claude`: the one after `--` (`--session-id <uuid>`, or `--resume <uuid>`
