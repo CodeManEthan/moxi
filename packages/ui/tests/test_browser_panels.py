@@ -12,13 +12,16 @@ from __future__ import annotations
 import json
 import re
 
+import fixture_kit
 import pytest
+from moxi import modules
 from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
 _COLUMN = 680
+_DESK = 1120
 _GUTTER = 64
 _LEFT = 280
 _RIGHT = 340
@@ -102,13 +105,13 @@ def _expect_area(page, taken: float) -> None:
     _near(area["width"], inner - taken, "page area")
 
 
-def _expect_column(page, reserve: float = 0) -> None:
-    """Home's column is centred in the page area less `reserve`, at most 680 px wide."""
+def _expect_column(page, reserve: float = 0, named: int = _COLUMN) -> None:
+    """Home's column is centred in the page area less `reserve`, at most `named` px wide."""
     area = page.locator(".moxi-page-area").bounding_box()
     home = page.locator("moxi-ui-home").bounding_box()
     assert area is not None and home is not None
     room = area["width"] - reserve - _GUTTER
-    _near(home["width"], min(_COLUMN, max(0, room)), "column width")
+    _near(home["width"], min(named, max(0, room)), "column width")
     _near(home["x"] + home["width"] / 2, area["x"] + (area["width"] - reserve) / 2, "column centre")
 
 
@@ -418,6 +421,118 @@ def test_a_wide_window_keeps_what_was_open_and_a_narrow_load_does_not_apply_it(u
     _seed(ui_page, 0)
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+
+
+def test_a_side_opened_in_a_wide_window_is_closed_once_the_window_narrows(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    press(_needs(ui_page))
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
+    ui_page.set_viewport_size({"width": 900, "height": 900})
+    expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    press(_needs(ui_page))
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "over")
+    # Through a phone's width and back, both are closed again; a wide window has its own.
+    ui_page.set_viewport_size({"width": 700, "height": 900})
+    expect(ui_page.locator(".moxi-side")).to_have_count(0)
+    ui_page.set_viewport_size({"width": 900, "height": 900})
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    ui_page.set_viewport_size({"width": 1440, "height": 900})
+    expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
+
+
+def test_a_pages_own_click_opens_the_side_and_it_stays_open_over_the_page(ui_page):
+    _open(ui_page, 900)
+    _seed(ui_page, 0)
+    ui_page.evaluate("""async () => {
+      const {panels} = await import("/m/ui/client.js");
+      const button = document.createElement("button");
+      button.textContent = "Show me";
+      button.addEventListener("click", () => { button.dataset.said = String(panels.open("needs")); });
+      document.querySelector("#moxi-panel").prepend(button);
+    }""")
+    ui_page.get_by_role("button", name="Show me").click()
+    expect(ui_page.locator("[data-said=true]")).to_have_count(1)
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "over")
+    # It starts where the frame does, also once a line shows above the frame.
+    level = """async () => {
+      for (let frame = 0; frame < 2; frame += 1) await new Promise((done) => requestAnimationFrame(done));
+      return ["#moxi-side-right", ".moxi-panel-backdrop", ".moxi-body"]
+        .map((at) => document.querySelector(at).getBoundingClientRect().top);
+    }"""
+    before = ui_page.evaluate(level)
+    assert before[0] == before[1] == before[2]
+    ui_page.evaluate("""() => { const line = document.createElement("p");
+      line.textContent = "One line more"; document.querySelector(".moxi-body").before(line); }""")
+    after = ui_page.evaluate(level)
+    assert after[0] == after[1] == after[2] > before[2]
+
+
+def test_a_strip_items_words_show_beside_the_strip_on_hover_and_on_focus(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    label = ui_page.locator(".moxi-strip-label")
+    item = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button").first
+    expect(label).to_be_hidden()
+    item.hover()
+    expect(label).to_have_text("Fixture right, 2")
+    words, strip = label.bounding_box(), ui_page.locator("#moxi-side-right").bounding_box()
+    assert words is not None and strip is not None
+    assert words["x"] + words["width"] <= strip["x"]
+    ui_page.mouse.move(700, 600)
+    expect(label).to_be_hidden()
+    item.focus()
+    expect(label).to_be_visible()
+    ui_page.keyboard.press("ArrowDown")
+    expect(label).to_have_text("Fixture live")
+    ui_page.keyboard.press("Enter")
+    expect(label).to_be_hidden()
+
+
+_TOOLS = """
+COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
+                       "contract": 1, "place": "block", "home": True, "home_as": "tools"}
+"""
+
+
+@pytest.fixture(scope="module")
+def desk_shell(ui_shells, tmp_path_factory):
+    """A shell whose Home is the desk layout: a `tools` component is installed."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("panels-desk"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(_TOOLS)
+    (target / "web" / "tools.js").write_text(
+        'import { defineRow } from "./rows.js";\n\ndefineRow("tools");\n', encoding="utf-8")
+    return ui_shells(site=[site], leave_out=[found.name for found in modules.scan() if found.name != "ui"])
+
+
+def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    _open(page, 1440)
+    act = page.get_by_role("button", name="Act on tools")
+    expect(act).to_be_visible()
+    home = page.locator("moxi-ui-home").bounding_box()
+    assert home is not None
+    _near(home["width"], _DESK, "desk column")
+    _near(home["x"] + home["width"] / 2, page.evaluate("document.documentElement.clientWidth") / 2, "centre")
+    # The frame takes the page in and keeps the focus where it was.
+    act.focus()
+    _seed(page, 0)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(act).to_be_focused()
+    _expect_column(page, named=_DESK)
+    press(_needs(page))
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
+    for width in (1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        _expect_area(page, _LEFT + _RIGHT)
+        _expect_column(page, named=_DESK)
+    # The options panel reaches 60 px past the right side, and the shell keeps those free.
+    _options(page, 400)
+    _expect_column(page, 60, named=_DESK)
 
 
 @pytest.mark.timeout(300, method="thread")

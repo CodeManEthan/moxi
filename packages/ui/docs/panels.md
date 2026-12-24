@@ -13,7 +13,8 @@ the amber the theme uses for what waits on you.
 
 A side is open or closed. Closed, it leaves a strip 44 px wide, the theme's
 `--moxi-strip-width`. The strip is a toolbar named after its side. It is one tab stop.
-The arrow keys move between its items and wrap at the ends. Enter, or a click, opens
+The arrow keys move between its items and wrap at the ends. An item's words show beside the
+strip while the pointer is on it or it has the focus. Enter, or a click, opens
 the side at that item. The two sides open and close on their own.
 
 The left side's width is 280 px, and a drag keeps it between 220 and 400. The right
@@ -27,7 +28,7 @@ A docked side takes its width off the window. A closed side takes 44 px. A side 
 lies over the page takes nothing. The page area is what remains. The room a column gets
 is the page area less 64 px, 32 px of gutter at each side. A page names its own width.
 Its column is centred in the page area, at that width or the room, whichever is smaller.
-Home names 680 px.
+Home names 680 px, and 1120 px where it draws its desk layout.
 
 From 1024 px up, a side docks while the page area stays at least 560 px. When docking
 both would leave less, the right side lies over the page. It has no backdrop there, and

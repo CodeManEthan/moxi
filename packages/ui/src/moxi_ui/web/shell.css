@@ -211,6 +211,7 @@ a:focus-visible, button:focus-visible {
 .moxi-panel-diamond { width: 12px; height: 12px; fill: currentColor; }
 
 .moxi-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -230,7 +231,7 @@ a:focus-visible, button:focus-visible {
 
 .moxi-side[data-pose="over"] {
   position: fixed;
-  z-index: 6;
+  z-index: 4;
   top: var(--moxi-side-top, 0px);
   bottom: 0;
   overflow: auto;
@@ -318,13 +319,28 @@ a:focus-visible, button:focus-visible {
 .moxi-side[data-side="left"] .moxi-sep { right: -4px; }
 .moxi-side[data-side="right"] .moxi-sep { left: -4px; }
 
+.moxi-strip-label {
+  position: absolute;
+  z-index: 4;
+  padding: 4px 8px;
+  border: 1px solid var(--moxi-track);
+  border-radius: 6px;
+  background: var(--moxi-bg);
+  color: var(--moxi-text);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.moxi-strip-label[data-side="left"] { left: calc(var(--moxi-strip-width) + 6px); }
+.moxi-strip-label[data-side="right"] { right: calc(var(--moxi-strip-width) + 6px); }
+
 .moxi-panel-backdrop {
   position: fixed;
-  z-index: 5;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  top: var(--moxi-side-top, 0px);
+  z-index: 3;
+  inset: var(--moxi-side-top, 0px) 0 0;
   background: var(--moxi-text);
   opacity: 0.32;
 }

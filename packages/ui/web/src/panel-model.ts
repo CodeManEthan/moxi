@@ -189,6 +189,13 @@ export function intent(
   };
 }
 
+/** The kind of window `windowPx` is: `phone` draws no side, `narrow` lies an opened side
+ * over the page, `wide` docks it. What a visit opened in one kind doesn't hold in another. */
+export function windowKind(windowPx: number): "phone" | "narrow" | "wide" {
+  if (!Number.isFinite(windowPx) || windowPx <= PHONE_PX) return "phone";
+  return windowPx < DOCK_FROM ? "narrow" : "wide";
+}
+
 function place(filled: boolean, isOpen: boolean, panel: number, narrow: boolean): SideFrame {
   if (!filled) return { ...NONE };
   if (!isOpen) return { pose: "strip", width: STRIP_PX, takes: STRIP_PX };

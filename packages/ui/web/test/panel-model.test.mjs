@@ -4,7 +4,8 @@ import test from "node:test";
 import {
   DOCK_FROM, GUTTER, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, MIN_PAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
   RIGHT_MIN, STRIP_PX, canOpen, clampWidth, defaultKept, intent, layout, nudge, readKept, readSections,
-  sectionShown, showsOf, stripIndex, writeKept,
+  sectionShown, showsOf, stripIndex, windowKind,
+  writeKept,
 } from "../src/panel-model.ts";
 
 const both = { left: true, right: true };
@@ -189,4 +190,9 @@ test("the strip's arrows move between its items and wrap", () => {
   assert.equal(stripIndex(0, 0, "ArrowDown"), null);
   assert.equal(stripIndex(0, 3, "Enter"), null);
   assert.equal(stripIndex(0, 3, "["), null);
+});
+
+test("a window is a phone up to 720, narrow up to 1023, and wide from 1024", () => {
+  assert.deepEqual([390, 720, 721, 1023, 1024, 1920, Number.NaN].map(windowKind),
+    ["phone", "phone", "narrow", "narrow", "wide", "wide", "phone"]);
 });

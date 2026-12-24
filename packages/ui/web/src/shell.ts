@@ -36,7 +36,7 @@ import type { ComponentInfo } from "./client.ts";
 import { columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripIndex, writeKept,
+  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripIndex, windowKind, writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
 import { bindOpen, setShowsState } from "./panels.ts";
@@ -287,15 +287,16 @@ const SECTIONS_EVENT = "moxi-panel-sections";
 
 /** The shell's side panels: the toggles, the strips, the open sides and the page area.
  * With no section on Home, it leaves the document as it found it. */
-function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, panel: HTMLElement,
-                     settings: HTMLElement): { draw: () => void } {
+function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement): { draw: () => void } {
   let kept = readKept(null);
   try {
     kept = readKept(localStorage.getItem(PANELS_STORAGE));
   } catch {
     // A blocked store reads as the defaults.
   }
+  /** What this visit chose, for the kind of window it was chosen in (`windowKind`). */
   let session: { left: boolean | null; right: boolean | null } = { left: null, right: null };
+  let kind = windowKind(window.innerWidth);
   let sections: Section[] = [];
   let needs = 0;
   let filter: FeedFilter = "needs";
@@ -306,6 +307,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
   let leftAside: HTMLElement | null = null;
   let rightAside: HTMLElement | null = null;
   let backdrop: HTMLElement | null = null;
+  let label: HTMLElement | null = null;
   let parked: ParentNode | null = null;
   let parkedNext: ChildNode | null = null;
   const leftButton = toggleButton("left");
@@ -456,6 +458,34 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     return aside;
   }
 
+  /** Runs `move`, which takes the page out of the document and back, and gives the focus
+   * it dropped to the element that held it. */
+  function keepFocus(move: () => void): void {
+    let held = document.activeElement;
+    while (held?.shadowRoot?.activeElement) held = held.shadowRoot.activeElement;
+    const inPage = panel.contains(document.activeElement);
+    move();
+    if (inPage && held instanceof HTMLElement && held.isConnected) held.focus({ preventScroll: true });
+  }
+
+  /** Shows a strip item's words beside the strip, or hides them with null. */
+  function showLabel(side: Side, button: HTMLElement | null): void {
+    if (label === null || body === null) return;
+    label.hidden = button === null;
+    if (button === null) return;
+    const box = button.getBoundingClientRect();
+    label.textContent = button.getAttribute("aria-label");
+    label.dataset.side = side;
+    label.style.top = `${box.top + box.height / 2 - body.getBoundingClientRect().top}px`;
+  }
+
+  /** A side that lies over the page starts where the frame does. The frame gives way to a
+   * line the shell shows above it at any time, so its size is watched. */
+  const placeTop = (): void => {
+    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top}px`);
+  };
+  const watch = new ResizeObserver(placeTop);
+
   function ensureBody(): void {
     if (body !== null) return;
     parked = panel.parentNode;
@@ -469,26 +499,37 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     backdrop = el("div");
     backdrop.className = "moxi-panel-backdrop";
     backdrop.hidden = true;
-    body.append(leftAside, area, rightAside);
-    parked?.insertBefore(body, panel);
-    area.append(panel);
-    root.append(backdrop);
+    label = el("div");
+    label.className = "moxi-strip-label";
+    label.setAttribute("role", "tooltip");
+    label.setAttribute("aria-hidden", "true");
+    label.hidden = true;
+    body.append(leftAside, area, rightAside, backdrop, label);
+    const frame = body;
+    const inner = area;
+    watch.observe(frame);
+    keepFocus(() => {
+      parked?.insertBefore(frame, panel);
+      inner.append(panel);
+    });
     leftButton.setAttribute("aria-controls", leftAside.id);
     rightButton.setAttribute("aria-controls", rightAside.id);
   }
 
   function releaseBody(): void {
     if (body === null || parked === null) return;
-    parked.insertBefore(panel, parkedNext);
+    watch.disconnect();
+    root.style.removeProperty("--moxi-side-top");
+    const home = parked;
+    keepFocus(() => { home.insertBefore(panel, parkedNext); });
     body.remove();
-    backdrop?.remove();
     body = null;
     area = null;
     leftAside = null;
     rightAside = null;
     backdrop = null;
+    label = null;
     panel.style.paddingRight = "";
-    root.style.removeProperty("--moxi-side-top");
   }
 
   function placeToggle(button: HTMLButtonElement, side: Side, show: boolean): void {
@@ -509,6 +550,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     const key = JSON.stringify(mine);
     if (aside.dataset.sections !== key) {
       aside.dataset.sections = key;
+      showLabel(side, null);
       strip.replaceChildren(...mine.map((section, index) => {
         const button = el("button");
         button.type = "button";
@@ -522,6 +564,8 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
           button.append(badge);
         }
         button.addEventListener("click", () => onToggle(side, true));
+        for (const name of ["pointerenter", "focus"]) button.addEventListener(name, () => showLabel(side, button));
+        for (const name of ["pointerleave", "blur"]) button.addEventListener(name, () => showLabel(side, null));
         return button;
       }));
       open.replaceChildren(...mine.map(sectionBlock));
@@ -529,6 +573,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     aside.hidden = pose === "none";
     aside.dataset.pose = pose;
     aside.style.width = pose === "none" ? "" : `${width}px`;
+    if (pose !== "strip" && label?.dataset.side === side) showLabel(side, null);
     strip.hidden = pose !== "strip";
     open.hidden = pose === "strip" || pose === "none";
     sep.hidden = pose === "strip" || pose === "none";
@@ -583,6 +628,10 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
       right: home && sections.some((item) => item.side === "right"),
     };
     const windowPx = window.innerWidth;
+    if (windowKind(windowPx) !== kind) {
+      kind = windowKind(windowPx);
+      session = { left: null, right: null };
+    }
     const laid = layout(windowPx, kept, intent(windowPx, kept, session), fill);
     current = laid;
     const drawn = laid.left.pose !== "none" || laid.right.pose !== "none";
@@ -600,8 +649,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
     paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
     if (backdrop !== null) backdrop.hidden = !laid.backdrop;
-    const edge = (band.hidden ? top : band).getBoundingClientRect().bottom;
-    root.style.setProperty("--moxi-side-top", `${edge}px`);
+    placeTop();
     placeToggle(leftButton, "left", laid.left.pose !== "none");
     placeToggle(rightButton, "right", laid.right.pose !== "none");
     leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
@@ -656,7 +704,8 @@ function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, pan
     if (leftButton.contains(target) || rightButton.contains(target)) return;
     if (leftAside?.contains(target) || rightAside?.contains(target)) return;
     closeOver();
-  });
+    // Before the page's own handlers, so a click that opens a side doesn't close it again.
+  }, { capture: true });
   return { draw };
 }
 
@@ -673,7 +722,7 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
-  const sides = mountPanels(root, top, band, panel, settings);
+  const sides = mountPanels(root, top, panel, settings);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;
