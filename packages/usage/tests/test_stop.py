@@ -2107,7 +2107,7 @@ def test_read_head_ends_a_git_that_gives_no_answer_at_its_limit_at_once(repo, mo
 
     monkeypatch.setattr(proc, "run", run)
     assert stop.read_head(repo.work, 0.25) is None
-    assert stop.read_head(repo.work, 0.09) is None        # too little left: none is started
+    assert stop.read_head(repo.work, 0.14) is None        # too little left: none is started
     assert stop.read_head(repo.work, -1.0) is None
     [options] = seen
     assert options["timeout_s"] == 0.25

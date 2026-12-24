@@ -1002,7 +1002,7 @@ commit after its warn mark, so the slice in hand is finished and committed and n
 starts. The hard mark is decided first, from the record, and once it is passed no git is
 started. Else the guard reads the worktree's `HEAD` before the call runs (`git rev-parse` in
 the folder the call runs in, ended 0.4 seconds after the check began, and not started with
-less than 0.1 of them left) and keeps it by the call's id. The crossing
+less than 0.15 of them left) and keeps it by the call's id. The crossing
 request is the first request the record shows at or past the warn mark. Each git
 directory has its own baseline: its first `HEAD` read before a call that request, or a
 later one, made. The first call that finds `HEAD` moved from its git directory's baseline

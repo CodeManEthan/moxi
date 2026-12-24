@@ -130,7 +130,7 @@ SWITCH_ON = "1"
 HEAD_READ_S = 0.4
 #: With fewer seconds left than this no git is started for `HEAD`: starting one and ending
 #: it can take as long on a busy machine.
-HEAD_LEAST_S = 0.1
+HEAD_LEAST_S = 0.15
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
