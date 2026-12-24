@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
+  into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
+  `write_file` and `call_mcp_tool`, for the main agent, its subagents and the agents a
+  workflow's `agent()` starts. A `call_mcp_tool` whose `Arguments` is a JSON string is
+  judged as the object it holds. An agent on Antigravity may open a profile once turns
+  says its session runs the guard.
 - `moxi browsers record-network NAME --label LABEL`, your act, records the network this
   computer is on now for a profile, by the link address of each address family's web
   route's router; an agent's open needs this computer on one of the profile's networks,

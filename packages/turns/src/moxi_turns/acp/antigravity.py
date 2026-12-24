@@ -80,10 +80,14 @@ def tool_name(call: Mapping[str, object]) -> str | None:
 
 def tool_input(tool: str, given: Mapping[str, object]) -> Mapping[str, object]:
     """A call's input with the field names Moxi's guards read added: `command` for a shell
-    call; `file_path` and `content`, the text it puts in the file, for a write or an edit."""
+    call, and for the text `manage_task`'s `send_input` types into a shell already running;
+    `file_path` and `content`, the text it puts in the file, for a write or an edit."""
     out = dict(given)
     if tool == "run_command" and "CommandLine" in given:
         out["command"] = given["CommandLine"]
+    if tool == "manage_task" and given.get("Action") == "send_input" \
+            and isinstance(given.get("Input"), str):
+        out["command"] = given["Input"]
     if tool in ("edit_file", "write_file"):
         if "Path" in given:
             out["file_path"] = given["Path"]

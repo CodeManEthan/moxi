@@ -191,7 +191,10 @@ other hook harnesses do. Nothing is written into your settings or the project's,
 own settings, deny rules, hooks and MCP servers all stay. The hook sees every tool agy
 1.6.1 has, whether agy asks about the call or not and whatever mode or allow rule is set,
 so no mode or setting refuses a launch. A refusal stops the call; no answer leaves it to
-agy's own asks. A subagent's calls come to the same hook. The removal guard does
+agy's own asks. A subagent's calls come to the same hook. The text `manage_task` types
+into a running shell (`send_input`) reaches the guards as that call's `command`. Once the
+hook was heard from the session open now, and agy is the version turns read its tools
+from, the session's answer names the guards it runs (`Session.guards`). The removal guard does
 not read the script inside `run_workflow`, nor text typed into a running shell
 (`manage_task` with `send_input`), and `guards.no_nested_agents` declares no Antigravity
 call, so it stops no subagent there. The host says all three in one line when it starts,
