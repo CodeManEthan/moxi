@@ -115,10 +115,10 @@ the way is in git without reading the reason; its reason reads as an occupant's,
 
 The tracked check asks git once per folder that holds an occupant. Each git call gets 10
 seconds, or, with `plan`'s `git_s=`, the plan's git calls get that many seconds in
-all. When git doesn't answer in time, the occupant stays cause `occupant`, never
-`tracked`, and its reason says git did not answer: a slow git can only leave `tracked`
-out, never put it in. A marked folder this ledger lacks is then read as git not tracking
-it, as it is without git.
+all. When git doesn't answer in time, or is ended before it answers, the occupant stays
+cause `occupant`, never `tracked`, and its reason says git did not answer: a slow git can
+only leave `tracked` out, never put it in. A marked folder this ledger lacks is then read
+as git not tracking it, as it is without git.
 
 `plan` never raises for a cause that belongs to one item: each item yields exactly one
 step of its own, among the first `len(items)`, and one more per other listed account's
@@ -231,7 +231,7 @@ _AUTO_JUNCTION = False
 _BUILT_IN = ("claude", "codex")
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_")
 _GIT_SECONDS = 10.0
-#: What `_git_files` gives for a folder when git did not answer in time.
+#: What `_git_files` gives for a folder when git did not answer: out of time, or ended.
 _NO_ANSWER = object()
 _BLOCK = 64 * 1024
 
@@ -836,7 +836,7 @@ class _Planner:
 
     def _tracked(self, key: str) -> bool | None:
         """Whether git tracks `key` or anything under it: one `git ls-files` per folder.
-        None when git did not answer in time."""
+        None when git did not answer."""
         import time
 
         parent_dir, base = os.path.split(key)
@@ -895,8 +895,9 @@ def _entry_item(key: str, entry: dict) -> Item:
 
 def _git_files(repo_dir: str, seconds: float | None = None) -> frozenset | None | object:
     """The paths git tracks under `repo_dir`, relative to it, or None outside a work tree
-    or without git, or `_NO_ANSWER` when git did not answer in time. `seconds` is how long
-    both git calls may take together; None gives each 10 seconds."""
+    or without git, or `_NO_ANSWER` when git ran out of time or was ended before it
+    answered. `seconds` is how long both git calls may take together; None gives each 10
+    seconds."""
     import time
 
     from . import git
@@ -914,7 +915,7 @@ def _git_files(repo_dir: str, seconds: float | None = None) -> frozenset | None 
         if answer.line != "true":
             return None
         answer = ask("ls-files", "-z")
-    if answer.state == git.TIMED_OUT:
+    if not answer.answered and answer.state != git.NOT_RUN:
         return _NO_ANSWER
     if not answer.ok:
         return None

@@ -32,8 +32,9 @@ in `env` or `extra_env`, is never taken for the user's: before such a command it
 to a `core.sshCommand` or a `GIT_SSH`.
 
 A command that fetches by itself, such as a checkout in a partial clone, isn't seen as
-reaching a remote. On Windows a question from the user's own ssh would wait there unseen
-until the time limit, so a caller where that can happen passes `asks=True`.
+reaching a remote, so ssh isn't put in batch mode there and may ask. On Windows such a
+question would wait unseen until the time limit, so a caller where that can happen passes
+`asks=True`.
 
 **Finding git.** `find` looks on the `PATH` of the environment git will get, and gives a
 full path. When it finds none, nothing is started: the bare name is never tried, which on
@@ -331,7 +332,7 @@ def run(root: str | os.PathLike | None, *args: str | os.PathLike,
     git gets no `-C`. The module's text says how the environment is built (`env`,
     `extra_env`, `clean_env`, `keep_config`) and what `asks` changes. Pass `asks=True` when
     a person may answer git's questions, and on Windows also for a command that fetches by
-    itself, such as a checkout in a partial clone, where the user's own ssh may ask one.
+    itself, such as a checkout in a partial clone, where ssh may ask one.
 
     stdin is closed, or fed `stdin_data` (a str as UTF-8). `timeout_s` bounds the whole
     call, any `git config` read or look at the folder included; with none of it left,
