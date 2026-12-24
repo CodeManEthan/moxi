@@ -6,6 +6,164 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_launcher(monkeypatch):
+    """No test reaches the launcher installed beside browsers: an agent's request finds
+    none unless a test gives it a stand-in (`launcher_stand_in`). Gives `requests.launcher`
+    as shipped."""
+    from moxi_browsers import requests
+
+    shipped = requests.launcher
+    monkeypatch.setattr(requests, "launcher", lambda: (None, "the launcher is not installed"))
+    return shipped
+
+
+@pytest.fixture
+def launcher_stand_in(monkeypatch):
+    """A stand-in for the launcher's calls (`FakeLauncher`), given to browsers' requests;
+    no request it keeps reaches anybody."""
+    from moxi_browsers import caller, requests
+
+    fake = FakeLauncher()
+    monkeypatch.setattr(requests, "launcher", lambda: (fake, ""))
+    monkeypatch.setattr(caller, "comms_name", lambda: "agent-a")
+    return fake
+
+
+class FakeLauncher:
+    """The launcher's approval calls as browsers makes them, over requests kept in memory:
+    `answer` gives one the person's answer, `age` moves its times past the wait, and
+    `door` false answers `no-door` and keeps the row `untold`."""
+
+    WAIT_S = 24 * 3600.0
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+        self.door = True
+        self.limit = 5000
+        self.calls: list = []
+        self.next = 0
+
+    def words_limit(self):
+        return self.limit
+
+    def typed_yes(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(found=False, window=False)
+
+    def _approval(self, row, *, outcome, stopped=None, lines=()):
+        from types import SimpleNamespace
+
+        state = self._state(row)
+        return SimpleNamespace(
+            id=row["id"], module=row["module"], state=state, outcome=outcome,
+            stopped=stopped, digest=row["digest"], question=row["words"],
+            words=row.get("answer"), reply=row.get("reply"), by=row.get("by"),
+            at=row.get("at"), command=" ".join(row["command"]), why=row.get("why"),
+            lines=tuple(lines), replies=state == "asked", door="claude-app")
+
+    def _state(self, row):
+        import time
+
+        if row.get("used"):
+            return "used"
+        if row["state"] == "asked" and time.time() - row["asked"] > self.WAIT_S:
+            return "expired"
+        if row["state"] == "allowed" and time.time() - row["given"] > self.WAIT_S:
+            return "expired"
+        return row["state"]
+
+    def ask_approval(self, module, words, digest, command):
+        import time
+
+        self.calls.append(("ask", module, digest))
+        for row in self.rows.values():
+            if (row["module"], row["digest"]) == (module, digest) and self._state(row) in (
+                    "asked", "allowed", "untold"):
+                if row["state"] == "untold" and self.door:
+                    row["state"] = "asked"
+                return self._approval(row, outcome="again")
+        self.next += 1
+        rid = f"r{self.next}"
+        row = {"id": rid, "module": module, "words": words, "digest": digest,
+               "command": list(command), "state": "asked" if self.door else "untold",
+               "asked": time.time()}
+        self.rows[rid] = row
+        if not self.door:
+            return self._approval(row, outcome="no-door",
+                                  lines=("no-door: no connector identity is set",
+                                         "set one"))
+        return self._approval(row, outcome="asked", lines=(f"request {rid}: sent to "
+                                                           "claude-app",))
+
+    def answer(self, rid, word, words=None, *, by="claude-app", reply="4611686018427387901"):
+        import time
+
+        row = self.rows[rid]
+        row.update(state="allowed" if word == "yes" else "refused", answer=words or word,
+                   by=by, reply=reply, at="2026-12-24T10:00:00.000000Z", given=time.time())
+
+    def age(self, rid, seconds=None):
+        row = self.rows[rid]
+        back = self.WAIT_S + 60 if seconds is None else seconds
+        row["asked"] -= back
+        if "given" in row:
+            row["given"] -= back
+
+    def _row(self, module, rid):
+        row = self.rows.get(rid)
+        return row if row is not None and row["module"] == module else None
+
+    def _unknown(self, module, rid, outcome):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id=rid, module=module, state="unknown", outcome=outcome,
+                               stopped="unknown" if outcome == "refused" else None,
+                               digest=None, question=None, words=None, reply=None, by=None,
+                               at=None, lines=(f"{module} has no request {rid}",))
+
+    def read_approval(self, module, rid):
+        self.calls.append(("read", module, rid))
+        row = self._row(module, rid)
+        if row is None:
+            return self._unknown(module, rid, "read")
+        return self._approval(row, outcome="read")
+
+    def use_approval(self, module, rid, digest):
+        self.calls.append(("use", module, rid))
+        row = self._row(module, rid)
+        if row is None:
+            return self._unknown(module, rid, "refused")
+        state = self._state(row)
+        if state != "allowed":
+            return self._approval(row, outcome="refused", stopped=state)
+        if row["digest"] != digest:
+            return self._approval(row, outcome="refused", stopped="other-digest")
+        row["used"] = True
+        return self._approval(row, outcome="used")
+
+    def free_approval(self, module, rid):
+        self.calls.append(("free", module, rid))
+        row = self._row(module, rid)
+        if row is None:
+            return self._unknown(module, rid, "refused")
+        if not row.get("used"):
+            return self._approval(row, outcome="refused", stopped="unused")
+        row["used"] = False
+        return self._approval(row, outcome="freed")
+
+    def end_approval(self, module, rid, why):
+        self.calls.append(("end", module, rid))
+        row = self._row(module, rid)
+        if row is None:
+            return self._unknown(module, rid, "refused")
+        if self._state(row) not in ("asked", "untold", "allowed"):
+            return self._approval(row, outcome="refused", stopped=self._state(row))
+        row.update(state="ended", why=why)
+        return self._approval(row, outcome="ended")
+
+
 @pytest.fixture
 def config_file(tmp_path):
     """The path of a browsers config file in the test's own folder, not yet written."""

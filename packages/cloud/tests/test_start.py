@@ -90,6 +90,26 @@ def test_it_refuses_an_origin_that_is_not_github(tmp_path):
     assert "has no origin remote" in api.start(root=project(tmp_path / "b", None)).refused
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in ssh is a shell script")
+def test_an_origin_through_an_ssh_alias_names_the_repo_its_host_leads_to(
+        tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "ssh"
+    fake.write_text('#!/bin/sh\ncase "$2" in work-gh) h=ssh.github.com ;; *) h="$2" ;; esac\n'
+                    'printf "user git\\nhostname %s\\nport 443\\n" "$h"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    found = api.start(root=project(tmp_path / "a", "work-gh:acme/api.git"))
+    assert found.ok and found.project == "acme/api"
+    assert found.link.startswith("https://claude.ai/code?repositories=acme/api")
+    monkeypatch.chdir(project(tmp_path / "b", "ssh://git@work-gh/acme/web.git") / "src")
+    assert cli.main(["start"]) == 0
+    assert "repositories=acme/web" in capsys.readouterr().out.splitlines()[-1]
+    found = api.start(root=project(tmp_path / "c", "elsewhere:acme/api.git"))
+    assert "names no GitHub repo" in found.refused and "ssh.github.com" in found.refused
+
+
 def test_a_key_needs_projects(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: name != "projects")
     found = api.start(key="api")

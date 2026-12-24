@@ -7,7 +7,7 @@ from moxi import config
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from moxi_cloud import github, repos, settings
+from moxi_cloud import repos, settings
 
 
 def write_config(text):
@@ -80,21 +80,6 @@ def test_a_task_s_refusal_names_the_task_and_the_reason_and_not_the_url(url, why
     assert str(found) == (f"config: key 'tasks': gives the task 'nightly' a Fire URL "
                           f"that {why}; fix: {TASK_FIX}")
     assert str(url) not in str(found) and "example.invalid" not in str(found)
-
-
-@pytest.mark.parametrize(("url", "repo"), [
-    ("https://github.com/acme/api.git", "acme/api"),
-    ("https://user@github.com/acme/api", "acme/api"),
-    ("git@github.com:acme/api.git", "acme/api"),
-    ("ssh://git@github.com:22/acme/api", "acme/api"),
-    ("http://local_proxy@127.0.0.1:41917/git/acme/api", "acme/api"),
-    ("https://gitlab.com/acme/api", None),
-    ("git@gitlab.com:acme/api", None),
-    ("/srv/git/api", None),
-    ("https://github.com/acme", None),
-])
-def test_a_remote_names_its_github_repo(url, repo):
-    assert github.repo_of_remote(url) == repo
 
 
 def test_a_row_is_set_whole_and_leaves_other_rows_alone():

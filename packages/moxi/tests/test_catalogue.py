@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +57,33 @@ def test_a_module_on_the_not_ready_list_is_marked_unreleased():
     unmarked = [entry.distribution for entry in catalogue.shipped().entries
                 if entry.distribution in not_ready and not entry.unreleased]
     assert unmarked == []
+
+
+# The READMEs a new user installs from. A module's own README may show `moxi install` of
+# itself before its release only beside the `--from` line that works until then.
+INSTALL_READMES = ("README.md", "packages/comms/README.md", "packages/moxi/README.md")
+
+
+def test_each_readme_install_example_names_a_module_moxi_install_takes():
+    root = Path(__file__).resolve().parents[3]
+    if not (root / "pyproject.toml").is_file():
+        pytest.skip("the workspace root isn't here (an installed copy is being tested)")
+    listed = {entry.name: entry for entry in catalogue.shipped().entries}
+    wrong = []
+    for readme in INSTALL_READMES:
+        text = (root / readme).read_text(encoding="utf-8")
+        parts = Path(readme).parts
+        own = parts[1] if parts[0] == "packages" else None
+        for name in sorted(set(re.findall(r"moxi install ([a-z][a-z0-9-]*)", text))):
+            entry = listed.get(name)
+            if entry is None:
+                wrong.append(f"{readme}: {name} is not in the catalogue")
+            elif entry.unreleased and not (
+                    name == own and re.search(rf"^moxi install {name} .*--from ", text,
+                                              re.MULTILINE)):
+                wrong.append(f"{readme}: {name} is unreleased, and no --from line shows "
+                             f"how to install it today")
+    assert wrong == []
 
 
 def test_the_refresh_reads_the_core_release_tags_the_index_and_the_tagged_file():

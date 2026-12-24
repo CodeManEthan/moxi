@@ -33,8 +33,9 @@ folder; without one it uses the git checkout it runs in.
 
 The project's `origin` remote must name a GitHub repo, in one of these forms:
 `https://github.com/<owner>/<name>`, `git@github.com:<owner>/<name>`,
-`ssh://git@github.com/<owner>/<name>`, or an SSH host alias whose hostname is
-`github.com`.
+`ssh://git@github.com/<owner>/<name>`, either SSH form with `ssh.github.com` (GitHub's
+SSH host on port 443), or an SSH host alias whose hostname is `github.com` or
+`ssh.github.com`.
 
 Other modules start sessions through cloud's interface 1, `moxi_cloud.api`:
 `start(*, key=None, root=None, task=None, how="link") -> Started`, which returns every

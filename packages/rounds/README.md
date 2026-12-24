@@ -1690,7 +1690,16 @@ operator, one that switches a timer, is the operator's whatever `needs` says, an
 verdict, as its waiting items are: a row whose id is a switch's restates it, a row with
 a new id whose key an open switch names restates that one, and any other row is a new
 switch of the report's stage. A row with `needs = "none"` records that the setting is
-not a switch, with `what` saying why.
+not a switch, with `what` saying why. A row's `how` becomes the switch's `how`. When it
+differs from the one on record by more than white space, `moxi rounds verdict` records
+the verdict and names the switch, with the old and the new text and the
+`moxi rounds switch ROUND N<n> --how TEXT` that puts the old one back, quoted for the
+platform's shell. While that switch is open, `show` gives one line under it, `how
+before: TEXT   replaced by: REPORT`, and `--json` gives the same under `how_replaced`
+(`before`, `now`, `report`, and `n`, the line of the report's verdict), until
+`moxi rounds switch ROUND N<n> --how TEXT` states it again. After several reports, the
+earlier text is the one `moxi rounds switch` gave last, or the first on record when
+none was, and the report is the last that changed it.
 
 The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
 before the build or after it lands. `on` approves turning it on; `off` keeps it off and
