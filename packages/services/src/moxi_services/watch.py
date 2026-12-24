@@ -4,8 +4,8 @@
 row already has that name: the store holds the name chosen, and it stays) runs a pass
 every 15 minutes. It has no switch: services' run-time declarations (`units.declared()`)
 hold it while any approval, mark or message not yet heard is on record, or a timer's pause
-record holds an entry (`moxi.units.pause_records`), and not otherwise. A pass never removes its own unit; the next changing `moxi services` command
-or install does.
+record holds an entry (`moxi.units.pause_records`), and not otherwise. A pass never
+removes its own unit; the next changing `moxi services` command or install does.
 
 A pass (`run_pass`):
 
@@ -23,9 +23,10 @@ A pass (`run_pass`):
    that no row holds, once each;
 6. finishes the marks and delivers again.
 
-A changing command (`after_command`) finishes marks, tells of each pause that ran out, lets the launcher's requests of ended
-requests go and delivers before its own work and after it, records a yes at `moxi install`, and keeps the watch's unit as the store needs
-it: written again when it is missing, enabled when it is off, each told when the store
+A changing command (`after_command`) finishes marks, tells of each pause that ran out
+(`resume` only after its own work, as it reads its own first), lets the launcher's
+requests of ended requests go and delivers before its own work and after it, records a yes
+at `moxi install`, and keeps the watch's unit as the store needs it: written again when it is missing, enabled when it is off, each told when the store
 says the watch had been written; removed once nothing is left to watch. Nothing it does
 fails the command or changes its exit code.
 
@@ -384,11 +385,13 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
     return 0
 
 
-def after_command(*, before: bool) -> list[str]:
+def after_command(*, before: bool, ends_run_out: bool = True) -> list[str]:
     """What a changing `moxi services` command does around its own work: marks finished,
-    each pause that ran out told and removed (`acts.end_run_out`), the launcher's requests of ended requests let go (`asking.let_go`) and what is owed
-    delivered, and after it also a yes at `moxi install` recorded and the watch's unit
-    kept. Never raises; the lines say what was left."""
+    each pause that ran out told and removed (`acts.end_run_out`), the launcher's
+    requests of ended requests let go (`asking.let_go`) and what is owed delivered, and
+    after it also a yes at `moxi install` recorded and the watch's unit kept. Without
+    `ends_run_out` the pauses are left to the command: `resume` reads its own first, to
+    say that it ran out. Never raises; the lines say what was left."""
     from . import acts
 
     lines: list[str] = []
@@ -397,7 +400,8 @@ def after_command(*, before: bool) -> list[str]:
             if before:
                 return lines
         acts.finish_marks(lines)
-        acts.end_run_out(lines)
+        if ends_run_out:
+            acts.end_run_out(lines)
         if not before:
             take_install_yes(lines)
             keep_unit(lines)

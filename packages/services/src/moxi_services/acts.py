@@ -2010,8 +2010,7 @@ def pause(idents: Sequence[str], *, for_s: float | None = None,
             store.write(lambda conn: None)  # the watch's record, for the watch to keep
             for row, off in checked:
                 lines = _pause_one(row, off=off, me=me, until=until, why=why,
-                                   is_kept=keep is not None)
-                done.append(row.id)
+                                   is_kept=keep is not None, done=done)
                 out.append(Outcome(row.id, "pause", moxi.exit.OK, tuple(lines)))
     except (units.PauseUnreadable, ServicesError, OSError) as exc:
         reason = getattr(exc, "reason", None) or str(exc)
@@ -2020,16 +2019,17 @@ def pause(idents: Sequence[str], *, for_s: float | None = None,
             code = moxi.exit.ERROR
         left = ("; paused already: " + ", ".join(done)) if done else "; none was paused"
         out.append(Outcome(", ".join(r.id for r, _ in checked), "pause", code,
-                           (f"the pause wasn't written: {reason}{left}",),
+                           (f"the pause wasn't finished: {reason}{left}",),
                            "moxi services resume ID ends each one paused, or its time does"
                            if done else None))
     return out
 
 
 def _pause_one(row: Row, *, off: bool, me: dict, until: float | None, why: str,
-               is_kept: bool) -> list[str]:
+               is_kept: bool, done: list[str]) -> list[str]:
     """Write one timer's entry under the core lock, telling first of each of the
-    caller's own entries it replaces that ran out."""
+    caller's own entries it replaces that ran out. Its id joins the list of timers
+    paused once the entry stands, before anything after it can fail."""
     from . import told
 
     module, name = pause_record(row)
@@ -2040,6 +2040,7 @@ def _pause_one(row: Row, *, off: bool, me: dict, until: float | None, why: str,
     now = time.time()
     _owe_ran_out(row.id, row, [e for e in units.pauses(module, name) if replaces(e)], now)
     units.put_pause(module, name, until=until, by=me, why=why, replacing=replaces)
+    done.append(row.id)
     if until is None:
         lines = [f"{row.id} kept off: {why}; `moxi services resume --kept {arg}` ends it"]
         if not me.get("operator"):
@@ -2107,14 +2108,16 @@ def _resume_body(ident: str, *, person: bool, me: dict, kept: bool, lines: list[
         _owe_ran_out(ident, row, [e for e in entries if ends(e)], now)
         removed = units.end_pauses(module, name, ends)
         left = units.pauses(module, name)
-    for entry in removed:
-        if is_same_maker(entry["by"], me) and units.has_run_out(entry, now):
-            lines.append(f"{ident}: your pause had run out at "
-                         f"{moxi.times.near(entry['until'])}, so its runs have gone on "
-                         "since then")
     standing = [e for e in left if not units.has_run_out(e, now)]
+    ran_out = [e for e in removed if units.has_run_out(e, now)]
+    for entry in ran_out:
+        if is_same_maker(entry["by"], me):
+            lines.append(f"{ident}: your pause had run out at "
+                         f"{moxi.times.near(entry['until'])}"
+                         + ("" if standing else ", so its runs have gone on since then"))
     if removed and not standing:
-        lines.append(f"{ident}: the pause is ended; its runs go on at their next time")
+        if len(ran_out) < len(removed) or not lines:
+            lines.append(f"{ident}: the pause is ended; its runs go on at their next time")
         return moxi.exit.OK, None
     if not standing:
         lines.append(f"{ident} is not paused")

@@ -403,8 +403,9 @@ ended in time, and the operator's own, are told to nobody, and one of a timer th
 by then is dropped without a word. The approval watch tells of a pause that ran out, or
 the next `moxi services` command that changes something: each records the message before
 it removes the entry. A pause record with an entry keeps the approval watch declared, so
-`pause` writes services' store and the watch's unit where there are none yet; that takes
-the core lock, and may wait up to 30 s beside an install.
+`pause` writes services' store and the watch's unit where there are none yet. `pause`,
+`resume` and any changing command that finds a pause that ran out take the core lock, and
+may wait up to 30 s for it beside an install.
 
 `start` and `restart` of a paused timer, and Run on the page, are refused (exit 3);
 `enable` of one does its work and says the runs wait. Pausing a timer whose runs were

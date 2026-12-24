@@ -156,6 +156,17 @@ def test_a_second_pause_moves_the_makers_own_end_earlier(notes, agent_as):
     assert entry["until"] == pytest.approx(time.time() + 60, abs=5)
 
 
+def test_another_makers_shorter_pause_leaves_the_longer_one_in_place(notes, agent_as):
+    agent_as("lead-a")
+    acts.pause(["notes/tidy"], for_s=7200)
+    longer = entries()
+    agent_as("lead-b")
+    acts.pause(["notes/tidy"], for_s=60)
+    assert len(entries()) == 2
+    acts.resume(["notes/tidy"])
+    assert entries() == longer
+
+
 def test_the_same_session_is_the_same_maker_when_comms_cant_be_read(notes, agent_as):
     agent_as("lead-a", "s1")
     acts.pause(["notes/tidy"])
@@ -248,6 +259,41 @@ def test_a_resume_after_the_end_tells_of_it_first(notes, agent_as):
     assert owed() == ["the pause of notes/tidy ran out"]
 
 
+def test_the_cli_resume_says_that_the_callers_own_pause_had_run_out(notes, agent_as,
+                                                                    capsys):
+    agent_as("lead-a")
+    store.write(lambda conn: None)
+    _past(**{"name": "lead-a", "comms": "lead-a"})
+    assert cli.main(["resume", "notes/tidy"]) == 0
+    said = capsys.readouterr().out
+    assert "your pause had run out at" in said and "have gone on since then" in said
+    assert "is ended" not in said and "is not paused" not in said
+    assert owed() == ["the pause of notes/tidy ran out"] and entries() == []
+
+
+def test_the_cli_resume_names_both_the_callers_run_out_pause_and_the_one_that_holds(
+        notes, agent_as, capsys):
+    agent_as("lead-b")
+    acts.pause(["notes/tidy"], for_s=600)
+    agent_as("lead-a")
+    _past(**{"name": "lead-a", "comms": "lead-a"})
+    assert cli.main(["resume", "notes/tidy"]) == 0
+    said = capsys.readouterr().out
+    assert "your pause had run out at" in said and "have gone on" not in said
+    assert "others still hold its runs" in said and "lead-b, until" in said
+    assert owed() == ["the pause of notes/tidy ran out"]
+    assert [e["by"]["name"] for e in entries()] == ["lead-b"]
+
+
+def test_a_resume_through_the_cli_tells_of_another_makers_run_out_pause_too(notes,
+                                                                          agent_as):
+    store.write(lambda conn: None)
+    _past(**{"name": "lead-b", "comms": "lead-b"})
+    agent_as("lead-a")
+    assert cli.main(["resume", "notes/tidy"]) == 0
+    assert owed() == ["the pause of notes/tidy ran out"] and entries() == []
+
+
 def test_a_ran_out_pause_of_an_off_timer_or_the_operators_is_dropped_silently(notes):
     store.write(lambda conn: None)
     notes["snapshot.enabled"] = False
@@ -255,6 +301,93 @@ def test_a_ran_out_pause_of_an_off_timer_or_the_operators_is_dropped_silently(no
     _past(**acts.BY_OPERATOR)
     acts.end_run_out([])
     assert owed() == [] and entries() == [] and entries(name="snapshot") == []
+
+
+class Killed(BaseException):
+    """The process ends here: nothing after the step runs, and nothing catches it."""
+
+
+def killed_after(monkeypatch, where, name):
+    """Let `where.name` do its work once, then end the process."""
+    real = getattr(where, name)
+
+    def call(*args, **kwargs):
+        real(*args, **kwargs)
+        raise Killed
+
+    monkeypatch.setattr(where, name, call)
+    return lambda: monkeypatch.setattr(where, name, real)
+
+
+def test_a_pause_killed_once_its_entry_is_written_still_holds_and_ends(
+        notes, agent_as, monkeypatch):
+    agent_as("lead-a")
+    back = killed_after(monkeypatch, acts.units, "put_pause")
+    with pytest.raises(Killed):
+        acts.pause(["notes/tidy", "notes/tidy"], for_s=600)
+    back()
+    assert len(entries()) == 1 and units.pause_of("notes", "tidy").level == "off"
+    assert acts.resume(["notes/tidy"])[0].code == 0 and entries() == []
+
+
+@pytest.mark.parametrize("ends", ["resume", "end_run_out"])
+def test_a_kill_between_the_telling_and_the_removal_tells_twice_never_not_at_all(
+        notes, agent_as, monkeypatch, ends):
+    agent_as("lead-a")
+    store.write(lambda conn: None)
+    _past(**{"name": "lead-a", "comms": "lead-a"})
+
+    def act():
+        return acts.resume(["notes/tidy"]) if ends == "resume" else acts.end_run_out([])
+
+    back = killed_after(monkeypatch, acts, "_owe_ran_out")
+    with pytest.raises(Killed):
+        act()
+    back()
+    assert owed() == ["the pause of notes/tidy ran out"] and len(entries()) == 1
+    act()
+    assert owed() == ["the pause of notes/tidy ran out"] * 2 and entries() == []
+
+
+def test_a_resume_killed_once_the_entry_is_gone_leaves_nothing_to_end(notes, agent_as,
+                                                                     monkeypatch):
+    agent_as("lead-a")
+    acts.pause(["notes/tidy"])
+    back = killed_after(monkeypatch, acts.units, "end_pauses")
+    with pytest.raises(Killed):
+        acts.resume(["notes/tidy"])
+    back()
+    assert entries() == []
+    [out] = acts.resume(["notes/tidy"])
+    assert out.code == 0 and "is not paused" in out.lines[0]
+
+
+def test_a_kept_pause_whose_telling_fails_is_named_as_paused(notes, agent_as, monkeypatch):
+    from moxi_services import told
+
+    agent_as("lead-a")
+
+    def fails(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(told, "pause_kept", fails)
+    [out] = acts.pause(["notes/tidy"], keep="why")
+    assert out.code == 1 and "disk full" in out.lines[0]
+    assert "paused already: notes/tidy" in out.lines[0]
+    assert out.fix.startswith("moxi services resume") and len(entries()) == 1
+
+
+# --- turning on and writing units while paused ----------------------------------------
+
+def test_an_agents_and_the_operators_enable_leave_the_pause_standing(notes, agent_as):
+    assert acts.enable("notes/snapshot", caller=PERSON).code == 0
+    agent_as("lead-a")
+    acts.pause(["notes/snapshot"])
+    before = entries(name="snapshot")
+    for caller in (approvals.other("lead-b", None, store.ASKER_COMMS), PERSON):
+        done = acts.enable("notes/snapshot", caller=caller)
+        assert done.code == 0 and "its runs wait" in done.lines[-1], done
+        assert entries(name="snapshot") == before
 
 
 def test_a_run_by_hand_of_a_paused_timer_is_refused(notes, fake):

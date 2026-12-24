@@ -79,8 +79,9 @@ while anybody's stands: `pause` again moves the caller's own timed end, `resume`
 all. A `resume` that ends nothing of the caller's while somebody else's pause stands names
 it and exits 3. A pause that ran out, and an agent's kept pause, are told to the operator;
 `start` and `restart` of a paused timer are refused. `pause` writes services' store and the
-approval watch's unit when they aren't there yet, which takes the core lock and may wait
-up to 30 s beside an install.
+approval watch's unit when they aren't there yet. `pause`, `resume` and any changing verb
+that finds a pause that ran out take the core lock, and may wait up to 30 s for it beside
+an install.
 
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
@@ -364,7 +365,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
     args.prog = prog
     changing = args.verb in CHANGING
     if changing:
-        _around(before=True)
+        _around(before=True, ends_run_out=args.verb != "resume")
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
@@ -381,11 +382,11 @@ CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", 
                       "remove", "restart", "resume", "revoke", "start", "stop"})
 
 
-def _around(*, before: bool) -> None:
+def _around(*, before: bool, ends_run_out: bool = True) -> None:
     """`watch.after_command`, its lines on standard error. Never fails the command."""
     from . import watch
 
-    for line in watch.after_command(before=before):
+    for line in watch.after_command(before=before, ends_run_out=ends_run_out):
         print(line, file=sys.stderr)
 
 
