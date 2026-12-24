@@ -1750,7 +1750,7 @@ def test_the_shells_component_check_places_every_component_turns_declares():
                                                 assets=assets)
     assert refused == []
     seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", "session")
+    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():
