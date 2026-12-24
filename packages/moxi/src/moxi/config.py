@@ -183,7 +183,9 @@ in that module, is imported only by `moxi config`, and is an object with:
     line     one line said once above its rows
     applies  one line: when a change of a row reaches what reads it
     file(env) -> Path
-             the file that holds the table
+             the file that holds the table. Raises `ConfigError`, a held lock or a
+             `ValueError` when it can't name one; `moxi config` answers them as
+             `change`'s
     keys(env) -> list[dict]
              one dict per row the hook offers, in `moxi config <module> show --json`'s
              shape and named by the row alone; a row may add `warning` and `refused`
@@ -2310,8 +2312,8 @@ def change_table(module: str, key: str, op: str, value=None, *, by: str,
     `<table>.<row>`, and reads no config file. `base`, given, is the stamp the hook's
     `preview` gave, passed on to its `change` (module doc). Raises `ConfigError` with the
     exit code a config key's change would take: 2 for a refusal (an `add` or `remove`, a
-    key that names no row), 3 for a module that is absent or a hook that can't run, 75 for
-    a held lock or a file changed since `base`."""
+    key that names no row, a file the hook's `file` can't name), 3 for a module that is
+    absent or a hook that can't run, 75 for a held lock or a file changed since `base`."""
     _need_by(by, key)
     from . import files, modules
 
@@ -2324,7 +2326,12 @@ def change_table(module: str, key: str, op: str, value=None, *, by: str,
                        if found.state == modules.ABSENT else
                        f"`moxi config {module}` lists its settings", 3, key)
     hook = table_hooks(found)[table]
-    path = hook.file(env)
+    try:
+        path = hook.file(env)
+    except ConfigError as exc:
+        raise _keyed(exc, row, key) from None
+    except (files.LockTimeout, ValueError) as exc:
+        raise _edit_refused(exc, None, key) from None
     if op in ("add", "remove"):
         raise ConfigError(path, key, f"is a row of {module}'s {table} table, which takes "
                           "a whole value", "change the whole value")

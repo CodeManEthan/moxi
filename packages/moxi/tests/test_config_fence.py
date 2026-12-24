@@ -171,10 +171,16 @@ class _FileRaises(_Rows):
         return super().file(env)
 
 
+class _KeysAlone(_FileRaises):
+    def keys(self, env):
+        return [{"name": "backup", "doc": "A row.", "value": "tar", "source": "file"}]
+
+
 NO_PREVIEW = _NoPreview()
 NO_BASE = _NoBase()
 PLAIN = _Plain()
 FILE_RAISES = _FileRaises()
+KEYS_ALONE = _KeysAlone()
 '''
 
 
@@ -667,29 +673,70 @@ def test_judged_answers_a_previews_lock_or_bad_file_as_the_files_refusal(demo, v
     assert said in str(caught.value) and not isinstance(caught.value, config.FenceBroken)
 
 
-@pytest.fixture
-def file_raises(demo, site, monkeypatch):
+@pytest.fixture(params=["FILE_RAISES"])
+def file_raises(demo, site, monkeypatch, request):
     """`demo` with the table `rows` kept by a hook whose `file` raises as
-    `DEMO_FILE_RAISES` says."""
+    `DEMO_FILE_RAISES` says: `FILE_RAISES`, whose rows are read through `file`, or, as the
+    param, `KEYS_ALONE`, which lists its rows without it."""
     site.module("demo", SETTINGS="'settings.toml'", CONFIG_FENCE="'moxi_demo.fence:fence'",
-                CONFIG_TABLES="{'rows': 'moxi_demo.rows:FILE_RAISES'}")
+                CONFIG_TABLES=f"{{'rows': 'moxi_demo.rows:{request.param}'}}")
     modules.reset()
     demo.raising = lambda how: monkeypatch.setenv("DEMO_FILE_RAISES", how)
     return demo
 
 
-@pytest.mark.parametrize(("how", "code", "said"), [
-    ("bad", 2, "has no file to name"),
-    ("crash", 3, "can't name its file (the file broke)"),
+#: What `moxi config set demo rows.backup tar` says and exits when the hook's `file` raises
+#: a ConfigError, a ValueError or a held lock, for the person and for an agent alike.
+FILE_REFUSALS = [
+    ("bad", 2, "key 'rows.backup': has no file to name"),
+    ("invalid", 2, "cannot be written as TOML (the rows file is not valid)"),
     ("locked", 75, "is locked by pid 4242"),
+]
+
+
+@pytest.mark.parametrize(("person", "how", "code", "said"), [
+    *((person, *refusal) for person in (False, True) for refusal in FILE_REFUSALS),
+    # The agent's change stops at the fence; the person's goes on to the hook's crash.
+    (False, "crash", 3, "can't name its file (the file broke)"),
 ])
 def test_a_table_hooks_file_that_raises_ends_as_a_refusal_not_a_traceback(
-        file_raises, capsys, how, code, said):
+        file_raises, capsys, person, how, code, said):
+    if person:
+        as_person(file_raises)
     before = snapshot(file_raises)
     file_raises.raising(how)
     got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")
     assert got == code and said in err and "Traceback" not in out + err
     assert snapshot(file_raises) == before and file_raises.launcher.asked == []
+
+
+@pytest.mark.parametrize("how", [refusal[0] for refusal in FILE_REFUSALS])
+def test_a_table_hooks_file_that_raises_refuses_the_change_itself(file_raises, how):
+    file_raises.raising(how)
+    code, said = next((code, said) for name, code, said in FILE_REFUSALS if name == how)
+    with pytest.raises(config.ConfigError) as caught:
+        config.change_table("demo", "rows.backup", "set", "tar", by="cli")
+    assert caught.value.exit_code == code and said in str(caught.value)
+    assert not isinstance(caught.value, config.FenceBroken)
+
+
+@pytest.mark.parametrize("file_raises", ["FILE_RAISES", "KEYS_ALONE"], indirect=True)
+@pytest.mark.parametrize(("how", "said"), [
+    ("bad", "has no file to name"),
+    ("invalid", "cannot be written as TOML (the rows file is not valid)"),
+    ("locked", "is locked by pid 4242"),
+])
+def test_show_says_a_table_hooks_file_that_raises_as_the_tables_error(
+        file_raises, capsys, how, said):
+    file_raises.raising(how)
+    code, out, err = run(capsys, "config", "demo")
+    assert code == 1 and "Traceback" not in out + err
+    assert f"# Demo rows: (no file)\n    error: {said}" in out
+    code, out, err = run(capsys, "config", "demo", "show", "--json")
+    assert code == 1 and "Traceback" not in out + err
+    rows = json.loads(out)[-1]
+    assert rows["name"] == "rows" and said in rows["table_error"]
+    assert rows["table_file"] is None
 
 
 @pytest.mark.parametrize(("how", "said", "broken"), [

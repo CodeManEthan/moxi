@@ -9644,3 +9644,4 @@ moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup
 moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "locked")	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	config.change_table("demo", "rows.backup", "set", "tar", by="cli")	keep	set	set
