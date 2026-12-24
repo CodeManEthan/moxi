@@ -4,11 +4,12 @@ source gives (`last_context`, `first_context`)."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from moxi_sessions import api
+from moxi_sessions import api, muse
 from moxi_sessions.catalog import Catalog
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.shape import UNKNOWN
@@ -17,6 +18,11 @@ PARENT = "01a2a776-87bc-7553-be4e-e39f96807a03"
 CHILD = "01a2a776-8c6e-7a11-937c-14210ddc86b4"
 GRAND = "01a2a776-9123-7232-9b0c-93434913ae71"
 GROUP = "%2Fwork%2Fproj"
+
+
+def _posix(path: str) -> str:
+    """`path` with forward slashes, so a suffix check reads the same on Windows."""
+    return Path(path).as_posix()
 
 
 def _grok_line(kind: str, *, total: int | None = None, at: int = 1, **update) -> str:
@@ -89,7 +95,7 @@ def test_grok_helper_in_another_project_dir_and_a_missing_one(grok_root: Path) -
     assert listing.state == "listed"
     assert {e.agent_id for e in listing} == {CHILD, GRAND, elsewhere}
     assert dict(listing.unreadable_parts)[missing] == "its updates file is not there"
-    assert any(path.endswith("broken/meta.json") for path, _ in listing.unreadable_parts)
+    assert any(_posix(path).endswith("broken/meta.json") for path, _ in listing.unreadable_parts)
 
 
 def test_grok_with_no_subagents_dir_is_none(tmp_path: Path) -> None:
@@ -106,6 +112,77 @@ def test_grok_sources_give_helpers_as_subagents_with_their_parent(grok_root: Pat
     since = api.sources("grok", root=grok_root, heads=False, modified_since=0.0)
     assert {e.source.session_id: e.kind for e in since} == {
         PARENT: "main", CHILD: "subagent", GRAND: "subagent"}
+
+
+def test_a_grok_child_whose_parent_has_no_transcript_is_a_main_session(tmp_path: Path) -> None:
+    root = tmp_path / "grok" / "sessions"
+    parent = root / GROUP / PARENT
+    parent.mkdir(parents=True)
+    _tie(parent, CHILD)
+    _grok_session(root, CHILD, _calls(2007))
+    listing = api.sources("grok", root=root, heads=False)
+    assert {e.source.session_id: (e.kind, e.parent_id, e.source.agent_id) for e in listing} == {
+        CHILD: ("main", None, None)}
+    assert listing.unreadable == ()
+    gathered = Catalog({"grok": root}).gather()
+    assert [(e.session, e.subagents) for e in gathered.entries if e.harness == "grok"] == [
+        (CHILD, 0)]
+
+
+def test_a_grok_child_whose_parent_transcript_cannot_be_read_is_a_main_session(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "grok" / "sessions"
+    parent = _grok_session(root, PARENT, _calls(5))
+    _grok_session(root, CHILD, _calls(5))
+    _tie(parent, CHILD)
+    blocked = str(parent / "updates.jsonl")
+    real = os.stat
+
+    def blocked_stat(path, *args, **kwargs):
+        if os.fspath(path) == blocked:
+            raise OSError(13, "Permission denied", blocked)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", blocked_stat)
+    listing = api.sources("grok", root=root, heads=False)
+    assert {e.source.session_id: (e.kind, e.parent_id) for e in listing} == {
+        CHILD: ("main", None)}
+    assert any(_posix(path).endswith(f"{PARENT}/updates.jsonl") for path, _ in listing.unreadable)
+
+
+def test_a_grok_child_stays_a_subagent_when_its_parent_is_older_than_asked(
+        tmp_path: Path) -> None:
+    root = tmp_path / "grok" / "sessions"
+    parent = _grok_session(root, PARENT, _calls(5))
+    _grok_session(root, CHILD, _calls(5))
+    _tie(parent, CHILD)
+    os.utime(parent / "updates.jsonl", (1_000, 1_000))
+    os.utime(root / GROUP / CHILD / "updates.jsonl", (3_000, 3_000))
+    listing = api.sources("grok", root=root, heads=False, modified_since=2_000)
+    assert {e.source.session_id: (e.kind, e.parent_id) for e in listing} == {
+        CHILD: ("subagent", PARENT)}
+
+
+def test_a_grok_child_stays_a_subagent_when_its_parent_is_held_by_an_earlier_root(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live = tmp_path / "live"
+    later = tmp_path / "later"
+    parent = _grok_session(live, PARENT, _calls(5))
+    _tie(parent, CHILD)
+    later_parent = _grok_session(later, PARENT, _calls(5))
+    _tie(later_parent, CHILD)
+    _grok_session(later, CHILD, _calls(5))
+    os.utime(later_parent / "updates.jsonl", (1_000, 1_000))
+    os.utime(later / GROUP / CHILD / "updates.jsonl", (3_000, 3_000))
+    from moxi_sessions.source import LIVE, HarnessRoot
+
+    monkeypatch.setattr(
+        "moxi_sessions.find.harness_roots",
+        lambda harness: (HarnessRoot(live, LIVE), HarnessRoot(later, LIVE)))
+    listings = api.corpus("grok", since={str(later): 2_000}, heads=False)
+    assert {e.source.session_id: e.kind for e in listings[0]} == {PARENT: "main"}
+    assert {e.source.session_id: (e.kind, e.parent_id) for e in listings[1]} == {
+        CHILD: ("subagent", PARENT)}
 
 
 def test_catalog_lists_grok_helpers_under_their_session(grok_root: Path,
@@ -206,7 +283,7 @@ def test_muse_listing_names_the_bound_helper_by_its_subagent_id(muse_root: Path)
     assert listing.state == "listed"
     (entry,) = listing.entries
     assert entry.agent_id == M_AGENT
-    assert entry.source.path.endswith(f"subagent/{M_CHILD}/session.jsonl")
+    assert _posix(entry.source.path).endswith(f"subagent/{M_CHILD}/session.jsonl")
     assert (entry.source.session_id, entry.source.agent_id) == (M_PARENT, M_AGENT)
     assert listing.unreadable_parts == ()
     assert api.subagents(entry.source).state == "none"
@@ -220,7 +297,7 @@ def test_muse_subagent_dir_no_line_binds_is_unreadable_never_guessed(muse_root: 
     assert [e.agent_id for e in listing] == [M_AGENT]
     assert listing.unreadable_parts == ((str(stray), "no line of the session binds it"),)
     sources = api.sources("muse", root=muse_root, heads=False)
-    assert any(path.endswith("subagent/stray") for path, _ in sources.unreadable)
+    assert any(_posix(path).endswith("subagent/stray") for path, _ in sources.unreadable)
     assert len([e for e in sources if e.kind == "subagent"]) == 1
 
 
@@ -256,6 +333,126 @@ def test_muse_context_is_the_requests_input(muse_root: Path) -> None:
     assert first.tokens == 2000
 
 
+def _muse_at(root: Path, session_id: str,
+             children: tuple[tuple[str, str], ...] = (),
+             stray: str | None = None) -> Path:
+    """One Muse session under `root`, and return its session file."""
+    session_dir = root / "2026" / "12" / "24" / session_id
+    session_dir.mkdir(parents=True)
+    lines = [_completed(1, 2000)]
+    for n, (child, agent) in enumerate(children, start=2):
+        lines.append(_bound(n, child, agent))
+        child_file = session_dir / "subagent" / child / "session.jsonl"
+        child_file.parent.mkdir(parents=True)
+        child_file.write_text(_completed(1, 1000) + "\n")
+    if stray is not None:
+        (session_dir / "subagent" / stray).mkdir(parents=True)
+    path = session_dir / "session.jsonl"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _count_bound(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The session files `bound_helpers` reads while this test lists."""
+    seen: list[str] = []
+    real = muse.bound_helpers
+
+    def counting(path, end=None):
+        seen.append(str(path))
+        return real(path, end)
+
+    monkeypatch.setattr(muse, "bound_helpers", counting)
+    return seen
+
+
+def test_a_newer_muse_helper_of_an_older_parent_is_listed(tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    parent = _muse_at(root, M_PARENT, ((M_CHILD, M_AGENT),))
+    os.utime(parent, (1_000, 1_000))
+    os.utime(parent.parent / "subagent" / M_CHILD / "session.jsonl", (3_000, 3_000))
+    listing = api.sources("muse", root=root, heads=False, modified_since=2_000)
+    assert [(e.kind, e.source.session_id, e.source.agent_id, e.parent_id) for e in listing] == [
+        ("subagent", M_PARENT, M_AGENT, M_PARENT)]
+    assert listing.unreadable == ()
+
+
+def test_an_older_muse_helper_of_a_newer_parent_is_left_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "sessions"
+    parent = _muse_at(root, M_PARENT, ((M_CHILD, M_AGENT),))
+    os.utime(parent, (3_000, 3_000))
+    os.utime(parent.parent / "subagent" / M_CHILD / "session.jsonl", (1_000, 1_000))
+    seen = _count_bound(monkeypatch)
+    listing = api.sources("muse", root=root, heads=False, modified_since=2_000)
+    assert [(e.kind, e.parent_id) for e in listing] == [("main", None)]
+    assert seen == []
+
+
+def test_an_old_muse_parent_whose_helpers_are_all_old_is_not_read(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "sessions"
+    parent = _muse_at(root, M_PARENT, ((M_CHILD, M_AGENT),))
+    os.utime(parent, (1_000, 1_000))
+    os.utime(parent.parent / "subagent" / M_CHILD / "session.jsonl", (1_000, 1_000))
+    seen = _count_bound(monkeypatch)
+    listing = api.sources("muse", root=root, heads=False, modified_since=2_000)
+    assert list(listing) == []
+    assert listing.unreadable == ()
+    assert seen == []
+
+
+def test_an_unbound_muse_child_dir_is_named_when_its_file_passes_the_filter(
+        tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    parent = _muse_at(root, M_PARENT, ((M_CHILD, M_AGENT),), stray="stray")
+    stray = parent.parent / "subagent" / "stray"
+    (stray / "session.jsonl").write_text(_completed(1, 10) + "\n")
+    empty = parent.parent / "subagent" / "empty"
+    empty.mkdir()
+    whole = api.sources("muse", root=root, heads=False)
+    named = [_posix(path) for path, _why in whole.unreadable]
+    assert any(path.endswith("subagent/stray") for path in named)
+    assert any(path.endswith("subagent/empty") for path in named)
+    os.utime(parent, (1_000, 1_000))
+    os.utime(parent.parent / "subagent" / M_CHILD / "session.jsonl", (1_000, 1_000))
+    os.utime(stray / "session.jsonl", (3_000, 3_000))
+    filtered = api.sources("muse", root=root, heads=False, modified_since=2_000)
+    assert [e.kind for e in filtered] == []
+    filtered_paths = [_posix(path) for path, _why in filtered.unreadable]
+    assert any(path.endswith("subagent/stray") for path in filtered_paths)
+    assert not any(path.endswith("subagent/empty") for path in filtered_paths)
+
+
+def test_a_listed_helper_of_an_old_muse_parent_is_held_for_a_later_root(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live = tmp_path / "live"
+    later = tmp_path / "later"
+    parent = _muse_at(live, M_PARENT, ((M_CHILD, M_AGENT),))
+    os.utime(parent, (1_000, 1_000))
+    os.utime(parent.parent / "subagent" / M_CHILD / "session.jsonl", (3_000, 3_000))
+    other = "01a2a6e1-dd00-7cf3-b5ae-a1f0df7a3198"
+    other_child = "01a2a6e1-dd01-7f5c-8674-cb2a97e23ba5"
+    other_agent = "01a2a6e1-dd02-7210-a7ad-c62e5ffb7fc7"
+    other_file = _muse_at(live, other)
+    os.utime(other_file, (3_000, 3_000))
+    later_parent = _muse_at(later, M_PARENT, ((M_CHILD, M_AGENT),))
+    os.utime(later_parent, (4_000, 4_000))
+    os.utime(later_parent.parent / "subagent" / M_CHILD / "session.jsonl", (4_000, 4_000))
+    other_copy = _muse_at(later, other, ((other_child, other_agent),))
+    os.utime(other_copy, (1_000, 1_000))
+    os.utime(other_copy.parent / "subagent" / other_child / "session.jsonl", (4_000, 4_000))
+    from moxi_sessions.source import LIVE, HarnessRoot
+
+    monkeypatch.setattr(
+        "moxi_sessions.find.harness_roots",
+        lambda harness: (HarnessRoot(live, LIVE), HarnessRoot(later, LIVE)))
+    listings = api.corpus("muse", since={str(live): 2_000, str(later): 2_000}, heads=False)
+    live_rows = sorted((e.kind, e.source.session_id, e.source.agent_id) for e in listings[0])
+    assert live_rows == [("main", other, None), ("subagent", M_PARENT, M_AGENT)]
+    assert [(e.kind, e.source.session_id) for e in listings[1]] == []
+    assert listings[1].shadowed == 2
+
+
 # --- the page ------------------------------------------------------------------------------
 
 def test_page_opens_a_muse_helper_under_its_session(muse_root: Path,
@@ -268,7 +465,7 @@ def test_page_opens_a_muse_helper_under_its_session(muse_root: Path,
     assert entry["route"] == f"muse/{M_PARENT}/{M_AGENT}"
     opened = window("muse", M_PARENT, f"&agent={M_AGENT}")
     assert opened["agent"] == M_AGENT
-    assert opened["path"].endswith(f"subagent/{M_CHILD}/session.jsonl")
+    assert _posix(opened["path"]).endswith(f"subagent/{M_CHILD}/session.jsonl")
 
 
 def test_page_opens_a_grok_helper_at_its_own_id(grok_root: Path,

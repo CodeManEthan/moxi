@@ -2076,9 +2076,12 @@ Interface 21 is interface 20 plus Grok Build's and Muse Code's helpers. `subagen
 lists them: a Grok session's from its `subagents/<id>/meta.json` files, a Muse
 session's from the `child_session_bound` lines of its file, each read from
 `subagent/<child>/session.jsonl`. `sources()` gives each as a `subagent` with its
-parent (`Listed.parent_id`), so the list shows it under its session; a Grok helper was
-a main session of its own before. `ToolCall.context_tokens` is the size Grok writes on
-each tool call's line, its input plus that call's output; it is never a request, so no
+parent (`Listed.parent_id`), so the list shows it under its session. A Grok child stays
+a main session when the session that ties it has no transcript of its own in the walk;
+a parent that is only older than asked, or held by an earlier root, still makes it a
+subagent. A Grok helper was a main session of its own before.
+`ToolCall.context_tokens` is the size Grok writes on each tool call's line, its input
+plus that call's output; it is never a request, so no
 token count or cost moves. `last_context(source)` and `first_context(source)` give the
 newest and the first size a source's own chain gives (`ContextSize`): a Grok tool
 call's `context_tokens`, else a request's input count. A module that reads any of these

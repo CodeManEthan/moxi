@@ -773,11 +773,12 @@ def _opencode_sources(database: Path, modified_since: float | None) -> Listing:
 
 
 def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
-    """Each session's `updates.jsonl`: a `subagent` when a session folder's `subagents`
-    folder ties it to that session (`grok.helper_links`), with that session as its
-    parent, else `main`. The ties are read for every session, whatever its time, so
-    `modified_since` changes no session's kind; a tie that can't be read is named in
-    `unreadable`, and its child is then listed as `main`."""
+    """Each session's `updates.jsonl`: a `subagent` when a session this walk found (its
+    own `updates.jsonl` could be stat'd, so it is in `found`) ties it
+    (`grok.helper_links`), with that session as its parent, else `main`. A parent that
+    is found but older than `modified_since`, or in `shadow`, still counts, so the time
+    filter changes no session's kind. A tie that can't be read is named in `unreadable`,
+    and its child is then listed as `main`."""
     found: list[tuple[str, Path, os.stat_result, tuple | None]] = []
     parents: dict[str, str] = {}
     for group in walk.entries(root):
@@ -786,14 +787,6 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
         for session_dir in walk.entries(Path(group.path), listed=True):
             if not (_is_dir(session_dir) and claude.SAFE_ID_RE.match(session_dir.name)):
                 continue
-            links, parts, unlisted = grok.helper_links(Path(session_dir.path))
-            if unlisted is not None:
-                walk.unreadable.append((walk.rel(Path(session_dir.path) / grok.HELPERS_DIR),
-                                        unlisted))
-            walk.unreadable.extend((walk.rel(path), why) for path, why in parts)
-            for child, _meta in links:
-                if child != session_dir.name:
-                    parents.setdefault(child, session_dir.name)
             updates = Path(session_dir.path) / "updates.jsonl"
             try:
                 st = updates.stat()
@@ -811,6 +804,14 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
             except OSError as exc:
                 walk.unreadable.append((walk.rel(summary), exc.strerror or str(exc)))
                 sidecar_stat = None
+            links, parts, unlisted = grok.helper_links(Path(session_dir.path))
+            if unlisted is not None:
+                walk.unreadable.append((walk.rel(Path(session_dir.path) / grok.HELPERS_DIR),
+                                        unlisted))
+            walk.unreadable.extend((walk.rel(path), why) for path, why in parts)
+            for child, _meta in links:
+                if child != session_dir.name:
+                    parents.setdefault(child, session_dir.name)
             found.append((session_dir.name, updates, st, sidecar_stat))
     out = []
     for session_id, updates, st, sidecar_stat in found:
@@ -830,6 +831,14 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
 
 
 def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Every Muse session file (`YYYY/MM/DD/<id>/session.jsonl`) as `main`, and each
+    helper file its session binds (`_muse_helpers`) as `subagent`. Under
+    `modified_since` a helper file is kept by its own mtime, never its parent's, so a
+    newer helper of an older parent is listed and an older helper of a newer parent is
+    not. The parent's file is read for its bindings only when a helper file passes that
+    filter. A session in `shadow` keeps its helpers out, whatever their time. A parent
+    the filter leaves out is held when a helper of it is listed, so a later root does
+    not list that helper again."""
     out = []
     for year in walk.entries(root):
         if not _is_dir(year):
@@ -851,27 +860,54 @@ def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                     except OSError as exc:
                         walk.unreadable.append((walk.rel(path), exc.strerror or str(exc)))
                         continue
-                    if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+                    session_id = session_dir.name
+                    parent_fresh = (walk.since_ns is None
+                                    or st.st_mtime_ns >= walk.since_ns)
+                    if session_id in walk.shadow:
+                        if parent_fresh or _muse_helper_passes(walk, Path(session_dir.path)):
+                            walk.shadowed += 1
                         continue
-                    if session_dir.name in walk.shadow:
-                        walk.shadowed += 1
-                        continue
-                    walk.held.add(session_dir.name)
-                    source = Source(MUSE, str(path), session_dir.name)
-                    header = walk.header(source, st.st_size, muse_header) if heads else None
-                    out.append(_listed(source, "main", walk, st, header=header))
-                    out.extend(_muse_helpers(walk, Path(session_dir.path), path,
-                                             session_dir.name, heads=heads))
+                    if parent_fresh:
+                        walk.held.add(session_id)
+                        source = Source(MUSE, str(path), session_id)
+                        header = (walk.header(source, st.st_size, muse_header)
+                                  if heads else None)
+                        out.append(_listed(source, "main", walk, st, header=header))
+                    helpers = _muse_helpers(walk, Path(session_dir.path), path, session_id,
+                                            heads=heads)
+                    if helpers:
+                        walk.held.add(session_id)
+                    out.extend(helpers)
     return out
+
+
+def _muse_helper_passes(walk: _Walk, session_dir: Path) -> bool:
+    """Whether a helper file under `session_dir` is new enough for `modified_since`."""
+    helpers = session_dir / muse.HELPERS_DIR
+    try:
+        children = [entry for entry in os.scandir(helpers) if _is_dir(entry)]
+    except OSError:
+        return False
+    for child in children:
+        try:
+            st = (Path(child.path) / "session.jsonl").stat()
+        except OSError:
+            continue
+        if walk.since_ns is None or st.st_mtime_ns >= walk.since_ns:
+            return True
+    return False
 
 
 def _muse_helpers(walk: _Walk, session_dir: Path, path: Path, session_id: str, *,
                   heads: bool) -> list[Listed]:
     """A Muse session's helpers' files, each a `subagent` under its session: one
     `subagent/<child>/session.jsonl` per child the session's file binds
-    (`muse.bound_helpers`), its `agent_id` the bound `subagent_id`. A folder there that
-    no line binds is named in `unreadable`, since its agent id isn't known. The session's
-    file is read only when it has a `subagent` folder."""
+    (`muse.bound_helpers`), its `agent_id` the bound `subagent_id`. Under
+    `modified_since` each helper file is kept by its own mtime, the session's file is
+    read for those bindings only when a helper file passes the filter, and a folder no
+    line binds is named in `unreadable` only then. With no `modified_since`, a folder
+    no line binds is named even when it holds no file. The session's file is read only
+    when it has a `subagent` folder."""
     helpers = session_dir / muse.HELPERS_DIR
     try:
         children = [entry for entry in os.scandir(helpers) if _is_dir(entry)]
@@ -882,18 +918,34 @@ def _muse_helpers(walk: _Walk, session_dir: Path, path: Path, session_id: str, *
         return []
     if not children:
         return []
-    try:
-        bound = muse.bound_helpers(path)
-    except OSError as exc:
-        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
-        return []
-    out = []
-    for child in sorted(children, key=lambda entry: entry.name):
-        agent_id = bound.get(child.name)
+    ordered = sorted(children, key=lambda entry: entry.name)
+    if walk.since_ns is None:
+        try:
+            bound = muse.bound_helpers(path)
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+            return []
+        out = []
+        for child in ordered:
+            agent_id = bound.get(child.name)
+            child_path = Path(child.path) / "session.jsonl"
+            if agent_id is None:
+                walk.unreadable.append((walk.rel(child.path),
+                                        "no line of the session binds it"))
+                continue
+            try:
+                st = child_path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                walk.unreadable.append((walk.rel(child_path), exc.strerror or str(exc)))
+                continue
+            out.append(_muse_helper_listed(walk, child_path, session_id, agent_id, st,
+                                           heads=heads))
+        return out
+    passing: list[tuple[os.DirEntry, Path, os.stat_result]] = []
+    for child in ordered:
         child_path = Path(child.path) / "session.jsonl"
-        if agent_id is None:
-            walk.unreadable.append((walk.rel(child.path), "no line of the session binds it"))
-            continue
         try:
             st = child_path.stat()
         except FileNotFoundError:
@@ -901,11 +953,33 @@ def _muse_helpers(walk: _Walk, session_dir: Path, path: Path, session_id: str, *
         except OSError as exc:
             walk.unreadable.append((walk.rel(child_path), exc.strerror or str(exc)))
             continue
-        source = Source(MUSE, str(child_path), session_id, agent_id)
-        header = walk.header(source, st.st_size, muse_header) if heads else None
-        out.append(_listed(source, "subagent", walk, st, header=header,
-                           parent_id=session_id))
+        if st.st_mtime_ns < walk.since_ns:
+            continue
+        passing.append((child, child_path, st))
+    if not passing:
+        return []
+    try:
+        bound = muse.bound_helpers(path)
+    except OSError as exc:
+        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+        return []
+    out = []
+    for child, child_path, st in passing:
+        agent_id = bound.get(child.name)
+        if agent_id is None:
+            walk.unreadable.append((walk.rel(child.path), "no line of the session binds it"))
+            continue
+        out.append(_muse_helper_listed(walk, child_path, session_id, agent_id, st,
+                                       heads=heads))
     return out
+
+
+def _muse_helper_listed(walk: _Walk, child_path: Path, session_id: str, agent_id: str,
+                        st: os.stat_result, *, heads: bool) -> Listed:
+    """One helper file as a `subagent` under `session_id`."""
+    source = Source(MUSE, str(child_path), session_id, agent_id)
+    header = walk.header(source, st.st_size, muse_header) if heads else None
+    return _listed(source, "subagent", walk, st, header=header, parent_id=session_id)
 
 
 def _antigravity_parents(links: Mapping[str, list[str]]) -> dict[str, str]:
