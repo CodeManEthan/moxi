@@ -3,13 +3,15 @@ judges' time starts."""
 
 from __future__ import annotations
 
+import io
+import json
 import sys
 import threading
 import types
 
 import pytest
 
-from moxi_turns import guards
+from moxi_turns import guards, guards_ping
 from moxi_turns.guards import Found, Guard, Loaded, On, ToolCall
 from moxi_turns.guards.run import GuardRunner
 
@@ -117,3 +119,32 @@ def test_a_judge_that_does_not_import_breaks_its_guard_after_load_judges():
     finally:
         runner.close()
     assert "its module did not load: ModuleNotFoundError" in answer.breaks[0].why
+
+
+def test_the_log_names_the_guard_whose_modules_still_load_at_the_wall(
+        tmp_path, monkeypatch, caplog):
+    release = threading.Event()
+    module = types.ModuleType("one_call_judge")
+    module.judge = lambda call: None
+    module.first = lambda call: release.wait(20)
+    monkeypatch.setitem(sys.modules, "one_call_judge", module)
+    space = types.SimpleNamespace(LOADS_FIRST={"g": "one_call_judge:first"})
+    on = (On(found("f", judge="one_call_judge:judge"), ("list",)),
+          On(found("g", space=space, judge="one_call_judge:judge"), ("list",)))
+    runner = GuardRunner("codex", env={}, settings=lambda: ([], 3000), watched=False,
+                         load=lambda listed: Loaded(on=on), warms=False,
+                         seen_path=tmp_path / "seen.json",
+                         record=lambda *a: None, clear=lambda *a: None)
+    call = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"},
+            "tool_use_id": "c", "cwd": "/"}
+    out = io.StringIO()
+    try:
+        guards_ping.run("codex", stream=io.StringIO(json.dumps(call)), out=out,
+                        guards=runner, wait_s=1.5, seen_path=tmp_path / "seen.json")
+    finally:
+        release.set()
+        for worker in threading.enumerate():
+            if worker.name == "turns-guards-ping":
+                worker.join(5)
+    assert out.getvalue() == ""                         # both guards allow on an error
+    assert "the modules of mod.g's judge were still loading" in caplog.text

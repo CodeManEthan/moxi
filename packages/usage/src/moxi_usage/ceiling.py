@@ -329,6 +329,22 @@ def reset() -> None:
 def judge(call):
     """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`. Raises
     what `decide` raises, logged once per kind."""
+def load_first(call) -> None:
+    """Import what `judge` imports as it judges `call`, by the call and the scopes, for a
+    process that judges one call and ends (turns' `LOADS_FIRST`). It reads usage's config
+    and no record, marker or price; a call the ceiling doesn't judge loads no more."""
+    if _text(getattr(call, "agent_id", None)) is None:
+        return
+    r = rules()
+    if not r.active or getattr(call, "tool", None) in r.return_tools:
+        return
+    from .stop import load_reading
+
+    load_reading(call, ("Source", "find", "last_request", "records", "records_since",
+                        "subagents"),
+                 commits=any(scope.stop_at_commit for scope in r.scopes))
+
+
     try:
         return decide(call)
     except Unchecked:

@@ -490,6 +490,8 @@ class GuardRunner:
                  acp_match: bool = False, in_endpoint: bool = True, warms: bool = True):
         self.harness = harness
         self.warms = warms
+        #: The guard whose judge `load_judges` is importing, None outside it.
+        self.loading: str | None = None
         #: The call `reload` was given, as `(tool, agent id, input)`, while it loads.
         self._for_call: tuple[str, str | None, Mapping[str, Any]] | None = None
         self.in_endpoint = in_endpoint
@@ -799,6 +801,7 @@ class GuardRunner:
         for e in self.entries:
             if e.id not in wanted or not e.judge or e.found is None:
                 continue
+            self.loading = e.id
             try:
                 if self._import_judge(e):
                     first = loads_first(e.found)
@@ -807,6 +810,7 @@ class GuardRunner:
             except BaseException as exc:  # noqa: BLE001 - the judge meets it, in its own time
                 log.info("guards: %s's modules did not load first: %s: %s", e.id,
                          type(exc).__name__, exc)
+            self.loading = None
 
     def _needs(self) -> Callable[[Found], bool] | None:
         """For the loader: whether a guard could change what is decided about the call

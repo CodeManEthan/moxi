@@ -218,6 +218,48 @@ def test_the_guard_reads_a_compaction_past_the_warn_mark_without_a_listener(wher
     assert stop.latched("claude", SESSION)["mark"] == "1x"
 
 
+def test_a_batch_reads_the_model_table_once_and_a_new_window_counts_at_the_next_call(
+        where, monkeypatch):
+    from moxi_usage import models
+
+    transcript = marked_record(request_at=55_000)          # under 1.5x
+    reads, real = [], models.table
+    monkeypatch.setattr(models, "table", lambda env=None: reads.append(1) or real(env))
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    made = call(where, env=env, record_path=str(transcript.path))
+    assert stop.decide(made) is None
+    assert len(reads) == 1                                 # five requests, one table
+    small = Path(settings_file()).read_text(encoding="utf-8").replace("100000", "50000")
+    write_config(small)
+    transcript.user("go")
+    transcript.assistant("ok", usage=sessions.testing.usage(
+        input_tokens=54_000, cache_read=1_000, cache_write=0), model="claude-small-window")
+    transcript.flush()
+    assert stop.decide(made) is not None                   # the same process
+    assert stop.latched("claude", SESSION)["threshold"] == 45_000
+
+
+def test_a_percent_mark_is_worked_out_from_the_table_it_is_given():
+    from moxi_usage import models
+
+    write_config('[[model]]\nid = "claude-small-window"\nwindow = 100000\n')
+    given = models.table()
+    write_config('[[model]]\nid = "claude-small-window"\nwindow = 50000\n')
+    fold = thresholds.Fold()
+    fold.add(thresholds.Call(9_000, cache_read=10, write_5m=0, write_1h=0,
+                             model="claude-small-window"))
+    for table, want in ((given, 60_000), (None, 30_000)):
+        point = thresholds.point(fold, table=table, marks=("60%",))
+        mark.bound_thresholds(point, hard_mark=None, reported_window=None, table=table)
+        assert point.marks["60%"].tokens == want
+
+
+def settings_file():
+    from moxi.paths import Layout
+
+    return Layout("usage").config_file()
+
+
 def test_a_compaction_under_the_warn_mark_latches_nothing(where):
     transcript = marked_record(compact_at=1)
     env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}

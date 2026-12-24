@@ -491,8 +491,14 @@ def load_first(call) -> None:
     and ends (turns' `LOADS_FIRST`). It reads no record, setting or price; a session with
     no stop mark loads nothing."""
     env = getattr(call, "env", None)
-    if not env or not env.get(STOP_AT_ENV):
-        return
+    if env and env.get(STOP_AT_ENV):
+        load_reading(call, ("Source", "find", "records_since"), commits=has_commit_switch(env))
+
+
+def load_reading(call, names: tuple[str, ...], *, commits: bool) -> None:
+    """Import what a judge of `call` needs to read its record and answer: `names` of
+    sessions' API, the harness's reader, usage's own modules and turns, and with `commits`
+    what `read_head` needs."""
     from moxi import files, modules, paths, place, writes  # noqa: F401 -- loaded early
     from moxi_sessions import api as sessions
 
@@ -500,12 +506,13 @@ def load_first(call) -> None:
                    settings, thresholds)
 
     # sessions' API imports each reader at the first use of its name.
-    for name in ("Source", "find", "records_since", getattr(call, "harness", None)):
-        getattr(sessions, name or "Source", None)
+    harness = getattr(call, "harness", None)
+    for name in (*names, harness or "Source"):
+        getattr(sessions, name, None)
     modules.load("turns")
-    if getattr(call, "harness", None) == OPENCODE:
+    if harness == OPENCODE:
         import sqlite3  # noqa: F401 -- loaded early
-    if has_commit_switch(env):
+    if commits:
         import psutil  # noqa: F401 -- loaded early
         from moxi import git, proc  # noqa: F401 -- loaded early
 
@@ -694,6 +701,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             continue
         if record.kind == "tool_call":
             if watch is not None and record.agent_id is None:
+    # One table for the whole batch: a price or window that changes counts at the next call.
+    table = _table(env) if batch.records else None
                 watch.call(record.call_id)
             continue
         if record.kind == "request":
@@ -723,20 +732,20 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             if not final:
                 reader.open_ids.add(request_id)
             _record_facts(reader, record)
-            point = thresholds.point(reader.fold, marks=(hard_mark,), env=env)
+            point = thresholds.point(reader.fold, marks=(hard_mark,), table=table, env=env)
             bound_thresholds(point, hard_mark=hard_mark,
                              reported_window=reader.context_window,
-                             provider=reader.provider, env=env)
+                             provider=reader.provider, env=env, table=table)
             limit = point.marks[hard_mark].tokens
             reader.unworked = None if limit is not None else _unworked(point, hard_mark)
             if cause is None and limit is not None and folded.context >= limit:
                 cause = (hard_mark, folded.context, limit, point.model,
                          _record_time(record), _kept(point, reader.provider))
             if watch is not None and not watch.crossed:
-                warn = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+                warn = thresholds.point(reader.fold, marks=(warn_mark,), table=table, env=env)
                 bound_thresholds(warn, hard_mark=None,
                                  reported_window=reader.context_window,
-                                 provider=reader.provider, env=env)
+                                 provider=reader.provider, env=env, table=table)
                 warn_limit = warn.marks[warn_mark].tokens
                 if warn_limit is None and reader.unworked is None:
                     reader.unworked = _unworked(warn, warn_mark)
@@ -745,9 +754,9 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                                _kept(warn, reader.provider)) if crossed else None)
             continue
         if record.kind == "marker" and record.marker == "compaction" and warn_mark:
-            point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+            point = thresholds.point(reader.fold, marks=(warn_mark,), table=table, env=env)
             bound_thresholds(point, hard_mark=None, reported_window=reader.context_window,
-                             provider=reader.provider, env=env)
+                             provider=reader.provider, env=env, table=table)
             limit = point.marks[warn_mark].tokens
             before = getattr(record, "pre_tokens", None)
             if not _positive_int(before):
@@ -787,6 +796,19 @@ def has_commit_switch(session_env) -> bool:
 def read_head(cwd) -> tuple[str, str] | None:
     """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
     rev-parse --absolute-git-dir HEAD` run there by the core's `moxi.git.run`, ended at
+def _table(env):
+    """The model table in effect, or None while usage's config can't be read: each point
+    then asks for it and says why it has no mark."""
+    from moxi.config import ConfigError
+
+    from .models import table
+
+    try:
+        return table(env)
+    except ConfigError:
+        return None
+
+
     once at `HEAD_READ_S`; None when it can't be read, whatever the reason. The folder
     decides the repository, not a `GIT_DIR` in this process's environment."""
     if not isinstance(cwd, str) or not os.path.isabs(cwd):

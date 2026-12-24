@@ -63,8 +63,11 @@ GUARDS = (
 #: to fix, not the agent's. A turns that doesn't read this gives the line.
 LOG_ONLY_BREAKS = (NAME, stop.NAME)
 
-#: What the stop's judge imports as it judges, for a check that is a process of its own.
-LOADS_FIRST = {stop.NAME: "moxi_usage.stop:load_first"}
+#: What each judge imports as it judges, for a check that is a process of its own.
+LOADS_FIRST = {
+    NAME: "moxi_usage.ceiling:load_first",
+    stop.NAME: "moxi_usage.stop:load_first",
+}
 
 #: The settings of usage that can move each guard's verdict, through its switch, its
 #: `sessions` function or its judge, by the guard's name. `model` holds the price rows a

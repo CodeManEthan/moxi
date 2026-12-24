@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- The stop's judge names what it imports (`LOADS_FIRST` in usage's guards file), so a check
-  that is a process of its own loads it before the judge's time starts.
+- The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
+  file), so a check that is a process of its own loads it before the judge's time starts.
+- The stop reads the model table once for each call it judges, not once for each request
+  the call's record gained.
 - The index's worker processes start the same way from every folder.
 - The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
   the same 2 seconds. The folder a tool call runs in now decides which repository is read,

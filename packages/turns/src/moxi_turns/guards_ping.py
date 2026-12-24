@@ -768,8 +768,11 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
     worker.start()
     worker.join(max(0.0, started + wait_s - time.monotonic()))
     if worker.is_alive() and not ping.answered:
+        loading = getattr(ping.guards, "loading", None)
         if ping.say(ping.unanswered()):
-            log.warning("the guards-only ping did not answer within %g s", wait_s)
+            log.warning("the guards-only ping did not answer within %g s%s", wait_s,
+                        f": the modules of {loading}'s judge were still loading"
+                        if loading else "")
     if worker.is_alive():
         # Answered: give the record its moment.
         worker.join(RECORD_WAIT_S)
