@@ -2355,6 +2355,19 @@ def _declare_commission(verbs) -> None:
                              "place of cutting it; refused when it overlaps another "
                              "open build (a branch inside or around one is taken), or "
                              "came onto the target by another build's finish")
+    parser.add_argument("--kind", metavar="KIND",
+                        help="the build's kind, a configured one; it sets the level the "
+                             "build goes in at, after its guards run; a level that asks "
+                             "the operator first puts the question on the round's record")
+    parser.add_argument("--rank", metavar="N",
+                        help="with --kind, the build's rank within its level, a whole "
+                             "number from -99 to 99, higher first; the kind's when left "
+                             "out")
+    parser.add_argument("--unblocks", metavar="REF",
+                        help="with --kind, what a kind that names what it unblocks "
+                             "unblocks: B<n>, Q<n>, <round>:B<n> or <round>:Q<n>")
+    parser.add_argument("--reason", metavar="TEXT",
+                        help="with --kind, why, in words; recorded with the build")
     _writes(parser)
 
 
@@ -2377,8 +2390,12 @@ def _commission(args, out) -> int:
                                     branch=args.branch, slices=slices,
                                     render_pages=args.render_pages,
                                     systems=args.systems,
-                                    record=args.record, existing=args.existing)
+                                    record=args.record, existing=args.existing,
+                                    kind=args.kind, rank=args.rank,
+                                    unblocks=args.unblocks, reason=args.reason)
     for line in made.block.lines:
+        print(line, file=out)
+    for line in made.notes:
         print(line, file=out)
     print("", file=out)
     print(f"commissioned for {made.builder}   build {made.build}   host {made.host}",

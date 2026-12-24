@@ -167,3 +167,12 @@ def test_a_commission_records_its_render_settings_and_a_stage_its_pages():
 
 def test_a_stage_declared_may_name_the_systems_its_fix_targets():
     events.check("stage.declared", {"id": "B1", "systems": ["macos", "windows"]})
+
+
+def test_a_commission_may_name_its_kind_level_and_rank_and_passes_without_them():
+    events.check("build.commissioned", {
+        "stage": "B1", "kind": "work", "level": "normal", "rank": 0, "unblocks": "B2",
+        "reason": "plain work", "as_set": LEVEL_SET["as_set"]})
+    events.check("build.commissioned", {"stage": "B1"})
+    with pytest.raises(ValueError, match="build.commissioned holds no field named colour"):
+        events.check("build.commissioned", {"stage": "B1", "kind": "work", "colour": "red"})

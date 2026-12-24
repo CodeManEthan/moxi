@@ -101,9 +101,9 @@ from pathlib import Path
 from moxi import proc
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               folders, freezing, gitreads, index, on_hold, open_builds, paths, places, pointers,
-               private_files, sizing, skips, small_fixes, stages, stepping, steps, tracing,
-               versions, write)
+               folders, freezing, gitreads, index, kind_guards, level_asks, levels, on_hold,
+               open_builds, paths, places, pointers, private_files, sizing, skips,
+               small_fixes, stages, stepping, steps, tracing, versions, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
@@ -156,6 +156,15 @@ class Commissioned:
     brought: tuple[dict, ...] = ()
     caller: acts.Caller = acts.NO_SESSION
     act: str | None = None
+    #: The `build.level` line a commission with a kind wrote, None without a kind.
+    level: dict | None = None
+    #: The level question this commission put (`asked` true) or named, None for none.
+    question: str | None = None
+    asked: bool = False
+    #: How the level was reached, in words, None when the kind's level was given as is.
+    why: str | None = None
+    #: The lines printed below the block about the build's level.
+    notes: tuple[str, ...] = ()
 
     @property
     def act_line(self) -> str | None:
@@ -226,7 +235,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                record: str | None = None, existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
                caller_: acts.Caller | None = None,
-               self_start: bool = False) -> Commissioned:
+               self_start: bool = False, kind: str | None = None, rank=None,
+               unblocks: str | None = None, reason: str | None = None) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -246,6 +256,15 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `self_start`: the self-start commissions it, which the event records, so that a
       later pass can finish a start that was cut off. A stage on hold then refuses the
       commission, which otherwise releases it.
+    - `kind`: the build's kind, a configured one; with None the build has no kind and
+      no level on record, as before kinds. `rank` (from -99 to 99, else the kind's),
+      `unblocks` (what a kind that names it unblocks) and `reason` (the lead's, in
+      words; recorded, not demanded) go only with a kind. The kind's guards run once the
+      stage is found and may be commissioned (`kind_guards.refusals`), and the build goes
+      in at the level `level_asks.kind_placed` gives, written in `build.commissioned`
+      and in a `build.level` line after it in the same append. A level that asks puts its
+      question, or names the open one; under `unanswered` `wait` the commission makes
+      nothing, writes the question alone where none is open, and is refused naming it.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices, render pages or systems, for no stage without both a repo and a
@@ -263,6 +282,14 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     `Commissioned.over_cap`."""
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
+    if kind is None:
+        alone = [flag for flag, value in (("--rank", rank), ("--unblocks", unblocks),
+                                          ("--reason", reason)) if value is not None]
+        if alone:
+            raise BadArgument(f"{', '.join(alone)} goes with a kind, and no --kind is given",
+                              "give it with --kind KIND")
+    elif not isinstance(kind, str) or not kind.strip():
+        raise BadArgument("the kind given is blank", "give --kind KIND, a configured kind")
     declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
                            render_pages=render_pages, systems=systems)
     project, slug = folders.split(name)
@@ -284,6 +311,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             *(word for system in declaring.systems for word in ("--system", system))])
     if existing:
         again += " --existing"
+    for flag, value in (("--kind", kind), ("--rank", rank), ("--unblocks", unblocks),
+                        ("--reason", reason)):
+        if value is not None:
+            again += f" {flag} {shlex.quote(str(value))}"
     caller_ = acts.caller() if caller_ is None else caller_
     act = acts.new_act() if caller_.has_session else None
     looked: dict[int, _Look] = {}
@@ -295,7 +326,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             looked[id(view)] = _look(view, name=name, round_dir=round_dir, stage_id=stage_id,
                                      declaring=declaring, builder=builder, by=by,
                                      existing=existing, settings=settings, again=again,
-                                     env=env)
+                                     env=env, kind=kind)
         return looked[id(view)]
 
     def ready(view):
@@ -329,7 +360,67 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             stage_id=stage_id,
             repo=look(view).repo or (None if stage is None else stage.repo))
 
+    level: dict = {}
+
+    def placing(view):
+        # The kind's guards and its level, once the stage is found and may be
+        # commissioned; under `wait`, the question it puts instead of the build.
+        level.clear()
+        found = look(view)
+        if kind is None or found.unmet or found.stage is None:
+            return None
+        state = (view.state if found.declared is None
+                 else stages.with_stage(view.state, found.declared))
+        unmet = kind_guards.refusals(kind, name=name, state=state, stage=found.stage,
+                                     unblocks=unblocks, rank_value=rank,
+                                     settings=settings, env=env)
+        if unmet:
+            return unmet
+        kinds = kind_guards.configured(settings)
+        known = kinds[kind]
+        configured = levels.configured(settings)
+        base = {"stage": found.stage, "kind": kind, "by": by}
+        for key, value in (("unblocks", unblocks), ("reason", reason)):
+            if value is not None:
+                base[key] = value
+        placed = level_asks.kind_placed(
+            state, found.stage, kind=known, configured=configured, kinds=kinds,
+            rank=int(str(rank).strip()) if rank is not None else known.rank, base=base,
+            reason=reason, settings=settings, env=env)
+        waits = placed.fields is None
+        question, put = None, None
+        if placed.asked is not None:
+            question = level_asks.open_question(view.state, placed.asked.name)
+        if question is None and placed.asked is not None:
+            origin = record
+            if origin is None and not (waits and found.declared is not None):
+                origin = pointers.build_origin(found.stage, found.base)
+            if origin is None:
+                return Unmet(f"kind {kind} gives {placed.asked.name}, which waits for the "
+                             "operator's answer, and a stage declared here is not "
+                             "declared while it waits, so the question needs a pointer",
+                             f"{again} --record PTR")
+            put = level_asks.question_entry(
+                view.state, name=name,
+                stage=None if waits and found.declared is not None else found.stage,
+                level=placed.asked, configured=configured, kind=kind, origin=origin,
+                by=by, at=at)
+        if waits and question is not None:
+            return Unmet(f"kind {kind} gives {placed.asked.name}, which waits for the "
+                         f"operator's answer to {question.id}, so nothing is "
+                         "commissioned yet", f"after a yes to {question.id}: {again}")
+        line = None if waits else dict(placed.fields)
+        asked = (question.id if question is not None
+                 else put.fields["id"] if put is not None
+                 else None if line is None else line.get("asked"))
+        if line is not None and asked is not None:
+            line["asked"] = asked
+        level.update(line=line, put=put, asked=asked, why=placed.why)
+        return None
+
     def make(view) -> tuple[str, Path, bool]:
+        if level and level["line"] is None:
+            return None
         found = look(view)
         build_id = found.adopt or places.new_build_id()
         names = {"round": name, "stage": found.stage, "repo": found.repo,
@@ -351,9 +442,12 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         return build_id, scratch, found.adopt is not None, brought
 
     def event(view, result) -> list[write.Entry]:
+        if result is None:
+            # Under `wait`: the question alone, and the commission refused after it.
+            return [level["put"]]
         found = look(view)
         build_id, scratch, _adopted, brought = result
-        entries = []
+        entries = [] if not level or level["put"] is None else [level["put"]]
         if found.declared is not None:
             stage = found.declared
             declared = {
@@ -382,14 +476,22 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         hold = on_hold.of(view.state, view.project_state, found.stage)
         if hold is not None and hold.whose == on_hold.PROJECT:
             fields["project_hold"] = hold.record
-        return [*entries, write.Entry("build.commissioned", fields)]
+        if not level:
+            return [*entries, write.Entry("build.commissioned", fields)]
+        line = {**level["line"], "build": build_id}
+        fields["kind"] = kind
+        for key in ("level", "as_set", "rank", "unblocks", "reason"):
+            if line.get(key) is not None:
+                fields[key] = line[key]
+        return [*entries, write.Entry("build.commissioned", fields),
+                write.Entry(levels.LEVEL, line)]
 
     where = write.Where(home.project, home.rounds_dir, slug)
     try:
         written = write.record(
             where, by=by,
             gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer,
-                   self_start_clear, not_a_small_fix],
+                   self_start_clear, not_a_small_fix, placing],
             act=make, event=event, with_project=self_start, wait_s=wait_s, at=at)
     except Refused as exc:
         if blocked is not None:
@@ -399,7 +501,13 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         if self_start and exc.file == where.project_log:
             raise SelfStartProjectUnreadable(exc) from None
         raise
-    one = written.events[-1]
+    if written.result is None:
+        asked = level["put"].fields["id"]
+        raise Refused([Unmet(
+            f"kind {kind} gives a level that waits for the operator's answer: asked the "
+            f"operator as {asked}, and nothing is commissioned yet",
+            f"after a yes to {asked}: {again}")])
+    one = next(event for event in written.events if event["type"] == "build.commissioned")
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
                            verb="commission", caller_=caller_)
@@ -412,7 +520,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         after, written.view.project_state, name=name, stage=one["stage"],
         repo=one["repo"], branch=one["branch"], base=one["base"], target=one["target"],
         worktree=worktree, scratch=scratch, settings=settings,
-        brought=one.get("brought") or (),
+        brought=one.get("brought") or (), level=_level_of(one),
         others=tracing.rounds_of(home.project, home.rounds_dir))
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
@@ -426,7 +534,41 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         slice_minutes=limit,
         over_cap=freezing.over_cap({"stage": _as_frozen(after, one["stage"])}, caps),
         caps=caps, failed=written.failed,
-        brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
+        brought=tuple(one.get("brought") or ()), caller=caller_, act=act,
+        level=level.get("line") and {**level["line"], "build": one["build"]},
+        question=level.get("asked"), asked=bool(level.get("put")), why=level.get("why"),
+        notes=() if self_start else _notes(after, name=name, stage=one["stage"],
+                                            kind=kind, level=level, settings=settings))
+
+
+def _level_of(event: dict) -> dict | None:
+    """The level a commission with a kind recorded, as the block names it; None for a
+    build with no kind, whose block is what it was before kinds."""
+    if event.get("kind") is None:
+        return None
+    return {key: event.get(key) for key in ("kind", "level", "rank", "as_set")}
+
+
+def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
+           level: dict, settings) -> tuple[str, ...]:
+    """What is printed below the block about the build's level: the question put or
+    named, in `mark`'s words, or how an agreed level was reached; with no kind in a
+    round that has one, the round's kind and the command that gives it."""
+    if kind is None:
+        given = level_asks.round_kind(state, configured=levels.configured(settings),
+                                      kinds=kind_guards.configured(settings))
+        if given is None:
+            return ()
+        at = "" if given.level is None else f" ({given.level})"
+        return (f"the round's kind is {given.kind}{at}, and this build has no kind: "
+                f"moxi rounds mark {name} {stage} --kind {given.kind} --reason TEXT",)
+    line = level.get("line") or {}
+    if level.get("asked") is not None:
+        put = "asked the operator as" if level.get("put") else "the operator's question is open:"
+        return (f"{put} {level['asked']}; {level.get('why')}",)
+    if line.get("agreed") is not None and level.get("why"):
+        return (f"agreed: {line['agreed']}; {level['why']}",)
+    return ()
 
 
 def _recorded_render(settings, repo: str) -> dict:
@@ -522,7 +664,7 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
 
 def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
           declaring: Declaring | None, builder: str, by: str, existing: bool,
-          settings, again: str, env) -> _Look:
+          settings, again: str, env, kind: str | None = None) -> _Look:
     found = _Look()
     state = view.state
     show = f"moxi rounds show {name}"
@@ -559,9 +701,14 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
     step = steps.one(state, steps.COMMISSION, stage_id, name=name,
                      register=view.project_state)
     if step is not None and step.state == steps.DONE:
+        started = next((event for event in reversed(state.history)
+                        if event["type"] == "build.commissioned"
+                        and event.get("stage") == stage_id), {})
         found.unmet.append(Unmet(
             f"{stage_id} has a build that is open or finished, and a stage is built by "
-            "one build at a time", show))
+            "one build at a time",
+            f"moxi rounds mark {name} {stage_id} --kind {shlex.quote(kind)} --reason TEXT"
+            if kind is not None and started.get("self_start") else show))
         return found
     if step is not None:
         waits = list(step.waits)

@@ -235,11 +235,16 @@ TYPES = _types(
     # command_set}`, `command_set` saying whether the project gave a render command.
     # `self_start` is true when the self-start commissioned it, written only then.
     # `project_hold` is the pointer of the project's hold the stage was under, which the
-    # commission takes it out of, written only when it was under one.
+    # commission takes it out of, written only when it was under one. A commission with
+    # a kind records it (`kind`), the `level` the build went in at, what that level
+    # declared then (`as_set`, as a `build.level` line keeps it), its `rank`, what it
+    # unblocks (`unblocks`) and the lead's `reason`, each written only when given; the
+    # same append then holds the build's first `build.level` line.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
                "builder", "record", "host", "build", "brought", "started_in", "render",
-               "self_start", "project_hold")),
+               "self_start", "project_hold", "kind", "level", "as_set", "rank", "unblocks",
+               "reason")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the
