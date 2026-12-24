@@ -929,8 +929,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
-    elif kind == MERGE_FAILED and member is not None and member.state == QUEUED \
-            and event.get("tip") == member.tip:
+    elif kind == MERGE_FAILED and member is not None \
+            and member.state in (QUEUED, IN_BATCH) and event.get("tip") == member.tip:
         member.merge_failures += 1
     elif kind == HOLD and member is not None and member.waiting:
         member.state = HELD

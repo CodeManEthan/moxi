@@ -11,11 +11,12 @@ import time
 import pytest
 from test_pass_record import Comms, telling
 from test_queue_batch import (OTHER, ROUND, configure, events, fake,  # noqa: F401 -- fixtures
-                              lander_pass, queue, ready, repo)
+                              lander_pass, queue, ready, repo, round_log_of)
 
 from moxi_rounds import (batching, finishing, joining, lander, leads, pass_record,
                          places, queue_file)
 from moxi_rounds import settings as own
+from moxi_rounds.gitreads import GitError
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the test's hook or signer is a script git runs "
@@ -412,3 +413,124 @@ def test_the_count_of_failed_reads_passes_over_a_failed_carry_merge():
     runs = [{"kind": batching.READ_FAILED}, {"kind": batching.CARRY_MERGE_FAILED},
             {"kind": batching.READ_FAILED}]
     assert len(batching._failed_reads(runs)) == 2
+
+
+# -- a round that can't be read ----------------------------------------------------------
+
+def unreadable(tmp_path, name: str = ROUND):
+    """Break `name`'s round log with a line that is no event; a call that mends it."""
+    path = round_log_of(tmp_path, name)
+    kept = path.read_bytes()
+    with path.open("a", encoding="utf-8") as out:
+        out.write("not an event\n")
+    return lambda: path.write_bytes(kept)
+
+
+def unread_counted(name: str, times_: int) -> None:
+    for _ in range(times_):
+        queue_file.append("proj-a", {"event": queue_file.MERGE_FAILED, "round": name,
+                                     "stage": "B1", "tip": tip_of(name),
+                                     "unread": "earlier"})
+
+
+def test_a_round_that_cant_be_read_alone_stays_and_fails_the_pass_at_round(
+        repo, ready, step, tmp_path):
+    ready()
+    mend = unreadable(tmp_path)
+    for _ in range(2):
+        done = step()
+        assert done.failed[0] == batching.ROUND_STEP
+        assert "can't be read" in done.failed[1] and "No build is blamed yet" in done.failed[1]
+        assert batching.ROUND_STEP not in done.through
+        assert queue().member(ROUND, "B1").state == queue_file.QUEUED
+    assert queue().running() is None
+    assert not merge_events(queue_file.MERGE_FAILED) and not merge_events(queue_file.LEFT)
+    mend()
+    done = step()
+    assert done.failed is None and batching.ROUND_STEP in done.through
+    assert queue().running().members[0][:2] == (ROUND, "B1")
+
+
+def test_a_git_error_on_the_branch_is_a_round_that_cant_be_read(
+        repo, ready, step, monkeypatch):
+    ready()
+    real = batching.QueueGit.branch
+
+    def branch(self, name):
+        if name == "work":
+            raise GitError(["git", "rev-parse"], "said: fatal: bad object")
+        return real(self, name)
+
+    monkeypatch.setattr(batching.QueueGit, "branch", branch)
+    done = step()
+    assert done.failed[0] == batching.ROUND_STEP and "bad object" in done.failed[1]
+    assert queue().member(ROUND, "B1").state == queue_file.QUEUED
+
+
+def test_a_round_that_cant_be_read_beside_one_read_is_counted_and_the_rest_build(
+        repo, ready, step, tmp_path):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    unreadable(tmp_path)
+    done = step()
+    assert done.failed is None and batching.ROUND_STEP in done.through
+    assert [one[:2] for one in queue().running().members] == [(OTHER, "B1")]
+    member = queue().member(ROUND, "B1")
+    assert member.state == queue_file.QUEUED and member.merge_failures == 1
+    (failed,) = merge_events(queue_file.MERGE_FAILED)
+    assert failed["unread"] and "head" not in failed
+    assert not merge_events(queue_file.LEFT)
+
+
+def test_a_round_that_cant_be_read_is_held_at_the_third_and_told(
+        repo, ready, step, tmp_path):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    unread_counted(ROUND, 2)
+    unreadable(tmp_path)
+    done = step()
+    assert done.failed is None
+    member = queue().member(ROUND, "B1")
+    assert member.state == queue_file.HELD and member.cause == queue_file.MERGE_CAUSE
+    assert "couldn't be read 3 times in a row" in member.reason
+    told = [one for one in queue().events if one.get("event") == queue_file.TOLD
+            and one.get("about") == "held"]
+    assert told and f"moxi rounds finish {ROUND} B1 --leave" in told[-1]["text"]
+    done = step()
+    assert done.failed is None
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    assert any("its hold stays" in line for line in step.said)
+
+
+def test_a_member_of_a_running_batch_whose_round_cant_be_read_keeps_it_from_landing(
+        repo, ready, step, tmp_path):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    assert step().failed is None
+    batch = queue().running()
+    main = repo.rev("main")
+    mend = unreadable(tmp_path, OTHER)
+    done = step()
+    assert done.failed is None
+    assert repo.rev("main") == main and queue().running().id == batch.id
+    member = queue().member(OTHER, "B1")
+    assert member.state == queue_file.IN_BATCH and member.merge_failures == 1
+    mend()
+    step()
+    assert repo.rev("main") != main and queue().member(OTHER, "B1").state == queue_file.LANDED
+
+
+def test_a_member_held_out_of_a_running_batch_leaves_the_rest_as_survivors(
+        repo, ready, step, tmp_path):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    assert step().failed is None
+    batch = queue().running()
+    unreadable(tmp_path, OTHER)
+    unread_counted(OTHER, 2)
+    assert step().failed is None
+    assert queue().member(OTHER, "B1").state == queue_file.HELD
+    step()
+    assert queue().batch(batch.id).why == "a member left"
+    assert queue().member(ROUND, "B1").state in (queue_file.IN_BATCH, queue_file.LANDED)
+    assert queue().member(OTHER, "B1").state == queue_file.HELD

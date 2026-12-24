@@ -48,6 +48,17 @@ batched only with members of the same target. No batch stacks on a split half or
 batch with a red, cancelled or absent read. The batch is recorded `batch` (state
 `built`) with its candidate, and each member's round log gets `queue.batch`.
 
+**A round that can't be read** (no log, a log that can't be read, or git failing to
+read the build's branch) keeps its member where it is: it isn't merged into a new batch,
+its hold stays, and a batch that holds it doesn't move on or land in that pass, as with a
+busy round lock (`_MemberUnread`). At the pass's end (`judge_reads`), where another
+member's round was read in the pass, each such member gets a `merge failed` event of its
+own (`unread`), held at the `MERGE_FAILS_MAX`th in a row (`hold`, `cause: merge`), and a
+batch it was in ends at the next pass with the others as a survivors group; else the pass
+fails at `ROUND_STEP` and nobody is blamed. A held member's round that can't be read is
+only said. A round that is closed or dropped, an ended build and a moved branch leave as
+before.
+
 In a repo with `generated_files`, a merge whose every unmerged path is generated is
 rebuilt (`rebuilding.rebuild`): the commands remake the generated files on the merged
 sources and the merge is committed with them, and its `queue.batch` names every path the
@@ -454,11 +465,13 @@ from .gitreads import GitError
 LANDER = "rounds"
 #: The steps of a pass its record of failed passes (`pass_record`) names: reading
 #: rounds' config, a build's merges with no merge of any build through (`MERGE_STEP`),
-#: the pass as a whole, and the work that starts in one of the lander's own worktrees
-#: (git's leftover `index.lock`, the install, a check's start).
+#: the pass as a whole, the queue's rounds with none of them read (`ROUND_STEP`), and the
+#: work that starts in one of the lander's own worktrees (git's leftover `index.lock`,
+#: the install, a check's start).
 CONFIG_STEP = "config"
 MERGE_STEP = "merge"
 PASS_STEP = "pass"
+ROUND_STEP = "round"
 WORKTREE_STEP = "worktree"
 #: The lander's worktree's folder name in `<worktree_dir>/<repo>`.
 QUEUE_PLACE = ".queue"
@@ -1129,9 +1142,20 @@ class _MemberGone(Exception):
 class _MemberWait(Exception):
     """A member's round lock was busy, so this batch's step waits for another pass."""
 
-    def __init__(self, member: queue_file.Member):
+    def __init__(self, member: queue_file.Member, words: str | None = None):
         self.member = member
-        super().__init__(f"{member.name} {member.stage} waits for its round lock")
+        super().__init__(words or f"{member.name} {member.stage} waits for its round lock")
+
+
+class _MemberUnread(_MemberWait):
+    """A member's round couldn't be read (`why`): it stays where it is, and its batch's
+    step waits for another pass as for a busy lock. The pass judges it at its end
+    (`_Pass.judge_reads`)."""
+
+    def __init__(self, member: queue_file.Member, why: str):
+        self.why = why
+        super().__init__(member, f"{member.name} {member.stage}'s round can't be read: "
+                                 f"{why}")
 
 
 class _Pass:
@@ -1156,6 +1180,10 @@ class _Pass:
         self.tried: list[str] = []
         #: The lander's worktrees git may not write in this pass (`free_place`).
         self.not_free: set[str] = set()
+        #: The members whose round this pass read, and those whose round it couldn't
+        #: read, with why (`read_member`, judged by `judge_reads`).
+        self.rounds_read: set[tuple[str, str]] = set()
+        self.unread: dict[tuple[str, str], tuple[queue_file.Member, str]] = {}
         self.teller = telling.Teller(repo, env=env, comms=comms, clock=clock, say=say)
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
@@ -1220,6 +1248,16 @@ class _Pass:
         return False
 
     def run(self) -> None:
+        """The pass's steps, then the judgement of the rounds it couldn't read, also
+        when a busy round lock ended its steps early."""
+        try:
+            self.steps()
+        except _MemberWait:
+            self.judge_reads()
+            raise
+        self.judge_reads()
+
+    def steps(self) -> None:
         # A file that takes no event is refused here, before the pass pushes or lands
         # what it then couldn't record.
         with queue_file.appending(self.repo, self.env):
@@ -1852,6 +1890,11 @@ class _Pass:
                 continue
             try:
                 self.read_member(member)
+            except _MemberUnread as exc:
+                # Held already: it holds up nobody, so it is only said.
+                self.unread.pop(member.key, None)
+                self.say(f"lander of {self.repo}: {exc}; its hold stays")
+                continue
             except _MemberWait:
                 continue
             except _MemberGone as exc:
@@ -2250,24 +2293,92 @@ class _Pass:
 
     def read_member(self, member: queue_file.Member) -> tuple[write.Where, builds.Build]:
         """The member's round's place and its build; raises `_MemberGone` when the
-        round or the build has ended or its branch is no longer at the joined tip."""
-        where = _where(member.name, self.settings)
+        round or the build has ended or its branch is no longer at the joined tip,
+        `_MemberWait` when its round lock is busy, and `_MemberUnread`, kept for
+        `judge_reads`, when its round or its branch can't be read."""
         try:
+            where = _where(member.name, self.settings)
             view = write.look(where, wait_s=self.lock_wait_s, env=self.env)
         except Locked as exc:
             self.wait_for_member(member, "read", exc)
             raise _MemberWait(member) from None
         except RoundsError as exc:
-            raise _MemberGone(f"its round can't be read: {exc.reason}") from None
+            raise self.not_read(member, exc.reason) from None
         self.clear_member_wait(member, "read")
         if view.state.status != states.OPEN:
             raise _MemberGone(f"its round is {view.state.status}{_not_landed(member)}")
         build = builds.current(view.state, member.stage)
         if build is None or build.ended is not None:
             raise _MemberGone(f"its build has ended{_not_landed(member)}")
-        if QueueGit(self.root).branch(build.branch) != member.tip:
+        try:
+            at = QueueGit(self.root).branch(build.branch)
+        except GitError as exc:
+            raise self.not_read(member, exc.reason) from None
+        self.rounds_read.add(member.key)
+        if at != member.tip:
             raise _MemberGone(queue_file.MOVED)
         return where, build
+
+    def not_read(self, member: queue_file.Member, why: str) -> _MemberUnread:
+        """Keep that the member's round couldn't be read in this pass, for
+        `judge_reads`; the exception to raise."""
+        self.unread[member.key] = (member, why)
+        return _MemberUnread(member, why)
+
+    def judge_reads(self) -> None:
+        """Judge the members whose round this pass couldn't read. Where it read
+        another member's round, each that still waits at its tip, in line or in a
+        running batch, gets a `merge failed` event of its own (`unread`) and is held at
+        the `MERGE_FAILS_MAX`th in a row; else the pass fails at `ROUND_STEP` and no
+        build is blamed. A pass that read a round and failed at none got through
+        `ROUND_STEP`."""
+        unread, self.unread = list(self.unread.values()), {}
+        proved = bool(self.rounds_read - {member.key for member, _why in unread})
+        if proved:
+            self.through.add(ROUND_STEP)
+        if not unread:
+            return
+        if not proved:
+            said = "; ".join(f"{member.name} {member.stage}: {why}"
+                             for member, why in unread)
+            words = (f"no round of the builds in the queue could be read: {said}. No "
+                     "build is blamed yet: mend the round's log, or git here; each "
+                     "build stays where it is")
+            self.fail_at(ROUND_STEP, words)
+            self.say(f"lander of {self.repo}: {words}")
+            return
+        queue = queue_file.read(self.repo, self.env)
+        for member, why in unread:
+            now = queue.member(member.name, member.stage)
+            if (now is None or now.tip != member.tip
+                    or now.state not in (queue_file.QUEUED, queue_file.IN_BATCH)):
+                continue
+            count = now.merge_failures + 1
+            queue_file.append(self.repo, {
+                "event": queue_file.MERGE_FAILED, write.ROUND: now.name,
+                "stage": now.stage, "tip": now.tip, "unread": why}, self.env)
+            self.say(f"lander of {self.repo}: {now.name} {now.stage}'s round can't be "
+                     f"read while others' were ({count} in a row): {why}")
+            if count >= MERGE_FAILS_MAX:
+                self.read_held(now, why, count)
+
+    def read_held(self, member: queue_file.Member, why: str, count: int) -> None:
+        """Hold `member` with `cause: merge`: its round couldn't be read in `count`
+        passes in a row while other rounds were. Told with why and the ways back."""
+        reason = (f"its round couldn't be read {count} times in a row while other "
+                  f"builds' rounds were: {why}")
+        queue_file.append(self.repo, {
+            "event": queue_file.HOLD, write.ROUND: member.name, "stage": member.stage,
+            "tip": member.tip, "cause": queue_file.MERGE_CAUSE, "unread": why,
+            "reason": reason}, self.env)
+        self.mirror(member.name, member.stage, queue_log.HELD,
+                    {"tip": member.tip, "batch": None, "reason": reason})
+        self.say(f"lander of {self.repo}: {member.name} {member.stage} held: {reason}")
+        text = (f"{member.name} {member.stage} is held aside in {self.repo}'s queue: "
+                f"{reason}. Other builds keep landing. Once its round reads again, retry "
+                f"it with moxi rounds finish {member.name} {member.stage}, or leave with "
+                f"moxi rounds finish {member.name} {member.stage} --leave.")
+        self.tell_member(member, "held", f"held:unread:{member.line}", text)
 
     @staticmethod
     def wait_key(member: queue_file.Member, action: str) -> tuple[str, str, str, str]:
@@ -2534,6 +2645,8 @@ class _Pass:
         for member in members:
             try:
                 _place, build = self.read_member(member)
+            except _MemberUnread:
+                continue
             except _MemberWait:
                 return
             except _MemberGone as exc:
@@ -5402,6 +5515,13 @@ class _Pass:
         why the carry ends; two Nones when the batch stays for the next pass; and the
         paths each rebuild staged, by member (`<round> <stage>`)."""
         rebuilt: dict[str, list[str]] = {}
+        try:
+            messages = [self.merge_message(name, stage)
+                        for name, stage, _tip in batch.members]
+        except _MemberUnread as exc:
+            self.say(f"lander of {self.repo}: {exc}; batch {batch.id} is carried at "
+                     "a later pass")
+            return None, None, rebuilt
         branch = f"{batch.branch}-carry"
         if not self.ready_place(branch, head, action="carried"):
             return None, None, rebuilt
@@ -5410,8 +5530,7 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         merged = False
         failed: list[tuple[queue_file.Member, str, _Merge, bool]] = []
-        for name, stage, tip in batch.members:
-            message = self.merge_message(name, stage)
+        for (name, stage, tip), message in zip(batch.members, messages, strict=True):
             tried = self.merge_at(there, tip, message, generated_files)
             if tried.merged:
                 merged = True
@@ -5505,6 +5624,8 @@ class _Pass:
             return f"Merge {name} {stage}"
         try:
             _place, build = self.read_member(member)
+        except _MemberUnread:
+            raise
         except (_MemberGone, _MemberWait):
             return f"Merge {name} {stage}"
         return f"Merge branch '{build.branch}'"
@@ -6541,6 +6662,7 @@ __all__ = ["CARRY_MERGE_FAILED",
            "LANDER",
            "Outcome",
            "PASS_STEP",
+           "ROUND_STEP",
            "WORKTREE_STEP",
            "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
