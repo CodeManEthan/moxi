@@ -1127,7 +1127,12 @@ Bash read as PowerShell too on Windows. Muse's `read_file` is judged by its `pat
 is judged by its `target_file`, its `grep` by its `path` and its `list_dir` by its
 `target_directory` (each by the working directory when it names none; a `grep`'s `glob`
 filters names and is not joined), and its `run_terminal_command` and `monitor` by their
-command. Antigravity's `read_file` is judged by its `Path` and its `run_command` by its
+command. The tool sets Grok's agent type can pick bring other names, judged the same way:
+`Read` by its `path` and `hashline_read` by its `target_file`; `Grep`, `hashline_grep` and
+`grep_files` by their `path` and `Glob` by its `target_directory` (each by the working
+directory when it names none), a `Glob`'s `glob_pattern` joined to that up to its first
+wildcard; and `Shell` by its command, in the folder its `working_directory` names. A set
+that brings names not listed here is not judged by them. Antigravity's `read_file` is judged by its `Path` and its `run_command` by its
 command. Grok's and Antigravity's shell tools are read as sh, and as PowerShell too on
 Windows, since their names don't say which shell runs them. An Antigravity `read_file`
 with no `Path` that can be read can't be checked: the judge raises, and the call runs

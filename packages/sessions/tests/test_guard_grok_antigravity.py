@@ -117,6 +117,71 @@ def test_a_grok_greps_glob_filters_names_and_is_not_joined(spots):
                    cwd=spots["top"]) is None
 
 
+# --- the tools of Grok's other tool sets ------------------------------------------------
+
+@pytest.mark.parametrize(("tool", "key"), [("Read", "path"), ("hashline_read", "target_file")])
+def test_the_other_sets_reads_are_judged_by_their_own_field(spots, tool, key):
+    t = spots["grok"] / "s1" / TRANSCRIPT
+    assert_refused(refusal(spots, "grok", tool, {key: str(t), "offset": 1}),
+                   "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", tool, {key: TRANSCRIPT}, cwd=spots["grok"] / "s1"),
+                   "grok", spots["grok"])
+    assert refusal(spots, "grok", tool, {key: "src/a.py"}) is None
+    assert refusal(spots, "grok", tool, {key: str(spots["work"] / "a.py")}) is None
+    # A read reaches only its file: the folder above a root passes.
+    assert refusal(spots, "grok", tool, {key: str(spots["top"])}) is None
+
+
+SET_SEARCHES = (("Grep", "path"), ("hashline_grep", "path"), ("grep_files", "path"),
+                ("Glob", "target_directory"))
+
+
+@pytest.mark.parametrize(("tool", "key"), SET_SEARCHES)
+def test_the_other_sets_searches_reach_what_they_name_and_below(spots, tool, key):
+    extra = {"glob_pattern": "**/*.py"} if tool == "Glob" else {
+        "pattern": "x", "glob": "*.jsonl", "include": "*.jsonl"}
+    for given in (str(spots["grok"]), str(spots["grok"] / "s1")):
+        assert_refused(refusal(spots, "grok", tool, {key: given, **extra}),
+                       "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", tool, {key: "s1", **extra}, cwd=spots["grok"]),
+                   "grok", spots["grok"])
+    assert refusal(spots, "grok", tool, {key: "src", **extra}) is None
+    assert refusal(spots, "grok", tool, {key: str(spots["top"]), **extra}) is None
+    # With no path it searches the working directory.
+    assert_refused(refusal(spots, "grok", tool, extra, cwd=spots["grok"]), "grok",
+                   spots["grok"])
+    assert refusal(spots, "grok", tool, extra, cwd=spots["work"]) is None
+
+
+def test_a_globs_pattern_is_joined_to_its_base_up_to_its_first_wildcard(spots):
+    glob = {"target_directory": str(spots["top"])}
+    assert_refused(refusal(spots, "grok", "Glob", {**glob, "glob_pattern": "grok-sessions/*"}),
+                   "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", "Glob", {
+        "glob_pattern": f"{word(spots['grok'])}/**/*.jsonl"}), "grok", spots["grok"])
+    assert refusal(spots, "grok", "Glob", {**glob, "glob_pattern": "**/*.jsonl"}) is None
+    assert refusal(spots, "grok", "Glob", {**glob, "glob_pattern": "work/*"}) is None
+
+
+def test_the_other_sets_shell_is_read_in_its_working_dir(spots):
+    t = word(spots["grok"] / "s1" / TRANSCRIPT)
+    assert_refused(refusal(spots, "grok", "Shell", {"command": f"cat {t}"}),
+                   "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", "Shell", {
+        "command": f"tail -f s1/{TRANSCRIPT}", "working_directory": str(spots["grok"])}),
+                   "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", "Shell", {
+        "command": f"cat s1/{TRANSCRIPT}", "working_directory": "../grok-sessions"}),
+                   "grok", spots["grok"])
+    # The same words pass where they run in a folder that holds no transcript.
+    assert refusal(spots, "grok", "Shell", {
+        "command": f"cat s1/{TRANSCRIPT}", "working_directory": str(spots["work"])}) is None
+    assert refusal(spots, "grok", "Shell", {"command": f"cat s1/{TRANSCRIPT}"},
+                   cwd=spots["grok"]) is not None
+    assert refusal(spots, "grok", "Shell", {"command": f"moxi sessions find {t}"}) is None
+    assert refusal(spots, "grok", "Shell", {"command": "pytest -q"}) is None
+
+
 def test_antigravitys_read_file_is_judged_by_its_path(spots):
     t = spots["antigravity"] / "c1" / TRANSCRIPT
     assert_refused(refusal(spots, "antigravity", "read_file", {"Path": str(t)}),
@@ -128,7 +193,7 @@ def test_antigravitys_read_file_is_judged_by_its_path(spots):
                    {"Path": str(spots["work"] / "a.py")}) is None
 
 
-SHELL_TOOLS = (("grok", "run_terminal_command"), ("grok", "monitor"),
+SHELL_TOOLS = (("grok", "run_terminal_command"), ("grok", "monitor"), ("grok", "Shell"),
                ("antigravity", "run_command"))
 
 
@@ -160,10 +225,10 @@ def test_another_harnesss_tool_names_are_not_judged(spots):
     everything = {"file_path": t, "path": t, "target_file": t, "target_directory": t,
                   "Path": t, "command": f"cat {word(t)}", "paths": [t]}
     for harness, tools in (
-            ("grok", ("Read", "Grep", "Glob", "Bash", "read", "bash", "search",
-                      "run_command")),
+            ("grok", ("Bash", "read", "bash", "search", "run_command", "shell", "glob")),
             ("antigravity", ("Read", "Bash", "read", "bash", "grep", "list_dir", "monitor",
-                             "run_terminal_command", "search")),
+                             "run_terminal_command", "search", "Shell", "hashline_read",
+                             "grep_files")),
             ("claude", ("read_file", "grep", "list_dir", "monitor", "run_command",
                         "run_terminal_command"))):
         for tool in tools:
@@ -247,6 +312,12 @@ def test_named_under_reads_grok_and_antigravity_tools_as_the_guard_does(spots, s
             ("grok", "read_file", {"target_file": t}),
             ("grok", "grep", {"pattern": "x", "path": t}),
             ("grok", "list_dir", {"target_directory": str(spots["grok"] / "s1")}),
+            ("grok", "Read", {"path": t}),
+            ("grok", "hashline_read", {"target_file": t}),
+            ("grok", "Grep", {"pattern": "x", "path": t}),
+            ("grok", "hashline_grep", {"pattern": "x", "path": t}),
+            ("grok", "grep_files", {"pattern": "x", "path": t}),
+            ("grok", "Glob", {"glob_pattern": "*", "target_directory": t}),
             ("antigravity", "read_file", {"Path": t}),
             ("grok", "run_terminal_command", {"command": f"cat {word(t)}"}),
             ("grok", "monitor", {"command": f"tail -f {word(t)}"}),

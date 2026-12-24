@@ -112,7 +112,7 @@ def test_the_hook_file_names_sh_the_script_and_the_tools_of_every_guard(tmp_path
     env = grok_env(tmp_path)
     hook = grok_user.wanted_hook(env, windows=False)
     group = hook["hooks"]["PreToolUse"][0]
-    assert group["matcher"] == "monitor|run_terminal_command|spawn_subagent"
+    assert group["matcher"] == "Shell|Task|monitor|run_terminal_command|spawn_subagent"
     handler = group["hooks"][0]
     assert handler["type"] == "command" and handler["command"] == "/bin/sh"
     assert handler["timeout"] == grok_user.TIMEOUT_S > guards_ping.WAIT_S
@@ -131,7 +131,7 @@ def test_on_windows_the_hook_runs_the_cmd_file_with_no_args(tmp_path):
 def test_the_matcher_names_the_tools_of_guards_that_are_off(turns_env, tmp_path):
     write_config(turns_env, "[guards]\nremoval = false\nno_nested_agents = false\n")
     assert grok_user.patterns(grok_env(tmp_path)) == [
-        "monitor", "run_terminal_command", "spawn_subagent"]
+        "Shell", "Task", "monitor", "run_terminal_command", "spawn_subagent"]
 
 
 def test_a_stamped_guard_never_makes_it_every_tool_nor_question_mode_names_a_tool(
@@ -141,7 +141,8 @@ def test_a_stamped_guard_never_makes_it_every_tool_nor_question_mode_names_a_too
                                 run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(60, 5)})
     named = grok_user.patterns(env)
     assert "*" not in named and "ask_user_question" not in named
-    assert grok_user.matcher(named) == "monitor|run_terminal_command|spawn_subagent"
+    assert "AskQuestion" not in named
+    assert grok_user.matcher(named) == "Shell|Task|monitor|run_terminal_command|spawn_subagent"
 
 
 def test_a_persons_guard_that_names_every_tool_makes_it_every_tool(turns_env, tmp_path):
@@ -550,6 +551,38 @@ def test_a_covered_call_is_refused_and_a_safe_one_passes(turns_env):
     assert refusal(ping(payload("run_terminal_command", {"command": RM}))) == reason
     assert refusal(ping(payload("monitor", {"command": RM}))) == reason
     assert ping(payload("run_terminal_command", {"command": "ls"})) is None
+
+
+#: A subagent's call in Grok's payload: its own session, and the type it was started as.
+CHILD = {"session_id": "child-1", "sessionId": "child-1", "subagentType": "generalPurpose",
+         "agent_type": "generalPurpose"}
+
+
+@pytest.mark.parametrize("child", [{}, CHILD])
+def test_the_cursor_sets_shell_is_refused_and_a_safe_one_passes(turns_env, child):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    reason = removal.HARNESS_REASONS["grok"]["T"]
+    rm = {"command": RM, "working_directory": "/work", "description": "d"}
+    assert refusal(ping(payload("Shell", rm, **child))) == reason
+    assert ping(payload("Shell", {**rm, "command": "ls"}, **child)) is None
+    # The tool set's other tools are not shells.
+    assert ping(payload("Write", {"path": "/work/a", "contents": RM}, **child)) is None
+
+
+def test_the_cursor_sets_task_is_judged_as_a_subagents_spawn(turns_env):
+    write_config(turns_env, "[guards]\nno_nested_agents = true\n")
+    spawn = {"description": "d", "prompt": "p", "subagent_type": "generalPurpose"}
+    assert refusal(ping(payload("Task", spawn, **CHILD))) == NO_NESTED_AGENTS_DENY
+    assert ping(payload("Task", spawn)) is None
+
+
+def test_the_matcher_selects_the_cursor_sets_names_and_the_normal_ones(tmp_path):
+    match = grok_user.wanted_hook(grok_env(tmp_path), windows=False)[
+        "hooks"]["PreToolUse"][0]["matcher"]
+    for tool in ("Shell", "Task", "monitor", "run_terminal_command", "spawn_subagent"):
+        assert grok_user.selects(match, tool), tool
+    for tool in ("AskQuestion", "Read", "Write", "shell", "task"):
+        assert not grok_user.selects(match, tool), tool
 
 
 def test_camel_case_alone_is_read():
@@ -963,8 +996,7 @@ def test_the_row_fails_naming_the_tools_of_a_guard_on_it_doesnt_name(
     with_grok(monkeypatch, fake_grok(tmp_path, inspect_answer(placed)))
     row = grok_user.row(placed)
     assert row.state == "fail"
-    assert "turns.removal (run_terminal_command, monitor)" in row.detail \
-        or "turns.removal (monitor, run_terminal_command)" in row.detail
+    assert "turns.removal (run_terminal_command, monitor, Shell)" in row.detail
 
 
 @POSIX

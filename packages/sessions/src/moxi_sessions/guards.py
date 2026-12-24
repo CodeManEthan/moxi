@@ -4,7 +4,9 @@ turns reads `GUARDS` from the `moxi.turns.guards` entry `sessions`, so the guard
 `sessions.transcript-read`. It covers Claude Code's Read, Grep, Glob and Bash, Codex's
 shell calls, Copilot's Read, Grep, Glob and Bash, Muse's read_file, search and shell tools
 (bash, bash_input, monitor, powershell, powershell_input), Grok's read_file, grep,
-list_dir, run_terminal_command and monitor, Antigravity's read_file and run_command, and
+list_dir, run_terminal_command and monitor and, from the tool sets its agent type picks,
+Read, Grep, Glob, Shell, hashline_read, hashline_grep and grep_files, Antigravity's
+read_file and run_command, and
 Pi's read, grep, find, ls, bash and powershell, the main loop's and every subagent's, and
 runs only when turned on: by sessions' switch `guard.transcript_read`, which the install
 asks about, or by naming `sessions.transcript-read` on turns' `guards.run`. The judge raises when it can't check a

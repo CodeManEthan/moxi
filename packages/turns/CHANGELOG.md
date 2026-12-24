@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
+  type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
+  question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,
+  `spawn_subagent` and `ask_user_question`. Grok's hook names `Shell` and `Task` from the
+  next `moxi install turns`. A tool set that brings other names still passes the guards.
 - A Codex window that is closed or killed just after it opens, while the host's launch
   is still finishing, ends the session as any window's end does: the host exits 0 and
   logs why the session ended. It used to say the launch failed ("the Codex endpoint
