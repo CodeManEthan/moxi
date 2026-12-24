@@ -3,7 +3,8 @@
 The core's own rows already show every loadout placement that isn't ok. These add:
 
 - config, manifest: loadout's settings and its manifest read, every unknown key named
-  (`fail`); a folder with no manifest yet is `ok`.
+  (`fail`); a folder with no manifest yet is `ok`, unless loadout holds what it placed
+  from it (`fail`, naming the folder and what to do: `moxi_loadout.ledger.missing_manifest`).
 - harness <name>: each harness's items and entries not ok, `modified`, `blocked`,
   `would-commit` and the rest, a harness file loadout can't read among them (`warn`).
 - sections: project sections refused this run, and loadout's ignore files edited since
@@ -135,6 +136,12 @@ def _manifest_file(source) -> str:
 
 
 def _manifest(found, source) -> Row:
+    from moxi_loadout import ledger
+
+    gone = [] if found.exists else ledger.missing_manifest(found.path)
+    if gone:
+        return Row(MODULE, "manifest", "fail", gone[0],
+                   "; ".join(line.strip() for line in gone[1:]))
     if not found.exists:
         return Row(MODULE, "manifest", "ok", f"no loadout.toml in {source} yet; moxi "
                    "loadout add starts one")

@@ -221,6 +221,13 @@ def take(path: str | os.PathLike, *, project: str | None = None, user: bool = Fa
     status = install.status_plan(loadout_dir=loadout_dir,
                                  resolver=resolver or planner.resolve_key)
     plan = status.plan
+    from moxi.exit import REFUSED
+
+    from moxi_loadout import ledger
+
+    gone = ledger.missing_manifest(plan.manifest.path, plan.ledger)
+    if gone:
+        raise ManifestError(None, gone, exit_code=REFUSED)
     stray = stray_at(plan, path)
     name = source_name(stray)
     found = plan.manifest
