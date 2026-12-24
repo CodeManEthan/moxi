@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Windows the Comms page's send box sends again. Its check of a message (and the
+  send itself) asked `git` for the project with the page server's own stdin, and that
+  `git` never came back there, so after 30 s the page said the page server didn't answer
+  and Send stayed off. This was broken in 0.3.1, 0.3.2 and 0.3.3.
 - `moxi comms wake set NAME --webhook URL`, `wake list` and `wake remove` give a
   connector name a webhook to ring in place of `claude`, such as a Grok Bot routine's.
   The key is read from a prompt, kept in the credential chain with its URL's hash, and
