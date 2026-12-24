@@ -25,7 +25,10 @@ What a pass reads, each only when its module is installed:
   last published for the launch and session is that one.
 * `activity`: the session's latest message, through sessions' `find` and `window`, the
   window read again only when the transcript's size or modification time changed since
-  the last pass. `at` is when it was written, `by` is `you` for a message the person at
+  the last pass. It is read for a harness with a prompt cache (`catalog.traits`), in
+  the root its cache reads (`transcripts_root`), and for each of `ACTIVITY_HARNESSES`,
+  which have none, in sessions' own roots; a launch of those three is read for its
+  `activity` alone. `at` is when it was written, `by` is `you` for a message the person at
   the prompt sent and `agent` for the model's own, and `text` its first line.
 * `waits` and `covered` (`read_waits`), with turns, only while the launch's
   own turn is closed. The session is found as an act finds it (`target.find`), but slots is never
@@ -109,6 +112,14 @@ TRANSCRIPT_ROOTS: dict[str, str | None] = {
     "opencode": "host",
     "pi": None,
 }
+
+#: The harnesses with no prompt cache whose transcripts sessions reads, so whose latest
+#: message the activity read gives all the same, finding them in sessions' own roots.
+ACTIVITY_HARNESSES = (
+    "antigravity",
+    "grok",
+    "muse",
+)
 
 log = logging.getLogger("moxi.launcher.page")
 
@@ -323,12 +334,23 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
     return None
 
 
+def reads_activity(harness: object) -> bool:
+    """Whether the activity read reads a `harness` launch: one with a prompt cache
+    (`catalog.traits`), or one of `ACTIVITY_HARNESSES`."""
+    return catalog.traits(harness).cache or harness in ACTIVITY_HARNESSES
+
+
 def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
-    """`activity`, from the newest turn of the session's transcript."""
-    if not catalog.traits(launch.row.harness).cache or each.sessions is None:
+    """`activity`, from the newest turn of the session's transcript: under the root a
+    cached harness's cache reads (`transcripts_root`), else in sessions' own roots.
+    Nothing for a harness the read doesn't read (`reads_activity`), or without
+    sessions."""
+    harness = launch.row.harness
+    if not reads_activity(harness) or each.sessions is None:
         return {}
-    root = transcripts_root(each.sessions, launch.row, each.env,
-                            session_id=launch.session_id)
+    root = (transcripts_root(each.sessions, launch.row, each.env,
+                             session_id=launch.session_id)
+            if catalog.traits(harness).cache else None)
     found = each.call(each.sessions.find, launch.row.harness, launch.session_id, root=root)
     source = next((hit.source for hit in found.hits if not hit.compressed), None)
     if source is None:
@@ -473,15 +495,20 @@ def next_keep_alive(facts: Mapping[str, Any]) -> str | None:
 def work(each: Pass, launch: Launch) -> dict[str, Any]:
     """One launch's facts: every read of `READS`, in order, then `next_keep_alive_at` from
     what they read. Raises `Late` when a read asks for a call past the deadline. A launch
-    with no session id, or whose `catalog.traits` allow neither cache nor turns reads,
-    has no fact."""
+    with no session id has no fact; one whose `catalog.traits` allow neither cache nor
+    turns reads has none either, but for its `activity` when the activity read reads its
+    harness (`reads_activity`)."""
     facts: dict[str, Any] = {}
     traits = catalog.traits(launch.row.harness)
-    if launch.session_id is None or (
-            not traits.cache and catalog.turns_by(launch.row.harness, launch.row.target)
-            == "none"):
+    reads = READS
+    if launch.session_id is None:
         return facts
-    for read in READS:
+    if (not traits.cache
+            and catalog.turns_by(launch.row.harness, launch.row.target) == "none"):
+        if not reads_activity(launch.row.harness):
+            return facts
+        reads = (read_activity,)
+    for read in reads:
         try:
             facts.update(read(each, launch))
         except Late:
@@ -583,9 +610,10 @@ def _prepared() -> tuple[list[Launch], Any | None, Any | None, Any | None, Any |
             comms_api())
 
 
-__all__ = ["ACTIVITY_LIMIT", "ACTIVITY_TEXT_CHARS", "CACHE_KINDS", "COMMS_TIMEOUT_S",
-           "JOIN_BUDGET_S", "JOIN_EVERY", "JOIN_KEEP_S", "JOIN_MAX", "JOIN_THREADS", "READS",
-           "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late", "Launch", "Pass", "activity_of",
-           "cache_api", "cache_fact", "cache_tick_s", "comms_api", "next_keep_alive",
-           "proc_gone", "read_activity", "read_cache", "read_waits", "sessions_api", "take",
-           "transcripts_root", "work"]
+__all__ = ["ACTIVITY_HARNESSES", "ACTIVITY_LIMIT", "ACTIVITY_TEXT_CHARS", "CACHE_KINDS",
+           "COMMS_TIMEOUT_S", "JOIN_BUDGET_S", "JOIN_EVERY", "JOIN_KEEP_S", "JOIN_MAX",
+           "JOIN_THREADS", "READS", "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late",
+           "Launch", "Pass", "activity_of", "cache_api", "cache_fact", "cache_tick_s",
+           "comms_api", "next_keep_alive", "proc_gone", "read_activity", "read_cache",
+           "read_waits", "reads_activity", "sessions_api", "take", "transcripts_root",
+           "work"]

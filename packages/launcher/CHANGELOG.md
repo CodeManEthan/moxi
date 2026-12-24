@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home's running rows of Grok Build, Muse Code and Antigravity sessions show the time and
+  first line of the latest message, read through sessions' own finding and reading as
+  for the other tools, where they showed when the session was launched. Without sessions
+  nothing changes. An Antigravity row needs sessions' interface 15, which maps its
+  prompts and answers; with an older sessions it still shows its launch time.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
