@@ -91,7 +91,7 @@ REPORT_REPLIES_KEPT = 128
 RELEASE_REASONS = ("aborted", "no-file")
 #: A doctor row's module.
 MODULE = "turns"
-#: Why Pi's endpoint can't start where this Python has no Unix socket server (Windows):
+#: Why Pi's endpoint can't start off Windows, where this Python has no Unix socket server:
 #: the `failed` line's reason, which the extension shows in Pi.
 NO_LEG_SERVER = ("turns reaches Pi's extension on a Unix socket, which this Python has no "
                  "server for")
