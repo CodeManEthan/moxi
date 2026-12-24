@@ -111,18 +111,19 @@ def owing(settings: Mapping[str, Any]) -> dict[str, Any]:
             queue_store.CHECK_OWED: True}
 
 
-def _as_is(line: str | None) -> Any:
-    return line
+def _nothing() -> None:
+    return None
 
 
 def follow(conn, job: queue_store.Job, api: Any, *, at: datetime,
-           waited: Callable[[str | None], Any] = _as_is) -> Any:
+           on_written: Callable[[], None] = _nothing) -> str | None:
     """Read and write whether the stage's check follows the ended `job`; the tick's line
     for it, or None when another reading has already written it or the job was tried
-    less than `READ_EVERY_S` ago. Those two, and a check that waits for its id, give
-    `waited(<the line or None>)`, so a caller can tell a job that wrote no decision."""
+    less than `READ_EVERY_S` ago. `on_written()` is called once this reading has written
+    its decision, so a caller can tell a job that wrote none (read lately, written by
+    another reading, or a check that waits for its id)."""
     if _read_lately(job, at):
-        return waited(None)
+        return None
     mark = read_step(job.settings) or {}
     round_name, stage = str(mark.get("round") or ""), str(mark.get("stage") or "")
     due = _due(api, round_name, stage)
@@ -139,10 +140,11 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime,
     try:
         written = queue_store.check_decision(conn, job.seq, decide, at=store.stamp(at))
     except queue_store.IdInUse:
-        return waited(f"{job.job_id}: the check of {round_name} {stage} waits for its id: "
-                      "read again at the next tick")
+        return (f"{job.job_id}: the check of {round_name} {stage} waits for its id: "
+                "read again at the next tick")
     if written is None:
-        return waited(None)
+        return None
+    on_written()
     ended, added = written
     if added is not None:
         what = "the early job" if EARLY in added.command else "the check"

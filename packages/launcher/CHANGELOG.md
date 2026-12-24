@@ -3,22 +3,25 @@
 ## Unreleased
 
 - One job that faults no longer stops the run queue. Each read or act on one job in a tick
-  goes through one guard under its step's name (`reap`, `check`, `holds`, `walk`, `start
-  <harness>`, `command`, `base`, `wrap-up`, `notice`); the fault is kept on the job that was
-  read, and the tick goes on with the rest. A job whose holds can't be read is passed over
+  goes through one guard, and its work is split into acts, each a part that can fail for a
+  reason of its own (`reap`, `settle`, `check`, `holds`, `room <entry>`, `walk`, `fork base
+  <entry>`, `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`,
+  `notice`, `stall`, `no-entry`, `reminder`); the fault is kept on the job that was read
+  under the name of the act it was raised in, and the tick goes on with the rest. A job whose holds can't be read is passed over
   by the walk, the displacement pass and the share of lanes alike. A store that can't be
   used ends the pass, and a launch it stops leaves its job `launching` where it ended
   `failed`; the store's refusals of one request end or hold that job as before.
-- A job that faults three ticks in a row at a step another job got through is put aside:
+- A job that faults three ticks in a row at an act another job finished is put aside:
   held with reason `put aside: <words>`, and its notify name gets one notice with the error
   and `moxi launcher queue release ID`. A launching or running job keeps its state and is
   told once. The count is the job's `faults` settings key, which `queue show` prints,
   `queue release` clears and a `queue add --again` copy leaves behind. The held-job
-  reminder says "put aside" for such a job, with the release command. A job that only
-  waited at a step (held, passed over, held by the memory gate or a full lane) has not got
-  through it, and a launching job started again at the reap counts at its start.
-- A fault no job is to blame for (no other job went through that step, or a step that
-  belongs to no job) fails the tick, and the tick's other steps still run; with the
+  reminder says "put aside" for such a job, with the release command. A job finishes an act
+  only where the code says so: one that only waited (held, passed over, held by the memory
+  gate or a full lane) has not, nor has a running job whose run has not ended for `settle`,
+  and a launching job started again at the reap counts at its start.
+- A fault no job is to blame for (no other job finished that act, one raised in no act, or
+  a step that belongs to no job) fails the tick, and the tick's other steps still run; with the
   rotation unreadable, command jobs still start. Each fork-base build is guarded on its
   own. A failed tick prints `this tick failed at <step>: <words>`, and `queue-tick.json`
   reads `raised` with `step`, `words`, `launched`, `launched_in_row`, `since` and

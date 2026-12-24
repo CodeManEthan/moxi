@@ -351,7 +351,7 @@ def test_a_room_read_that_breaks_for_all_holds_no_job(usage, brief, tmp_path,
     monkeypatch.setattr(tick._Tick, "_room", broken)
     for _ in range(3):
         ticked(usage)
-    assert_the_passes(("j1", "j2", "j3"), "walk")
+    assert_the_passes(("j1", "j2", "j3"), "room a1")
     monkeypatch.setattr(tick._Tick, "_room", real)
     ticked(usage)
     for job_id in ("j1", "j2", "j3"):
@@ -420,7 +420,7 @@ def test_a_stall_fault_beside_a_stall_not_yet_due_is_the_passes(usage, brief, tm
     raise_for(monkeypatch, "_stall", {"bad"}, "the stall can't be written")
     for _ in range(3):
         ticked(usage)
-    assert_the_passes(("bad",), "notice")
+    assert_the_passes(("bad",), "stall")
     assert find("waits").state == "waiting"
 
 

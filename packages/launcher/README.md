@@ -4274,23 +4274,30 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    a stall notice passes its subject as one, so a notify name whose session is cold
    gets the heads-up name a line saying so.
 
-**A fault in a tick.** Each read or act on one job goes through one guard, under the
-step's name: `reap`, `check`, `holds`, `walk`, `start <harness>` (one step for each
-harness), `command`, `base`, `wrap-up` or `notice`. A fault there is kept on the job that
-was read, and the pass goes on with the rest. Only a store that can't be used (busy, no
+**A fault in a tick.** Each read or act on one job goes through one guard, and the work on
+a job is split into acts, each a part that can fail for a reason of its own: `reap` (its
+run's row and end read), `settle`, `check`, `holds`, `room <entry>` (that entry's room
+read for the job), `walk` (it came out with an entry), `fork base <entry>`, `start
+<harness>` (one for each harness), `command`, `base build`, `base entry`, `displace`,
+`wrap-up`, `notice`, `stall`, `no-entry` and `reminder`. A fault is kept on the job that
+was read under the name of the act it was raised in, and the pass goes on with the rest. Only a store that can't be used (busy, no
 launch log, too new, or an SQLite error of the store itself) is the pass's fault at once;
 it ends the pass where it is met, and a launch it stops leaves its job `launching`, never
 `failed`. The store's refusals of one request (too large, a session taken or live, a
 declaration used, a run open) end or hold that job as before. A job counts its faults on
 its `faults` settings key: the step, the passes in a row it faulted there, since when, the
-words, and whether another job went through that step in the streak. A pass that takes the
-job through the step removes the key, and `queue show` prints it. A job goes through a
-step only when it does the part that can fail for the others: a start only when it
-launches (a launching job started again from the reap counts as its start), a walk only
-when it comes out with an entry. One that only waited there (held, passed over, held by
-the memory gate or a full lane) goes through nothing and keeps its key as it is.
+words, and whether another job finished that act in the streak. A pass that takes the job
+through the act removes the key, and `queue show` prints it. A job goes through an act only
+where the code that does it says the act is finished: a start only when it launches (a
+launching job started again from the reap counts as its start), a walk only when it comes
+out with an entry, a reap only once its row and end were read, a settle only once it came
+back, a notice only once it was told. Nothing counts by itself: a job that only waited
+there (held, passed over, held by the memory gate or a full lane) goes through nothing and
+keeps its key as it is. A part that only some jobs do and that is no act (keeping why a job
+waits, failing a job whose launch failed, latching a base's generation) has no job to blame:
+a fault there is the pass's.
 
-At the third fault in a row at a step another job went through, a waiting or continuing
+At the third fault in a row at an act another job finished, a waiting or continuing
 job is put aside: held as `queue hold` holds it, reason `put aside: <words>`, and its
 notify name gets one notice with the error and `moxi launcher queue release ID`. A
 launching or running job, whose run may be alive, keeps its state and is told once in the
@@ -4299,7 +4306,7 @@ tick. A job already held when it is read again is left as it is. Jobs `after` a 
 aside wait, as they do behind one held by hand, and the reminder after
 `queue.stall_notice_minutes` says it remains put aside, with the release command.
 
-While no other job has gone through the step, the fault is the pass's: nothing is held or
+While no other job has finished the act, the fault is the pass's: nothing is held or
 told, the job keeps its state and its count, and the tick has failed. So do faults in the
 steps that belong to no job (the marks' sweep, the store's sweep, rounds' pull, results,
 the allow list's answers, the room file and the like), each guarded on its own so the

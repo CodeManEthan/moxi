@@ -1891,23 +1891,22 @@ def test_a_failed_run_at_the_tip_read_at_the_check_jobs_own_end_names_the_job(wo
     assert_quiet(world)
 
 
-def test_a_job_read_lately_or_read_by_another_reading_gives_waited(world, stage):
+def test_a_job_read_lately_or_read_by_another_reading_writes_nothing(world, stage):
     stage.refuse = Refused()
     build = world.build()
     stale = find(build)
     world.tick()
-
-    def waited(line):
-        return ("waited", line)
+    written = []
 
     conn = store.connect()
     try:
         # Tried less than READ_EVERY_S ago: it writes no decision, so the tick's guard
-        # takes it as a job that only waited at `check`.
+        # takes it as a job that did not finish `check`.
         assert queued_check.follow(conn, find(build), stage, at=world.at,
-                                   waited=waited) == ("waited", None)
+                                   on_written=lambda: written.append(1)) is None
         # A stale copy whose reading another has written inside check_decision.
         assert queued_check.follow(conn, stale, stage, at=world.at + timedelta(seconds=1),
-                                   waited=waited) == ("waited", None)
+                                   on_written=lambda: written.append(1)) is None
+        assert written == []
     finally:
         conn.close()

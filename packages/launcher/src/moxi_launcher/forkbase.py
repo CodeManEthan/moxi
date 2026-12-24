@@ -348,6 +348,10 @@ class _View:
     digest: str = ""
 
 
+def _nothing() -> None:
+    return None
+
+
 class Bases:
     """The fork-base decisions of one tick, its readings kept for the tick."""
 
@@ -580,9 +584,11 @@ class Bases:
 
     # -- the decision ---------------------------------------------------------------------
 
-    def decide(self, job: queue_store.Job, item: rotation.Entry) -> Decision | None:
+    def decide(self, job: queue_store.Job, item: rotation.Entry, *,
+               on_read: Callable[[], None] = _nothing) -> Decision | None:
         """What `job`, walked to `item`, does about a fork base; None when no table of
-        `item` serves its work and it names no base."""
+        `item` serves its work and it names no base. `on_read()` is called once a table
+        of `item`'s was read for it, so the tick can tell a decision that read none."""
         if job.is_command or job.settings.get("base"):
             return None
         path = job.settings.get(BASE_BRIEF_FILE)
@@ -598,6 +604,7 @@ class Bases:
         mine = self.view(job, item)
         now = self.table_for(item, job.work, mine.common if mine is not None else None,
                              mine.rows.get("model") if mine is not None else None, named)
+        on_read()
         if isinstance(now, str):
             return Decision("fresh", (now,))
         if mine is None:
@@ -762,20 +769,27 @@ class Bases:
         run = each or _each
         out = []
         for base in queue_store.building(self.conn):
-            ended = run(base.job_seq or None, self._reconcile_one, base)
+            seq = base.job_seq or None
+            ended = run(seq, self._reconcile_one, base, act="base build")
             if isinstance(ended, queue_store.Base):
                 out.append(ended)
+                if ended.state == "failed":
+                    # Its own call, in no act: only a failed build is latched.
+                    run(seq, self._latch_ended, ended, act=None)
         return out
 
     def _reconcile_one(self, base: queue_store.Base) -> queue_store.Base | None:
-        """End build `base` once its base job has ended, latching at its failure."""
+        """End build `base` once its base job has ended: the build as read, or None
+        while its job runs."""
         job = queue_store.get(self.conn, base.job_seq) if base.job_seq else None
         if job is not None and not job.ended:
             return None
-        ended = self._end(base, job)
-        if ended is not None and ended.state == "failed":
-            self._latch(ended, job)
-        return ended
+        return self._end(base, job)
+
+    def _latch_ended(self, base: queue_store.Base) -> None:
+        """Latch failed build `base`'s generation at its third failure in a row."""
+        self._latch(base, queue_store.get(self.conn, base.job_seq) if base.job_seq
+                    else None)
 
     def _end(self, base: queue_store.Base, job: queue_store.Job | None
              ) -> queue_store.Base | None:
@@ -840,9 +854,10 @@ class Bases:
                           needs=queue_store.NEEDS_TENDER)
 
 
-def _each(seq: int | None, call: Callable[..., Any], *args: Any) -> Any:
+def _each(seq: int | None, call: Callable[..., Any], *args: Any,
+          act: str | None = None) -> Any:
     """`call(*args)`, as `Bases`' loops run each item without the tick's guard."""
-    del seq
+    del seq, act
     return call(*args)
 
 
