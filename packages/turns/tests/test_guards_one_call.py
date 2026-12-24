@@ -155,10 +155,10 @@ def test_the_log_names_the_guard_whose_modules_still_load_at_the_wall(
 #: imports at its top. A guard that needs more imports it in its judge, or names it in
 #: `LOADS_FIRST`.
 PLAIN_CALL = {
-    "moxi": "_guard _guard_impl _harness_rows _mark _win accounts config exit files "
+    "moxi": "_guard _guard_impl _harness_rows _mark _win accounts config exit files github "
             "harnesses modules names owned paths proc",
     "moxi_browsers": "engines guard guards lock module places records stores urls",
-    "moxi_cloud": "github guards module settings triggers",
+    "moxi_cloud": "guards module settings triggers",
     "moxi_launcher": "declare_guard guards queue_foreground scope_leave starters wake",
     "moxi_memory": "guards snapshot_guard",
     "moxi_notes": "guards homeguard",
