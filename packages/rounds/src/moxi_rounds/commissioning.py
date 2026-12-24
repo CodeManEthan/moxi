@@ -559,8 +559,8 @@ def _notes(state: states.State, *, name: str, stage: str, kind: str | None,
                                       kinds=kind_guards.configured(settings))
         if given is None:
             return ()
-        at = "" if given.level is None else f" ({given.level})"
-        return (f"the round's kind is {given.kind}{at}, and this build has no kind: "
+        level_words = "" if given.level is None else f" ({given.level})"
+        return (f"the round's kind is {given.kind}{level_words}, and this build has no kind: "
                 f"moxi rounds mark {name} {stage} --kind {given.kind} --reason TEXT",)
     line = level.get("line") or {}
     if level.get("asked") is not None:
