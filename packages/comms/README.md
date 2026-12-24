@@ -1241,7 +1241,8 @@ How messages are routed, delivered and attributed is in
 ## Troubleshooting
 
 - **A session got nothing.** `moxi comms explain <name>` says whether the name is bound, what
-  was delivered, and whether the turn that read it completed.
+  was delivered, and whether the turn that read it completed. After a hand-in that failed
+  before any turn took it, it says it isn't known whether the text went in.
 - **A session says `comms: mail has stopped`.** Its comms adapter died while the session
   ran, and the new adapter comms started could not bind it; the line says
   why. The next prompt tries again; relaunch the session if the cause stays. `moxi comms

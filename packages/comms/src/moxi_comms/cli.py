@@ -1421,9 +1421,16 @@ def _render_facts(info: dict) -> list[str]:
         lines += _field("delivered", f"{when}{of}")
 
     through = info["injected_through"]
+    unknown = bool(info.get("injected_unknown"))
     if through is None:
         lines += _field("injected", "nothing reported"
                         + ("" if b is None else " under this binding"))
+    elif unknown:
+        size = ("" if info["digest"] is None
+                else f", {len(info['digest'])} characters handed in")
+        lines += _field("injected", f"through {through}{size}",
+                        "its hand-in failed before any turn took it: it isn't known",
+                        "whether the text went in; its mail waits to go in again")
     else:
         size = ("" if info["digest"] is None
                 else f", {len(info['digest'])} characters shown")
@@ -1445,7 +1452,10 @@ def _render_facts(info: dict) -> list[str]:
         lines += _field("unsent", f"its session's words: {d['unsent_reason']}")
     lines += _render_cursor(info["cursor"]).splitlines()
 
-    if info["digest"]:
+    if info["digest"] and unknown:
+        lines += ["", "  the text handed in, verbatim, which may never have been shown:"]
+        lines += _digest_lines(info["digest"])
+    elif info["digest"]:
         lines += ["", "  the text this identity was shown, verbatim:"]
         lines += _digest_lines(info["digest"])
     return lines

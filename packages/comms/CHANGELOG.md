@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- After a hand-in that failed before any turn took it (refused, lost or expired),
+  `moxi comms explain NAME` says that it isn't known whether the text went in and that
+  its mail waits to go in again, and shows the text as handed in, not as the text the
+  session was shown. Before, it said "injected through" the message and printed the text
+  as shown. A refusal and a loss read alike.
 - `moxi comms history NAME --limit N` and a session's `history` tool show the newest N
   messages from or to that name, however many other messages the room had since; before,
   they took the room's newest N and picked the name's from those, so they could say "no
