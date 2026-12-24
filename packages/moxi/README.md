@@ -13,7 +13,7 @@ module is off and quiet.
 ## Modules
 
 This package is the core: names, paths, one config file per module, module discovery,
-and the `moxi` command. Every other module is its own package, installed with
+the GitHub repository a git remote names (`moxi.github`), and the `moxi` command. Every other module is its own package, installed with
 `moxi install <module>`. The repository's README lists every package with its PyPI name
 and what it does:
 [github.com/CodeManEthan/moxi](https://github.com/CodeManEthan/moxi#packages).

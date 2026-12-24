@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- cloud reads a git remote with the core's `moxi.github`, which takes the place of its
+  own `moxi_cloud.github`, so it needs the core version that has it. An origin on
+  `ssh.github.com`, GitHub's SSH host on port 443
+  (`ssh://git@ssh.github.com:443/<owner>/<name>` or `git@ssh.github.com:<owner>/<name>`),
+  now names its repo wherever cloud reads one, and so does an SSH host alias whose
+  hostname is `ssh.github.com`, where cloud resolves aliases (`moxi cloud start` and the
+  doctor). Every other remote reads as before.
 - `session_guards.enabled`, off by default: `moxi cloud script` carries your guards
   into cloud sessions, with turns (interface 11), the guards' modules, the settings they
   name, your guard files, turns' `guards.run` and last `moxi turns cloud-hook enable`,

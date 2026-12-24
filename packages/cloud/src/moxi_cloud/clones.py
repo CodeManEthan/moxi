@@ -4,7 +4,7 @@ A session clones each repo it was given (or that the agent attached) into a fold
 its own. `roots(cwd, home)` names where those folders are looked for: the working
 folder, its parent and their children, and the home folder's children. `find(roots)`
 looks at each, and each one that is the top of a git work tree (it holds `.git`) is a
-clone: a `Clone` when its `origin` names a GitHub repo (`moxi_cloud.github`), else a
+clone: a `Clone` when its `origin` names a GitHub repo (`moxi.github`), else a
 `Skipped` with the reason. A repo cloned twice is found once, at its first folder.
 """
 
@@ -14,7 +14,9 @@ import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import git, github
+from moxi import github
+
+from . import git
 
 
 @dataclass(frozen=True)

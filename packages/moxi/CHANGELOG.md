@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.github`, new: the GitHub repository (`owner/name`) a git remote names, and
+  whether a value is an `owner/name`, for any module that needs either. It reads every
+  form cloud's own reader read, an SSH host alias included when asked (`ssh -G`, at most
+  3 seconds; without `ssh` an alias names none), and `ssh.github.com`, GitHub's SSH host
+  on port 443, in either SSH form and as what an alias leads to.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

@@ -136,6 +136,7 @@ CORE_MODULES = frozenset({
     "doctor",
     "exit",
     "files",
+    "github",
     "harnesses",
     "harnessfile",
     "ipc",
