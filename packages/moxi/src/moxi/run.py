@@ -15,14 +15,31 @@ The first form runs `ARGV` behind a switch. In order:
    value that is not a bool, or a segment of the key that holds a non-table where a
    table is needed: one run line, result `unreadable`, exit 3, so the supervisor marks the
    run failed. Without `--if` (a run-time timer with no switch) this step is skipped.
-3. The command runs with the gate's stdin, stdout and stderr (on Windows a gate with a
+3. Unless `--restart` is given (a daemon's gate), the pause record of the unit is read
+   (see below). While any of its entries stands: one run line, result `paused`, exit 0.
+   A record that can't be read: one run line, result `unreadable`, exit 3, which also
+   carries `pause_file`, the record's path. No record, or none that stands, runs on.
+4. The command runs with the gate's stdin, stdout and stderr (on Windows a gate with a
    console shares it with the command; one with none starts the command with no window).
    One that cannot start gives the run line `not-started` and exit 127.
-4. One run line goes to `STATE/<module>/runs.jsonl` through `moxi.files.append_record`
+5. One run line goes to `STATE/<module>/runs.jsonl` through `moxi.files.append_record`
    (a 1 MB cap and one rolled generation): `{"unit": "notes/snapshot", "at": "<UTC
-   start>", "seconds": 1.42, "result": "ran" | "off" | "unreadable" | "not-started",
-   "exit": 0}`. A line that can't be written is said on stderr and changes no exit code.
-5. The gate exits with the command's exit code, or 128 + the signal number that ended it.
+   start>", "seconds": 1.42, "result": "ran" | "off" | "paused" | "unreadable" |
+   "not-started", "exit": 0}`. A line that can't be written is said on stderr and changes
+   no exit code.
+6. The gate exits with the command's exit code, or 128 + the signal number that ended it.
+
+The pause record of `<module>/<name>` is `STATE/moxi/pauses/<module>-<name>.json`
+(`pause_path`), `{"entries": [...]}`. Each entry is `{"until": <seconds since 1970, or
+null for a kept one>, "by": {<who made it, as short strings>}, "at": <seconds since 1970>,
+"why": "<text>"}`; other keys are kept and not read. An entry stands while it is kept or
+its `until` is ahead, so a pause ends at its time with nobody acting. No file is no
+pause, and so is an empty list. A file that won't parse, or whose list or an entry has a
+wrong type, can't be read. `moxi.units` writes it, under the file's own lock and in one
+step, so the gate reads the old list or the new one; on Windows the read retries while
+a writer replaces the file. The record is looked at after the switch, so a timer that is
+off still reads `off`. A pause turns nothing off: the schedule stays on, and the gate
+skips its runs.
 
 `--home PATH`, in every form, is the Moxi home the unit was written from: the gate sets
 `MOXI_HOME` to it before it reads anything, so the switch, the run line and the command all
@@ -53,12 +70,13 @@ command: systemd runs the service's own `ExecStart` between them.
 
 - `--condition` is the drop-in's `ExecCondition=`. It removes a start stamp a run whose
   `--result` never ran left behind, then reads `--if` as step 2 does. Off: one `off` run
-  line and exit 1, which systemd takes as a skip, not a failure. On: it writes the start
-  stamp `RUNTIME/moxi/units/<module>-<name>.start`, `{"at", "mono"}`, writes no run line
-  and exits 0. Anything else exits 255, since an exit from 1 to 254 would read as a skip
-  and hide the fault: a bad argument list (no run line), an unreadable config (an
-  `unreadable` line), a stamp it can't write or a stale one it can't remove (a
-  `not-started` line).
+  line and exit 1, which systemd takes as a skip, not a failure. On, it reads the pause
+  record as step 3 does; paused: one `paused` run line and exit 1, a skip too. Else it
+  writes the start stamp `RUNTIME/moxi/units/<module>-<name>.start`, `{"at", "mono"}`,
+  writes no run line and exits 0. Anything else exits 255, since an exit from 1 to 254
+  would read as a skip and hide the fault: a bad argument list (no run line), an
+  unreadable config or pause record (an `unreadable` line, with `pause_file` for the
+  record), a stamp it can't write or a stale one it can't remove (a `not-started` line).
 - `--result` is the drop-in's `ExecStopPost=`, which systemd runs after every run of the
   service, a skipped one too. With no stamp it writes nothing, so a run `--condition`
   turned away is counted once, by `--condition`. With a stamp it removes the stamp and
@@ -69,12 +87,13 @@ command: systemd runs the service's own `ExecStart` between them.
   also carries `service_result`, the raw `$SERVICE_RESULT`. It always exits 0, a bad
   argument list included, so it never changes the run's own result.
 
-A run line's `exit` is what the first form would exit with for that outcome (0 for `off`,
-3 for `unreadable`, 127 for `not-started`), in the wrap forms too, so a reader of
+A run line's `exit` is what the first form would exit with for that outcome (0 for `off`
+and `paused`, 3 for `unreadable`, 127 for `not-started`), in the wrap forms too, so a reader of
 `runs.jsonl` reads every line one way.
 
 `runs.jsonl` (with its `.1`) and `logs/` in a module's state directory are the core's
-stores, as `doctor.json` is: no module declares them in `STORES`.
+stores, as `doctor.json` is: no module declares them in `STORES`. The pause records are the
+core's own, in its state directory.
 
 The gate imports only `tomllib`, `moxi.paths`, `moxi.files` and `moxi.proc` (and psutil
 inside `moxi.proc.identity` for `--runtime`), so a timer firing costs one interpreter
@@ -107,11 +126,14 @@ RESTART_FIRST = 2.0
 RESTART_MAX = 60.0
 RESTART_RESET = 600.0
 
-#: The four results a run line holds.
+#: The five results a run line holds.
 RAN = "ran"
 OFF = "off"
+PAUSED = "paused"
 UNREADABLE = "unreadable"
 NOT_STARTED = "not-started"
+#: The directory of pause records, in the core's state directory.
+PAUSES_DIR = "pauses"
 
 #: The first form's exit codes for a bad argument list, an unreadable switch and a
 #: command that cannot start.
@@ -290,6 +312,94 @@ def read_switch(module: str, key: str, *,
     return value, ""
 
 
+# -- the pause ---------------------------------------------------------------------------
+
+def pause_path(module: str, name: str, env: Mapping[str, str] | None = None) -> Path:
+    """`STATE/moxi/pauses/<module>-<name>.json`, the pause record of `<module>/<name>`."""
+    return paths.core().state_dir(env) / PAUSES_DIR / f"{module}-{name}.json"
+
+
+def read_pause(module: str, name: str, *,
+               env: Mapping[str, str] | None = None) -> tuple[list[dict] | None, str]:
+    """The entries of `<module>/<name>`'s pause record as the gate reads them:
+    `(entries, "")`, the empty list when there is no file, or `(None, why)` when it
+    can't be read. On Windows the read retries while a writer replaces the file."""
+    path = pause_path(module, name, env)
+    try:
+        data = files.windows_retry(path.read_bytes)
+    except FileNotFoundError:
+        return [], ""
+    except OSError as exc:
+        return None, f"{path} cannot be read ({exc})"
+    try:
+        return pause_entries(data), ""
+    except ValueError as exc:
+        return None, f"{path} is not a pause record ({exc})"
+
+
+def pause_entries(data: bytes | str) -> list[dict]:
+    """The entries of a pause record's text, each checked. Raises `ValueError` naming
+    what is wrong: text that is not JSON, no `entries` list, or an entry whose `until`
+    is neither null nor a number, whose `at` is not a number, whose `by` is not a table
+    of strings or whose `why` is not a string. Text nested too deep to read, and a number
+    too large for a time, are such text too."""
+    try:
+        return _checked(json.loads(data))
+    except RecursionError:
+        raise ValueError("it is nested too deep") from None
+
+
+def _checked(record: object) -> list[dict]:
+    if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+        raise ValueError('it is not {"entries": [...]}')
+    for i, entry in enumerate(record["entries"]):
+        if not isinstance(entry, dict):
+            raise ValueError(f"entry {i} is not a table")
+        until = entry.get("until", "")
+        if until is not None and not _number(until):
+            raise ValueError(f"entry {i}: until is {until!r}, not null or a number")
+        if not _number(entry.get("at")):
+            raise ValueError(f"entry {i}: at is {entry.get('at')!r}, not a number")
+        by = entry.get("by")
+        if not isinstance(by, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in by.items()):
+            raise ValueError(f"entry {i}: by is {by!r}, not a table of strings")
+        if not isinstance(entry.get("why"), str):
+            raise ValueError(f"entry {i}: why is {entry.get('why')!r}, not a string")
+    return record["entries"]
+
+
+def _number(value: object) -> bool:
+    import math
+
+    try:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value))
+    except OverflowError:  # an integer past the largest float
+        return False
+
+
+def is_paused(entries: list[dict], at: float) -> bool:
+    """Whether any of `entries` stands at time `at`: it is kept (`until` null), or its
+    `until` is after `at`."""
+    return any(entry["until"] is None or entry["until"] > at for entry in entries)
+
+
+def _pause(args: Args, start: float, mono: float) -> str | None:
+    """The pause record's word on this run: None when it runs on; else the result of the
+    run line written for it, `PAUSED` or `UNREADABLE`."""
+    entries, why = read_pause(args.module, args.name)
+    if entries is None:
+        _say(why)
+        _line(args, at=start, seconds=time.monotonic() - mono, result=UNREADABLE,
+              code=UNREADABLE_EXIT, pause_file=str(pause_path(args.module, args.name)))
+        return UNREADABLE
+    if not is_paused(entries, time.time()):
+        return None
+    _line(args, at=start, seconds=time.monotonic() - mono, result=PAUSED, code=0)
+    return PAUSED
+
+
 # -- the run line ------------------------------------------------------------------------
 
 def runs_path(module: str, env: Mapping[str, str] | None = None) -> Path:
@@ -378,7 +488,8 @@ def _usage_exit(argv: list[str]) -> int:
 
 
 def gate(args: Args) -> int:
-    """The first form: the switch, then the command (again and again with `--restart`)."""
+    """The first form: the switch, the pause (not with `--restart`), then the command
+    (again and again with `--restart`)."""
     start, mono = time.time(), time.monotonic()
     if args.switch is not None:
         on, why = read_switch(*args.switch)
@@ -390,6 +501,10 @@ def gate(args: Args) -> int:
         if not on:
             _line(args, at=start, seconds=time.monotonic() - mono, result=OFF, code=0)
             return 0
+    if not args.restart:  # a daemon's gate never looks, so no pause keeps one down
+        held = _pause(args, start, mono)
+        if held is not None:
+            return UNREADABLE_EXIT if held == UNREADABLE else 0
     stopper = _Stopper()
     with stopper:
         if not args.restart:
@@ -697,6 +812,9 @@ def condition(args: Args) -> int:
     if not on:
         _line(args, at=start, seconds=time.monotonic() - mono, result=OFF, code=0)
         return CONDITION_SKIP
+    held = _pause(args, start, mono)
+    if held is not None:
+        return CONDITION_FAULT if held == UNREADABLE else CONDITION_SKIP
     try:
         paths.core().runtime_dir(create=True)
         files.atomic_write(stamp, json.dumps({"at": _utc(start), "mono": mono}))
@@ -761,6 +879,8 @@ def _systemd_exit(how: str, status: str) -> int:
         return 1
 
 
-__all__ = ["main", "parse", "Args", "UsageError", "read_switch", "gate", "condition",
-           "result", "runs_path", "log_path", "runtime_path", "stamp_path", "RUNS_FILE",
-           "LOGS_DIR", "RUNS_CAP", "LOG_CAP", "RAN", "OFF", "UNREADABLE", "NOT_STARTED"]
+__all__ = ["main", "parse", "Args", "UsageError", "read_switch", "read_pause",
+           "pause_entries", "is_paused", "gate", "condition", "result", "runs_path",
+           "log_path", "runtime_path", "stamp_path", "pause_path", "RUNS_FILE", "LOGS_DIR",
+           "PAUSES_DIR", "RUNS_CAP", "LOG_CAP", "RAN", "OFF", "PAUSED", "UNREADABLE",
+           "NOT_STARTED"]

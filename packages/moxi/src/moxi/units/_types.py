@@ -353,6 +353,10 @@ class UnitState:
     does a marked Task Scheduler unit. To tell
     whether a timer's last run failed the same way on every backend, read the run line
     (`exit`, `result`), as the doctor does, or `last_runs`.
+
+    `pause` is set on a timer's state, marked or a wrapped foreign one, while an entry of
+    its pause record stands or the record can't be read (`moxi.units.pause_of`, under the
+    record name its gate's run lines carry: the wrap's for a wrapped timer); else None.
     """
 
     module: str | None
@@ -370,6 +374,21 @@ class UnitState:
     epoch: str | None = None
     triggers: str | None = None
     held: bool | None = None
+    pause: Pause | None = None
+
+
+@dataclass(frozen=True)
+class Pause:
+    """How a timer's pause record reads (`moxi.units.pause_of`). `level` is `off` while
+    only timed entries stand, `warn` while a kept one does, and `fail` when the record
+    can't be read. `text` says each standing entry, joined by `; `: `paused until <time>
+    by NAME` or `kept off by NAME: WHY`, or why the record can't be read. `file` is the
+    record's path; `entries` the standing entries, empty for `fail`."""
+
+    level: str
+    text: str
+    file: str
+    entries: tuple[Mapping, ...] = ()
 
 
 @dataclass(frozen=True)
