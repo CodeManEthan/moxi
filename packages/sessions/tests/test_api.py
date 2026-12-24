@@ -22,8 +22,9 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_19():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
+def test_the_announcement_offers_interfaces_2_to_21():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                                           21})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -98,7 +99,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=18).ok
     assert modules.load("sessions", interface=19).ok
     assert modules.load("sessions", interface=20).ok
-    assert not modules.load("sessions", interface=21).ok
+    assert modules.load("sessions", interface=21).ok
+    assert not modules.load("sessions", interface=22).ok
 
 
 def test_interface_16_adds_uploads():

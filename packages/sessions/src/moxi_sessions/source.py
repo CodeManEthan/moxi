@@ -59,9 +59,10 @@ class Source(NamedTuple):
     """One record store unit: `(harness, path, session_id, agent_id)`.
 
     `path` is the file, or OpenCode's database. `session_id` is the session the records
-    belong to (a Claude subagent's file carries its parent session's id; None reads an
-    OpenCode database whole in `records_since`). `agent_id` is the subagent's id for a
-    subagent's file or an OpenCode child session, else None.
+    belong to (a Claude or Muse subagent's file carries its parent session's id; None
+    reads an OpenCode database whole in `records_since`). `agent_id` is the subagent's id
+    for a subagent's file (a Muse helper's `subagent_id`), an OpenCode child session or a
+    Grok helper session (its own session id), else None.
 
     A read of a `Source` on its own has no listed-size bound: it reads up to the size the
     file has when the read opens it. Only a read of a listing entry (from `sources()` or
