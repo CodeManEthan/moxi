@@ -1906,8 +1906,7 @@ def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git
     hung_git.on()
     answer = asked(repo, run, "call_y")
     assert (answer.deny, answer.breaks, answer.judged) == (None, (), (stop.GUARD_ID,))
-    [limit] = hung_git.limits
-    assert 0 < limit < HEAD_READ_S < 0.5
+    assert all(0 < limit < HEAD_READ_S < 0.5 for limit in hung_git.limits)
     assert kept(run) == before
     hung_git.off()
     run.request(crossing_tokens() + 1_000, "call_z")
@@ -2108,7 +2107,8 @@ def test_read_head_ends_a_git_that_gives_no_answer_at_its_limit_at_once(repo, mo
 
     monkeypatch.setattr(proc, "run", run)
     assert stop.read_head(repo.work, 0.25) is None
-    assert stop.read_head(repo.work, 0.0) is None         # no time left: none is started
+    assert stop.read_head(repo.work, 0.09) is None        # too little left: none is started
+    assert stop.read_head(repo.work, -1.0) is None
     [options] = seen
     assert options["timeout_s"] == 0.25
     assert options["grace_s"] == 0

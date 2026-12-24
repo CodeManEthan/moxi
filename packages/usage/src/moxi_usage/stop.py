@@ -128,6 +128,9 @@ SWITCH_ON = "1"
 #: The seconds from the start of the stop's check in which a git asked for `HEAD` answers
 #: or is ended: less than the check's own time, which ending git and the rest need too.
 HEAD_READ_S = 0.4
+#: With fewer seconds left than this no git is started for `HEAD`: starting one and ending
+#: it can take as long on a busy machine.
+HEAD_LEAST_S = 0.1
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -845,10 +848,10 @@ def read_head(cwd, timeout_s: float | None = None) -> tuple[str, str] | None:
     """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
     rev-parse --absolute-git-dir HEAD` run there by the core's `moxi.git.run`, ended at
     once at `timeout_s` (`HEAD_READ_S` when None); None when it can't be read, whatever
-    the reason, and with no time left no git is started. The folder decides the
+    the reason, and under `HEAD_LEAST_S` no git is started. The folder decides the
     repository, not a `GIT_DIR` in this process's environment."""
     timeout_s = HEAD_READ_S if timeout_s is None else timeout_s
-    if not isinstance(cwd, str) or not os.path.isabs(cwd) or timeout_s <= 0:
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or timeout_s < HEAD_LEAST_S:
         return None
     from moxi import git
 
@@ -1711,6 +1714,7 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "CHECK_LIMIT_S",
            "CODEX_SHELLS",
            "CommitWatch",
+           "HEAD_LEAST_S",
            "HEAD_READ_S",
            "HandIn",
            "HandInStep",
