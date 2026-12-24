@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Saving a preset in the side sheet puts the saved preset into the page's presets list
+  at once. A sheet opened again before the presets are read again now saves, where it
+  was refused as "has changed in the presets file" and stayed open.
 - On Windows, the launch form's preview no longer hangs for a launch that opens a
   worktree and has a first turn, and the queue's listing no longer hangs when a rotation
   entry has a `fork_base` table. The page server started `git` sharing its own stdin,

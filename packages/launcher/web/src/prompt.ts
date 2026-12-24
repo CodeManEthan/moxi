@@ -3457,6 +3457,14 @@ export class LauncherPrompt extends LitElement {
       return;
     }
     const applied = sameChoice(this.preset, { kind, name: named });
+    // The saved table stands in the presets at once, so a sheet opened before the read
+    // below answers holds what the file holds, not the table this save replaced.
+    const savedPreset = taken.preset;
+    if (savedPreset !== null) {
+      const mine = (item: Preset): boolean => item.kind === kind && item.name === named;
+      this.presets = this.presets.some(mine) ? this.presets.map((item) => (mine(item) ? savedPreset : item))
+        : [...this.presets, savedPreset];
+    }
     this.#closeSheet(false);
     await this.#readPresets();
     if (applied) {
