@@ -26,6 +26,8 @@ _GUTTER = 64
 _LEFT = 280
 _RIGHT = 340
 _STRIP = 44
+# A new server's first Home reads every module's scripts: 25 to 28 s on a Windows machine.
+_FIRST_HOME_MS = 60_000
 
 _SEED = """(needs) => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {
   needs,
@@ -59,7 +61,7 @@ def _open(page, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 900})
     page.goto("/m/ui/")
     expect(page.locator("moxi-ui-home")).to_be_attached()
-    settled(page)
+    settled(page, wait_ms=_FIRST_HOME_MS)
 
 
 def _seed(page, needs: int = 0) -> None:
