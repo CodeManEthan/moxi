@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Codex session with memories off reads its clock: the `memory_mode` key on its line 1
+  no longer makes it `unknown`, `not-whole`.
 - A Claude clock's `response_s` runs from the newest stamped input before the clock
   request, so a prompt typed while a tool ran no longer stretches it by the whole wait:
   that prompt's line stands after the tool result but carries the older typing time.

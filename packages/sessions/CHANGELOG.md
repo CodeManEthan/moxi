@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `memory_mode`, which Codex writes on line 1 when memories are off, is on `META_KEYS`:
+  a Codex rollout's `session_meta` marker no longer names it in `unlisted_keys`.
 - A press on a level in a session page's `Levels` row, such as Background's `Shown`,
   still counts when the dock grows over it before the press comes up, as a button's or a
   link's press already did: the page picks the level if the pointer came up inside the
