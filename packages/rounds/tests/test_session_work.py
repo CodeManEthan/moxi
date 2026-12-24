@@ -14,16 +14,23 @@ In the project `wren`, whose own lead is `pat`:
   with no build.
 - `eta`, led by `ivy`: B1 commissioned a day ago and claimed then by S7, quiet since.
 - `theta`, led by `ivy`: B1 claimed by S8, and an event of B1 whose time does not read.
+
+With `queued`, `wren` lands through a queue whose file holds alpha's B4, joined, and ten
+reads of CI after it, written as another process writes them.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from moxi_rounds import board, build_count, builds, ci_times, leads, log, opening
+from moxi_rounds import (board, build_count, builds, ci_times, leads, log, opening,
+                         queue_file)
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
 
@@ -32,9 +39,12 @@ PROJECT = "wren"
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    """Each test gathers on a board of its own."""
-    monkeypatch.setattr(ph, "BOARD", ph.Board())
+    """Each test gathers on a board of its own, closed after it."""
+    board_ = ph.Board()
+    monkeypatch.setattr(ph, "BOARD", board_)
     monkeypatch.setattr(ph, "_logged", set())
+    yield
+    board_.close()
 
 
 def ago(hours: float) -> str:
@@ -186,3 +196,192 @@ def test_a_build_that_turns_quiet_says_so_at_the_next_gather(wren, monkeypatch):
     assert work["claude/S6"] == "alpha B4 · quiet"
     # With no build that is not quiet, every round a name leads counts.
     assert (work["@ann"], work["@pat"]) == ("2 rounds", "2 rounds")
+
+
+def test_a_round_whose_work_raises_has_its_own_unreadable_row_and_the_board_stands(
+        wren, monkeypatch):
+    real = build_count.builds_of
+
+    def failing(name, events, **kwargs):
+        if name == f"{PROJECT}/gamma":
+            raise RuntimeError("gamma's history broke")
+        return real(name, events, **kwargs)
+
+    monkeypatch.setattr(build_count, "builds_of", failing)
+    value = ph.BOARD.current()
+    assert value["state"] == "up"
+    assert {"name": f"{PROJECT}/gamma", "reason": "RuntimeError: gamma's history broke",
+            "fix": None} in value["unreadable"]
+    names = {one["name"] for one in value["rounds"]}
+    assert f"{PROJECT}/gamma" not in names
+    assert names == {f"{PROJECT}/{slug}" for slug in (
+        "alpha", "beta", "delta", "epsilon", "zeta", "eta", "theta")}
+    work = {one["key"]: one["text"] for one in value["work"]}
+    assert (work["claude/S6"], work["@gus"]) == ("alpha B4 · building", "delta")
+
+
+# -- the queue ---------------------------------------------------------------------------
+
+WAITING = build_count.WAITING
+
+
+def queue_path() -> Path:
+    return queue_file.queue_file(PROJECT)
+
+
+def joined(slug: str, stage: str) -> dict:
+    return {"event": queue_file.JOIN, "at": ago(0), "round": f"{PROJECT}/{slug}",
+            "stage": stage, "tip": "a" * 40, "main": "b" * 40, "urgent": False,
+            "by": "lead"}
+
+
+def ci_read(n: int) -> dict:
+    return {"event": queue_file.RUN, "at": ago(0), "head": "c" * 40,
+            "kind": queue_file.READ_KIND, "reading": "running", "runs": [str(n)],
+            "workflows": [{"name": "ci", "run": str(n), "jobs": [
+                {"name": "test", "status": "in_progress", "conclusion": None}]}]}
+
+
+def line(event: dict) -> bytes:
+    return (json.dumps(event) + "\n").encode("utf-8")
+
+
+def write_queue(*events: dict) -> None:
+    """Write the queue file anew, in place, holding `events`."""
+    path = queue_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"".join(line(one) for one in events))
+
+
+def append_raw(data: bytes) -> None:
+    """Append `data` to the queue file as another process's write does."""
+    with queue_path().open("ab") as fh:
+        fh.write(data)
+
+
+@pytest.fixture
+def queued(wren, write_config):
+    write_config(f"""
+        [projects.{PROJECT}]
+        land = "queue"
+        check = {{ command = "true", scoped = "true" }}
+        """)
+    write_queue(joined("alpha", "B4"), *(ci_read(n) for n in range(10)))
+    return wren
+
+
+class Parsed:
+    """`json` as the queue file's reader sees it, counting the lines it parses."""
+
+    def __init__(self):
+        self.lines = 0
+
+    def loads(self, text, **kwargs):
+        self.lines += 1
+        return json.loads(text, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(json, name)
+
+
+def texts() -> dict[str, str]:
+    return {one["key"]: one["text"] for one in ph.BOARD.current()["work"]}
+
+
+def test_a_gather_after_one_appended_line_parses_that_line_alone(queued, monkeypatch):
+    assert texts()["claude/S6"] == f"alpha B4 · {WAITING}"
+    parsed = Parsed()
+    monkeypatch.setattr(queue_file, "json", parsed)
+    append_raw(line(joined("beta", "B1")))
+    ph.BOARD.current()
+    assert parsed.lines == 1
+
+
+def test_the_member_appended_shows_at_the_next_gather(queued):
+    first = texts()
+    assert first["claude/S1"] == "beta B1 · building"
+    append_raw(line(joined("beta", "B1")))
+    work = texts()
+    assert (work["claude/S1"], work["claude/S6"]) == (f"beta B1 · {WAITING}",
+                                                       f"alpha B4 · {WAITING}")
+
+
+def test_a_queue_file_replaced_between_gathers_reads_as_its_new_file(queued):
+    assert texts()["claude/S6"] == f"alpha B4 · {WAITING}"
+    path = queue_path()
+    other = path.with_name("queue.new")
+    other.write_bytes(line(joined("beta", "B1")))
+    os.replace(other, path)
+    work = texts()
+    assert (work["claude/S1"], work["claude/S6"]) == (f"beta B1 · {WAITING}",
+                                                       "alpha B4 · building")
+
+
+def test_a_queue_file_cut_short_between_gathers_reads_as_what_is_left(queued):
+    append_raw(line(joined("beta", "B1")))
+    assert texts()["claude/S1"] == f"beta B1 · {WAITING}"
+    write_queue(joined("beta", "B1"))
+    work = texts()
+    assert (work["claude/S1"], work["claude/S6"]) == (f"beta B1 · {WAITING}",
+                                                       "alpha B4 · building")
+
+
+def test_a_queue_file_taken_away_gives_no_member_until_it_is_there_again(queued):
+    assert texts()["claude/S6"] == f"alpha B4 · {WAITING}"
+    queue_path().unlink()
+    work = texts()
+    assert (work["claude/S1"], work["claude/S6"]) == ("beta B1 · building",
+                                                       "alpha B4 · building")
+    write_queue(joined("beta", "B1"))
+    assert texts()["claude/S1"] == f"beta B1 · {WAITING}"
+
+
+def test_a_last_line_with_no_line_end_counts_once_its_line_end_is_written(queued):
+    assert texts()["claude/S6"] == f"alpha B4 · {WAITING}"
+    whole = line(joined("beta", "B1"))
+    append_raw(whole[:-1])
+    work = texts()
+    assert (work["claude/S1"], work["claude/S6"]) == ("beta B1 · building",
+                                                       f"alpha B4 · {WAITING}")
+    append_raw(whole[-1:])
+    assert texts()["claude/S1"] == f"beta B1 · {WAITING}"
+
+
+def test_a_queue_that_can_t_be_read_gives_no_member_and_is_logged_once(
+        queued, caplog, monkeypatch):
+    assert texts()["claude/S6"] == f"alpha B4 · {WAITING}"
+
+    def failing(_queue):
+        raise OSError("the queue can't be read")
+
+    monkeypatch.setattr(queue_file.Queue, "queued", failing)
+    append_raw(line(ci_read(10)))
+    with caplog.at_level(logging.ERROR, logger="moxi.rounds.page"):
+        assert texts()["claude/S6"] == "alpha B4 · building"
+        append_raw(line(ci_read(11)))
+        assert texts()["claude/S6"] == "alpha B4 · building"
+    said = [one for one in caplog.records
+            if one.getMessage().startswith("reading a queue for the session facts failed")]
+    assert len(said) == 1
+    assert ph.BOARD.current()["state"] == "up"
+
+
+def test_closing_the_board_lets_its_kept_queue_file_go(queued, write_config):
+    key = str(queue_path())
+    texts()
+    assert key in queue_file._kept_open
+    other = ph.Board()
+    other.current()
+    # Two boards hold the one file: it stays kept while either does.
+    ph.BOARD.close()
+    assert key in queue_file._kept_open
+    assert other.current()["work"]
+    other.close()
+    assert key not in queue_file._kept_open
+    # A gather keeps it again, and lets it go once the repo is no queue repo.
+    append_raw(line(ci_read(10)))
+    texts()
+    assert key in queue_file._kept_open
+    write_config("")
+    assert texts()["claude/S6"] == "alpha B4 · building"
+    assert key not in queue_file._kept_open
