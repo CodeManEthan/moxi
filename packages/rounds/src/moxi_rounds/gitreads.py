@@ -23,7 +23,10 @@ from it: a list of passing checks a caller's shell holds reaches none of them.
 
 Every call goes through `moxi.git.run`, with that environment and with `asks=True`: in a
 repo that leaves objects out until they are needed, a read may fetch one, and a filter
-may fetch what a checkout writes, so git or ssh may ask the person at the terminal.
+may fetch what a checkout writes, so git or ssh may have a question. On Linux and macOS
+git runs in a session of its own, with no terminal, so a question reaches the person only
+through a window or a helper: an askpass program, an ssh agent, a credential helper. On
+Windows git keeps the console and may ask there.
 
 A commit id given to a method comes from a log, where anyone may have typed it, so only a
 full hex id is passed to git as a commit; anything else is a commit git does not have.

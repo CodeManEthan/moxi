@@ -9,9 +9,14 @@
   when git says so, and else why git couldn't read it. A bundle for a lane counts as empty
   by the commits it would hold, not by git's English words, so a lane that lacks nothing
   is served with a git in any language.
-- rounds' reads of a repo's git go through `moxi.git`. The environment, the time limit and
-  the words of each failure stay as they were. On Windows, output of git's that is not
-  UTF-8 now fails the read, where it was read as empty.
+- rounds' reads of a repo's git go through `moxi.git`. The environment and the time limits
+  stay as they were. Five sentences for a git that is missing or too slow changed: a
+  missing one is `no git is on PATH` in place of the system's words, and a slow one gave
+  no answer in so many seconds, which a trial merge said before too. They are the ones
+  for a commission's worktree (`commissioning`), a lane's bundle (`sending`),
+  `stage_build`'s origin (`step_launch`), the landings `throughput` reads and a trial
+  merge (`trial`). On Windows, output of git's that is not UTF-8 now fails the read, where
+  it was read as empty.
 - A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
   stops a command with a decoding error: the commit still gives its date, the diff counts
   as more than version lines, and the blob as one that holds no holder's line.
