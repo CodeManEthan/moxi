@@ -840,8 +840,9 @@ class History:
 @pytest.mark.parametrize("acts, count", [([PLAIN], 14), ([ORDINARY], 40), ([ORDINARY, WIDE], 40)],
                          ids=["plain work", "mixed commands", "open commands"])
 def test_random_histories(tmp_path, made_export, acts, count):
-    """About twenty seconds of them in all. A seed that fails here fails every time."""
-    for seed in range(count):
+    """About twenty seconds of them in all, and on Windows, which starts a git many times
+    slower, a tenth of them. A seed that fails here fails every time."""
+    for seed in range(max(1, count // 10) if os.name == "nt" else count):
         place = tmp_path / str(seed)
         place.mkdir()
         history = History(Session(place, made_export), seed, acts)
