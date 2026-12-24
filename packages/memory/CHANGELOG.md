@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An index stored under secrets' redact version 3 asks for one `moxi memory reindex`.
+  secrets' version 4 carries a replacement through the end of a run of the rule's value
+  characters when a hit ends inside that run. The reindex redacts every stored row again.
 - A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
   written from the live file's values, so a comment beside a hand-test key no longer
   reaches a seat. Every other key keeps its value.
