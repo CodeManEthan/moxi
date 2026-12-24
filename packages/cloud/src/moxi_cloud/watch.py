@@ -6,6 +6,11 @@ prepare step drops a staged blob holding a credential its tip copy (at the
 remote-tracking default branch) does not hold. A hand commit on the session
 branch is not pushed: the watcher leaves that clone alone and says so, so
 nothing reaches the host unscanned through the watcher.
+
+The branch's `<id>` is made at the VM's first commit and kept in the state file, so every
+clone and every later watcher in the VM uses the one branch name. A push that failed is
+tried again by a later pass, with or without a new change: repo's committer keeps the
+time between tries, and only the last pass at a stop goes ahead of it.
 """
 
 from __future__ import annotations
@@ -34,6 +39,19 @@ SETTLE_S = 15.0
 SETTLE_MAX_S = 45.0
 STOP_PASS_TIMEOUT_S = 30.0
 PUSH_WARN_S = 300.0
+#: The least seconds between two tries of a branch's push, kept by repo's committer.
+PUSH_RETRY_S = 60
+#: A commit interval no clone has waited out: a pass with it only pushes.
+PUSH_ONLY_INTERVAL_S = 100 * 365 * 86400
+#: What a clone's row in the state keeps from one pass to the next: the failed push and
+#: when the first of the failures in a row was, the last commit a push sent, and, while
+#: the default branch isn't known, when origin was asked for it and what came of that.
+KEPT_KEYS = ("push_error", "push_error_since", "pushed_tip", "default_asked")
+
+
+class _StopPassExpired(BaseException):
+    """The last pass ran out of time. Not an `Exception`, so neither the pass nor repo's
+    committer takes it for one clone's failure and goes on."""
 
 
 def _state_dir(env=None) -> Path:
@@ -100,34 +118,59 @@ def watcher_running(env=None) -> bool:
         return True
 
 
-def _branch_id(env) -> str:
-    state = read_state(env)
-    if state.get("branch_id"):
-        return state["branch_id"]
+def _new_branch_id() -> str:
     now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dt%H%M")
     return f"{now}-{_secrets.token_hex(3)}"
 
 
-def _save_branch_id(env, branch_id):
-    state = read_state(env)
-    state["branch_id"] = branch_id
-    _write_state(env, state)
+def _now_stamp() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _recorded_default(clone: str) -> str | None:
+    """The remote-tracking ref the clone's own `refs/remotes/origin/HEAD` names, when the
+    clone holds it and it is no session's branch."""
+    ran = git.run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], cwd=clone)
+    ref = ran.out if ran.ok else ""
+    return ref if _can_be_default(ref) and _tip(clone, ref) else None
+
+
+def _can_be_default(ref: str) -> bool:
+    return ref.startswith("refs/remotes/origin/") and not (
+        ref.endswith("/HEAD") or ref.startswith(f"refs/remotes/origin/{BRANCH_PREFIX}"))
 
 
 def _default_ref(clone: str) -> str | None:
-    ran = git.run(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], cwd=clone)
-    if ran.ok and ran.out.strip().startswith("refs/remotes/origin/"):
-        return ran.out.strip()
+    """The remote-tracking ref of the default branch, read from the clone alone: the
+    recorded one, else the only branch origin has beside the sessions' own; None when
+    neither says."""
+    ref = _recorded_default(clone)
+    if ref:
+        return ref
     listed = git.run(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"],
                      cwd=clone)
     branches = [line.strip() for line in listed.out.splitlines()
-                if line.strip() and not line.strip().endswith("/HEAD")]
+                if _can_be_default(line.strip())]
     return branches[0] if len(branches) == 1 else None
 
 
-def _default_branch(clone: str) -> str | None:
-    ref = _default_ref(clone)
-    return ref[len("refs/remotes/origin/"):] if ref else None
+def _record_default(clone: str) -> str | None:
+    """Give a clone with no `refs/remotes/origin/HEAD` one, so its default branch stays
+    known whatever branches come later: the branch origin says is its default, else, when
+    origin doesn't say, the only one it can be. Returns why it can't be known, or None."""
+    ran = git.run(["ls-remote", "--symref", "origin", "HEAD"], cwd=clone)
+    said = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", ran.out, re.MULTILINE)
+    if said:
+        ref = f"refs/remotes/origin/{said[1]}"
+        if not _can_be_default(ref) or not _tip(clone, ref):
+            return f"origin's default branch is {said[1]}, which this clone doesn't hold"
+    else:
+        ref = _default_ref(clone)
+        if ref is None:
+            return ("origin doesn't say which of its branches is the default"
+                    + ("" if ran.ok else f" ({ran.line()})"))
+    wrote = git.run(["symbolic-ref", "refs/remotes/origin/HEAD", ref], cwd=clone)
+    return None if wrote.ok else f"its default branch can't be recorded ({wrote.line()})"
 
 
 def _current_branch(clone: str) -> str | None:
@@ -212,23 +255,14 @@ def prepare(ctx):
     return prepared_cls(drop=tuple(drop))
 
 
-def _session_id(env) -> str:
-    state = read_state(env)
-    return state.get("branch_id") or "session"
-
-
-def _hand_commit_block(clone: str, branch: str, env) -> bool:
-    """True when the session branch holds a commit the watcher didn't author
-    that the remote doesn't have: it would be pushed unscanned."""
-    ref = _default_ref(clone)
-    base = ref or "HEAD"
-    ran = git.run(["log", "--format=%ae", f"{base}..{branch}"], cwd=clone)
-    if not ran.ok:
-        return False
-    for email in ran.out.splitlines():
-        if email.strip() and not email.strip().endswith("@moxi-cloud.invalid"):
-            return True
-    return False
+def _hand_commit_block(clone: str, rev: str, default_ref: str) -> bool:
+    """True when `rev`, the session branch or HEAD, holds a commit the watcher didn't
+    author that the default branch doesn't have, or git can't say: it would be pushed
+    unscanned."""
+    ran = git.run(["log", "--format=%ae", f"{default_ref}..{rev}"], cwd=clone)
+    return not ran.ok or any(
+        email.strip() and not email.strip().endswith("@moxi-cloud.invalid")
+        for email in ran.out.splitlines())
 
 
 def _dirty_notes(clone: str) -> list[str]:
@@ -238,12 +272,23 @@ def _dirty_notes(clone: str) -> list[str]:
     return [line[3:] for line in ran.out.splitlines() if len(line) > 3]
 
 
-def _unpushed(clone: str, branch: str) -> int:
-    ran = git.run(["rev-list", "--count", f"origin/{branch}..{branch}"], cwd=clone)
-    if ran.ok and ran.out.strip().isdigit():
-        return int(ran.out.strip())
-    ran2 = git.run(["rev-list", "--count", branch], cwd=clone)
-    return int(ran2.out.strip()) if ran2.ok and ran2.out.strip().isdigit() else 0
+def _tip(clone: str, ref: str) -> str | None:
+    ran = git.run(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=clone)
+    return (ran.out or None) if ran.ok else None
+
+
+def _unpushed(clone: str, branch: str, pushed_tip: str | None) -> tuple[int, bool]:
+    """How many commits on `branch` its remote doesn't have, and whether the branch is
+    known to be there. A clone that doesn't track the branch goes by `pushed_tip`, the
+    last commit a push sent; for a branch never pushed, the commits are those on none of
+    the remote's branches."""
+    ref = f"refs/heads/{branch}"
+    for there in (f"refs/remotes/origin/{branch}", pushed_tip):
+        if there and _tip(clone, there):
+            ran = git.run(["rev-list", "--count", f"{there}..{ref}"], cwd=clone)
+            return (int(ran.out) if ran.ok else 0), True
+    ran = git.run(["rev-list", "--count", ref, "--not", "--remotes=origin"], cwd=clone)
+    return (int(ran.out) if ran.ok else 0), False
 
 
 def _is_data_repo(clone_path: str, env) -> bool:
@@ -305,14 +350,113 @@ def discover(env=None, cwd=None) -> list:
     return _discovery(env, cwd)[0]
 
 
+def _save_clone(env, state: dict, item, info: dict, *, settled: bool,
+                last: bool) -> str | None:
+    """Commit what changed in one clone, when it has `settled`, and push what its branch
+    has that the remote doesn't. Writes what a reader is told into `info`, and returns
+    why this pass's push failed."""
+    clone = item.path
+    branch_id = state.get("branch_id")
+    want = BRANCH_PREFIX + (branch_id or "<id>")
+    branch = _current_branch(clone)
+    elsewhere = (f"clone on {branch or 'no branch'}, not {want}; notes written there come "
+                 f"home only on {want}")
+    if branch != want and branch_id and _tip(clone, f"refs/heads/{want}"):
+        info["reason"] = elsewhere
+        return None
+    committing = settled and bool(_dirty_notes(clone))
+    due = committing or (
+        branch == want and _unpushed(clone, want, info.get("pushed_tip"))[0] > 0)
+    if due and not _recorded_default(clone):
+        asked = info.get("default_asked")
+        if last or not asked or time.time() - asked["at"] >= PUSH_RETRY_S:
+            asked = {"at": time.time(), "why": _record_default(clone)}
+        if asked["why"]:
+            info["default_asked"] = asked
+            info["reason"] = (f"nothing is committed or pushed here: {asked['why']}, so a "
+                              "commit made by hand can't be told apart")
+            return None
+    info.pop("default_asked", None)
+    default_ref = _default_ref(clone)
+    if default_ref is None:
+        return None
+    if branch not in (None, want, default_ref.removeprefix("refs/remotes/origin/")):
+        info["reason"] = elsewhere
+        return None
+    if _hand_commit_block(clone, branch or "HEAD", default_ref):
+        info["reason"] = ("a hand commit on the session branch is not pushed by the "
+                          "watcher (it was not scanned)")
+        info["hand_commit"] = True
+        return None
+    if not due:
+        return None
+    if branch != want:
+        if not branch_id:
+            branch_id = state["branch_id"] = _new_branch_id()
+            want = BRANCH_PREFIX + branch_id
+            # On disk before the branch is: a watcher that ends here is followed by one
+            # that knows the branch as its own.
+            _write_state(env, state)
+        switched = git.run(["checkout", "-q", "-b", want], cwd=clone)
+        if not switched.ok:
+            info["reason"] = f"can't switch to {want}: {switched.line()}"
+            return None
+    try:
+        repo_api = _repo_api()
+        if repo_api is None:
+            raise RuntimeError("repo is not installed")
+        spec = repo_api.Spec(
+            name=SPEC_PREFIX + item.name, root=Path(clone), paths=("notes",),
+            author=(f"cloud session {branch_id}", f"{branch_id}@moxi-cloud.invalid"),
+            # The committer pushes on a pass that is too early to commit as well.
+            min_interval_s=0 if committing else PUSH_ONLY_INTERVAL_S,
+            message=lambda changes: (f"notes: {len(changes)} paths from cloud "
+                                     f"session {branch_id}"),
+            prepare="moxi_cloud.watch:prepare", push="origin",
+            push_backoff_s=0 if last else PUSH_RETRY_S)
+        result = repo_api.commit(spec, wait_s=5)
+    except Exception as exc:  # noqa: BLE001
+        return str(exc)
+    for path, why in result.left:
+        info["held"].append({"path": path, "rule": why})
+    if result.push_error:
+        return result.push_error
+    if want in result.pushed:
+        info["pushed_tip"] = _tip(clone, f"refs/heads/{want}")
+    if want in result.pushed or any(part[0] == want for part in result.pushed_part):
+        info.pop("push_error", None)
+        info.pop("push_error_since", None)
+    return None
+
+
+def _note_unpushed(state: dict, item, info: dict, error: str | None) -> None:
+    """Write into `info` what is not pushed after a pass, and the failed push: `error`
+    when the pass's own failed, else the earlier one for as long as anything waits."""
+    info["dirty"] = _dirty_notes(item.path)
+    want = BRANCH_PREFIX + str(state.get("branch_id"))
+    count, there = 0, False
+    if _tip(item.path, f"refs/heads/{want}"):
+        count, there = _unpushed(item.path, want, info.get("pushed_tip"))
+    info["not_pushed_count"] = count
+    if error:
+        info["push_error"] = error
+        info.setdefault("push_error_since", _now_stamp())
+    elif not count and (there or not info["dirty"]):
+        info.pop("push_error", None)
+        info.pop("push_error_since", None)
+
+
 def one_pass(env=None, cwd=None, *, ready_paths: set[str] | None = None,
-             starter: str = "watch") -> dict:
-    """One watcher pass. Returns the state dict written."""
+             starter: str = "watch", last: bool = False) -> dict:
+    """One watcher pass. Returns the state dict written.
+
+    It commits the clones in `ready_paths` (None: every one) and tries each push that
+    waits. The `last` pass, at a stop, tries them however short ago one failed, and takes
+    the clones whose remote is failing after the others, so none waits on a dead remote."""
     from moxi import modules
     state = read_state(env)
-    state.setdefault("since", datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    state.setdefault("since", _now_stamp())
     state["started_by"] = state.get("started_by") or starter
-    clones_state = {}
     # repo/secrets availability
     missing = None
     if not modules.available("repo"):
@@ -321,61 +465,23 @@ def one_pass(env=None, cwd=None, *, ready_paths: set[str] | None = None,
         missing = "secrets is not installed"
     present, skipped = ([], {}) if missing else _discovery(env, cwd)
     previous = state.get("clones") if isinstance(state.get("clones"), dict) else {}
+
+    def kept(item) -> dict:
+        old = previous.get(item.name)
+        if not isinstance(old, dict) or old.get("path") != item.path:
+            return {}
+        return {key: old[key] for key in KEPT_KEYS if old.get(key)}
+
+    if last:
+        present = sorted(present, key=lambda item: bool(
+            kept(item).keys() & {"push_error", "default_asked"}))
     clones_state = dict(skipped)
     for item in present:
-        name = item.name
-        info = {"path": item.path, "not_pushed": [], "held": []}
-        branch = _current_branch(item.path)
-        branch_id = _branch_id(env)
-        want = BRANCH_PREFIX + branch_id
-        if branch and branch != want:
-            default_branch = _default_branch(item.path)
-            if default_branch is not None and branch != default_branch:
-                info["reason"] = f"clone on {branch}, not {want}; notes written there come home only on {want}"
-                clones_state[name] = info
-                continue
-        if _hand_commit_block(item.path, branch or want, env):
-            info["reason"] = "a hand commit on the session branch is not pushed by the watcher (it was not scanned)"
-            info["hand_commit"] = True
-            clones_state[name] = info
-            continue
-        dirty = _dirty_notes(item.path)
-        if dirty and (ready_paths is None or os.path.realpath(item.path) in ready_paths):
-            # switch / make branch at first commit
-            if branch != want:
-                git.run(["checkout", "-q", "-b", want], cwd=item.path)
-                _save_branch_id(env, branch_id)
-            try:
-                repo_api = _repo_api()
-                if repo_api is None:
-                    raise RuntimeError("repo is not installed")
-                spec_cls, commit = repo_api.Spec, repo_api.commit
-                sid = branch_id
-                spec = spec_cls(
-                    name=SPEC_PREFIX + name, root=Path(item.path), paths=("notes",),
-                    author=(f"cloud session {sid}", f"{sid}@moxi-cloud.invalid"),
-                    min_interval_s=0,
-                    message=lambda changes: (f"notes: {len(changes)} paths from cloud "
-                                             f"session {sid}"),
-                    prepare="moxi_cloud.watch:prepare", push="origin",
-                    push_backoff_s=60)
-                result = commit(spec, wait_s=5)
-                for path, why in result.left:
-                    info["held"].append({"path": path, "rule": why})
-                if result.push_error:
-                    info["push_error"] = result.push_error
-            except Exception as exc:  # noqa: BLE001
-                info["push_error"] = str(exc)
-        if info.get("push_error"):
-            old = previous.get(name) if isinstance(previous.get(name), dict) else {}
-            if old.get("push_error") == info["push_error"] and old.get("push_error_since"):
-                info["push_error_since"] = old["push_error_since"]
-            else:
-                info["push_error_since"] = datetime.datetime.now(datetime.UTC).strftime(
-                    "%Y-%m-%dT%H:%M:%SZ")
-        info["not_pushed_count"] = _unpushed(item.path, want) if _current_branch(item.path) == want else 0
-        info["dirty"] = _dirty_notes(item.path)
-        clones_state[name] = info
+        info = {"path": item.path, "not_pushed": [], "held": [], **kept(item)}
+        settled = ready_paths is None or os.path.realpath(item.path) in ready_paths
+        error = _save_clone(env, state, item, info, settled=settled, last=last)
+        _note_unpushed(state, item, info, error)
+        clones_state[item.name] = info
     state["clones"] = clones_state
     state["watching"] = len(present)
     if missing:
@@ -427,22 +533,24 @@ def _settled_paths(present, first_seen: dict[str, float],
 
 
 def _stop_pass(env, starter: str) -> None:
+    """The last pass: every clone committed and every waiting push tried once, ended
+    after `STOP_PASS_TIMEOUT_S` where the system has an alarm."""
     def expired(*_):
-        raise TimeoutError("the shutdown notes pass exceeded 30 seconds")
+        raise _StopPassExpired
 
     if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
         previous = signal.signal(signal.SIGALRM, expired)
         signal.setitimer(signal.ITIMER_REAL, STOP_PASS_TIMEOUT_S)
         try:
-            one_pass(env, starter=starter)
-        except (Exception, TimeoutError):  # noqa: BLE001 -- shutdown keeps ending
+            one_pass(env, starter=starter, last=True)
+        except (Exception, _StopPassExpired):  # noqa: BLE001 -- shutdown keeps ending
             pass
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
         return
     try:
-        one_pass(env, starter=starter)
+        one_pass(env, starter=starter, last=True)
     except Exception:  # noqa: BLE001 -- shutdown keeps ending
         pass
 
@@ -470,7 +578,7 @@ def run_loop(env=None, starter: str = "script") -> int:
         try:
             state = read_state(env)
             state["started_by"] = starter
-            state["since"] = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            state["since"] = _now_stamp()
             _write_state(env, state)
             _write_pid(env)
             first_seen: dict[str, float] = {}
@@ -640,8 +748,7 @@ def read_hook(env=None) -> dict:
 
 def record_hook(env=None, source: str = "") -> None:
     data = read_hook(env)
-    data.update({"on": True, "last": datetime.datetime.now(datetime.UTC).strftime(
-        "%Y-%m-%dT%H:%M:%SZ")})
+    data.update({"on": True, "last": _now_stamp()})
     if source:
         data["source"] = source
     try:
