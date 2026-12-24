@@ -13,7 +13,7 @@ from moxi import git as core
 from moxi import proc
 from moxi_dev.testing import console_script
 
-from moxi_repo import checks, gitrun
+from moxi_repo import api, checks, gitrun
 from tests.conftest import git
 
 SSH_VARS = ("GIT_SSH", "GIT_SSH_COMMAND")
@@ -56,7 +56,7 @@ def calls(monkeypatch):
 
 def test_the_local_variables_are_the_cores_and_no_git_is_asked(calls):
     assert gitrun.local_env_vars() == core.LOCAL_VARS
-    assert gitrun.PATHSPEC_VARS == core.PATHSPEC_VARS
+    assert api.PATHSPEC_VARS == core.PATHSPEC_VARS
     assert calls[0] == []
 
 

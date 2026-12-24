@@ -40,9 +40,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import git as core
-from moxi.git import PATHSPEC_VARS
-
 DEFAULT_TIMEOUT = 30.0
 #: The most paths, and the most bytes of path text, a list given to git in argv may hold.
 #: A longer list goes on stdin, on the commands that take one there.
@@ -57,12 +54,16 @@ OWN_INDEX_CONFIG = (("gc.auto", "0"), ("maintenance.auto", "false"),
 
 def local_env_vars() -> tuple[str, ...]:
     """The variables that tie a git to one repository or one call: the core's list."""
+    from moxi import git as core
+
     return core.LOCAL_VARS
 
 
 def _added(author: tuple[str, str] | None, extra: dict[str, str] | None, *,
            batch_ssh: bool) -> dict[str, str]:
     """What repo adds to the environment the core builds; `extra` wins over the rest."""
+    from moxi import git as core
+
     added = {}
     if batch_ssh and not os.environ.get("GIT_SSH_COMMAND") and not os.environ.get("GIT_SSH"):
         added["GIT_SSH_COMMAND"] = core.BATCH_SSH
@@ -78,6 +79,8 @@ def git_env(*, clean_env: bool = True, author: tuple[str, str] | None = None,
     """The environment `git()` gives git. `GIT_SSH_COMMAND` is set to `ssh -o
     BatchMode=yes` only with `batch_ssh` and when the environment sets neither it nor
     `GIT_SSH`."""
+    from moxi import git as core
+
     return core.env(extra_env=_added(author, extra, batch_ssh=batch_ssh),
                     clean_env=clean_env, keep_config=False)
 
@@ -116,6 +119,8 @@ def git(root: str | os.PathLike, *args: str, timeout_s: float = DEFAULT_TIMEOUT,
     email) is set as author and committer. `extra_env` adds variables to git's
     environment.
     """
+    from moxi import git as core
+
     return core.run(Path(root), *args, timeout_s=timeout_s, stdin_data=stdin_data,
                     extra_env=_added(author, extra_env, batch_ssh=True),
                     clean_env=clean_env, keep_config=False).completed(binary=binary)
@@ -309,6 +314,8 @@ class RefTransaction:
     def start(self) -> bool:
         if self.state != "new":
             raise RuntimeError(f"the transaction is {self.state}, not new")
+        from moxi import git as core
+
         env = git_env(extra=self.extra_env, batch_ssh=False)
         program = core.find(env)
         if program is None:
@@ -427,7 +434,6 @@ __all__ = [
     "MAX_PATHS",
     "MAX_PATH_BYTES",
     "OWN_INDEX_CONFIG",
-    "PATHSPEC_VARS",
     "RefTransaction",
     "changes",
     "empty_tree",
