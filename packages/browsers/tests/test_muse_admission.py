@@ -144,6 +144,14 @@ def test_muse_s_mcp_names_are_read(guarded):
 
 # --- through turns' ACP host on the fake Muse --------------------------------------------------
 
+#: The judge's limit for the host's guard entry in these tests. The first judged call in a
+#: fresh test process shares the host with its session's start, which loads Moxi's other
+#: modules; on Windows that alone has passed the guard's own limit, and the call then ran
+#: unchecked. These tests are of the host's routing, so they wait on that once. Every
+#: call must still come back judged.
+HOST_JUDGE_LIMIT_MS = 30_000
+
+
 @pytest.fixture
 def muse_host(guarded, monkeypatch, tmp_path):
     """turns' ACP host on its fake Muse with the profile-open guard on, judging over the
@@ -165,10 +173,12 @@ def muse_host(guarded, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
     monkeypatch.setattr(guard, "of_account", lambda: guarded.places)
     (one,) = importlib.import_module("moxi_browsers.guards").GUARDS
+    one = replace(one, deadline_ms=HOST_JUDGE_LIMIT_MS)
     on = (on_t(found_t(guard.GUARD_ID, one, "py", path="/browsers/guards.py"), ("switch",)),)
     runner = guard_run.GuardRunner
     monkeypatch.setattr(guard_run, "GuardRunner", lambda *a, **k: runner(
-        *a, **k, settings=lambda: ([], 3000), load=lambda _on: loaded_t(on=on)))
+        *a, **k, settings=lambda: ([], HOST_JUDGE_LIMIT_MS),
+        load=lambda _on: loaded_t(on=on)))
     (guarded.home / "work").mkdir(parents=True, exist_ok=True)
     profile = replace(muse.PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE_MUSE)),
                       hooks=replace(muse.PROFILE.hooks, systems=(sys.platform,)))
