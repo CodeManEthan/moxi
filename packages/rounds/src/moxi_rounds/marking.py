@@ -28,8 +28,9 @@ was said or the reason in words:
   round, or every stage of a project, or releases it, with one `stage.parked` event in
   the round's log or the project's. A stage with an open build is parked by its level
   instead: the build is set at the level that never runs (`set_level`), and released to
-  the level it had or its kind gives, with the stage's `released` mark in the same
-  write. `on_hold` says whose mark wins and reads it.
+  the level it had, or the level its kind gives as a commission gives it
+  (`level_asks.kind_placed`: the round's kind, the operator's answers), with the
+  stage's `released` mark in the same write. `on_hold` says whose mark wins and reads it.
 
 Beside them, a change of a build's urgency level, by a lead or the operator, with a reason:
 
@@ -307,8 +308,9 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool,
     the project `target`; with `held` false, release it. `record` is the pointer to
     where that was said and `reason` why in words; one of them is needed. A stage with
     an open build is parked by its level, `set_level` to the configured level that never
-    runs, and released from it to the level it had before (its kind's level, where it
-    has a kind), the stage's `released` mark written with it.
+    runs, and released from it to the level it had before (where it has a kind, the
+    level its kind gives as a commission gives it), the stage's `released` mark written
+    with it.
 
     Raises `BadArgument` for a round with no stage or a project with one, and for an id
     that is not a stage's; `UnknownProject`, `NoFolder` or `NoRound` for a log that can't
@@ -621,6 +623,11 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
             placed = level_asks.Placed({**base, **restore})
         elif parking == PARK and was_never:
             placed = level_asks.Placed(None, why="it is parked already")
+        elif parking == RELEASE:
+            placed = level_asks.kind_placed(
+                view.state, stage, kind=found_kind, configured=configured,
+                kinds=kind_guards.configured(settings), rank=new_rank, base=base,
+                reason=reason, settings=settings, env=env)
         else:
             placed = level_asks.placed(
                 view.state, stage, level=target_level, configured=configured,
@@ -641,9 +648,10 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                     view.state, name=name, stage=stage, level=placed.asked,
                     configured=configured, kind=read["kind"],
                     origin=record or level_asks.origin_of(build, stage), by=by, at=at)
-        asked_id = (question.id if question is not None
-                    else put.fields["id"] if put is not None else None)
         line = None if placed.fields is None else dict(placed.fields)
+        asked_id = (question.id if question is not None
+                    else put.fields["id"] if put is not None
+                    else None if line is None else line.get("asked"))
         if line is not None and asked_id is not None:
             line["asked"] = asked_id
         leave = None

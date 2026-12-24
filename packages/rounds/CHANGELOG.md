@@ -12,6 +12,20 @@
   removed job hands in nothing. With every switch off and no job ended, `drive_due`
   writes nothing; with only `start_when_ready` on, each tick's call may run the
   self-start.
+- `moxi rounds commission ... --kind KIND [--rank N] [--unblocks REF] [--reason TEXT]`,
+  and the same four on `commission()`, give a build its kind when it is made: its guards
+  run once the stage may be commissioned, and it goes in at its kind's level as the
+  round's kind and the operator's answers give it (`level_asks.kind_placed`, which a
+  release from parked reads too), recorded in `build.commissioned` (`kind`, `level`,
+  `as_set`, `rank`, `unblocks`, `reason`) and a `build.level` line in the same append.
+  A level that asks puts or names its question; under `wait` the commission puts the
+  question alone and is refused. The block names the level in one line, and at a level
+  that never runs how it is released; `brief` adds `level now` where it moved. A
+  build commissioned with a kind has a level on record, so `finish --urgent` is refused
+  for it. An answer to a hurry question now sets the level of the builds that carry it.
+  `--unblocks` with a kind that names nothing, or naming the build's own stage, is
+  refused, by `mark` too.
+
 - `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
   work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
   ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,
