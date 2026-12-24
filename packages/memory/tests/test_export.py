@@ -4,6 +4,7 @@ import that builds an index from it."""
 
 import json
 import os
+import subprocess
 
 import moxi_secrets
 import pytest
@@ -479,8 +480,6 @@ def test_an_export_into_the_projects_own_checkout_is_refused(world):
 
 def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder(
         tmp_path):
-    import subprocess
-
     mono = tmp_path / "mono"
     subprocess.run(["git", "init", "-q", str(mono)], check=True)
     subprocess.run(["git", "-C", str(mono), "-c", "user.name=t", "-c",
@@ -499,8 +498,6 @@ def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder
 
 def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
         tmp_path):
-    import subprocess
-
     def git(*args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
                         *args], check=True, capture_output=True)
@@ -528,8 +525,6 @@ def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
 
 def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
         tmp_path):
-    import subprocess
-
     main_tree = tmp_path / "proj"
     subprocess.run(["git", "init", "-q", str(main_tree)], check=True)
     subprocess.run(["git", "-C", str(main_tree), "-c", "user.name=t", "-c",
@@ -541,6 +536,60 @@ def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_ma
     (main_tree / "pkg").mkdir()
     assert export.project_root(cwd=main_tree / "pkg") == str(main_tree)
     assert export.project_root(cwd=tree) == str(main_tree)
+
+
+@pytest.fixture
+def silent(monkeypatch):
+    """A function that makes each git command holding `word` run out of time."""
+    from moxi import proc
+
+    real = proc.run
+
+    def silence(word):
+        def run(argv, **options):
+            if word in argv:
+                raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+            return real(argv, **options)
+
+        monkeypatch.setattr(proc, "run", run)
+
+    return silence
+
+
+NO_ANSWER = "git gave no answer in 30 seconds"
+
+
+def test_a_root_git_gave_no_answer_for_is_not_called_outside_git(tmp_path, silent):
+    with pytest.raises(export.Refused, match="is in no git work tree"):
+        export.project_root(cwd=tmp_path)
+    silent("--show-toplevel")
+    with pytest.raises(export.Refused) as caught:
+        export.project_root(cwd=tmp_path)
+    assert str(caught.value) == (
+        f"git can't say which work tree {tmp_path} is in ({NO_ANSWER}); run export in the "
+        "project's checkout, or give --root")
+
+
+def test_the_root_is_read_from_the_folder_not_from_the_shells_git_dir(tmp_path, monkeypatch):
+    for name in ("one", "other"):
+        subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+    assert export.project_root(cwd=tmp_path / "one") == os.path.realpath(tmp_path / "one")
+
+
+def test_an_export_says_when_git_cant_tell_whose_checkout_the_folder_is(world, silent):
+    session(world["a"], "work")
+    run()
+    assert len(export.export(world["a"], to=world["out"], push=False).lines) == 1
+    silent("--git-common-dir")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.lines[-1] == (
+        f"memory export: git couldn't say whether {done.to} is in a work tree of the "
+        f"project's repo ({NO_ANSWER}); only their folders were compared")
+    # What the folders show still holds.
+    done = export.export(world["a"], to=world["wt"], push=False)
+    assert not done.ok and "own checkout" in done.refused
 
 
 def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
@@ -557,8 +606,6 @@ def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
 # -- the commit and push -----------------------------------------------------------------
 
 def git(*args, cwd=None):
-    import subprocess
-
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                           text=True).stdout
 
@@ -612,6 +659,16 @@ def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clon
     done = export.export(world["a"], to=inside)
     assert not done.ok and "top of a git clone" in done.refused
     assert export.export(world["a"], to=inside, push=False).ok
+
+
+def test_a_clone_git_gave_no_answer_for_is_refused_with_that_reason(world, clone, silent):
+    session(world["a"], "work")
+    run()
+    silent("--show-toplevel")
+    done = export.export(world["a"], to=clone[0])
+    assert not done.ok and done.refused == (
+        f"git can't say whether {os.path.realpath(clone[0])} is the top of a git clone "
+        f"({NO_ANSWER}); clone the project's private export repo there, or give --no-push")
 
 
 def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
@@ -752,3 +809,23 @@ def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
     configure(f'[import]\nfrom = {q(clone_dir)}\n')
     found = row()
     assert found.state == "ok" and "came from the export" in found.detail
+
+
+def test_the_doctor_tells_a_silent_git_from_a_folder_that_is_no_clone(world, clone, silent):
+    from moxi_memory import doctor
+
+    def detail():
+        return next(r for r in doctor.rows() if r.name == "export").detail
+
+    clone_dir, _ = clone
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["out"])}\n')
+    assert "isn't the top of a git clone" in detail()
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(clone_dir)}\n')
+    subprocess.run(["git", "-C", str(clone_dir), "remote", "rename", "origin", "old"],
+                   check=True, capture_output=True)
+    assert "has no origin remote to push to" in detail()
+    silent("get-url")
+    assert f"git can't say whether {clone_dir} has an origin remote ({NO_ANSWER})" in detail()
+    silent("--show-toplevel")
+    assert (f"git can't say whether {clone_dir} is the top of a git clone ({NO_ANSWER})"
+            in detail())

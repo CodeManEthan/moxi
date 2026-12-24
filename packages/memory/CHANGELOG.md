@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi memory export` and the doctor's `export` row no longer read a git that gave no
+  answer, or that refused to read the folder, as a folder outside git: the refusal or the
+  row says what git said, or that it gave no answer. Where git can't say whether the
+  export folder shares the project's repo, the export goes on by their folders alone, as
+  before, and says so. A `GIT_DIR` or another of git's own variables in the shell no
+  longer points either at another repository.
 - The README ("In a chat") and the connector's `docs/security.md` say that a chat
   recall's agent, though its brief points it at the notes folders and past sessions, may
   read any file your account can, since its tool list names tools, not folders; and that

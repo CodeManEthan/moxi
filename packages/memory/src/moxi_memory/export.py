@@ -47,8 +47,9 @@ a `private-names` list that can't be read) stops the export before it writes any
 
 **The commit and push.** The export folder is never the project's own checkout, a
 folder that holds it, or anywhere in a work tree of its repo (a linked worktree, a bare
-repo's worktree included), so the export never goes to the project's own repo. With repo installed, the export folder must be the top of a git
-work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
+repo's worktree included), so the export never goes to the project's own repo. Where git
+can't say whether the two share a repo, only their folders are compared and a line of the
+result says so. With repo installed, the export folder must be the top of a git work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
 commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
 retries, lock and doctor record are repo's. `push=False` writes the files only. Without
 repo, the export writes the files and says to commit and push them.
@@ -64,11 +65,12 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from moxi import git
 
 from . import index, labels, links, rows, settings, table
 
@@ -154,17 +156,9 @@ def _real(path: str | os.PathLike) -> str:
     return os.path.realpath(os.path.expanduser(os.fspath(path)))
 
 
-def git_top(start: str | os.PathLike) -> str | None:
-    """The top of the git work tree `start` is in, or None when it is in none or git
-    can't be run."""
-    try:
-        done = subprocess.run(["git", "-C", os.fspath(start), "rev-parse",
-                               "--show-toplevel"], capture_output=True, text=True,
-                              timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    top = done.stdout.strip()
-    return top if done.returncode == 0 and top else None
+def git_top(start: str | os.PathLike) -> git.Answer:
+    """git's answer for the top of the work tree `start` is in: `line` is that top."""
+    return git.run(start, "rev-parse", "--show-toplevel", tell_no_repo=True)
 
 
 def project_root(root: str | os.PathLike | None = None, *,
@@ -175,10 +169,12 @@ def project_root(root: str | os.PathLike | None = None, *,
     if root is None:
         start = os.fspath(cwd) if cwd is not None else os.getcwd()
         top = git_top(start)
-        if top is None:
-            raise Refused(f"{start} is in no git work tree; run export in the project's "
-                          "checkout, or give --root")
-        root = top
+        how = "run export in the project's checkout, or give --root"
+        if top.state == git.NO_REPO:
+            raise Refused(f"{start} is in no git work tree; {how}")
+        if not top.ok:
+            raise Refused(f"git can't say which work tree {start} is in ({top.said}); {how}")
+        root = top.line
     real = _real(root)
     if not os.path.isdir(real):
         raise Refused(f"{root} is not a folder")
@@ -199,35 +195,35 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _git_common_dir(start: str) -> str | None:
-    """The common git dir of the repo `start` is in, resolved, which every worktree of
-    one repo shares; None when it is in none or git can't be run."""
-    try:
-        done = subprocess.run(["git", "-C", start, "rev-parse", "--git-common-dir"],
-                              capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    common = done.stdout.strip()
-    if done.returncode != 0 or not common:
-        return None
-    return _real(os.path.join(start, common))
+def _git_common_dir(start: str) -> git.Answer:
+    """git's answer for the common git dir of the repo `start` is in, which every worktree
+    of one repo shares: `line` is its path, from `start` when it is a relative one."""
+    return git.run(start, "rev-parse", "--git-common-dir", tell_no_repo=True)
 
 
-def _own_checkout(out_dir: str, root: str) -> bool:
+def _own_checkout(out_dir: str, root: str) -> tuple[bool, str | None]:
     """Whether export folder `out_dir` is project root `root`, holds it, is in a linked
     worktree of the root's repo at a place that is in the root or holds it, or is anywhere
     in a work tree of the root's repo (its common git dir is the root's), where a commit
-    would go to the project's own repo."""
+    would go to the project's own repo; and git's words when it couldn't say whether the
+    two share a repo, so that only the folders were compared, else None."""
     if _inside(root, out_dir):
-        return True
-    common = _git_common_dir(out_dir)
-    if common is not None and common == _git_common_dir(root):
-        return True
+        return True, None
+    unread = None
+    commons = []
+    for start in (out_dir, root):
+        common = _git_common_dir(start)
+        if not common.ok:
+            unread = None if common.state == git.NO_REPO else common.said
+            break
+        commons.append(_real(os.path.join(start, common.line)))
+    if len(commons) == 2 and commons[0] == commons[1]:
+        return True, None
     main_place = labels.main_tree_cwd(out_dir)
     if main_place is None:
-        return False
+        return False, unread
     main_place = _real(main_place)
-    return _inside(main_place, root) or _inside(root, main_place)
+    return _inside(main_place, root) or _inside(root, main_place), unread
 
 
 def _place(row: table.Row | None) -> str | None:
@@ -304,16 +300,22 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
         if not os.path.isdir(out_dir):
             raise Refused(f"{out_dir} is not a folder; clone the project's private export "
                           "repo there first")
-        if _own_checkout(out_dir, real_root):
+        own, unread = _own_checkout(out_dir, real_root)
+        if own:
             raise Refused(f"{out_dir} is the project's own checkout, holds it, or is in a "
                           "work tree of its repo; clone the project's private export repo "
                           "in a folder of its own")
         if _inside(out_dir, real_root) and not os.path.lexists(os.path.join(out_dir, ".git")):
             raise Refused(f"{out_dir} is inside the project and is no git clone of its own")
         repo = links.repo() if push else None
-        if repo is not None and repo.ready and _real(git_top(out_dir) or "") != out_dir:
-            raise Refused(f"{out_dir} is not the top of a git clone; clone the project's "
-                          "private export repo there, or give --no-push")
+        if repo is not None and repo.ready:
+            top = git_top(out_dir)
+            how = "clone the project's private export repo there, or give --no-push"
+            if not top.ok and top.state != git.NO_REPO:
+                raise Refused(f"git can't say whether {out_dir} is the top of a git clone "
+                              f"({top.said}); {how}")
+            if not top.ok or _real(top.line) != out_dir:
+                raise Refused(f"{out_dir} is not the top of a git clone; {how}")
     except Refused as exc:
         return _refused(str(exc))
     except ConfigError as exc:
@@ -322,6 +324,11 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     try:
         with files.lock(settings.state_dir(env) / EXPORT_LOCK, timeout_s=LOCK_WAIT_S):
             done = _write(real_root, out_dir, sets, _dirs(config), env)
+            if unread is not None:
+                line = (f"memory export: git couldn't say whether {out_dir} is in a work "
+                        f"tree of the project's repo ({unread}); only their folders were "
+                        "compared")
+                done = replace(done, lines=(*done.lines, line))
             if repo is not None:
                 done = _commit(done, repo)
             return done
