@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stop reading the worktree when git gives no answer in five minutes; a git that hung
+  held `moxi remote run` for ever. Say "is not in a git worktree" only where git finds no
+  repository. A git that failed, was ended or could not start is said to be that, with all
+  git wrote. A `GIT_DIR` in the shell no longer decides which files are shipped.
 - Start the command of a run on Linux and macOS in the far shell's foreground, with
   SIGINT and SIGQUIT as that shell has them. It started with both ignored, so a test
   that ends a process by an interrupt failed through the runner.
