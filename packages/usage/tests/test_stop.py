@@ -1666,7 +1666,7 @@ def test_read_head_gives_the_git_dir_and_commit_or_none(repo, tmp_path):
     assert stop.read_head(None) is None
 
 
-def test_read_head_reads_the_folder_it_is_given_not_the_environments_repository(
+def test_read_head_reads_where_it_is_told_not_the_environments_repository(
         repo, tmp_path, monkeypatch):
     other = other_repo(tmp_path)
     here = stop.read_head(repo.work)
@@ -1675,7 +1675,7 @@ def test_read_head_reads_the_folder_it_is_given_not_the_environments_repository(
     assert stop.read_head(repo.work) == here
 
 
-def test_read_head_gives_none_for_a_nul_an_unborn_branch_and_a_folder_that_is_gone(
+def test_read_head_gives_none_for_a_nul_an_unborn_branch_and_a_path_that_is_gone(
         repo, tmp_path):
     assert stop.read_head(repo.work + "\0") is None
     unborn = str(tmp_path / "unborn")
