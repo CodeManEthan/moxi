@@ -4204,7 +4204,7 @@ rounds	packages/rounds/src/moxi_rounds/driving.py	LAND_FIELDS = ("round", "slug"
 rounds	packages/rounds/src/moxi_rounds/driving.py	return {"round": self.name, "put_back": self.put_back,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	given = {"round": name, "slug": slug, "stage": stage, "worktree": worktree or ""}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	name = str(ended["round"])	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/driving.py	hand_in.hand_in(str(ended["round"]), str(ended["stage"]), handoff, by=ACTOR,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/driving.py	name, stage = str(ended["round"]), str(ended["stage"])	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	name = str(one.get("round") or "")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	return ([{"job": one.get("job"), "run": one.get("run"), "round": one.get("round"),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	"answer": DRIVEN if answers.get(str(one.get("round"))) is None else PUT_BACK,	keep	round	round

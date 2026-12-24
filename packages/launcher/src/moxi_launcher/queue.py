@@ -197,6 +197,9 @@ NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
               "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
+              "drive_owed",
+              "drive_owed_tried_at",
+              "drive_owed_tries",
               "pulled",
               "count_apart", "count_wait")
 #: Stored wait clocks that `queue show` and the queue page show as settings.
@@ -326,7 +329,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "give --command before -- ARGV", exit_code=codes.USAGE)
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
-                                notify_default=notify_default, levels=reader)
+                                notify_default=notify_default, levels=reader,
+                                found_step=found_step, step_key=step_key)
         if asked.handoff_of is not None and asked.handoff_of.casefold() in {
                 dep.casefold() for dep in asked.after}:
             raise QueueRefused(
@@ -590,18 +594,30 @@ def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
 def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
                  env: Mapping[str, str] | None, comms: Any,
                  notify_default: str | None,
-                 levels: levels_read.Reader | None = None) -> Said:
-    """Check and add one command job while `add` holds the store connection."""
+                 levels: levels_read.Reader | None = None,
+                 found_step: round_step.Step | None = None,
+                 step_key: Sequence[str | None] | None = None) -> Said:
+    """Check and add one command job while `add` holds the store connection. The pull
+    alone gives `found_step`, a round step the job carries, run in the step's folder and
+    told to its lead, and `step_key`: `--round` and its kin stay refused here."""
     _command_takes(asked)
     inherited = base.command if base is not None and base.is_command else []
     argv = _argv_ok(asked.argv or inherited)
     settings = {k: v for k, v in (base.settings if base and base.is_command else {}).items()
                 if k not in NOT_COPIED}
     settings.update(command=True, argv=argv, harness=["command"], target="headless")
+    if found_step is not None:
+        if asked.cwd is not None:
+            raise round_step.refuse_place("cwd")
+        settings["cwd"] = found_step.cwd
+        settings[round_step.ROUND_STEP] = found_step.mark()
+    if step_key is not None:
+        settings[PULLED] = list(step_key)
     _lay_command(settings, asked, here)
     cwd = settings["cwd"]
     settings["caller_cwd"] = here
-    notify = asked.notify or (base.notify if base else None) or notify_default
+    notify = asked.notify or (base.notify if base else None) \
+        or (found_step.lead if found_step is not None else None) or notify_default
     if notify is None:
         notify = _notify_default()
     _notify_ok(notify, comms)
@@ -619,7 +635,8 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     settings["after"] = [_bind(conn, dep) for dep in asked.after]
     job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env), work=work,
                           harness="command", chain=asked.chain or job_id,
-                          notify=notify or None, cwd=cwd, brief="", settings=settings)
+                          notify=notify or None, cwd=cwd, brief="", settings=settings,
+                          step_key=step_key)
     ahead = _ahead(conn, job, levels)
     urgent = ", urgent" if job.urgent else ""
     line = f"queued {job.job_id} (work {work}, command{urgent}); {ahead} ahead of it"

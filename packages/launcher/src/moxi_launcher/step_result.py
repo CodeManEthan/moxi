@@ -217,8 +217,9 @@ def _end_waiting(conn, job: queue_store.Job, rid: str, answer: Mapping[str, Any]
     runs = [dict(run) for run in job.runs]
     runs[-1][RESULT] = mark(rid, answer, end_asked=False)
     text = f"queue: {job.chain}: {job.job_id} {done_words(answer, ended=False)}"
-    # Classed as a settle's done end, before the write: the job still reads open.
-    classed = notice_needs.ended(job, "done", RECORDED)
+    # Classed as a settle's done end: a round job's again at its release.
+    classed = (notice_needs.site(job, "done", RECORDED) if notice_needs.step_of(job)
+               else notice_needs.ended(job, "done", RECORDED))
     events = [queue_store.NewEvent("ended", {"state": "done", "cause": RECORDED,
                                              "request_id": rid}),
               recorded_event(job, rid, answer),

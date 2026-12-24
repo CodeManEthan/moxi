@@ -185,11 +185,17 @@ def claude_first(ui_shells, ui_shell_options):
 
 def test_the_page_keeps_the_contract_in_text_tokens(seeded, seeded_page, ui_component_check):
     # The page reads launcher's running launches, with launcher installed.
-    check = ui_component_check(seeded_page, "usage", "page", {"route": ""},
-                               tokens=("text", "text-dim"), keep=True, allow=("launcher",))
+    # The leading window's readings are asked for only once the limits answer is in, and the
+    # unpriced models once the status answer is; either can come after the check has
+    # settled, so the test waits for those two requests itself.
+    with (seeded_page.expect_request(re.compile(r".*/m/usage/api/readings\?")) as readings,
+          seeded_page.expect_request(re.compile(r".*/m/usage/api/models\?")) as models):
+        check = ui_component_check(seeded_page, "usage", "page", {"route": ""},
+                                   tokens=("text", "text-dim"), keep=True, allow=("launcher",))
     assert check.element == "moxi-usage-page"
+    requests = [*check.requests, readings.value.url, models.value.url]
     for read in ("limits", "status", "daily?", "readings?", "models?"):
-        assert any(f"/m/usage/api/{read}" in url for url in check.requests), (read, check.requests)
+        assert any(f"/m/usage/api/{read}" in url for url in requests), (read, requests)
     expect(check.locator.locator("[data-part=head]")).to_be_visible()
 
 
