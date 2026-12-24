@@ -574,8 +574,36 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
             files.atomic_write(target, data, mode=mode)
 
 
-__all__ = ["TAG_FILE", "INSTALLED_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
-           "LEFTOVER_GRACE_S", "Rebuilt", "Snapshot", "is_generated", "merge_way",
-           "unmerged", "changed", "stage", "has_conflict_markers", "restore_conflicts",
-           "git_dir", "end_leftovers", "end_tagged", "leftovers_line",
-           "commit_line", "with_line", "run_commands", "lockfiles", "install", "rebuild", "snapshot", "restore"]
+__all__ = [
+    # keep-sorted start
+    "CHECK_TRAILER",
+    "COMMITTED",
+    "FAILED",
+    "INSTALLED_FILE",
+    "LEFTOVER_GRACE_S",
+    "MERGE_TARGET",
+    "Rebuilt",
+    "SOURCE",
+    "Snapshot",
+    "TAG_FILE",
+    "changed",
+    "commit_line",
+    "end_leftovers",
+    "end_tagged",
+    "git_dir",
+    "has_conflict_markers",
+    "install",
+    "is_generated",
+    "leftovers_line",
+    "lockfiles",
+    "merge_way",
+    "rebuild",
+    "restore",
+    "restore_conflicts",
+    "run_commands",
+    "snapshot",
+    "stage",
+    "unmerged",
+    "with_line",
+    # keep-sorted end
+]
