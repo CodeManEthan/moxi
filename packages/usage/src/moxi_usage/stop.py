@@ -700,7 +700,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     watch, head, cause = None, None, None
     if warn_mark is not None and has_commit_switch(session_env):
         watch = reader.commits = reader.commits or CommitWatch(
-            heads_file(call.harness, call.session_id, env))
+            heads_file(call.harness, call.session_id, env), mark=warn_mark)
     try:
         cause = _record_cause(reader, call, hard_mark, warn_mark, watch, env)
     finally:
@@ -889,12 +889,17 @@ class CommitWatch:
     the other's read, and what the file holds stands. `make` is called before a write to
     make the file's folder. A file that can't be read or doesn't hold what it should
     counts as none, and one that can't be written leaves the watch in memory (each logged
-    once)."""
+    once).
+
+    `start` names the run's warn mark, which the file names too, and takes what the file
+    holds. `latch` keeps there what a run was latched with at a commit (`latched`), for a
+    run whose own latch another process couldn't find; one made at another warn mark counts
+    as none."""
 
     __slots__ = ("heads", "pending", "dropped", "crossed", "crossing", "after",
-                 "baselines", "path", "make", "known", "kept")
+                 "baselines", "path", "make", "known", "kept", "mark", "latched", "found")
 
-    def __init__(self, path=None, make=None):
+    def __init__(self, path=None, make=None, mark: str | None = None):
         self.heads: dict[str, tuple[str, str]] = {}
         self.pending: list[str] = []
         #: The calls under the mark the record showed since the last `before_call`.
@@ -909,8 +914,22 @@ class CommitWatch:
         self.known: set[str] = set()
         #: Whether this watch has written the file, or tried to.
         self.kept = False
-        if path is not None:
-            self._merge(self._load())
+        #: The run's warn mark; None until `start`.
+        self.mark: str | None = None
+        #: What the run was latched with at a commit made at `mark`, else None.
+        self.latched: dict | None = None
+        #: What the file held when this watch was made, until `start` takes it.
+        self.found = None if path is None else self._load()
+        if mark is not None:
+            self.start(mark)
+
+    def start(self, mark: str) -> None:
+        """Judge by the warn mark `mark`, with what the file holds."""
+        if mark == self.mark:
+            return
+        self.mark = mark
+        found, self.found = self.found, None
+        self._merge(found)
 
     def before_call(self, call_id, head: tuple[str, str] | None) -> None:
         """Keep the read made before the call `call_id` (the first known, if judged
@@ -954,13 +973,23 @@ class CommitWatch:
         if head is None:
             return False
         if self.path is not None and self._has_news(head):
-            self._keep(head)
+            self._keep(lambda: self._settle(head))
         else:
             self._settle(head)
         if self.baselines is None:
             return False
         git_dir, commit = head
         return self.baselines[git_dir] != commit
+
+    def latch(self, held: dict) -> None:
+        """Keep `held`, what the run is latched with at a commit; the first kept stands."""
+        def take() -> None:
+            self.latched = self.latched or held
+
+        if self.path is not None:
+            self._keep(take)
+        else:
+            take()
 
     def _settle(self, head: tuple[str, str]) -> None:
         """Fix what the reads so far fix (`record_head`)."""
@@ -984,13 +1013,13 @@ class CommitWatch:
             return True
         return not self.kept and bool(self.known or self.heads)
 
-    def _keep(self, head: tuple[str, str]) -> None:
-        """`_settle` with what the file holds, and write the outcome there."""
+    def _keep(self, settle) -> None:
+        """Call `settle` with what the file holds taken, and write the outcome there."""
         settled = []
 
         def write(old: bytes | None) -> bytes:
             self._merge(None if old is None else self._parsed(old))
-            self._settle(head)
+            settle()
             settled.append(True)
             return self._bytes()
 
@@ -1005,7 +1034,7 @@ class CommitWatch:
             _warn("heads-write", f"the commit switch could not write {self.path}; it goes "
                                  "on in memory", exc_info=True)
         if not settled:
-            self._settle(head)
+            settle()
 
     def _load(self) -> dict | None:
         """The file's content, or None when there is none to go by."""
@@ -1033,6 +1062,8 @@ class CommitWatch:
         if found["baselines"] is not None:
             self.baselines = {**(self.baselines or {}), **found["baselines"]}
             self.crossed, self.crossing = True, found["crossing"]
+            if found["mark"] == self.mark:
+                self.latched = found["latched"] or self.latched
             self.heads.clear()
             self.pending, self.after = [], []
             return
@@ -1046,14 +1077,16 @@ class CommitWatch:
 
         heads = dict(list(self.heads.items())[-HEADS_KEPT:])
         self.known = set(heads)
-        body = {"schema": HEADS_SCHEMA, "heads": heads, "baselines": self.baselines,
-                "crossing": None if self.baselines is None else self.crossing}
+        body = {"schema": HEADS_SCHEMA, "mark": self.mark, "heads": heads,
+                "baselines": self.baselines,
+                "crossing": None if self.baselines is None else self.crossing,
+                "latched": self.latched}
         return (json.dumps(body) + "\n").encode("utf-8")
 
 
 def _heads_doc(raw: bytes) -> dict | None:
-    """The commit switch's file as `heads`, `baselines` and `crossing`, or None when it
-    isn't one."""
+    """The commit switch's file as `mark`, `heads`, `baselines`, `crossing` and `latched`,
+    or None when it isn't one."""
     import json
 
     try:
@@ -1062,6 +1095,9 @@ def _heads_doc(raw: bytes) -> dict | None:
             return None
         heads = {call_id: (git_dir, commit)
                  for call_id, (git_dir, commit) in doc["heads"].items()}
+        mark, latched = doc["mark"], doc["latched"]
+        if not (isinstance(mark, str) and isinstance(latched, dict | None)):
+            return None
         baselines, crossing = doc["baselines"], None
         if baselines is not None:
             baselines = dict(baselines)
@@ -1076,7 +1112,8 @@ def _heads_doc(raw: bytes) -> dict | None:
         return None
     if not all(isinstance(word, str) for word in words):
         return None
-    return {"heads": heads, "baselines": baselines, "crossing": crossing}
+    return {"mark": mark, "heads": heads, "baselines": baselines, "crossing": crossing,
+            "latched": latched}
 
 
 def _record_source(reader: _RecordReader, call):

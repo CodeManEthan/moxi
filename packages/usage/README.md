@@ -1145,7 +1145,10 @@ restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
 `stop_at_commit` (default false), which latches the agent at its first commit after its
 `warn_at`, read from its own record as the stop reads a run's, with the `HEAD` reads kept
 in `heads` beside the agent's markers. There too the record is read first, and a git that
-gives no answer is ended 1.6 seconds after the check began. A matching
+gives no answer is ended 1.6 seconds after the check began. An agent latched at a commit
+stays latched, whatever folder its later calls run in and whatever `HEAD` is then, and no
+git is started for it; `heads` keeps that latch, which holds until the row's `warn_at`
+changes. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
 window. On a model the table can't price both marks are estimates, as the stop's are,
 and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.

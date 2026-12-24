@@ -505,6 +505,88 @@ def test_a_scopes_commit_switch_holds_with_a_process_for_each_call(tmp_path, wor
     assert list(heads.parent.glob("hard-*"))
 
 
+@pytest.fixture()
+def committed(tmp_path, worktree, monkeypatch):
+    """`committed(alone)` is a scoped agent latched at a commit past its warn mark: its
+    `judge(cwd)` judges its next call there, each in a process of its own with `alone`, and
+    `reads` lists the folders `HEAD` was read in since the latch."""
+    from moxi_usage import stop
+
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    crossing, reads, real, count = scope_at("1x"), [], stop.read_head, iter(range(99))
+
+    def make(alone):
+        def judge(cwd=worktree, tokens=None):
+            if alone:
+                ceiling.reset()
+            n = next(count)
+            return ceiling.judge(scoped_call(a, f"toolu_{n}", tokens or crossing + n, cwd))
+
+        assert isinstance(judge(), turns.Allow)
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "slice")
+        assert isinstance(judge(), turns.Deny)
+        monkeypatch.setattr(stop, "read_head", lambda cwd, *a: reads.append(cwd) or real(cwd, *a))
+        return SimpleNamespace(agent=a, judge=judge, reads=reads, root=root)
+
+    return make
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_an_agent_latched_at_a_commit_stays_latched_wherever_its_next_call_runs(
+        tmp_path, worktree, committed, alone):
+    other, bare = tmp_path / "other", tmp_path / "bare"
+    other.mkdir()
+    bare.mkdir()
+    git(other, "init", "-q")
+    git(other, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    made = committed(alone)
+    for cwd in (worktree, bare, other, None, worktree):
+        assert isinstance(made.judge(cwd), turns.Deny), cwd
+    git(worktree, "reset", "-q", "--soft", "HEAD^")       # HEAD is the baseline again
+    assert isinstance(made.judge(), turns.Deny)
+    assert isinstance(made.judge(bare, 6 * scope_at("1x")), turns.Deny)
+    assert made.reads == []                               # no git for a latched agent
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_an_agent_latched_at_a_commit_stays_latched_while_its_record_cannot_be_read(
+        committed, alone):
+    made = committed(alone)
+    a = made.agent
+    os.remove(a.child.path)
+    if alone:
+        ceiling.reset()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert made.reads == []
+    assert ceiling.judge(a.call("Write", {"file_path": str(made.root / "build-report.md"),
+                                          "content": "state: left"})) is None
+
+
+def test_an_agent_latched_at_a_commit_goes_on_under_a_raised_warn_mark(worktree, committed):
+    made = committed(alone=True)
+    raised = scope_config(at_commit=True).replace('"1.5x"', '"4x"')
+    write_config(raised.replace('"1x"', '"3x"'))
+    git(worktree, "reset", "-q", "--soft", "HEAD^")
+    assert made.judge() is None
+
+
+def test_an_agent_latched_at_its_hard_mark_goes_on_under_a_raised_one(
+        tmp_path, worktree, monkeypatch):
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    past = scope_at("1.5x")
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_x", past, worktree)), turns.Deny)
+    write_config(scope_config(at_commit=True).replace('"1.5x"', '"4x"'))
+    ceiling.reset()
+    assert not isinstance(ceiling.judge(scoped_call(a, "toolu_y", past, worktree)), turns.Deny)
+
+
 @pytest.mark.parametrize("scope", [True, False])
 def test_an_agent_with_no_switched_scope_keeps_no_heads(tmp_path, worktree, scope):
     write_config(scope_config(default=True, at_commit=None if scope else True))

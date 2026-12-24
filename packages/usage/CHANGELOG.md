@@ -5,7 +5,9 @@
 - The commit switch, the stop's and a ceiling scope's, keeps its `HEAD` reads and baselines
   on disk: in `STATE/usage/stop/<harness>-<session_id>.heads`, and in `heads` beside an
   agent's markers. The sweeps that delete latches and markers delete them. A run without
-  the switch gets no file.
+  the switch gets no file. `heads` also keeps the latch of an agent that made a commit past
+  its `warn_at`: it holds in every folder, in each process and while the record can't be
+  read, with no git started, until the row's `warn_at` changes.
 - The stop and a ceiling scope decide the hard mark from the record before `HEAD` is read,
   and start no git once it is passed. A git asked for `HEAD` answers within the check's own
   time or is ended: 0.4 s after the stop's check began, 1.6 s after a ceiling scope's. A

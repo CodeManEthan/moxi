@@ -1787,13 +1787,15 @@ def test_without_the_switch_nothing_is_kept_on_disk(repo):
 
 @pytest.mark.parametrize("content", [
     b"", b"{", b"[]", b"\xff\xfe", b'{"schema": 2, "heads": {}, "baselines": null}',
-    b'{"schema": 1, "heads": {"a": 5}, "baselines": null, "crossing": null}',
-    b'{"schema": 1, "heads": {"a": [1, 2]}, "baselines": null, "crossing": null}',
-    b'{"schema": 1, "heads": {}, "baselines": {"/g": 1}, "crossing": [1, 1, "m", null]}',
-    b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": null}',
-    b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": ["a", 1, "m", null]}',
+    b'{"schema": 1, "heads": {}, "baselines": null, "crossing": null}',
+    *(json.dumps({"schema": 1, "mark": "1x", "heads": {}, "baselines": None, "crossing": None,
+                  "latched": None, **fault}).encode() for fault in (
+        {"heads": {"a": 5}}, {"heads": {"a": [1, 2]}},
+        {"baselines": {"/g": 1}, "crossing": [1, 1, "m", None]}, {"baselines": {}},
+        {"baselines": {}, "crossing": ["a", 1, "m", None]}, {"mark": None},
+        {"latched": True})),
     b"[" * 100_000,
-], ids=range(11))
+], ids=range(14))
 def test_a_damaged_file_counts_as_none_and_the_switch_starts_again(repo, caplog, content):
     run = ClaudeRun()
     path = stop.heads_file("claude", SESSION)
@@ -1965,7 +1967,7 @@ CROSSED = (90, 80, "m", None)
 def watch(path, call_id, head, *, shows=()):
     """One process's watch after it read `head` before `call_id` and then the record,
     which shows `shows`: a call's id, or the crossing."""
-    made = stop.CommitWatch(path)
+    made = stop.CommitWatch(path, mark="1x")
     made.before_call(call_id, head)
     for shown in shows:
         made.request(shown) if isinstance(shown, tuple) else made.call(shown)
@@ -1978,7 +1980,7 @@ def test_two_processes_at_once_share_the_first_read(tmp_path):
     second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
     assert first.record_head(START) is False                 # x1 runs, and commits
     assert second.record_head(NEXT) is True                 # by x1's read, met at the write
-    assert stop.CommitWatch(path).baselines == {"/g": START[1]}
+    assert stop.CommitWatch(path, mark="1x").baselines == {"/g": START[1]}
 
 
 def test_two_processes_at_once_that_both_fix_keep_the_first_baseline(tmp_path):
@@ -1987,7 +1989,7 @@ def test_two_processes_at_once_that_both_fix_keep_the_first_baseline(tmp_path):
     second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
     assert first.record_head(START) is False
     assert second.record_head(NEXT) is True
-    assert stop.CommitWatch(path).baselines == {"/g": START[1]}
+    assert stop.CommitWatch(path, mark="1x").baselines == {"/g": START[1]}
 
 
 def test_a_read_another_process_dropped_does_not_come_back_as_a_baseline(tmp_path):
@@ -2026,7 +2028,7 @@ def test_a_record_read_again_from_its_start_keeps_the_baselines_on_disk(tmp_path
     path = tmp_path / "s.heads"
     made = watch(path, "x", START, shows=("x", CROSSED))
     assert made.record_head(START) is False
-    made = stop.CommitWatch(path)
+    made = stop.CommitWatch(path, mark="1x")
     made.restart()
     assert (made.crossed, made.crossing) == (True, CROSSED)
     assert made.record_head(NEXT) is True
