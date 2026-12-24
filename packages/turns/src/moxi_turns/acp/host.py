@@ -27,7 +27,7 @@ from moxi_turns.host_life import _Life, _Stopped
 from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
 
 from . import mcp
-from .chat import Chat
+from .chat import READ_BYTES, Chat
 from .hookcmd import form_command
 from .profiles import (GuardReach, HookLaunch, HookPath, HookUnplaced, ProcessConfig,
                        ProcessLaunch, Profile, get)
@@ -2974,7 +2974,8 @@ class AcpHost(Harness):
                     self._replaying = False
         with self._lock:
             self_started = self._turn_self_started and self._turn_id is not None
-        return {**self._chat.read(since), "turn_self_started": self_started}
+        return {**self._chat.read(since, most_bytes=READ_BYTES),
+                "turn_self_started": self_started}
 
     def _remember_options(self, source: object, *, replace: bool = False,
                           late: bool = False) -> None:
