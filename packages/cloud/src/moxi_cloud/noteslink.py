@@ -55,7 +55,11 @@ def notes_repo_refusal(top: str) -> str | None:
     except Exception:  # noqa: BLE001 -- no readable notes root, no refusal
         return None
     from . import git
-    notes_top = git.top(os.fspath(root))
+    told = git.ask_top(os.fspath(root)) if os.path.isdir(root) else git.Told(None)
+    if not told.answered:
+        return (f"refused: git can't say whether {top} is in your notes repo "
+                f"({told.unread}); a cloud session there would get every note. Try again")
+    notes_top = told.value
     if notes_top is None:
         return None
     if os.path.realpath(notes_top) != os.path.realpath(top):

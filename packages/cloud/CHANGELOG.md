@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- cloud runs git through the core's `moxi.git.run`, so it needs the core version that has
+  it. The folder decides the repository, not a `GIT_DIR` in the environment; settings given
+  in `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` still reach git.
+- The notes watcher holds a changed file as `credentials/unscanned` whenever git doesn't
+  give its text. Before, a file git failed on was scanned as an empty one and could be
+  pushed unscanned.
+- A git that gives no answer, or that refuses a folder, no longer reads as "no". `moxi
+  cloud start`, the script, setup and the doctor say what git said, or that it took too
+  long, where they said that a folder is in no work tree or has no remote. `start` refuses
+  when git can't say whether the folder is in your notes repo. The watcher keeps a failed
+  push on its record, and says that it can't tell what waits.
 - Helper processes start with `-P`, so they run the same from every folder.
 - cloud reads a git remote with the core's `moxi.github`, which takes the place of its
   own `moxi_cloud.github`, so it needs the core version that has it. An origin on
