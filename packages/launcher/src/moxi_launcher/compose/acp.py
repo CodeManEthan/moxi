@@ -18,9 +18,12 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`, also through comms' ACP wrapper
-for a launch with a comms name, which binds the name again and hands it on. What the host
-takes no flag for is refused, never dropped: a `model` row the harness's ACP mode doesn't
-take, flags passed on, and a fork. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
+for a launch with a comms name, which binds the name again and hands it on. A `model`,
+chosen or from `[defaults]`, goes to the host on `--model` for every harness whose `acp`
+mode takes the row, and the host sets it on the open session; turns' README says when a
+name fails the launch. What the host takes no flag for is refused,
+never dropped: a `model` on a harness whose ACP mode doesn't take it, flags passed on,
+and a fork. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
 host doesn't tell cache where the session is kept.
 Where the harness's catalog has an `acp` mode, its other rows are checked against
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's

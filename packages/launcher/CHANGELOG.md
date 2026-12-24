@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
+  Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
+  which used to refuse every such launch. The host sets it on the open session and reads it
+  back before any prompt; a name the harness doesn't list or doesn't take fails the launch
+  with the names it offers, and the reason ends "type --model, or --leave-out model".
+  `moxi doctor` doesn't expect the host's `--model` in `opencode acp --help`.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same

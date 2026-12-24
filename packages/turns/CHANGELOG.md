@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- turns' ACP host sets a launch's `--model` the same way on every profile: once the
+  session is open, before the mode and before any prompt, it sets the session's `model`
+  option and reads it back from the answer to the set. A harness with no model option, a
+  name it doesn't list (but on Copilot, which may not list a model of your own provider),
+  and a value read back other than the one asked fail the launch, naming the models it
+  offers; so does an answer that gives no options. A late update that still names the
+  model before no longer undoes the set (Muse sends one). A pick in the chat's Model
+  control now outlives a clear on every harness, and after a clear or a load a model that
+  is gone says so in the chat in one line and the session goes on.
 - The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
   type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,

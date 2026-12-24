@@ -188,6 +188,13 @@ for line in sys.stdin:
                         "type": "text", "text": text}},
                 }})
         result(request_id, opened({}))
+    elif method == "session/set_config_option" and (
+            reads := os.environ.get("FAKE_ACP_SET_READS")):
+        # The answer gives the options: at the value set, or as they were with `keep`.
+        for row in CONFIG_OPTIONS if reads != "keep" else ():
+            if row["id"] == params.get("configId"):
+                row["currentValue"] = params.get("value")
+        result(request_id, {"configOptions": CONFIG_OPTIONS})
     elif method in ("session/set_config_option", "session/set_mode"):
         result(request_id, {})
     elif method == "session/prompt":

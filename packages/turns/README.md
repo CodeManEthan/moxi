@@ -172,6 +172,30 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+**The model at launch.** The host's `--model` names the harness's own id for a model
+(`gpt-6-luna` for Codex, `provider/model` for OpenCode, `grok-4.7` for Grok,
+`muse-wonder-1.0` for Muse). Once the session is open, the host sets it as the session's
+option of category `model` (`session/set_config_option`) and reads it back, on every
+profile, before the mode and before any prompt, the start context and the first turn
+included. The list the harness gives as the session opens decides: a harness with no model
+option fails the launch ("Muse offers no choice of model here"), a name it doesn't list
+fails before the set ("Codex doesn't offer the model 'x' here; it offers a, b, c"), and a
+value the answer to the set reads back other than the one asked fails after it ("Grok did
+not take the model 'x'; it has 'y'"). The answer counts, not an update after it: Muse can
+send one late that still names the model before, and the host keeps the one it set. An
+answer that gives no options can't read the model back, so it fails the launch too. Each
+reason ends "type --model, or --leave-out model", since the host can't tell a model you
+typed from one your `[defaults]` gave. Copilot is the one exception to the list: it may not
+list a model your own provider serves, so a name it doesn't list is set all the same, and
+the read-back alone decides. A launch with no model sends none, but for Copilot, whose
+host sets the model in force again. A pick in the chat's Model control takes the launch's
+place for as long as the host lives, so a clear opens the new session on it; after a clear,
+or a load for the chat's history, a model that is no longer offered or not taken doesn't
+end the session: the chat says so in one line and the harness's own model stays. A
+resume starts from the launch's model again. A model your own provider serves is taken by
+Codex only when codex-acp lists it; the one your `config.toml` names is always listed.
+Effort isn't set this way: the chat's own control sets it where the harness offers one.
+
 turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.1). The host turns
 agy's self-update off, sets the model, thinking level and mode as session options, and sets
 them again after a load, a resume or a clear, which put them back to agy's defaults.
