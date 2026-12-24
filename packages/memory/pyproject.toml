@@ -55,6 +55,10 @@ notes = ["moxi-notes>=0.1.2,<0.2"]
 # launcher (the `launcher` extra), which runs its chat-recall child. memory reaches the
 # host only through moxi.modules.load("connector", interface=1).
 connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2"]
+# The project a chat's identifier names, for the project half of the connector's
+# `Recent sessions` section. memory reaches projects only through
+# moxi.modules.load("projects"); without it the section lists the chat's own sessions.
+projects = ["moxi-projects>=0.1.5,<0.2"]
 # The commit and push of an export through repo's committer, and a snapshot's clones of
 # the repos it freezes. memory reaches repo only through moxi.modules.load("repo");
 # without it an export writes its files only (an address of the project's own repo is

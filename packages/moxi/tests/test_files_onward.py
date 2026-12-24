@@ -347,3 +347,79 @@ def test_one_handle_supplies_the_checks_and_lines_then_closes(tmp_path, monkeypa
     files.replace(replacement, path)
     path.unlink()
     assert not path.exists()
+
+
+def test_a_read_hashes_no_line_until_its_mark_is_taken(tmp_path, monkeypatch):
+    path = tmp_path / "log"
+    lines = [f"line {n}\n".encode() for n in range(200)]
+    path.write_bytes(b"".join(lines))
+    hashed = []
+    real_sha256 = hashlib.sha256
+
+    def counted_sha256(data=b""):
+        hashed.append(bytes(data))
+        return real_sha256(data)
+
+    monkeypatch.setattr(hashlib, "sha256", counted_sha256)
+    with files.open_onward(path) as onward:
+        assert [raw for _start, raw in onward.lines()] == lines
+        assert not any(data in lines for data in hashed)
+        mark = onward.mark()
+
+    assert hashed.count(lines[-1]) == 1
+    assert (mark.tail_bytes, mark.tail) == (len(lines[-1]),
+                                            real_sha256(lines[-1]).hexdigest())
+
+
+def _tail_of(raw: bytes | None) -> tuple[int, str]:
+    return (0, "") if raw is None else (len(raw), hashlib.sha256(raw).hexdigest())
+
+
+@pytest.mark.parametrize(("data", "kwargs"), [
+    (b"", {}),
+    (b"one\n", {}),
+    (b"one\ntwo\npart", {}),
+    (b"part", {}),
+    (b"aa\nbbbb\ncc\n", {"bound": 5}),
+    (b"aa\nbbbb\ncc\n", {"max_bytes": 1}),
+    (b"aa\nbbbb\ncc\ndd\n", {"max_bytes": 8}),
+])
+def test_a_marks_tail_is_the_last_line_the_read_yielded(tmp_path, data, kwargs):
+    path = tmp_path / "log"
+    path.write_bytes(data)
+    max_bytes = kwargs.pop("max_bytes", None)
+    with files.open_onward(path, **kwargs) as onward:
+        rows = list(onward.lines(max_bytes=max_bytes))
+        mark = onward.mark()
+        earlier = onward.mark(position=rows[0][0]) if rows else None
+    last = rows[-1][1] if rows else None
+    assert (mark.position, mark.tail_bytes, mark.tail) == (
+        sum(len(raw) for _start, raw in rows), *_tail_of(last))
+    if earlier is not None:
+        assert (earlier.position, earlier.tail_bytes, earlier.tail) == (0, 0, "")
+
+
+def test_a_mark_taken_mid_read_holds_the_line_just_yielded(tmp_path):
+    path = tmp_path / "log"
+    path.write_bytes(b"one\ntwo\nthree\n")
+    with files.open_onward(path) as onward:
+        first = onward.mark()
+        marks = [(raw, onward.mark()) for _start, raw in onward.lines()]
+    assert (first.position, first.tail_bytes, first.tail) == (0, 0, "")
+    for raw, mark in marks:
+        assert (mark.tail_bytes, mark.tail) == _tail_of(raw)
+
+
+def test_a_read_on_from_a_mark_keeps_its_tail_until_a_line_is_yielded(tmp_path):
+    path = tmp_path / "log"
+    path.write_bytes(b"one\ntwo\n")
+    _onward, _rows, mark = _read(path)
+    assert (mark.tail_bytes, mark.tail) == _tail_of(b"two\n")
+    with files.open_onward(path, mark) as onward:
+        assert onward.same is True and list(onward.lines()) == []
+        assert onward.mark() == mark
+    path.write_bytes(path.read_bytes() + b"three\npart")
+    with files.open_onward(path, mark) as onward:
+        assert list(onward.lines()) == [(8, b"three\n")]
+        later = onward.mark()
+    assert (later.position, later.tail_bytes, later.tail) == (14, *_tail_of(b"three\n"))

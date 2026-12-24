@@ -82,7 +82,8 @@ request's state and acts on it, again and again until it ends:
   that saw which one was newest, and so only where no other check asked meanwhile. A dead
   one is replaced while the build has fewer than `REQUESTS_MAX` requests at the tip.
 - unsent: it takes the project's turn (`turn_lock`, a line of its own, one check at a time
-  in the order they came), waits there until fewer than `cloud_check.at_once` sessions are
+  in the order of their builds' levels and ranks and then the order they came, as in the
+  machine's check line), waits there until fewer than `cloud_check.at_once` sessions are
   going, and tries. A refusal worth trying again is, after what the service said or
   `POLL_S`, until `wait_s` has passed since the first of the refusals in a row. The check
   measures that from its own first refused send of the request on the monotonic clock, and
@@ -131,6 +132,7 @@ waits for no second try here:
 
 from __future__ import annotations
 
+import functools
 import json
 import shlex
 import subprocess
@@ -639,16 +641,20 @@ class Checked:
     (`check_places`): a whole check on record keeps it from asking or sending, and `offer`
     is how it sends. `on_look` is called with no argument wherever it looks at the quiet
     gate, so at each poll of every wait; what it raises ends the wait, all it held given
-    back. With `first` it goes ahead of every other check that waits for the turn."""
+    back. Its ticket in the line for the turn carries its build's level and rank, as
+    `level` (`checking._LevelWatch`) reads them, and moves with them while it waits; with
+    no `level` it stands at the plain level. With `first` it goes ahead of every other
+    check that waits for the turn at its level and rank."""
 
     def __init__(self, name: str, stage: str, *, repo: str, by: str, settings,
                  home: folders.Home, slug: str, stamp: quiet.RecordStamp | None,
                  wait_s: float = write.WAIT_S, at: str | None = None, env=None,
                  say: Callable[[str], None] | None = None,
                  count: queue_count.Count | None = None, among_places: bool = False,
-                 on_look: Callable[[], None] | None = None, first: bool = False) -> None:
+                 on_look: Callable[[], None] | None = None, first: bool = False,
+                 level: checking._LevelWatch | None = None) -> None:
         self.name, self.stage, self.repo, self.by = name, stage, repo, by
-        self.first = first
+        self.first, self.level = first, level
         self.among_places, self.on_look = among_places, on_look
         self.count, self.stamp = count, stamp
         self.settings, self.env, self.at = settings, env, at
@@ -1184,16 +1190,25 @@ class Checked:
     @contextmanager
     def _turn(self, request: Mapping, *, wait: bool = True) -> Iterator[None]:
         """Hold the project's turn to send for the block. `NoResult` where its line stalled,
-        and with `wait` false `TurnTaken` where the turn isn't free now."""
+        and with `wait` false `TurnTaken` where the turn isn't free now. The ticket names
+        the build's level and rank as read now, and while it waits it is moved with them,
+        or leaves the line while the build is parked, as a ticket of the check line does
+        (`checking._LevelWatch.poll`)."""
         lock_path = turn_lock(self.repo, self.env)
         fields = {**check_line.me(), "round": self.name, "stage": self.stage,
                   "step": "send", "repo": self.repo}
+        on_poll = self._in_line(request, lock_path)
+        if self.level is not None:
+            fields |= self.level.fields_now(wait=wait, look=self.on_look,
+                                            before_waiting=self._leave_count)
+            on_poll = functools.partial(self.level.poll, lock_path, on_poll,
+                                        look=self.on_look, before_leaving=self._leave_count)
         if self.first:
             fields |= {"priority": check_line.above_all(lock_path), "priority_by": self.by}
         with ExitStack() as held:
             try:
-                held.enter_context(check_line.slot(
-                    lock_path, fields, wait=wait, on_poll=self._in_line(request, lock_path)))
+                held.enter_context(check_line.slot(lock_path, fields, wait=wait,
+                                                   on_poll=on_poll))
             except check_line.NotFree as exc:
                 if not exc.timed_out:
                     raise TurnTaken from None
@@ -1480,8 +1495,9 @@ def _repo_unlocked(where: write.Where, stage: str) -> str | None:
 def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.Home, slug: str,
           stamp: quiet.RecordStamp | None, wait: bool, again: bool = False,
           if_due: bool = False, listed: bool = False, wait_s: float = write.WAIT_S,
-          at: str | None = None, env=None,
-          say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
+          at: str | None = None, env=None, say: Callable[[str], None] | None = None,
+          first: bool = False, level: checking._LevelWatch | None = None
+          ) -> cloud_check.CloudChecked:
     """Check the build of `stage` in the round `name`, of the project `repo`, in a cloud
     session. With `wait`, send it and wait for the result, as the module's docstring says;
     `if_due` yields at the start to a run on record at the tip. Without it nothing is sent:
@@ -1489,7 +1505,8 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
     with neither the check
     asks or reads once (`cloud_check.check`). `stamp` is the install's record as the
     process started (`quiet.record_stamp`), and `wait_s` is how long each write waits for
-    the round's lock.
+    the round's lock. A check that waits for the turn to send carries the build's `level`
+    and with `first` goes ahead of the others of its level (`Checked`).
 
     Raises `quiet.Blocked`, with all it held given back, where an update of the install is
     pending or was made: its caller waits until the update is through and starts this
@@ -1503,7 +1520,8 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
                "wait_s": wait_s, "at": at, "env": env, "say": say}
     try:
         if wait or again:
-            one = Checked(name, stage, repo=repo, stamp=stamp, count=count, **options)
+            one = Checked(name, stage, repo=repo, stamp=stamp, count=count, first=first,
+                          level=level, **options)
             done = one.wait(if_due=if_due) if wait else one.again(listed=listed)
         else:
             with at_work(name, stage, stamp, env):

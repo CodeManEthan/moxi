@@ -15,6 +15,11 @@
 - An index stored under secrets' redact version 3 asks for one `moxi memory reindex`.
   secrets' version 4 carries a replacement through the end of a run of the rule's value
   characters when a hit ends inside that run. The reindex redacts every stored row again.
+- The README ("In a chat") and the connector's `docs/security.md` say that a chat
+  recall's agent, though its brief points it at the notes folders and past sessions, may
+  read any file your account can, since its tool list names tools, not folders; and that
+  what holds is the tool list and the redaction on the way out. Chat recall stays off by
+  default.
 - A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
   written from the live file's values, so a comment beside a hand-test key no longer
   reaches a seat. Every other key keeps its value.
@@ -26,6 +31,17 @@
   `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
   in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
   with `moxi config memory show`. Only a cut reads them, from the live config.
+- memory's connector provider gives `startup` a `Recent sessions` section, keyed by the
+  call's identifier, on a connector that offers interface 6: at most 4 lines from the
+  session table, 2 of the identifier's own recent sessions and 2 of its project's, the
+  other half filling up when one has fewer, each with the id `read_session` opens and
+  redacted. Its project is the projects module's project of that key, else the only one
+  that names it as lead or associated agent, reached through the new optional `projects`
+  extra; without it, or with two projects naming it, the section lists the chat's own
+  sessions. It stands after every other section, so it is the first `startup` cuts for
+  length. The state store is opened read-only with the start lists' caps; the section is
+  `off` with no store, a store another version wrote, a store that doesn't answer in time,
+  redaction off, or nothing to show. An older connector serves the tools without it.
 - A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
   `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
   or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was

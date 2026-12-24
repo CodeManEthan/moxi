@@ -604,3 +604,16 @@ def test_a_stage_with_no_open_build_has_nothing_changed(round_dir):
 
     assert commission_block.changed(folded(round_dir), register(round_dir), "B1") == ()
     assert tracing.given(folded(round_dir), register(round_dir), "B1")[0].replaces == first
+
+
+def test_the_level_line_is_there_only_for_a_kind_and_a_never_level_says_its_release():
+    lines = commission_block._level_lines
+    assert lines(None, name="p/r", stage="B2") == []
+    assert lines({"kind": "work", "level": "normal", "rank": 3,
+                  "as_set": {"runs": "batched"}}, name="p/r", stage="B2") == [
+        "level: normal, kind work, rank 3"]
+    assert lines({"kind": "backlog", "level": "parked", "rank": 0,
+                  "as_set": {"runs": "never"}}, name="p/r", stage="B2") == [
+        "level: parked, kind backlog, rank 0",
+        "parked: nothing launches and the lander takes nothing of it until a lead "
+        "releases it: moxi rounds mark p/r B2 --kind KIND --reason TEXT"]

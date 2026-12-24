@@ -364,7 +364,7 @@ def test_shutdown_pass_without_an_alarm_runs_once_and_swallows_a_fault(monkeypat
 
     monkeypatch.setattr(watch, "one_pass", fail)
     watch._stop_pass({}, "test")
-    assert calls == [(({},), {"starter": "test"})]
+    assert calls == [(({},), {"starter": "test", "last": True})]
 
 
 def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch,
@@ -435,21 +435,16 @@ def test_wait_for_watcher_stops_at_the_first_running_probe(monkeypatch):
     assert sleeps == [0.05]
 
 
-def test_one_pass_keeps_the_first_push_error_time(monkeypatch):
-    item = types.SimpleNamespace(name="api", path="/work/api")
-    result = types.SimpleNamespace(left=(), push_error="denied")
+def test_one_pass_keeps_the_first_push_error_time(tmp_path, monkeypatch):
+    _, clone = export_remote(tmp_path)
+    (clone / "notes" / "b.md").write_text("new\n")
+    refusals = iter(("denied", "denied for another reason"))
     repo_api = types.SimpleNamespace(
         Spec=lambda **kwargs: kwargs,
-        commit=lambda spec, wait_s: result)
-    watch._write_state(None, {"branch_id": "session"})
-    monkeypatch.setattr(modules, "available", lambda name: True)
-    monkeypatch.setattr(watch, "_discovery", lambda env=None, cwd=None: ([item], {}))
-    monkeypatch.setattr(watch, "_current_branch",
-                        lambda path: watch.BRANCH_PREFIX + "session")
-    monkeypatch.setattr(watch, "_hand_commit_block", lambda *args: False)
-    monkeypatch.setattr(watch, "_dirty_notes", lambda path: ["notes/a.md"])
+        commit=lambda spec, wait_s: types.SimpleNamespace(
+            status="committed", left=(), pushed=(), pushed_part=(),
+            push_error=next(refusals)))
     monkeypatch.setattr(watch, "_repo_api", lambda: repo_api)
-    monkeypatch.setattr(watch, "_unpushed", lambda *args: 0)
     ticks = iter(datetime.datetime(2026, 1, 1, 0, minute, tzinfo=datetime.UTC)
                  for minute in range(60))
 
@@ -460,10 +455,15 @@ def test_one_pass_keeps_the_first_push_error_time(monkeypatch):
 
     monkeypatch.setattr(watch, "datetime",
                         types.SimpleNamespace(datetime=Clock, UTC=datetime.UTC))
-    first = watch.one_pass()["clones"]["api"]["push_error_since"]
-    second = watch.one_pass()["clones"]["api"]["push_error_since"]
-    assert first.startswith("2026-01-01T00:")
-    assert second == first
+    # No id is written first: the first pass makes it, and the second must find it.
+    first = watch.one_pass(cwd=str(clone))
+    second = watch.one_pass(cwd=str(clone))
+    assert first["clones"]["api"]["push_error"] == "denied"
+    assert second["clones"]["api"]["push_error"] == "denied for another reason"
+    assert first["clones"]["api"]["push_error_since"].startswith("2026-01-01T00:")
+    assert (second["clones"]["api"]["push_error_since"]
+            == first["clones"]["api"]["push_error_since"])
+    assert first["branch_id"] == second["branch_id"]
 
 
 def test_notes_json_is_only_objects_and_present_own_is_marked(tmp_path, monkeypatch):

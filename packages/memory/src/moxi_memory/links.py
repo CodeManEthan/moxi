@@ -1,4 +1,4 @@
-"""memory's optional links, comms, the launcher, notes and repo, each reached through
+"""memory's optional links, comms, the launcher, notes, projects and repo, each reached through
 `moxi.modules.load` at the moment it is needed.
 
 A link is in one of three states:
@@ -45,6 +45,10 @@ LAUNCHER_FORK_INTERFACE = 6
 #: The notes interface memory speaks: `notes_dir`, `root` and `NOTES_DIR_ENV`.
 NOTES = "notes"
 NOTES_INTERFACE = 1
+#: The projects interface the connector's `Recent sessions` section speaks: `get` and
+#: `list_projects`, the project an identifier names.
+PROJECTS = "projects"
+PROJECTS_INTERFACE = 1
 #: The repo interface memory's export speaks: the committer (`Spec`, `commit`).
 REPO = "repo"
 REPO_INTERFACE = 1
@@ -106,6 +110,11 @@ def launcher_forks() -> Link:
     return load(LAUNCHER, LAUNCHER_FORK_INTERFACE)
 
 
+def projects() -> Link:
+    """The link to projects, for the project a chat's identifier names."""
+    return load(PROJECTS, PROJECTS_INTERFACE)
+
+
 def repo() -> Link:
     """The link to repo, for the commit and push of an export and a snapshot's repo clones."""
     return load(REPO, REPO_INTERFACE)
@@ -130,6 +139,8 @@ __all__ = [
     "NOTES",
     "NOTES_INTERFACE",
     "NO_INTERFACE",
+    "PROJECTS",
+    "PROJECTS_INTERFACE",
     "READY",
     "REPO",
     "REPO_INTERFACE",
@@ -139,6 +150,7 @@ __all__ = [
     "launcher_forks",
     "load",
     "notes",
+    "projects",
     "repo",
     # keep-sorted end
 ]

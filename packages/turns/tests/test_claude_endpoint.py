@@ -25,10 +25,6 @@ from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
-
-
 @pytest.fixture
 def claude(turns_env):
     made = []
@@ -1101,7 +1097,7 @@ def test_the_gate_refuses_a_command_on_a_draft(claude, monkeypatch):
 def test_exit_reads_ran_only_once_the_harness_process_is_gone(claude, monkeypatch, exits):
     monkeypatch.setenv("MOXI_TURNS_COMMANDS", "exit")
     monkeypatch.setattr(client, "EXIT_BOUND_S", 0.5)
-    harness_proc = subprocess.Popen(["sleep", "30"])
+    harness_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         ep, runner = claude(pid=harness_proc.pid)
         s = turns.find(session_id="s-1")
@@ -1908,8 +1904,7 @@ def test_a_stop_the_runner_turned_down_reads_unsupported(claude, monkeypatch):
 
 # -- mod.sock's path ------------------------------------------------------------------
 
-def test_mod_sock_sits_in_the_endpoint_dir_when_its_path_is_short(
-        turns_env, short_runtime):
+def test_mod_sock_sits_in_the_endpoint_dir_when_its_path_is_short(turns_env):
     from moxi_turns.claude_endpoint import mod_sock_path
 
     ep = Endpoint(ClaudeHarness(open(os.devnull, "wb"), pid=os.getpid()), registry=Registry())

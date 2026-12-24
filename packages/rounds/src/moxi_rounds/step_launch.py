@@ -688,8 +688,12 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
     is none.
 
     `steps` maps an asked id to the `round_step` mark (`{"round", "stage", "step"}`) its
-    job was queued with: an id there that no claim names is answered with `claimed` and
-    `result` None when the mark's step records its own result, and not at all otherwise.
+    job was queued with: an id there that no claim names is answered with `claimed` None
+    when the mark's step records its own result, and not at all otherwise. Its `result`
+    is the first verdict of the mark's round for the mark's step and stage that is
+    stamped with this very id, as a run that recorded its verdict without claiming the
+    step leaves it; never one stamped with another id or with none. None when there is
+    none.
 
     A round that can't be read is skipped. It takes no lock, writes nothing and starts
     no process.
@@ -706,6 +710,7 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
     homes, _unresolved = folders.homes(settings)
     found: dict[str, dict] = {}
     states_of: dict[str, states.State | None] = {}
+    events_of: dict[str, list[dict]] = {}
     marked_rounds = {str(mark.get("round")) for mark in marks.values()}
     for home in homes:
         for summary in index.rounds(home.project, home.rounds_dir):
@@ -728,6 +733,7 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
                 continue
             if wanted:
                 states_of[summary.name] = states.fold(events)
+                events_of[summary.name] = events
             if holds:
                 for launch, answer in _answers(summary.name, events, asked).items():
                     if found.get(launch, {}).get("result") is None:
@@ -738,8 +744,24 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
         name = str(mark.get("round"))
         if _records_result(mark.get("step"), states_of.get(name)):
             found[launch] = {"round": name, "step": mark.get("step"),
-                             "stage": mark.get("stage"), "claimed": None, "result": None}
+                             "stage": mark.get("stage"), "claimed": None,
+                             "result": _unclaimed_result(events_of.get(name, []), launch,
+                                                         mark)}
     return found
+
+
+def _unclaimed_result(events: list[dict], launch: str, mark: Mapping) -> dict | None:
+    """The result of the first verdict in `events` stamped with `launch` for the step and
+    stage of `mark`; None when there is none. A step of the round has no stage, so the
+    mark's stage doesn't count for it."""
+    for event in events:
+        if event.get("type") != "verdict.recorded" or event.get("launch") != launch:
+            continue
+        made, made_stage = board.event_step(event)
+        if made == mark.get("step") and (made_stage is None
+                                         or made_stage == mark.get("stage")):
+            return _result_of(event)
+    return None
 
 
 __all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",

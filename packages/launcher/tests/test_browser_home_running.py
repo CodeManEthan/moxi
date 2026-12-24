@@ -243,9 +243,10 @@ def test_each_session_shows_its_latest_message_and_its_time_or_when_it_was_launc
     ui_page = ui_times.context(ui_shell).pages[0]
     said, _ = launches.seed("planner")
     quiet, _ = launches.seed("reviewer", said=False)
-    data = kit.published(ui_shell, "running", lambda data: any(
+    # One wait for both: a value with the first session's activity may come before the
+    # second session is counted.
+    kit.published(ui_shell, "running", lambda data: data["count"] == 2 and any(
         entry["request_id"] == said and entry["activity"] for entry in data["sessions"]))
-    assert data["count"] == 2
     _opened(ui_page)
     row = _session(ui_page, said)
     expect(row.locator(".rest")).to_have_text(ANSWER)

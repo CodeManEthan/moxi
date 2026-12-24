@@ -36,6 +36,10 @@ none for a `new` store, once the store, read again under the profile's mutex, st
 holds those alone; a store that can't be read pins nothing and keeps the hold. The pins are kept
 apart from the accepted accounts, which answer the copy check alone.
 
+On Windows a read of the accepted accounts or the pins that is refused while another
+process replaces the file is tried again for a moment (`moxi.files.windows_retry`); one
+still refused then raises `StoreUnreadable`, as before.
+
 Misses: a copy made by hand of a store signed in to no account browsers can see, an
 account with no gaia id, and an account switched and switched back between two checks.
 """
@@ -259,7 +263,7 @@ def accepted(places: Places, name: str) -> tuple[Account, ...]:
     that can't be read raises `StoreUnreadable`: it is never taken as none."""
     path = accounts_path(places, name)
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(files.windows_retry(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return ()
     except (OSError, ValueError) as exc:
@@ -294,7 +298,7 @@ def pinned(places: Places, name: str) -> tuple[Account, ...] | None:
     can't be read raises `StoreUnreadable`: it is never taken as no pins."""
     path = pins_path(places, name)
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(files.windows_retry(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
