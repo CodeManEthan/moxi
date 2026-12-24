@@ -95,6 +95,10 @@ MODULE = "turns"
 #: the `failed` line's reason, which the extension shows in Pi.
 NO_LEG_SERVER = ("turns reaches Pi's extension on a Unix socket, which this Python has no "
                  "server for")
+#: Why the endpoint refuses on Windows, whatever the leg serves there: Pi's extension runs
+#: in Node, which can't open that kind of socket there.
+NO_LEG_WINDOWS = ("turns reaches Pi's extension on a Unix socket, which Node can't open "
+                  "on Windows")
 #: Pi's input sources that reach turns as another origin: a typed prompt (Pi's TUI, and
 #: print mode's prompt, which Pi also calls `interactive`) is `composer`, the origin
 #: Claude Code and Codex stamp on one. Any other source passes as it is.
@@ -107,11 +111,11 @@ def extension_path() -> Path:
 
 
 def pi_leg_available() -> bool:
-    """Whether turns can serve a Pi run's endpoint here: this Python has a Unix socket
-    server for the leg's `mod.sock` (`claude_leg.serves`). Where it has none (Windows),
-    the endpoint refuses at start, so a launcher asks this before a launch that would
-    run unguarded without it."""
-    return leg.serves()
+    """Whether turns can serve a Pi run's endpoint here: not on Windows, where Node can't
+    open the leg's `mod.sock`, and elsewhere where this Python has a Unix socket server for
+    it (`claude_leg.serves`). Where not, the endpoint refuses at start, so a launcher asks
+    this before a launch that would run unguarded without it."""
+    return sys.platform != "win32" and leg.serves()
 
 
 @dataclass
@@ -184,8 +188,10 @@ class PiHarness(Harness):
             self.guards.seen_path = self.seen_path
 
     def serve(self, path: str) -> None:
-        """Listen on `mod.sock` at `path`. Raises `OSError` (`NO_LEG_SERVER`) where this
-        Python has no Unix socket server."""
+        """Listen on `mod.sock` at `path`. Raises `OSError` on Windows (`NO_LEG_WINDOWS`)
+        and where this Python has no Unix socket server (`NO_LEG_SERVER`)."""
+        if sys.platform == "win32":
+            raise OSError(NO_LEG_WINDOWS)
         if not leg.serves():
             raise OSError(NO_LEG_SERVER)
         self.server = leg.LegServer(path, self.handle).start()
@@ -648,5 +654,5 @@ def run(*, headless: bool = False,
 
 
 __all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "pi_leg_available",
+           "NO_LEG_SERVER", "NO_LEG_WINDOWS", "SETTINGS_FILE", "PiHarness", "extension_path", "pi_leg_available",
            "rows", "run"]

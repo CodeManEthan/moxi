@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pi's endpoint on Windows refuses at its start because Pi's extension runs in Node, which
+  can't open turns' Unix socket there; its `failed` line and the README say so.
+  `pi_leg_available()` is false on Windows. A Claude Code session's endpoint whose
+  directory can't be made ends with a `failed` line saying why on every system.
 - Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
   the guards as the call's `command`, and the session's answer names the guards it runs
   (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy
