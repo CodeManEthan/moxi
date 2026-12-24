@@ -301,7 +301,8 @@ folder anywhere in a work tree of its repo, a linked worktree included (of a bar
 too): the export refuses one, so it never goes to the project's own repo. With the
 push on, it also refuses a push address of the folder's `origin` that is an address of
 the project's own repo. The https form and the ssh form of one address are the same,
-and so are a trailing slash and a trailing `.git`. A public repo is refused too: an
+and so are a trailing slash, a trailing `.git` and another case of its letters. A public
+repo is refused too: an
 address that reads with no credentials. The refusal names the address without its
 credentials. A local path is pushed as before. A remote host that could not be asked
 is written and not pushed, and the next export asks again. `--no-push` writes the

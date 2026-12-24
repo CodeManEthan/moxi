@@ -4,8 +4,8 @@
 
 - `moxi memory export`, with the push on, reads each push address of the export
   folder's `origin` before it writes. It refuses an address of the project's own repo.
-  An https form and an ssh form of one address match, and so do a trailing slash and a
-  trailing `.git`. It refuses an address that reads with no credentials, which is a
+  An https form and an ssh form of one address match, and so do a trailing slash, a
+  trailing `.git` and another case of its letters. It refuses an address that reads with no credentials, which is a
   public repo. The refusal names the address without its credentials. A local path is
   pushed as before. A remote host that could not be asked is written and not pushed,
   and the next export asks again. `--no-push` writes the files and asks nothing.

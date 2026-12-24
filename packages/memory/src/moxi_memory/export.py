@@ -51,7 +51,7 @@ repo's worktree included), so the export never goes to the project's own repo. W
 the push on, before anything is written, each push address of the folder's `origin`
 (`git remote get-url --push --all`) is refused when it is an address of the project's
 own repo, fetch or push. An https form and an ssh form of one address are the same,
-and so are a trailing slash and a trailing `.git`. It is also refused when that
+and so are a trailing slash, a trailing `.git` and another case. It is also refused when that
 address reads with no credentials, which is a public repo. The refusal names the
 address without its credentials and what to do. A local path is pushed as before. A
 remote host that could not be asked is written and not pushed, and the next export
@@ -375,11 +375,13 @@ def _local_key(url: str) -> str | None:
 
 def _same_address(left: str, right: str) -> bool:
     """Whether `left` and `right` name one repo: https and ssh forms match, and so do
-    a trailing slash and a trailing `.git`. Two local paths match when they resolve
-    to one path."""
+    a trailing slash, a trailing `.git` and another case of the path's letters, which
+    the large git hosts read as one repo. Two local paths match when they resolve to one
+    path."""
     a, b = _host_path(left), _host_path(right)
     if a is not None or b is not None:
-        return a is not None and a == b
+        return (a is not None and b is not None
+                and (a[0], a[1].casefold()) == (b[0], b[1].casefold()))
     key = _local_key(left)
     return key is not None and key == _local_key(right)
 

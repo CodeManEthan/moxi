@@ -702,6 +702,19 @@ def test_a_push_address_of_the_projects_own_repo_is_refused(tmp_path, clone, mon
     assert not (clone_dir / export.MANIFEST).exists()
 
 
+def test_a_push_address_that_differs_only_in_case_is_the_projects_own_repo(
+        tmp_path, clone, monkeypatch):
+    proj = _project(tmp_path / "api", "origin=https://example.invalid/acme/api.git")
+    clone_dir, _remote = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@Example.invalid:Acme/Api.git")
+    _reader(monkeypatch, answer=False)
+    done = export.export(proj, to=clone_dir)
+    assert not done.ok and done.refused is not None
+    assert "https://example.invalid/Acme/Api" in done.refused and "own repo" in done.refused
+    assert not (clone_dir / export.MANIFEST).exists()
+
+
 def test_without_repo_an_address_of_the_projects_own_repo_is_still_refused(
         tmp_path, clone, monkeypatch):
     monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
