@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
+  the same 2 seconds. The folder a tool call runs in now decides which repository is read,
+  where a `GIT_DIR` in the session's environment did before.
 - `moxi usage limits` and the page name the day of both times of a reset ahead of
   schedule when they fall on different days in the shown zone: `reset early at Dec 19
   4:01 PM, 88% used before, ahead of today 6:52 PM`, where the second time had no day.

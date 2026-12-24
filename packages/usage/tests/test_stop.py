@@ -1666,6 +1666,77 @@ def test_read_head_gives_the_git_dir_and_commit_or_none(repo, tmp_path):
     assert stop.read_head(None) is None
 
 
+def test_read_head_reads_the_folder_it_is_given_not_the_environments_repository(
+        repo, tmp_path, monkeypatch):
+    other = other_repo(tmp_path)
+    here = stop.read_head(repo.work)
+    monkeypatch.setenv("GIT_DIR", os.path.join(other, ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", other)
+    assert stop.read_head(repo.work) == here
+
+
+def test_read_head_gives_none_for_a_nul_an_unborn_branch_and_a_folder_that_is_gone(
+        repo, tmp_path):
+    assert stop.read_head(repo.work + "\0") is None
+    unborn = str(tmp_path / "unborn")
+    os.makedirs(unborn)
+    git(unborn, "init", "-q")
+    assert stop.read_head(unborn) is None
+    assert stop.read_head(str(tmp_path / "gone")) is None
+
+
+def test_read_head_gives_none_when_no_git_is_on_the_path(repo, tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert stop.read_head(repo.work) is None
+
+
+def test_read_head_ends_a_git_that_gives_no_answer_at_its_limit_at_once(repo, monkeypatch):
+    import subprocess
+
+    from moxi import proc
+
+    seen = []
+
+    def run(argv, **options):
+        seen.append(options)
+        raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+
+    monkeypatch.setattr(proc, "run", run)
+    assert stop.read_head(repo.work) is None
+    [options] = seen
+    assert options["timeout_s"] == stop.HEAD_READ_S == 2.0
+    assert options["grace_s"] == 0
+    assert options["no_window"] is True
+    assert options["env"] is not None
+
+
+@pytest.mark.parametrize("code", [-9, 0xC000013A])
+def test_read_head_reads_nothing_from_a_git_that_was_ended_before_it_finished(
+        repo, monkeypatch, code):
+    import subprocess
+
+    from moxi import proc
+
+    said = f"{repo.work}\n{'a' * 40}\n".encode()
+    monkeypatch.setattr(proc, "run", lambda argv, **options: subprocess.CompletedProcess(
+        argv, code, said, b""))
+    assert stop.read_head(repo.work) is None
+
+
+def test_importing_the_stop_imports_nothing_beyond_the_mark_module():
+    import subprocess
+    import sys
+
+    code = ("import sys, os, _thread, __future__; before = set(sys.modules); "
+            "import moxi_usage.stop; "
+            "print(' '.join(sorted(set(sys.modules) - before)))")
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                         text=True, check=True).stdout.split()
+    assert out == ["moxi_usage", "moxi_usage.mark", "moxi_usage.stop"]
+
+
 def test_a_builder_latched_by_its_last_commit_still_hands_in(repo):
     run = ClaudeRun()
     model_config(COMMIT_MODEL, "[stop]\nallow_commands = " + json.dumps([CAPPED, *CHECK])
