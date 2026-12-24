@@ -70,6 +70,19 @@ door's; the mark comes off when the request is answered, used, ended or expired
 agent counts only from when that agent's session was shown it (`shown_since`): with no
 agent behind it, none does.
 
+**Words in parts** (`in_parts`): a request's words longer than `PART_CAP` go out first,
+cut from the row's own words in parts of `PART_CAP`, each between a first and a last line
+of the launcher's own, by whoever sends the question: as the agent, taking no reply, or
+through the teller under the send-only name with a key per part and door, so no part
+goes twice to one door. The question follows in a message of its own (`question_head`):
+what is asked, the first line of the words cut at `SUBJECT_CAP`, how many parts there
+are, to read them in order and put them to the user, and that a yes to it is to all of
+them; none of the words is in it, and it alone takes the answer. `allow_parts` keeps the
+door, the count and each part's message id as soon as comms took it; the first part not
+taken leaves the row `untold` naming it, a request ended, answered or out of time
+meanwhile gets no question (`RequestOver`), and parts taken by another door all go
+again.
+
 These checks guide agents that follow their rules; they are not a security boundary.
 """
 
@@ -198,6 +211,10 @@ NO_AGENT = "no agent asked this here: show it to them first with {text}, then as
 ASK_AGAIN = frozenset({NOT_HELD, SENT_BEFORE, NOT_TIMED, NOT_PLAIN_YES})
 #: How much of the message that says no plain yes a refusal quotes.
 SHOWN_CHARS = 200
+#: The most characters of a module's words one message takes (comms takes 16,000 with
+#: the launcher's lines and its own), the most parts its words go out in, and the most
+#: characters of their first line that a question and the log name.
+PART_CAP, PARTS_CAP, SUBJECT_CAP = 14000, 10, 200
 #: Why an operator's reply to a module's request is not counted without comms' mark.
 NO_MARK = ("not counted: a reply on the user's own lane counts only when comms marks it as "
            "sent by the person at their own terminal or page")
@@ -604,9 +621,57 @@ def request_words(row: store.Declaration, until: datetime, work_dir: str) -> str
     if row.kind == store.CHANGE_KIND:
         steps = "\n".join(step_words(step) for step in steps_of(row))
         return f"Change the launcher's allow list?\n{steps}\nAsked {asked}"
+    if row.kind == store.REQUEST_KIND and in_parts(row):
+        return f"{question_head(row)}\nAsked {asked}"
     if row.kind == store.REQUEST_KIND:
         return f"{row.allow_module} asks: {row.allow_question}\nAsked {asked}"
     return f"Launch {row.name}? Kind {row.kind}, owner {row.owner}, asked {asked}"
+
+
+def in_parts(row: store.Declaration) -> bool:
+    """Whether module request `row`'s words are longer than one message takes, so they go
+    out in parts before the question."""
+    return row.kind == store.REQUEST_KIND and len(row.allow_question or "") > PART_CAP
+
+
+def parts_of(row: store.Declaration) -> list[str]:
+    """The words of request `row`, as recorded, in parts of `PART_CAP` characters."""
+    words = str(row.allow_question or "")
+    return [words[at:at + PART_CAP] for at in range(0, len(words), PART_CAP)]
+
+
+def subject_of(row: store.Declaration) -> str:
+    """What request `row` is about: the first line of its words, cut at `SUBJECT_CAP`
+    characters with a word that the whole is in part 1."""
+    lines = str(row.allow_question or "").splitlines()
+    first = lines[0].rstrip() if lines else ""
+    if len(first) <= SUBJECT_CAP:
+        return first
+    return f"{first[:SUBJECT_CAP]}... (cut here; the whole is in part 1)"
+
+
+def part_text(row: store.Declaration, number: int, count: int, words: str) -> str:
+    """Part `number` of `count` of request `row`'s words: a line of the launcher's own,
+    the words, and a last line of its own, so a cut on a space or a line break stays as
+    it is and no part ends in comms' words line."""
+    rid = row.declaration_id
+    return (f"Part {number} of {count} of request {rid}, {row.allow_module}'s, about: "
+            f"{subject_of(row)}. The question comes in a message of its own, after part "
+            f"{count}; a reply to a part is not read.\n{words}\n"
+            f"End of part {number} of {count} of request {rid}.")
+
+
+def question_head(row: store.Declaration) -> str:
+    """The start of the question of a request whose words went out in parts: what it asks
+    and about what, where the words are, and the order to read them; none of the words."""
+    count, rid = len(parts_of(row)), row.declaration_id
+    return (f"{row.allow_module} asks: {subject_of(row)}\nThe whole text is in the {count} "
+            f"parts before this one, request {rid}, parts 1 to {count}. Read all of them, "
+            "in order, and put them to the user before you ask; don't clear older mail "
+            "before you have read them all, since a cleared part is not shown again. A yes "
+            "is to all of it. "
+            'Where the text says to answer "this message", answer this question as its '
+            "last line says: a reply to a part is not read.")
 
 
 def reply_line(row: store.Declaration, by: str, *, to_chat: bool = False) -> str:
@@ -697,6 +762,8 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
     if own is not None and qualified(own) == door_identity:
         _untold(row, f"requests go to {door_identity}, which is the agent that asks, and it "
                      "can't answer its own request")
+    if in_parts(row):
+        row = _parts_out(row, api, door, door_identity, own, until)
     refused = ""
     if own is not None and door != TERMINAL:
         to_chat = ((connector is not None and door_identity == qualified(connector))
@@ -720,9 +787,14 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
 
 
 def _recorded(row: store.Declaration, asked: Asked, **values: Any) -> Asked:
+    """Record how request `row` was asked. A request whose words went out in parts reads
+    `untold` until its question went, and `asked` from then."""
+    states: tuple[str, ...] = (ASKED,)
+    if in_parts(row):
+        states, values = (ASKED, UNTOLD), {"allow": ASKED, "allow_why": None, **values}
     conn = store.connect()
     try:
-        store.set_allow(conn, row.declaration_id, states=(ASKED,), **values)
+        store.set_allow(conn, row.declaration_id, states=states, **values)
         now = store.get_declaration(conn, row.declaration_id) or row
     finally:
         conn.close()
@@ -767,15 +839,7 @@ def _notice_teller(row: store.Declaration, api: Any, door: str, door_identity: s
         else:
             told = api.tell(MODULE, SENDER, key, [door_identity], notice,
                             hold_s=NOTICE_HOLD_S)
-        while getattr(told, "state", None) != "sent":
-            left = NOTICE_HOLD_S - (time.monotonic() - start)
-            if left <= 0:
-                break
-            again = [t for t in api.retry_told(MODULE, prefix=key, hold_s=left)
-                     if tuple(getattr(t, "key", ())) == key]
-            if not again:
-                break
-            told = again[-1]
+        told = _sent_within(api, key, told, start)
     except NoDoor:
         raise
     except Exception as exc:  # noqa: BLE001 -- comms could not take it
@@ -790,6 +854,150 @@ def _notice_teller(row: store.Declaration, api: Any, door: str, door_identity: s
     return _recorded(row, Asked(row, TERMINAL, message, replies=False, ring=ring),
                      allow_door=TERMINAL, allow_ask=TERMINAL_POINTER + row.declaration_id,
                      allow_told=message)
+
+
+def _sent_within(api: Any, key: tuple[str, ...], told: Any, start: float) -> Any:
+    """The teller's record `told` of `key`, waited on until it reads `sent` or
+    `NOTICE_HOLD_S` from `start` has run out."""
+    while getattr(told, "state", None) != "sent":
+        left = NOTICE_HOLD_S - (time.monotonic() - start)
+        if left <= 0:
+            break
+        again = [t for t in api.retry_told(MODULE, prefix=key, hold_s=left)
+                 if tuple(getattr(t, "key", ())) == key]
+        if not again:
+            break
+        told = again[-1]
+    return told
+
+
+# -- words in parts ------------------------------------------------------------------------
+
+
+def parts_held(row: store.Declaration) -> dict[str, Any]:
+    """What `allow_parts` of request `row` holds: the door its parts went to (`door`),
+    how many there are (`n`) and the message id of each part comms took there (`taken`,
+    by part number); empty for none, and for a value that can't be read."""
+    try:
+        held = json.loads(row.allow_parts or "{}")
+    except ValueError:
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def _note_parts(row: store.Declaration, door: str, count: int,
+                taken: Mapping[str, str]) -> bool:
+    conn = store.connect()
+    try:
+        return store.set_allow(conn, row.declaration_id, states=(UNTOLD,),
+                               allow_parts=json.dumps({"door": door, "n": count,
+                                                       "taken": dict(taken)},
+                                                      sort_keys=True))
+    finally:
+        conn.close()
+
+
+def _over(row: store.Declaration) -> None:
+    conn = store.connect()
+    try:
+        now = store.get_declaration(conn, row.declaration_id) or row
+    finally:
+        conn.close()
+    state = "out of time" if now.allow == UNTOLD else state_words(now)
+    raise RequestOver("request", f"request {row.declaration_id} is {state} now, so its "
+                                 "question was not sent",
+                      "nothing more is sent for it")
+
+
+def _send_parts(row: store.Declaration, door: str,
+                send: Callable[[int, str], tuple[str | None, str]],
+                untold: Callable[[store.Declaration, str], None],
+                until: datetime) -> store.Declaration:
+    """Send the parts of request `row`'s words (`in_parts`, recorded `untold`) to `door`
+    that comms has not taken there yet, in order, with `send(number, text)`, which gives
+    the message id or None with why. Parts taken by another door all go again. Each part
+    is noted as soon as comms took it; at the first one not taken `untold` records why
+    and raises. Raises `RequestOver` when the request was ended, answered or ran out of
+    time meanwhile; else gives the row as it is now, for its question to follow."""
+    parts = parts_of(row)
+    count = len(parts)
+    held = parts_held(row)
+    taken: dict[str, str] = ({str(k): str(v) for k, v in (held.get("taken") or {}).items()}
+                             if (held.get("door"), held.get("n")) == (door, count) else {})
+    for number, words in enumerate(parts, 1):
+        if taken.get(str(number)):
+            continue
+        try:
+            message, why = send(number, part_text(row, number, count, words))
+        except NoDoor:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- comms could not take it
+            message, why = None, _line(exc)
+        if not message:
+            untold(row, f"part {number} of {count} was not taken by {door} ({why}), so the "
+                        "question was not sent; asking again sends the parts not taken, "
+                        "then the question")
+        taken[str(number)] = str(message)
+        if not _note_parts(row, door, count, taken):
+            _over(row)
+    conn = store.connect()
+    try:
+        now = store.get_declaration(conn, row.declaration_id) or row
+    finally:
+        conn.close()
+    if now.allow != UNTOLD or now.request_id is not None or datetime.now(timezone.utc) >= until:
+        _over(now)
+    return now
+
+
+def _tell_part(api: Any, row: store.Declaration, door: str, number: int, text: str, *,
+               operator: bool) -> tuple[str | None, str]:
+    """Part `number` of request `row` under the launcher's send-only name through comms'
+    teller, taking no reply: to the user's chat (`tell_operator`, unrung) with
+    `operator`, else to `door`. Each try has a key of its own, `("allow", ID, "part",
+    DOOR, NUMBER, N)`: a key the teller ended with nothing posted is passed for the next,
+    and one it holds gives its message back, so a part is never sent twice to one door."""
+    start = time.monotonic()
+    told: Any = None
+    key: tuple[str, ...] = ()
+    for n in range(1, TRIES_CAP + 1):
+        key = (KEY_SEGMENT, row.declaration_id, "part", door, str(number), str(n))
+        if operator:
+            tell = api.tell_operator(MODULE, SENDER, key, text, RING_REQUEST, ring=False)
+            told = getattr(tell, "told", None)
+            if told is None:
+                return None, getattr(tell, "why", "") or "comms sent no copy"
+        else:
+            told = api.tell(MODULE, SENDER, key, [door], text, hold_s=NOTICE_HOLD_S)
+        if not (getattr(told, "already_told", False) and _ended_empty(told)):
+            break
+    else:
+        return None, f"{TRIES_CAP} tries reached no door"
+    told = _sent_within(api, key, told, start)
+    state = str(getattr(told, "state", "") or "unknown")
+    message = next((str(send.message_id) for send in getattr(told, "sends", ()) or ()
+                    if getattr(send, "message_id", None)), None)
+    if state != "sent" or message is None:
+        why = getattr(told, "why", "") or ""
+        return None, f"it reads {state} after {NOTICE_HOLD_S:.0f} s{': ' + why if why else ''}"
+    return message, ""
+
+
+def _parts_out(row: store.Declaration, api: Any, door: str, door_identity: str,
+               own: str | None, until: datetime) -> store.Declaration:
+    """Send request `row`'s parts as `ask` sends its question: as the agent `own`, taking
+    no reply, else through comms' teller."""
+    def as_agent(number: int, text: str) -> tuple[str | None, str]:
+        sent = api.send(api.Sender.session(), door_identity, text, posture=POSTURE_NONE)
+        message = getattr(sent, "message_id", None)
+        return (str(message), "") if message else (None, _refusal(sent))
+
+    def by_teller(number: int, text: str) -> tuple[str | None, str]:
+        return _tell_part(api, row, door_identity, number, text,
+                          operator=door in (CONNECTOR, TERMINAL))
+
+    return _send_parts(row, door_identity, as_agent if own is not None else by_teller,
+                       _untold, until)
 
 
 def _untold(row: store.Declaration, why: str) -> None:
@@ -910,6 +1118,11 @@ class NoDoorForGood(NoDoor):
     keeps a reply to such a message, or no door for it."""
 
 
+class RequestOver(NoDoorForGood):
+    """A request ended, answered or out of time while its parts were sent: its question
+    is not sent."""
+
+
 def unattended_door(found: Mapping[str, Any], api: Any = ...) -> tuple[Any, str, bool]:
     """comms' API, the door a request no agent asks goes to, and whether that door is the
     chat (rung after the send). Raises `NoDoorForGood` where it can't go, and `NoDoor`
@@ -971,9 +1184,14 @@ def ask_unattended(row: store.Declaration, *, found: Mapping[str, Any],
         _untold_only(row, exc.problem)
         raise
     until = until_of(row, found)
-    text = str(row.allow_question or "")
+    long = in_parts(row)
+    text = unattended_question(row, until, chat=chat) if long else str(row.allow_question or "")
     told: Any = None
     try:
+        if long:
+            parted = row
+            row = _send_parts(row, door, lambda number, part: _tell_part(
+                api, parted, door, number, part, operator=False), _untold_now, until)
         for n in range(1, TRIES_CAP + 1):
             key = _ask_key(row, n)
             told = api.tell(MODULE, SENDER, key, [door], text, hold_s=NOTICE_HOLD_S,
@@ -1011,6 +1229,20 @@ def ask_unattended(row: store.Declaration, *, found: Mapping[str, Any],
         return asked
     return _recorded(row, Asked(row, door, message, replies=True, ring=ring),
                      allow_door=door, allow_ask=message, allow_to=SENDER)
+
+
+def unattended_question(row: store.Declaration, until: datetime, *, chat: bool) -> str:
+    """The question of a request no agent asks whose words went out in parts: what it
+    asks, where the words are, and how to answer it, which for the chat says that only
+    the user's own quoted words count."""
+    if chat:
+        answer = (f"Only the user can answer this, so don't answer it yourself: {QUOTE_THEM} "
+                  "Reply to this message; a reply without their words is no answer.")
+    else:
+        answer = ("Reply to this message: yes, or no, then anything you want kept (a yes "
+                  "that also says no or wait isn't counted).")
+    return (f"{question_head(row)}\nIt waits until {times.moment(store.stamp(until))}. "
+            f"{answer}")
 
 
 def _untold_only(row: store.Declaration, why: str) -> None:
@@ -2016,9 +2248,14 @@ def state_words(row: store.Declaration) -> str:
 def row_words(row: store.Declaration) -> str:
     """What `log --table declarations` adds for a row the allow list made: the state and
     the answer, or, for a change, the change and its state, or, for a module's request,
-    the module, its words and the state."""
+    the module, its words (the first line and their length, where they hold more) and the
+    state."""
     if row.kind == store.REQUEST_KIND:
-        return f"request of {row.allow_module}: {row.allow_question}  {state_words(row)}"
+        words = str(row.allow_question or "")
+        lines = words.splitlines()
+        first = lines[0].rstrip()[:SUBJECT_CAP] if lines else ""
+        shown = first if first == words else f"{first} ({len(words)} characters)"
+        return f"request of {row.allow_module}: {shown}  {state_words(row)}"
     if row.kind == store.CHANGE_KIND:
         steps = "; ".join(step_words(step) for step in steps_of(row))
         return f"change: {steps}  {state_words(row)}"
@@ -2289,8 +2526,11 @@ __all__ = [
     "NotAtTerminal",
     "NotCounted",
     "NotSaid",
+    "PARTS_CAP",
+    "PART_CAP",
     "QUOTE_HARNESSES",
     "REFUSED",
+    "RequestOver",
     "RequestUnknown",
     "SENT_INTERFACE",
     "SESSIONS_INTERFACE",
@@ -2323,6 +2563,7 @@ __all__ = [
     "fold",
     "held_state",
     "holds",
+    "in_parts",
     "is_listed",
     "is_on",
     "make_request",

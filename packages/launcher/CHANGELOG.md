@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A module's words may be 140,000 characters (`words_limit()`). Words longer than one
+  message takes go out whole first, in up to ten numbered parts of 14,000 that take no
+  reply, by whoever sends the question, then the question in a message of its own: what
+  is asked, the words' first line, how many parts to read in order, and that a yes to it
+  is to all of them. Such a request reads `untold` until its question went; the first
+  part comms doesn't take leaves it `untold` naming that part, asking again sends the
+  parts not yet taken (all of them to a door that changed) and then the question, one call
+  at a time sends it, and a request ended, answered or out of time meanwhile gets no
+  question. The log shows a request's first line and its length. The store takes step 17.
 - The sessions shown a request are known by their id and their comms name, never by the
   OS user's name, which every session of that user shares: a yes typed in a session that
   never showed the request doesn't count from another one's showing.
