@@ -24,6 +24,18 @@
   traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
   whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
   one that can't be read (exit 1).
+- The install's source record and the skill placer now read git through `moxi.git`, so a
+  `GIT_DIR` or another of git's own variables in the shell no longer points them at
+  another repository.
+- New public module `moxi.git`: `run(root, *args)` runs git and returns an `Answer` that
+  tells five things apart: git exited 0, git failed, the folder is in no repository (with
+  `tell_no_repo=True`), git ran out of time, and git couldn't be started. The folder given
+  decides the repository, whatever `GIT_DIR` and its like say, and git asks no question
+  unless `asks=True`. `env`, `without_repo` and `find` give the environment and the program
+  to code that has to start git itself.
+- `moxi.proc.run` takes `no_window=True`: on Windows the command gets a console with no
+  window, so one started by a process without a console opens none. It does nothing
+  elsewhere.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

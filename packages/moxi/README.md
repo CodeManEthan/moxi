@@ -462,6 +462,12 @@ command runs in a job object, and elsewhere under a watching process. Every cap 
 off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
 names the backend this machine gets.
 
+A module that runs git does it with `moxi.git.run(root, *args)`. Its answer's `state` says
+whether git did it, refused, found no repository, ran out of time or couldn't be started,
+and `said` holds the reason in one line. The folder given decides the repository: git's own
+variables in the shell (`GIT_DIR`, `GIT_INDEX_FILE` and the rest) are left out. git asks for
+no password unless the call says a person may answer (`asks=True`).
+
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 
 ## Install
