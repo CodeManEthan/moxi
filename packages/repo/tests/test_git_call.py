@@ -145,7 +145,7 @@ def test_a_git_past_its_limit_raises(tmp_path, repo, monkeypatch):
     assert caught.value.timeout == 1
 
 
-def test_a_missing_git_raises_and_one_in_the_folder_is_left_alone(tmp_path, monkeypatch):
+def test_a_missing_git_raises_and_one_right_here_is_left_alone(tmp_path, monkeypatch):
     here = tmp_path / "here"
     here.mkdir()
     console_script(here, "git", "import pathlib; pathlib.Path('ran.txt').write_text('x')")

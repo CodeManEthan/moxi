@@ -570,7 +570,7 @@ def test_a_root_git_gave_no_answer_for_is_not_called_outside_git(tmp_path, silen
         "project's checkout, or give --root")
 
 
-def test_the_root_is_read_from_the_folder_not_from_the_shells_git_dir(tmp_path, monkeypatch):
+def test_the_root_is_read_from_the_cwd_not_from_the_shells_git_dir(tmp_path, monkeypatch):
     for name in ("one", "other"):
         subprocess.run(["git", "init", "-q", str(tmp_path / name)], check=True)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
@@ -578,7 +578,7 @@ def test_the_root_is_read_from_the_folder_not_from_the_shells_git_dir(tmp_path, 
     assert export.project_root(cwd=tmp_path / "one") == os.path.realpath(tmp_path / "one")
 
 
-def test_an_export_says_when_git_cant_tell_whose_checkout_the_folder_is(world, silent):
+def test_an_export_says_when_git_cant_tell_whose_checkout_it_writes_to(world, silent):
     session(world["a"], "work")
     run()
     assert len(export.export(world["a"], to=world["out"], push=False).lines) == 1
@@ -811,7 +811,7 @@ def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
     assert found.state == "ok" and "came from the export" in found.detail
 
 
-def test_the_doctor_tells_a_silent_git_from_a_folder_that_is_no_clone(world, clone, silent):
+def test_the_doctor_tells_a_silent_git_from_a_place_that_is_no_clone(world, clone, silent):
     from moxi_memory import doctor
 
     def detail():
