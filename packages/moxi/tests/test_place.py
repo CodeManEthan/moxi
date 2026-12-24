@@ -757,6 +757,27 @@ def test_a_tracked_occupant_is_cause_tracked_when_git_answers_in_the_time_given(
         "tracked", f"{target} is a folder the placer did not mark, and git tracks it")
 
 
+def test_the_paths_git_tracks_none_and_no_answer_stay_three_answers(tmp_path, git,
+                                                                    monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub" / "kept-ä.txt").write_text("x\n")
+    git("init", "-q", repo)
+    git("-C", repo, "add", ".")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    assert place._git_files(str(repo / "sub")) == {"kept-ä.txt"}
+    assert place._git_files(str(outside)) is None
+    assert place._git_files(str(tmp_path / "gone")) is None
+    assert place._git_files(str(repo / ".git")) is None
+    monkeypatch.setenv("GIT_DIR", str(outside / ".git"))
+    assert place._git_files(str(repo / "sub")) == {"kept-ä.txt"}
+    assert place._git_files(str(repo), 0.0) is place._NO_ANSWER
+    monkeypatch.setenv("PATH", str(outside))
+    assert place._git_files(str(repo)) is None
+    assert place._git_files(str(repo), 0.0) is None
+
+
 #: How long `plan` may take while git hangs, by how the time is given: `git_s` bounds
 #: every folder's calls together, and the per-call time bounds each of the two.
 GIT_HANG_S = {"git_s": 2.0, "each call": 4.0}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The install's source record and the skill placer now read git through `moxi.git`, so a
+  `GIT_DIR` or another of git's own variables in the shell no longer points them at
+  another repository.
 - New public module `moxi.git`: `run(root, *args)` runs git and returns an `Answer` that
   tells five things apart: git exited 0, git failed, the folder is in no repository (with
   `tell_no_repo=True`), git ran out of time, and git couldn't be started. The folder given

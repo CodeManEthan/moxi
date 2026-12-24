@@ -894,40 +894,31 @@ def _entry_item(key: str, entry: dict) -> Item:
 
 
 def _git_files(repo_dir: str, seconds: float | None = None) -> frozenset | None | object:
-    """The paths git tracks under `harness_dir`, relative to it, or None outside a work tree
+    """The paths git tracks under `repo_dir`, relative to it, or None outside a work tree
     or without git, or `_NO_ANSWER` when git did not answer in time. `seconds` is how long
     both git calls may take together; None gives each 10 seconds."""
-    import shutil
-    import subprocess
     import time
 
-    from . import proc
+    from . import git
 
-    if not os.path.isdir(repo_dir) or shutil.which("git") is None:
+    if not os.path.isdir(repo_dir):
         return None
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     end = None if seconds is None else time.monotonic() + seconds
 
-    def git(*argv):
-        timeout = _GIT_SECONDS if end is None else min(_GIT_SECONDS, end - time.monotonic())
-        if timeout <= 0:
-            raise subprocess.TimeoutExpired(argv, 0)
-        return proc.run(["git", "-C", repo_dir, *argv], timeout_s=timeout, env=env)
+    def ask(*argv):
+        left_s = _GIT_SECONDS if end is None else min(_GIT_SECONDS, end - time.monotonic())
+        return git.run(repo_dir, *argv, timeout_s=left_s)
 
-    try:
-        inside = git("rev-parse", "--is-inside-work-tree")
-        if inside.returncode != 0 or inside.stdout.strip() != b"true":
+    answer = ask("rev-parse", "--is-inside-work-tree")
+    if answer.ok:
+        if answer.line != "true":
             return None
-        listed = git("ls-files", "-z")
-    except subprocess.TimeoutExpired:
+        answer = ask("ls-files", "-z")
+    if answer.state == git.TIMED_OUT:
         return _NO_ANSWER
-    except OSError:
+    if not answer.ok:
         return None
-    if listed.returncode != 0:
-        return None
-    return frozenset(p.decode("utf-8", "surrogateescape")
-                     for p in listed.stdout.split(b"\0") if p)
+    return frozenset(path for path in answer.text.split("\0") if path)
 
 
 # -- the disk -----------------------------------------------------------------------------

@@ -593,11 +593,18 @@ def _join_job(proc: subprocess.Popen, job) -> None:
 
 def _resume(proc: subprocess.Popen) -> None:
     """Let `proc`, started suspended (`_CREATE_SUSPENDED`), run. One that can't be resumed
-    would never run, so it is killed and the failure raised."""
-    import psutil
-
+    would never run, so it is killed and the failure raised. psutil does it in one call;
+    a Python without psutil (`python -m moxi.source` needs none) does it through a
+    snapshot of the system's threads, which is slower."""
     try:
-        psutil.Process(proc.pid).resume()
+        try:
+            import psutil
+        except ImportError:
+            from . import _win
+
+            _win._resume(proc.pid)
+        else:
+            psutil.Process(proc.pid).resume()
     except BaseException:
         proc.kill()
         raise

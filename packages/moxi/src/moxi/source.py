@@ -48,13 +48,14 @@ import json
 import os
 import socket
 import stat
-import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import git
 
 #: The record's file name, in the environment's root.
 FILE_NAME = "moxi-source.json"
@@ -153,28 +154,31 @@ def read(prefix: str | os.PathLike | None = None) -> dict | None:
 
 # -- git ---------------------------------------------------------------------------------
 
-def _git(cwd: str | os.PathLike, *args: str) -> subprocess.CompletedProcess:
-    """`git -C cwd args`, captured as text. GitError when git can't start or runs past
+def _git(cwd: str | os.PathLike, *args: str) -> git.Answer:
+    """`git -C cwd args`, run to its end. GitError when git can't start or runs past
     `GIT_TIMEOUT_S`; the caller reads the exit code."""
-    argv = ["git", "-C", str(cwd), *args]
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=GIT_TIMEOUT_S,
-                              stdin=subprocess.DEVNULL, check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise GitError(f"git {args[0]} ran past {GIT_TIMEOUT_S:g} s") from exc
-    except OSError as exc:
+    answer = git.run(cwd, *args, timeout_s=GIT_TIMEOUT_S)
+    if answer.state == git.TIMED_OUT:
+        raise GitError(f"git {args[0]} ran past {GIT_TIMEOUT_S:g} s")
+    if not answer.answered:
+        exc = answer.error
         raise GitError(f"git can't start: {exc.strerror or exc}") from exc
+    return answer
+
+
+def _failed(answer: git.Answer, command: str) -> GitError:
+    """The error for a git that said no: its first line on stderr, or its exit code."""
+    lines = answer.err.decode("utf-8", "replace").strip().splitlines()
+    return GitError(lines[0] if lines else f"git {command} exited {answer.code}")
 
 
 def _git_out(cwd: str | os.PathLike, *args: str) -> str:
     """`git -C cwd args`'s output, stripped. GitError, with git's first error line, when
     it exits non-zero."""
-    done = _git(cwd, *args)
-    if done.returncode != 0:
-        lines = (done.stderr or "").strip().splitlines()
-        raise GitError(lines[0] if lines else f"git {args[0]} exited {done.returncode}")
-    return done.stdout.strip()
+    answer = _git(cwd, *args)
+    if not answer.ok:
+        raise _failed(answer, args[0])
+    return answer.shown.strip()
 
 
 def _same_path(first: str | os.PathLike, second: str | os.PathLike) -> bool:
@@ -197,13 +201,12 @@ def carries(repo: str | os.PathLike, commit: str, *,
     for source in record["sources"]:
         if not _same_path(source["repo"], repo):
             continue
-        done = _git(source["repo"], "merge-base", "--is-ancestor", commit,
-                    source["commit"])
-        if done.returncode == 0:
+        answer = _git(source["repo"], "merge-base", "--is-ancestor", commit,
+                      source["commit"])
+        if answer.ok:
             return True
-        if done.returncode != 1:
-            lines = (done.stderr or "").strip().splitlines()
-            raise GitError(lines[0] if lines else f"git merge-base exited {done.returncode}")
+        if answer.code != 1:
+            raise _failed(answer, "merge-base")
     return False
 
 
