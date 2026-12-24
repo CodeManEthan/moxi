@@ -451,9 +451,7 @@ def test_a_second_push_address(world, tmp_path):
 @pytest.mark.touches(*GLOBS)
 def test_a_push_address_that_gives_no_answer_fails_with_nothing_sent(world, tmp_path,
                                                                       monkeypatch):
-    from moxi_repo import outgoing
-
-    monkeypatch.setattr(outgoing, "_sleep", lambda s: None)
+    monkeypatch.setattr("moxi_repo.outgoing._sleep", lambda s: None)
     gone = tmp_path / "gone.git"
     run(world.work, "remote", "set-url", "--push", "origin", str(gone))
     (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")

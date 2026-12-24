@@ -299,12 +299,11 @@ def test_two_push_addresses_each_get_an_answer(repo, names, remote, tmp_path):
 
 def in_hook(repo, url, line, monkeypatch, *, remote="origin"):
     """The piece as git's pre-push hook runs it in `repo`, pushing `line` to `url`."""
-    from moxi_repo import outgoing
     from moxi_repo.api import HookContext
 
     from moxi_publishing import push as piece
 
-    monkeypatch.setattr(outgoing, "_sleep", lambda s: None)
+    monkeypatch.setattr("moxi_repo.outgoing._sleep", lambda s: None)
     monkeypatch.chdir(repo)
     return piece.pre_push(HookContext("pre-push", args=(remote, url),
                                       settings={"main": ["main"]},
