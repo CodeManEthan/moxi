@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi browsers record-network NAME --label LABEL`, your act, records the network this
+  computer is on now for a profile, by the link address of each address family's web
+  route's router; an agent's open needs this computer on one of the profile's networks,
+  and a browser an agent has open closes when its route goes through another router.
+  A profile whose sites are all on this computer isn't checked, and any other is, also
+  for an open at `localhost`; a route with no router, as a full-tunnel VPN's, can't be
+  recorded and refuses. An agent's browser starts with no proxy (`--no-proxy-server`),
+  so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
+  `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
+  row. The doctor's `open` row names a profile-open guard that is off.
 - `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
   Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
   On Windows each is a copy of the new `moxi-browsers-shim` launcher.

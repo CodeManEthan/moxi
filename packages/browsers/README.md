@@ -24,6 +24,7 @@ is refused in this version, naming what it still waits for (see Opening a profil
 | `close NAME` | the open's own session, or the person | Ends the profile's browser and releases it. |
 | `clear NAME [--signed-in-by-hand]` | the person | Lifts the profile's holds; with the flag, also accepts the accounts the copy check found in your own stores, as ones you signed in to by hand. |
 | `audit [NAME] [--since TIME] [--json]` | anyone | The audit's lines, times in your time settings; `--json` keeps them in UTC. |
+| `record-network NAME --label LABEL` | the person | Lets agents open the profile on the network this computer is on now, by its router. Run it once on each network. |
 | `repair-audit` | the person | Keeps a damaged audit and any damaged hold file, starts a new audit and holds every registered profile for review. |
 | `shim` | the person | Writes the PATH shims and prints the line that puts their folder first on PATH (see below). |
 
@@ -119,10 +120,11 @@ least gap since its last open, up to 60 seconds, and refuses a longer one; after
 restart, or with no record of the last open, it waits the whole gap. Your own open
 waits for no gap.
 
-An agent's open also needs the profile-open guard on and covering its session (see The
-profile-open guard), and, in this version still missing, the check of the network this
-computer is on and the watch of the agent's pages, and a separate display (none on
-macOS). Its refusal names each, and the command you run to open the profile yourself.
+An agent's open also needs this computer on one of the profile's networks (see
+Networks), the profile-open guard on and covering its session (see The profile-open
+guard), and, in this version still missing, the watch of the agent's pages, and a
+separate display (none on macOS). Its refusal names each, and the command you run to open
+the profile yourself.
 
 The browser is started as the binary itself, never through a driver, with browsers' own
 switches only: the store and its one `Default` profile folder, no first-run or
@@ -132,7 +134,9 @@ agent's open adds a debugging port the browser picks, which is its endpoint; you
 passes none. A `--password-store` in `extra_args` is refused when it differs from the
 profile's `password_store`, or is `basic` for a signed-in store whose `password_store`
 isn't. The browser gets no proxy variable, and an agent's browser no display variable of
-whoever ran the command.
+whoever ran the command. An agent's browser also starts with `--no-proxy-server`, so it
+uses no proxy, the one your system's settings name included (see Networks); yours keeps
+your system's proxy.
 
 Each open has a small process of its own that starts the browser and stays with it, so
 the browser outlives the command. It closes the browser, and releases the profile with
@@ -162,7 +166,9 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
   in its usual place.
 - `[profiles.<name>]`, one table per profile: `engine`, `dir` (the store folder),
   `brand`, `sites`, `agents`, `machines`, `networks`, `password_store`, `extra_args`,
-  `note`, `min_gap_s`, `navigations_max` and `retired`.
+  `note`, `min_gap_s`, `navigations_max` and `retired`. `networks` holds the routers
+  `record-network` recorded, each `{ label, link, routers, at }`: the label you gave, the
+  router's link address, its IP addresses and when it was recorded.
 
 The check refuses a profile with no site, an unknown engine, a store folder shared with
 another profile or inside another's, and an `extra_args` entry browsers never passes:
@@ -178,6 +184,57 @@ another profile or inside another's, and an `extra_args` entry browsers never pa
 - one that opens a page: `--app`, and any entry that isn't a switch, such as an address
 
 A switch is refused in any spelling the browser reads.
+
+## Networks
+
+Agents open a profile only on a network you recorded for it. On any other network an
+agent can't open it, and a browser an agent has open closes. A profile with no recorded
+network has no agent's open. Your own `open --person` is never checked.
+
+`moxi browsers record-network NAME --label LABEL` records the network this computer is on
+now: for each address family, IPv4 and IPv6, it reads the web route, the route this
+computer's own table picks for traffic to the Internet (the default route, or what a VPN
+put in its place), and records its router by the router's link address, the router's own
+hardware address, not your adapter's. It takes no router or address from you. Run it once
+on each network, for as many as you like; a replaced router is recorded the same way. It
+is your act: at your own terminal, over SSH too when the login has a terminal. On a Mac or
+a Windows computer you reach only over SSH without such a terminal, the router can't be
+recorded, as the command takes no router from elsewhere.
+
+What counts:
+
+- Cable and Wi-Fi through one router are one network: switching between them doesn't
+  close a browser. A moment with no web route at all, as while one hands over to the
+  other, is let pass for 10 seconds.
+- Routes that don't carry web traffic, such as Tailscale's own or Docker's, don't count.
+  A family with no web route isn't checked.
+- A VPN that carries the web traffic is a network of its own, and can be recorded when its
+  route has a router with a link address. A full-tunnel VPN or an exit node usually has
+  none: it can't be recorded, and while it is on agents can't open a profile.
+- A profile whose sites are all on this computer (`localhost`, 127.0.0.0/8) needs no
+  network: neither an agent's open nor the watch checks it. A profile with any other site
+  is checked, also for an open at `localhost`, since the browser can go on to its other
+  sites between two checks; record the network, or give such work a profile whose sites
+  are all on this computer. A destination on your local network, such as a dev server at
+  192.168.1.50, has no router of its own, so the web route's router is checked for it as
+  for any other.
+- A router missing from the neighbour table, or stale there, is asked for its address (one
+  empty UDP datagram to its discard port) before an open is refused. The doctor sends
+  nothing and reads the table as it is.
+
+Routes are read from the system: netlink on Linux, a routing socket on macOS, the IP
+Helper functions on Windows. No outside service is asked. The check can't tell a network
+made to look like one you recorded, and it says nothing of where the traffic leaves for
+the Internet.
+
+An agent's browser uses no proxy, so its traffic takes the route the check reads: it starts
+with `--no-proxy-server`, which also turns off the proxy your system's settings name
+(GNOME, Windows Internet settings, macOS). On a network you can leave only through a
+proxy, an agent's pages then don't load. Two things win over the switch: a proxy set by a
+managed Chrome policy (`ProxySettings`, or the older `ProxyMode`; Chrome's policy text
+says it then ignores the command line's proxy options), and one an extension in the
+profile sets through `chrome.proxy`, as Chromium ranks an extension's settings above the
+command line's. Neither is read or refused.
 
 ## Records
 
@@ -361,7 +418,8 @@ signed-in stores beside your own or in `doctor.scan_dirs` that no profile regist
 holds waiting for the person, live and stale opens,
 whether the audit reads whole and in line with the holds, naming the command to run, and
 whether a separate display can be made here, with each one in use, whether an agent's
-open may go ahead or what it waits for, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
+open may go ahead or what it waits for (the profile-open guard off among them), whether
+this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
 computer, a shut profile stays shut until you can.
 
 What these checks are for: they run under your own account, guide agents that aren't
