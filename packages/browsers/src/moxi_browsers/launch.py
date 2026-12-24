@@ -333,8 +333,8 @@ def start_supervisor(places: Places, *, name: str, generation: str, argv: Sequen
             "approval": None if approval is None else approval.to_dict()}
     files.atomic_write(handshake_dir / SPEC_FILE, json.dumps(spec))
     try:
-        pid = proc.spawn([sys.executable, "-m", "moxi_browsers.launch", str(handshake_dir)],
-                         detached=True, output=_log_of(handshake_dir))
+        pid = proc.spawn([sys.executable, "-P", "-m", "moxi_browsers.launch",
+                          str(handshake_dir)], detached=True, output=_log_of(handshake_dir))
     except OSError as exc:
         raise LaunchFailed(f"the supervisor can't be started ({exc})") from None
     found = proc.identity(pid)

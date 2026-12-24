@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
