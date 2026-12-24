@@ -5,6 +5,7 @@ for its jobs."""
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,10 +60,11 @@ def stand_in(monkeypatch, launcher: Launcher | None = None, *, installed: bool =
 
 
 def job(job_id="job-1", state="running", *, name=NAME, stage="B1", step="build",
-        work_dir=None, ended_at=None) -> dict:
-    """A job as `stage_jobs` gives it."""
+        work_dir=None, ended_at=None, **more) -> dict:
+    """A job as `stage_jobs` gives it at interface 7, with the fields of a later
+    interface in `more`."""
     return {"job_id": job_id, "state": state, "work_dir": work_dir, "round": name,
-            "stage": stage, "step": step, "ended_at": ended_at}
+            "stage": stage, "step": step, "ended_at": ended_at, **more}
 
 
 class Busy(Exception):
@@ -213,8 +215,31 @@ def test_open_ended_and_failed_after_a_time():
     assert not queue_read.ended_after(job(), "2026-03-02T09:00:00Z")
     assert not queue_read.ended_after(failed, None)
     assert queue_read.entry(failed) == {"job": "job-1", "state": "failed", "step": "build",
-                                        "ended": "2026-03-02T10:00:00Z"}
+                                        "ended": "2026-03-02T10:00:00Z", "requeued": None}
     assert queue_read.field(SimpleNamespace(state="running"), "state") == "running"
+
+
+def test_an_entry_carries_a_re_queue_only_where_the_row_says_so():
+    at = "2026-03-02T10:05:00Z"
+    # An older launcher's row, at interface 7 or 16: no re-queue is read from its reason.
+    assert queue_read.entry(job(state="waiting"))["requeued"] is None
+    assert queue_read.entry(job(state="waiting", reason="requeued-until 10:05",
+                                requeues=2))["requeued"] is None
+    assert queue_read.entry(job(state="waiting", reason="requeued lost", requeues=1,
+                                requeued=False, requeue_at=None))["requeued"] is None
+    assert queue_read.entry(job(state="waiting", requeues=2, requeued=True,
+                                requeue_at=at))["requeued"] == {"count": 2, "at": at}
+    # A quota card's re-queue: not counted, no time.
+    assert queue_read.entry(job(state="waiting", requeues=0, requeued=True,
+                                requeue_at=None))["requeued"] == {"count": 0, "at": None}
+
+
+def test_a_time_is_due_at_or_after_it_and_one_unread_never_is():
+    now = datetime(2026, 3, 2, 10, 5, tzinfo=timezone.utc)
+    assert queue_read.due("2026-03-02T10:05:00Z", now)
+    assert queue_read.due("2026-03-02T10:04:59Z", now)
+    assert not queue_read.due("2026-03-02T10:05:01Z", now)
+    assert not queue_read.due("soon", now) and not queue_read.due(None, now)
 
 
 # -- one reader --------------------------------------------------------------------------

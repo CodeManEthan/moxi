@@ -1920,7 +1920,13 @@ the levels can't be read or rounds offers none. The levels are read once the lau
 is closed, one call per round, and a failure to read them fails nothing; a reader
 checks whether the key is there. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
-`launching`, `running` and `continuing`.
+`launching`, `running` and `continuing`. From interface 16 each item also holds `reason`,
+the job's reason or None, and `requeues`, how many times the queue re-queued it for a
+cause that counts. From interface 17 it holds `requeued`, True
+while the job waits because the queue re-queued it for any cause, a quota card included,
+and `requeue_at`, the earliest time such a job may run again: None for any other job,
+for a quota card's re-queue, which sets no time, and once `queue release` let it go.
+Both go once the job launches or ends.
 
 The read opens an existing launch log read-only and does not migrate it. With no launch
 log, or one from before the queue existed, it returns an empty tuple and creates no file

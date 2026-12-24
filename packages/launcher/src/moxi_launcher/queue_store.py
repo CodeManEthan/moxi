@@ -96,6 +96,8 @@ FIRST_RANK = "first_rank"
 #: `requeues` was re-queued 0 times.
 REQUEUES = "requeues"
 REQUEUE_AT = "requeue_at"
+#: The key a re-queued run's end records its cause under (`requeue.py`).
+RUN_MARK = "requeued"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -451,16 +453,22 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     The rows hold only the fields another module needs to tie a job to a round's work.
     A job not added for a round's step has None for `round`, `stage` and `step`. `reason`
     is the job's reason (None for none), and `requeues` how many times the queue has
-    re-queued it, 0 for a job with none recorded.
+    re-queued it, 0 for a job with none recorded. `requeued` says whether the job waits
+    because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
+    cause, a cause not counted included; `requeue_at` is the earliest time such a job may
+    run again, None for a job that doesn't wait re-queued or whose wait has no time.
     """
     fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
-              "reason", REQUEUES)
+              "reason", REQUEUES, REQUEUE_AT, RUN_MARK)
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
         "json_extract(settings_json, '$.round_step.stage'), "
         "json_extract(settings_json, '$.round_step.step'), ended_at, reason, "
-        f"json_extract(settings_json, '$.{REQUEUES}') "
+        f"json_extract(settings_json, '$.{REQUEUES}'), "
+        f"json_extract(settings_json, '$.{REQUEUE_AT}'), "
+        "CASE WHEN json_array_length(runs_json) > 0 THEN json_extract(runs_json, "
+        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
@@ -469,6 +477,10 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     for one in found:
         count = one[REQUEUES]
         one[REQUEUES] = count if isinstance(count, int) else 0
+        waits = one["state"] == "waiting" and bool(one.pop(RUN_MARK))
+        at = one.pop(REQUEUE_AT)
+        one["requeued"] = waits
+        one[REQUEUE_AT] = at if waits and isinstance(at, str) and at else None
     return found
 
 
@@ -1426,6 +1438,7 @@ __all__ = [
     "QueueEvent",
     "REQUEUES",
     "REQUEUE_AT",
+    "RUN_MARK",
     "Ranked",
     "STATES",
     "UNCLASSED",

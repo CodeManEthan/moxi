@@ -490,7 +490,12 @@ commission of the round's oldest open build, and each group of the stage lists t
 queue jobs of its step (`jobs` in the data): `queue: job X running`, with the job's own
 state word, for each open one, and `queue: job Y failed at <time>` for each that failed
 since the build was commissioned; the `verify-build` group lists the jobs of the step
-`fix` too, marked `(fix)`. A job of a step's own is no wait of it: the step reads ready
+`fix` too, marked `(fix)`. A job the queue put back after a run that failed by no fault
+of its work says so, from the launcher's fields (interface 17; an older launcher's rows
+read as their plain state): `queue: job X waiting: re-queued (2), runs at <time>`, with
+how many counted re-queues it has had, `re-queued (2), due, waiting for room` once that
+time has passed, and `re-queued` alone where the re-queue set no time, as for a quota
+card. The line `next_line` gives a notice says the same. A job of a step's own is no wait of it: the step reads ready
 while its job waits, is held or runs. An open `fix` job holds the re-check back: the
 `verify-build` group waits for it, with `moxi launcher queue show JOB` as the fix, until
 the job ends, whatever the fixer has committed. In a flow with a step of your own called
