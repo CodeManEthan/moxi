@@ -27,7 +27,6 @@
   so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
   `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
   row.
-  row. The doctor's `open` row names a profile-open guard that is off.
 - The profile-open guard covers Grok: its run_terminal_command and monitor (read in sh,
   and on Windows in PowerShell too), write and search_replace, and an MCP
   `browser_navigate` or `browser_tabs` run through use_tool, the main agent's and each
