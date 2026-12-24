@@ -976,8 +976,12 @@ def test_a_held_export_shows_all_of_gits_words(exported, words):
     assert f"({said})" in done.lines[-1] and f"({said})" in row.detail
 
 
-def test_a_repo_of_another_user_shows_gits_way_out(world, clone, monkeypatch):
-    # git's own switch for its tests: every repository counts as another user's.
+def test_a_repo_of_another_user_shows_gits_way_out(world, clone, monkeypatch, tmp_path):
+    # git's own switch for its tests: every repository counts as another user's. The empty
+    # entry clears a `safe.directory = *` of the machine's, with which git refuses none.
+    config = tmp_path / "gitconfig"
+    config.write_text("[safe]\n\tdirectory =\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     way_out = "git config --global --add safe.directory"
     done = export.export(world["a"], to=clone[0])
