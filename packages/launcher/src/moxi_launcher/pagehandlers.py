@@ -3027,7 +3027,8 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
         return _not_again(found)
     values, leave_out, resolved, composition, defaults = found
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults, given=resolved.settings)
+                                   defaults, given=resolved.settings,
+                                   persons=resolved.persons_launch)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,

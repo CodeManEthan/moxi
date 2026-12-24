@@ -62,8 +62,12 @@ plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds 
 Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
 person's message, and `Message.sent`. Interface 21 is interface 20 plus Grok Build's and
 Muse Code's helpers in `subagents()` and in `sources()` (a Grok helper, once listed as a
-main session, is a `subagent` with its parent), `ToolCall.context_tokens`, and a size
-read: `last_context`, `first_context` and `ContextSize`.
+main session, is a `subagent` with its parent), `ToolCall.context_tokens`, a size
+read (`last_context`, `first_context` and `ContextSize`), and GitHub Copilot CLI as a
+harness (`copilot`): its sessions found, listed and read, a helper's lines read as the
+helper's source (the session's file and its `agent_id`), its helpers in `subagents()`,
+and `helpers=True` on `records` and `records_since`, which reads every agent's lines of
+a Copilot file, each record naming its agent.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -111,7 +115,9 @@ Finding sessions:
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
-* `records(source, *, kinds=None, keep_raw=False)`: every record, forward.
+* `records(source, *, kinds=None, keep_raw=False, helpers=False)`: every record,
+  forward; `helpers` (interface 21) reads a Copilot file's every agent, and changes
+  nothing for another harness.
 * `records_back(source, *, kinds=None, block=BLOCK, limit=BACK_LIMIT, read_head=False)`: the
   records newest first.
 * `last_request(source, *, synthetic=False, limit=BACK_LIMIT)`: the newest request on the
@@ -120,8 +126,9 @@ Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
   the newest and the first size the source's own chain gives, a `ContextSize(tokens,
   time, holds_output, ended)`: on Grok Build a tool call's `context_tokens`, elsewhere a
   request's input count.
-* `records_since(source, cursor=None, *, kinds=None, max_bytes=None)`: the records
-  written since a cursor (`CURSOR_VERSION`), and the cursor to hand back.
+* `records_since(source, cursor=None, *, kinds=None, max_bytes=None, helpers=False)`: the
+  records written since a cursor (`CURSOR_VERSION`), and the cursor to hand back;
+  `helpers` as `records` takes it.
 * `window(source, *, turns=5, before=None, limit=WINDOW_LIMIT)`: the last turns, with a
   position to page back.
 

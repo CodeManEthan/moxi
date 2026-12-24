@@ -348,8 +348,14 @@ class Context:
     host: str | None = None
     #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
     acp_host: str | None = None
-    #: Whether that host is told the launch allows a permission posture off the default.
+    #: Whether that host is told the launch allows a permission posture off the default:
+    #: the launch's `--off-posture`, or the loosest mode from the person's saved
+    #: defaults (`acp_saved_mode`).
     acp_off_posture: bool = False
+    #: Whether the launch's mode row holds the person's saved `[defaults]` mode, marked
+    #: `mode_from_defaults`, in a launch a person started (`seat_names.is_persons_launch`):
+    #: the host then takes it unchosen (`compose.acp.ACP_MODE_VALUES`).
+    acp_saved_mode: bool = False
     #: Whether that host is told the launch needs guards at the pre-tool point: one the
     #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
     acp_needs_guards: bool = False

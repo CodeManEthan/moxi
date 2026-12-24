@@ -765,7 +765,7 @@ def run_check(repo, runs, **kw):
 STATIC_STOP = ("moxi-dev check: a static step failed, so the check stops before the "
                "packages' steps\n")
 LINT_STOP = "moxi-dev check: a package's import rules failed, so the check runs no tests\n"
-NOT_REACHED = ("| stamps not run | web not run | sync not run | lint not run | "
+NOT_REACHED = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                "no suites run | timed not run |")
 
 
@@ -805,7 +805,7 @@ def test_with_nothing_picked_a_static_failure_reads_as_before(repo, monkeypatch,
     result = run_check(repo, runs, with_dependents=False)
     assert result.code == 1 and result.refs == "fail"
     assert ("packages: none | lock pass | tags pass | refs fail" in result.line()
-            and "| stamps skipped | web skipped | sync skipped | lint not run | "
+            and "| stamps skipped | web skipped | sync skipped | starts pass | lint not run | "
                 "no suites run |" in result.line())
     assert STATIC_STOP not in capsys.readouterr().out
 
@@ -1358,7 +1358,8 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
             "release not run | pronouns not run | machine not run | "
-            "times not run | reads not run | stamps not run | web not run | sync not run | lint not run") in result.line()
+            "times not run | reads not run | stamps not run | web not run | sync not run | "
+            "starts not run | lint not run") in result.line()
 
 
 def _no_whole_tree_step(monkeypatch):
@@ -1379,7 +1380,7 @@ def _one_rule(package, work, members):
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | release not run | pronouns not run | "
                  "machine not run | times not run | reads not run | stamps not run | "
-                 "web not run | sync pass | lint pass")
+                 "web not run | sync pass | starts not run | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1480,7 +1481,8 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "release pass | pronouns pass | machine pass | times pass "
-            "| reads pass | stamps none | web skipped | sync skipped | lint not run | no suites run") \
+            "| reads pass | stamps none | web skipped | sync skipped | starts pass | lint not run | "
+            "no suites run") \
         in result.line()
 
 
@@ -1724,7 +1726,7 @@ def test_a_failed_sync_runs_no_lint(repo):
     runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
     calls = []
     result = run_check(repo, runs, full=True, plan=lambda *a: calls.append(a) or [])
-    assert calls == [] and "| sync fail | lint not run |" in result.line()
+    assert calls == [] and "| sync fail | starts pass | lint not run |" in result.line()
 
 
 def test_the_real_plan_runs_over_the_real_layout(repo):
@@ -2290,7 +2292,7 @@ def test_only_lint_of_a_path_in_no_package_exits_2_and_syncs_nothing(repo, capsy
 
 # --- --static: the whole-tree static steps alone ------------------------------------------
 
-STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | lint not run | "
+STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                   "no suites run | timed not run | durations none | temp not run |")
 
 
@@ -2304,7 +2306,7 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (release, "audit"), (check.pronouns, "scan"),
                              (check.machine_text, "scan"), (check.times, "scan"),
-                             (check.reads, "scan")):
+                             (check.starts, "scan"), (check.reads, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -2315,12 +2317,13 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
-        "moxi_dev.reads"]
+        "moxi_dev.starts", "moxi_dev.reads"]
     assert ("moxi_dev.release", {"fork": None, "target": None,
                                   "target_fork": None}) in scanned, \
         "no fork or target is compared"
-    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "release", "pronouns",
-                                  "machine", "times", "reads")
+    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff",
+                                  "release", "pronouns", "machine", "times", "starts",
+                                  "reads")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
@@ -2370,7 +2373,7 @@ def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
                         lambda command, **kwargs: calls.append((command, kwargs)) or Child())
     assert check.main(argv) == 6
     command, kwargs = calls[0]
-    assert command == [sys.executable, "-m", "moxi_dev", "check", *argv]
+    assert command == [sys.executable, "-P", "-m", "moxi_dev", "check", *argv]
     assert (kwargs["cap"].max_mib, kwargs["cap"].group, kwargs["cap"].name) == (
         3584, "tests", "static")
 
@@ -2510,7 +2513,7 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
     assert ("| packages: unknown | lock not run | tags not run | refs not run | names not "
             "run | ruff not run | release not run | pronouns not run | "
             "machine not run | times not run | reads not run | stamps not run | "
-            "web not run | sync not run | lint not run "
+            "web not run | sync not run | starts not run | lint not run "
             "| no suites run |") in line
     assert line.endswith("exit 2") and runs.calls == []
 
@@ -2674,6 +2677,7 @@ LINE = re.compile(
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "
+    r"starts (pass|fail|not run) \| "
     r"lint (?P<lint>pass|none|not run|fail \([^)]+\)) \| (?P<suites>[^|]+) \| "
     r"timed (?P<timed>held \d+|none|not run) \| "
     r"(?P<durations>durations none|durations \d+\.\d+s, slowest 5% \d+%, delta "
@@ -3606,3 +3610,18 @@ def test_the_check_takes_no_passed_flag_and_no_suite_inherits_the_list(listed):
         if "pytest" in cmd:
             assert check.PASSED_ENV not in env
     assert check.PASSED_ENV in check.SUITE_DROPPED_ENV
+
+
+def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setenv("MADE_UP_SETTING", "one")
+    check._git(tmp_path, "status", "--porcelain", "-z")
+    env = calls[0]["env"]
+    assert env == dict(os.environ) and env is not os.environ
+    assert env["MADE_UP_SETTING"] == "one"

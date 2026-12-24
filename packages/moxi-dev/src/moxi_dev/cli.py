@@ -9,6 +9,11 @@ from __future__ import annotations
 import argparse
 import sys
 
+if sys.platform == "win32":
+    # Every verb runs with the core loaded, as Moxi's other commands do, also a verb that
+    # starts `git` before it imports the core.
+    import moxi  # noqa: F401 -- importing is the point
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
