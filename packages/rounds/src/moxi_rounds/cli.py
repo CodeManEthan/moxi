@@ -37,7 +37,8 @@
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
     moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
                      [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
-                     [--until WHAT] [--supersedes C<n>|S<n>] [--tags LIST] [--as NAME]
+                     [--until WHAT] [--supersedes C<n>|S<n>] [--tags LIST]
+                     [--build-kind KIND] [--as NAME]
     moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--tags LIST] [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
     moxi rounds mark PROJECT P<n> --reopen [--as NAME]
@@ -721,6 +722,15 @@ def _declare_rule(verbs) -> None:
                              "starting with a letter or digit, at most 32 characters, "
                              "up to 8; an answer to a question takes the question's "
                              "tags before these; a ruling is taken with none")
+    parser.add_argument("--build-kind", dest="build_kind", metavar="KIND",
+                        help="on a round's plain ruling or answer to a question, the "
+                             "kind of build the round's work is: a configured kind, "
+                             "whose guards that need no build run first; a kind whose "
+                             "level asks puts the operator its question, and words of "
+                             "the operator's that ask for haste, beside a kind at the "
+                             "plain level or lower, put a question whether the work "
+                             "goes first. The newest such ruling that stands is the "
+                             "round's kind")
     _writes(parser)
 
 
@@ -732,7 +742,8 @@ def _rule(args, out) -> int:
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
                         supersedes=args.supersedes, said=args.said,
-                        answered_by=args.answered_by, tags=args.tags)
+                        answered_by=args.answered_by, tags=args.tags,
+                        build_kind=args.build_kind)
     for line in _recorded(ruled):
         print(line, file=out)
     _tell_asker(ruled, _actor(args), out)
@@ -825,6 +836,28 @@ def _recorded(ruled) -> list[str]:
         stage, _equals, waited = rules[len(stages.UNAFTER):].partition("=")
         lines.append(f"{stage} waits for {waited} no longer; anyone adds the wait "
                      f"again: moxi rounds mark {ruled.name} {stage} --after {waited}")
+    return lines + _kind_lines(ruled)
+
+
+def _kind_lines(ruled) -> list[str]:
+    """What a ruling that bears on its round's kind printed of it: the kind and level
+    the round's work has now, the questions its kind put or named, and why an option
+    chosen set no level."""
+    if not ruled.kind_bears:
+        return []
+    now = ruled.round_kind
+    if now is None:
+        lines = [f"{ruled.name} has no kind for its work now"]
+    else:
+        level = ("no level: the kind or its level is no longer configured"
+                 if now.level is None else f"level {now.level}")
+        agreed = "" if now.agreed is None else f", agreed by {now.agreed}"
+        lines = [f"{ruled.name}'s work: kind {now.kind} (given by {now.ruling}), "
+                 f"{level}{agreed}"]
+    lines += [f"asked the operator as {one}" for one in ruled.kind_put]
+    lines += [f"the operator's question is open: {one}" for one in ruled.kind_named]
+    if ruled.kind_note is not None:
+        lines.append(ruled.kind_note)
     return lines
 
 

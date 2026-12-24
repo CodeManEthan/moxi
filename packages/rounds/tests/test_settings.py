@@ -78,6 +78,8 @@ DEFAULTS = {
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
+    "defaults.hurry_words": ["urgent", "urgently", "asap", "right away", "immediately",
+                             "hurry", "rush", "top priority"],
     "defaults.widening_words": ["standing", "always", "never", "every time", "each time",
                                 "from now on", "without asking", "on its own",
                                 "permanently", "for good"],
@@ -140,6 +142,7 @@ TYPES = {
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
+    "defaults.hurry_words": "list",
     "defaults.widening_words": "list",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
@@ -811,6 +814,22 @@ def test_moxi_config_rounds_check_names_the_rule_a_levels_table_breaks(
     assert rule in capsys.readouterr().err
     write_config(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS))
     assert cli.main(["config", "rounds", "check"]) == 0
+
+
+def test_the_hurry_words_ship_as_a_list_a_project_may_replace(write_config, capsys):
+    write_config("""
+        [defaults]
+        hurry_words = []
+
+        [projects.proj-b]
+        hurry_words = ["pronto"]
+        """)
+    read = settings.load()
+    assert settings.round_setting(read, "proj-a", "hurry_words") == []
+    assert settings.round_setting(read, "proj-b", "hurry_words") == ["pronto"]
+    write_config("[defaults]\nhurry_words = \"asap\"\n")
+    assert cli.main(["config", "rounds", "check"]) != 0
+    assert "hurry_words" in capsys.readouterr().err
 
 
 def test_the_widening_words_ship_as_a_list_a_project_may_replace(write_config):

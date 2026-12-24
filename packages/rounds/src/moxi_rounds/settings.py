@@ -244,6 +244,7 @@ def check(settings):
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
+              "hurry_words",
               "ready_notice_days",
               "small_fixes",
               "small_fixes_days",

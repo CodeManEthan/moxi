@@ -204,11 +204,13 @@ TYPES = _types(
     # `tags` are the ruling's index words, written only when it has some. `widens`
     # lists the entries of `widening_words` the sentence holds and neither the
     # operator's words nor the ask hold (`widening`), or that the ruling an answer by
-    # `answered_by` copies held; written only when there is one.
+    # `answered_by` copies held; written only when there is one. `build_kind` is the
+    # kind a round's ruling gives the round's work, written only when it gives one; the
+    # ruling's own `kind` stays substance or process.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
-               "revokes", "moved_to", "was", "flow", "steps", "build", "head",
+               "revokes", "moved_to", "was", "flow", "steps", "build", "build_kind", "head",
                "settlement", "answered_by", "said", "said_from", "tags", "widens"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
