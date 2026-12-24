@@ -75,6 +75,13 @@ types into a shell already running, read in `sh` and, on Windows, PowerShell too
 (`EITHER_SHELL`). Its MCP calls all go through `call_mcp_tool`, whose server and tool stand
 in its input (`MCP_CALLS`).
 
+**A program run by name.** `judge_program(name, args, env=, cwd=)` judges one engine or
+driver run whose words are already split, as the PATH shims (`shim`) see it: the engine
+launch and driver rules above, with no shell between and no turns needed, plus what only
+the run shows: a driver's store, endpoint and config variables (`DRIVER_*_VARIABLES`) and
+its config files in the working and home folders, and an engine's default store where
+the run's own environment places it.
+
 **What it misses.** A value set by an earlier shell call; substitution output; `eval`,
 `iex` and aliases; scripts on disk and native programs; a link made and used in one
 command; unknown programs given a folder above; archives unpacked above state (`tar xf
@@ -193,6 +200,12 @@ MOVERS = frozenset({"mi", "move", "move-item", "mv"})
 #: Commands that remove what they name, and PowerShell's and cmd's that remove a tree
 #: only when told to.
 REMOVERS = frozenset({"rm", "rmdir", "shred", "unlink"})
+#: Commands that write the files they name, beside `sed -i`, and the switches of each
+#: writer that take a value as the next word.
+WRITERS = frozenset({"tee", "truncate"})
+WRITER_VALUED = {"sed": frozenset({"--expression", "--file", "--line-length", "-e", "-f",
+                                   "-l"}),
+                 "truncate": frozenset({"--reference", "--size", "-r", "-s"})}
 PS_REMOVERS = frozenset({"del", "erase", "rd", "remove-item", "ri", "rm", "rmdir"})
 CMD_REMOVERS = frozenset({"del", "erase", "rd", "rmdir"})
 #: Inline-code programs and the switches that take their code.
@@ -371,6 +384,137 @@ def _covered(harness: str, tool: str) -> bool:
         if fnmatch.fnmatchcase(tool, pattern):
             return True
     return harness == "opencode" and tool == "shell"
+
+
+# --- a program a PATH shim runs -----------------------------------------------------------
+
+#: The variables playwright-cli reads from its environment that pick a store, an endpoint
+#: and a config file.
+DRIVER_STORE_VARIABLES = ("PLAYWRIGHT_MCP_USER_DATA_DIR",)
+DRIVER_ENDPOINT_VARIABLES = ("PLAYWRIGHT_MCP_CDP_ENDPOINT",)
+DRIVER_CONFIG_VARIABLES = ("PLAYWRIGHT_MCP_CONFIG",)
+#: The config file playwright-cli reads from the working folder when no `--config` names
+#: one, and from the home folder always.
+DRIVER_CONFIG_FILE = (".playwright", "cli.config.json")
+#: The engine switch that names a store; without it an engine opens its default store.
+STORE_SWITCH = "--user-data-dir"
+
+
+@dataclass(frozen=True)
+class _ArgWord:
+    """One word of a program's argv, read as turns' `ShellWord` is: quoted by nothing."""
+
+    text: str
+    position: int
+    subs: tuple = ()
+    is_sub: bool = False
+    quote: str | None = None
+
+
+@dataclass(frozen=True)
+class _ArgPath:
+    """A path one argv word names, as turns' `ShellPath` gives one: whole, no pattern."""
+
+    path: str
+    word: _ArgWord
+    bare: bool = False
+    pattern: str | None = None
+    complete: bool = True
+    redirect: str | None = None
+
+
+@dataclass(frozen=True)
+class _ArgCommand:
+    words: tuple[_ArgWord, ...]
+    redirects: tuple = ()
+
+
+def judge_program(name: str, args, *, env: Mapping[str, str], cwd: str,
+                  session: str | None = None, places: Places | None = None,
+                  policy=None) -> str | None:
+    """The refusal for running the program `name` with the words `args` (already split,
+    no shell between), the environment `env` and the working folder `cwd`, or None to let
+    it run. An engine's launch is judged by G1 (`_launch`) and a driver's by G2 (`_driver`),
+    as a shell call's are; any other program passes. Beside the words: a driver's store,
+    endpoint and config variables (`DRIVER_*_VARIABLES`) and its config files in `cwd`
+    and the home folder; an engine's default store as `env` places it, when no
+    `--user-data-dir` is given. `session` is the caller's agent session id, whose own
+    endpoint a driver may attach to. Raises when it can't check, as `decide` does."""
+    if places is None:
+        places = of_account()
+    if policy is None:
+        from . import settings
+
+        policy = settings.read_at(places)
+    guarded = Guarded(places, policy)
+    cwd = os.path.abspath(cwd)
+    home = str(places.home)
+    one = _argv_command(name, [str(arg) for arg in args], cwd, home)
+    try:
+        engine = _engine(one, guarded)
+        if engine is not None:
+            words = one.words[engine[1]:]
+            if not any(w == STORE_SWITCH or w.startswith(STORE_SWITCH + "=")
+                       or w in ENGINE_INFO for w in words):
+                one.paths += [_ArgPath(path, _ArgWord("", -1))
+                              for path in _default_stores(engine[0], env)]
+            _launch(one, engine, guarded)
+        elif one.name in DRIVERS:
+            env_home = env.get("USERPROFILE" if _WINDOWS else "HOME") or home
+            for variable in DRIVER_STORE_VARIABLES:
+                path = _joined(env.get(variable, ""), cwd, env_home)
+                if path is not None:
+                    one.paths.append(_ArgPath(path, _ArgWord(variable, -1)))
+            configs = [path for path in (
+                *(_joined(env.get(v, ""), cwd, env_home) for v in DRIVER_CONFIG_VARIABLES),
+                os.path.join(cwd, *DRIVER_CONFIG_FILE),
+                os.path.join(env_home, *DRIVER_CONFIG_FILE)) if path]
+            _driver(one, guarded, session, configs=configs,
+                    attach=[env.get(v, "") for v in DRIVER_ENDPOINT_VARIABLES])
+    except _Refused as exc:
+        return exc.reason
+    return None
+
+
+def _argv_command(name: str, args: list[str], cwd: str, home: str) -> _Command:
+    """`name` and `args` as the judge reads a simple command: each word that looks like a
+    path, each `--name=value`'s value and each word after an option, joined to `cwd`."""
+    words = [name, *args]
+    argv_words = tuple(_ArgWord(text, k) for k, text in enumerate(words))
+    one = _Command(_ArgCommand(argv_words), "powershell" if _WINDOWS else "sh", _WINDOWS, 0,
+                   _base(name), words)
+    for k, text in enumerate(args, 1):
+        if text.startswith("-"):
+            value = text.partition("=")[2]
+        else:
+            after_option = k > 1 and args[k - 2].startswith("-") and "=" not in args[k - 2]
+            value = text if _looks_like_path(text) or "\\" in text or after_option else ""
+        if not value or "://" in value:
+            continue
+        path = _joined(value, cwd, home)
+        if path is not None:
+            found = _ArgPath(path, argv_words[k], bare=not _looks_like_path(value))
+            one.paths.append(found)
+            one.by_position.setdefault(k, []).append(found)
+    return one
+
+
+def _default_stores(engine: str, env: Mapping[str, str]) -> list[str]:
+    """Where `engine` keeps its default store when `env` is its environment: on Linux
+    under `CHROME_CONFIG_HOME`, else `XDG_CONFIG_HOME`, else the home's `.config`; on
+    macOS and Windows under the home and Local AppData `env` names."""
+    found = engines.ENGINES[engine]
+    system = engines.system()
+    if system == "windows":
+        base = env.get("LOCALAPPDATA", "")
+        return [os.path.join(base, *parts) for parts in found.windows_stores] if base else []
+    home = env.get("HOME", "")
+    if system == "mac":
+        return [os.path.join(home, *parts) for parts in found.mac_stores] if home else []
+    config = env.get("CHROME_CONFIG_HOME") or env.get("XDG_CONFIG_HOME") or (
+        os.path.join(home, ".config") if home else "")
+    return [os.path.join(config, parts[-1]) for parts in found.linux_stores[:1]] if config \
+        else []
 
 
 # --- what is protected --------------------------------------------------------------------
@@ -717,11 +861,40 @@ def _placed(seen: _Seen, guarded: Guarded, cwd: str | None, home: str) -> None:
         recursive = name in MOVERS or _recursive_rm(one) or (
             one.dialect == "powershell" and _ps_recurse(one.args)) or (
             one.dialect == "cmd" and any(a.lower() == "/s" for a in one.args))
+    elif name in WRITERS or (name == "sed" and not _read_only(one)):
+        for word in _written_files(one):
+            _place(one, word, guarded, cwd, home, "writes", after_cd=seen.after_cd,
+                   recursive=False)
+        return
     else:
         return
     for word in words:
         _place(one, word, guarded, cwd, home, "names", after_cd=seen.after_cd,
                recursive=recursive)
+
+
+def _written_files(one: _Command) -> list:
+    """The words naming the files `tee`, `truncate` or an in-place `sed` writes: each
+    operand but an option's value, and for `sed` its script when no `-e` or `-f` gives
+    one. An empty word (BSD `sed -i ''`) names none."""
+    valued = WRITER_VALUED.get(one.name, frozenset())
+    out, skip, script = [], False, one.name == "sed"
+    if script and any(a in ("-e", "-f") or a.startswith(("--expression", "--file"))
+                      for a in one.args):
+        script = False
+    for word in one.arg_words():
+        text = word.text
+        if skip:
+            skip = False
+        elif text in valued:
+            skip = True
+        elif _is_option(text, one) or not text:
+            continue
+        elif script:
+            script = False
+        else:
+            out.append(word)
+    return out
 
 
 def _place(one: _Command, word, guarded: Guarded, cwd: str | None, home: str, what: str,
@@ -980,18 +1153,22 @@ def _runner_driver(one: _Command) -> bool:
     return bool(rest) and "playwright" in rest[0]
 
 
-def _driver(one: _Command, guarded: Guarded, session: str | None) -> None:
+def _driver(one: _Command, guarded: Guarded, session: str | None, *,
+            configs: Iterable[str] = (), attach: Iterable[str] = ()) -> None:
+    """Refuses a driver launch or attach on a registered store or a held endpoint, by its
+    words and the config files it selects, and `configs` and `attach` (endpoint texts)
+    beside them; then checks a holder's `goto`."""
     what = f"the driver command `{one.name}` uses"
     for path in one.paths:
         hit = _inside_path(path, guarded.stores)
         if hit is not None:
             raise _Refused(LAUNCH.format(what=what, profile=hit.profile, root=hit.path))
     held = None
-    text = " ".join(one.words)
+    text = " ".join([*one.words, *attach])
     for found in _ENDPOINT.finditer(text):
         held = _endpoint(int(found.group(1)), guarded, session,
                          f"the driver command `{one.name}` attaches to") or held
-    for config in _configs(one):
+    for config in (*_configs(one), *configs):
         held = _driver_config(config, one, guarded, session) or held
     if held is not None:
         _goto(one, held, guarded)
@@ -1772,6 +1949,7 @@ __all__ = [
     "decide",
     "guard_state",
     "judge",
+    "judge_program",
     "ready",
     "reset",
     "signed_in_stores",

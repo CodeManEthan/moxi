@@ -1117,7 +1117,9 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     or has ended, and record an end before the bind as the launch's failure.
 
     The bind is through once comms says the name is held (by this launch's session, when
-    both ids are known) or the row has moved past `started` (the session is ready). An end
+    both ids are known; on the `acp` target, until they are, once turns also finds the
+    launch's own ACP host, `_held_here`) or the row has moved past `started`
+    (the session is ready). An end
     of the process (`pid`, default the row's) before that is the wrapper's, since it starts
     the harness only after the bind: the row ends `failed` with the cause
     (`_wrapper_ended`), read from the process's exit status when `status` can give it (a
@@ -1152,6 +1154,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     ident = (proc.ProcId(pid, row.pid_started) if pid == row.pid and row.pid_started
              else proc.identity(pid))
     wait_s = bind_wait(comms) if wait_s is None else wait_s
+    hosted = _host_seen(pid) if row.target == "acp" else None
     deadline = clock() + wait_s
     while True:
         if ident is None or not proc.alive(ident):
@@ -1165,7 +1168,7 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
             state = identity.ask(row.identity, row.scope, comms)
         except Exception:  # noqa: BLE001  (an unanswered ask is not a bind; the wait goes on)
             state = None
-        if state is not None and _held_here(row, state):
+        if state is not None and _held_here(row, state, hosted=hosted):
             return None
         if out:
             return _ran_out(conn, row, comms, state, wait_s)
@@ -1245,13 +1248,44 @@ def _comms() -> Any:
     return presets.comms_api()
 
 
-def _held_here(row: store.LaunchRow, state: Any) -> bool:
+def _held_here(row: store.LaunchRow, state: Any, *,
+               hosted: Callable[[], bool] | None = None) -> bool:
     """Whether comms' `state` of the launch's name says it is held, and not by another
-    session."""
+    session.
+
+    On the `acp` target a new launch's row learns its session id only once its session
+    is ready, and a holder that has found no session yet reports none, so a hold without
+    both ids can't be told apart from another session's: it counts as this launch's only
+    when `hosted()` says turns finds the launch's own ACP host, since comms' ACP wrapper
+    starts the host only after it has bound the name. A resume knows both from the bind
+    on (its row's id is the session it resumes, which its holder reports at once). With
+    no `hosted` (turns can't be loaded, and the launch then ends without a session) the
+    hold counts as on any other target."""
     if state.state != "held":
         return False
     holder = getattr(getattr(state, "holder", None), "session_id", None)
-    return not (holder and row.session_id and holder != row.session_id)
+    if not (holder and row.session_id):
+        return hosted() if hosted is not None and row.target == "acp" else True
+    return holder == row.session_id
+
+
+def _host_seen(pid: int) -> Callable[[], bool] | None:
+    """For an `acp` launch whose process is `pid`: whether turns finds its ACP host now,
+    by that process as the ready wait looks for it (`first.host_where`), with no wait;
+    None when turns can't be loaded. A turns read that fails finds nothing."""
+    turns = first.turns_api(quiet=True)
+    find = getattr(turns, "find", None) if turns is not None else None
+    if find is None:
+        return None
+    where = first.host_where(pid)
+
+    def seen() -> bool:
+        try:
+            return find(**where) is not None
+        except Exception:  # noqa: BLE001  (a read that fails is no host seen; the wait goes on)
+            return False
+
+    return seen
 
 
 def _comms_words(row: store.LaunchRow, state: Any) -> str:

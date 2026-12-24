@@ -15,8 +15,9 @@ A pass (`run_pass`):
 3. reads each approved row against its supervisor (`approvals.settle` under the core
    lock): a change ends the approval, records the message and turns a timer off or holds
    a daemon's new version back;
-4. records a yes typed at `moxi install` that is not on record yet, and lets the
-   launcher's requests of ended requests go (`asking.let_go`);
+4. records a yes typed at `moxi install` that is not on record yet, reads the answers to
+   the watch's own asks and does what each yes was asked for (`asking.read_asks`), and
+   lets the launcher's requests of ended requests go (`asking.let_go`);
 5. tells of what runs without approval: a row that reads on, and each timer armed here
    that no row holds, once each;
 6. finishes the marks and delivers again.
@@ -77,13 +78,18 @@ def reserved_name() -> str:
 
 
 def needs(conn) -> bool:
-    """Whether there is something to watch: an approval standing, a mark, or a message
-    not yet heard."""
+    """Whether there is something to watch: an approval standing, a mark, a message not
+    yet heard, or an ask of the watch's own whose request is still open."""
     if not store.is_told_store(conn):
         return False
     ledger = store.ledger_of(conn)
+    open_ids = {r.id for r in ledger.requests if r.ended is None}
     return (any(a.ended is None for a in ledger.approvals) or bool(ledger.marks)
-            or any(m.state in told.UNHEARD for m in store.messages_of(conn)))
+            or any(m.state in told.UNHEARD
+                   # An ask of the watch's own waits on its request.
+                   or (m.ask_state in (store.ASK_ASKED, store.ASK_LATER)
+                       and m.request in open_ids)
+                   for m in store.messages_of(conn)))
 
 
 def declared_name() -> str | None:
@@ -260,6 +266,7 @@ def _found_texts(conn, unapproved_rows, unit_refs, digests) -> tuple[str, str] |
     new_units = [ref for ref in unit_refs if f"unit:{ref}" not in told_of]
     if not new_rows and not new_units:
         return None
+    asks = None
     if len(new_rows) == 1 and not new_units:
         row = new_rows[0]
         digest = digests.get(row.id) or approvals.Digest(None, problem="not read")
@@ -269,14 +276,19 @@ def _found_texts(conn, unapproved_rows, unit_refs, digests) -> tuple[str, str] |
             request = asked if asked is not None and asked.digest == digest.value else \
                 approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
                                asker=store.ASKER_SERVICES)
+        texts = dict(block=list(digest.block) or [row.id],
+                     ended=ledger.last_ended(row.id) is not None)
         subject, text = told.unapproved(row.id, approvals.arg(row), row.kind,
-                                        block=list(digest.block) or [row.id],
                                         code=None if request is None else request.code,
-                                        ended=ledger.last_ended(row.id) is not None)
+                                        **texts)
+        if request is not None:
+            _, words = told.unapproved(row.id, approvals.arg(row), row.kind, code=None,
+                                       ask=True, **texts)
+            asks = (store.ASK_APPROVE, request.id, words)
     else:
         subject, text = told.found(len(new_rows), len(new_units))
     ident = told.owe(conn, subject, text,
-                     [r.id for r in new_rows] + [f"unit:{u}" for u in new_units])
+                     [r.id for r in new_rows] + [f"unit:{u}" for u in new_units], asks=asks)
     for r in new_rows:
         store.set_told(conn, r.id, ident)
     for ref in new_units:
@@ -344,6 +356,7 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
                 with acts.between_acts(acts.LOCK_TIMEOUT):
                     acts._settle(acts.resolve(row.id), by=BY_WATCH, lines=lines)
         take_install_yes(lines)
+        asking.read_asks(lines)
         asking.let_go(lines)
         armed = units.armed_timers()
         refs = list(getattr(armed, "refs", ()) or ())

@@ -463,8 +463,8 @@ def line_now() -> list[check_line.Ticket]:
 
 @pytest.mark.parametrize("given, stands", [
     (None, None), ("urgent", None), (("priority", 4, "before"), (-1, 4)),
-    (("low", -2, "after"), (1, -2)), (("normal", 0, "plain"), None)],
-    ids=["no-level", "old-urgent", "priority", "low", "normal"])
+    (("low", -2, "after"), (1, -2)), (("normal", 0, "plain"), None), ("mark", (-1, 3))],
+    ids=["no-level", "old-urgent", "priority", "low", "normal", "set-by-mark"])
 def test_a_waiting_checks_ticket_carries_its_builds_level_and_rank(
         build, declare, holder, given, stands):
     from moxi_rounds import queue_log
@@ -473,6 +473,11 @@ def test_a_waiting_checks_ticket_carries_its_builds_level_and_rank(
     declare(PASS)
     if given == "urgent":
         log.append(path, queue_log.URGENT, {"stage": "B1", "by": "fixer"}, by="fixer")
+    elif given == "mark":
+        from moxi_rounds import marking
+
+        marking.set_level(ROUND, "B1", level="priority", rank=3, reason="blocks a fix",
+                          by="lead")
     elif given is not None:
         leveled(path, given[0], rank=given[1], side=given[2])
     held = holder(checking.lock_file())

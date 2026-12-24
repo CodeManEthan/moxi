@@ -952,6 +952,7 @@ ACT_WORDS: dict[str, str] = {
     "build.commissioned": "commissioned", "build.claimed": "claimed",
     "build.handed_in": "handed in",
     "build.level": "level set",
+    "drive.did": "driver acted", "drive.ended": "queue job ended",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
@@ -1104,6 +1105,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "build.handed_in": steps.VERIFY_BUILD,
     "build.level": steps.COMMISSION,
+    "drive.did": None, "drive.ended": None,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
@@ -1160,7 +1162,7 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
     if kind == "step.claimed":
         step = event.get("step")
         return (step if isinstance(step, str) else None), None
-    if kind == step_workers.EVENT:
+    if kind in (step_workers.EVENT, "drive.did", "drive.ended"):
         step = event.get("step")
         return (step if isinstance(step, str) else None), stage
     if kind == "wait.marked" and isinstance(event.get("id"), str) \

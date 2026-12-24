@@ -140,7 +140,7 @@ from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_ga
                quiet, rebuilding, removal, render_step, sweeping, write)
 from . import settings as own
 from . import state as states
-from .errors import RoundsError, Refused, UnfencedTest, Unmet
+from .errors import Locked, RoundsError, Refused, UnfencedTest, Unmet
 from .gitreads import Git, GitError, git_env
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
@@ -236,7 +236,7 @@ class Finished:
     names comms' record says the Landed line reached, empty when it went to none;
     `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
     owed; `started`, what the self-start did after this finish's `finish.done`
-    (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
+    (`driving.after_finish`), one `starting.Start` per stage, empty where it is off or
     did nothing; `owed`, what the finish says of the render step's owed item
     (`render_step.owed_said`): the question it opened, the one already asking for the
     repo key, why its web files could not be read, or None; and `install`, the line
@@ -266,20 +266,32 @@ class Finished:
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
                 env) -> tuple:
-    """Run the self-start after a finish that appended `finish.done`. The finish
-    stands whatever happens here: a self-start that fails is left to the next pass of
-    the round notice timer."""
+    """Run the driver after a finish that appended `finish.done`: the self-start, then
+    the driver's rows for each round it read (`driving.after_finish`). The finish stands
+    whatever happens here: what fails is left to the next pass of the round notice timer
+    and the driver's sweep."""
     if not written.events:
         return ()
-    from . import starting
+    from . import driving
 
     try:
-        return tuple(starting.after_finish(name, stage, by=by, settings=settings,
-                                           env=env))
+        return tuple(driving.after_finish(name, stage, by=by, settings=settings,
+                                          env=env))
     except UnfencedTest:
         raise
     except Exception:  # the notice timer's next pass starts what this one did not
         return ()
+
+
+class Held(Locked):
+    """A lock that held `finish` out before it recorded anything or ran an action:
+    nothing was done, so trying again later may work (exit 75)."""
+
+    exit_code = exits.TEMPFAIL
+
+    @classmethod
+    def of(cls, exc: Locked) -> Held:
+        return cls(exc.file, exc.holder, exc.waited_s)
 
 
 def finish(name: str, stage: str, *, by: str, settings=None,
@@ -335,8 +347,11 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     every unmet gate, a held finish lock, a branch that moved, a checkout of the target
     that can't take the merge, a conflict, or gates the log no longer meets after the
     actions, its `done` naming what this finish recorded before it (empty when it
-    recorded nothing); `ActionFailed` when an action failed, its `done` the same; and
-    `GitError` when git can't be read."""
+    recorded nothing); `ActionFailed` when an action failed, its `done` the same;
+    `finish_lock.Busy` (a `Refused`, exit 75) for the finish lock of another finish
+    running on this machine, met before this one recorded or ran anything; `Held` (exit
+    75) for a round's lock held before this finish recorded anything or ran an action,
+    and `Locked` (exit 3) for one held after; and `GitError` when git can't be read."""
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -344,7 +359,10 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     where = write.Where(home.project, home.rounds_dir, slug)
     rerun = f"moxi rounds finish {name} {stage}"
 
-    view = write.look(where, wait_s=wait_s, env=env)
+    try:
+        view = write.look(where, wait_s=wait_s, env=env)
+    except Locked as exc:
+        raise Held.of(exc) from None
     build = open_build(view.state, name, stage)
     if checking.queued(settings, build.repo):
         raise Refused([Unmet(f"land is queue: finish enqueues, and {build.repo}'s "
@@ -374,11 +392,15 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
     released = None
     done: list[Action] = []
     recorded: list[str] = []
+    # Whether this finish wrote a record or ran an action: a lock held after that is
+    # no longer a finish that did nothing.
+    touched = False
     try:
         cleared = finish_lock.cleared_entry(taken)
         if cleared is not None:
             write.record(where, by=by, event=lambda _view, _result: cleared,
                          wait_s=wait_s, at=at, env=env)
+            touched = True
             recorded.append("the finish lock of a holder that had ended was cleared")
         view = write.look(where, wait_s=wait_s, env=env)
         read = open_builds.of_round(name, [build.repo], settings=settings)
@@ -415,6 +437,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
                 if result.state != STARTED:
                     recorded.append(_said(result))
 
+            touched = True
             if action["do"] == own.MERGE:
                 result = _found(status, root, tip, action_id=action["id"], name=name,
                                 stage=stage)
@@ -453,6 +476,10 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
         if not said or exc.done:
             raise
         raise Refused(exc.unmet, done=said) from None
+    except Locked as exc:
+        if touched:
+            raise
+        raise Held.of(exc) from None
     finally:
         released = finish_lock.release(taken)
     told, unsent = _tell_landed(name, build, tip, done, settings,
@@ -1166,5 +1193,5 @@ class MergeGit(Git):
 __all__ = ["ACTION", "DONE", "QUESTION", "KEPT", "KEEP_BRANCH", "OK", "FAILED", "FOUND", "STARTED",
            "SETTLED", "REPEAT", "AGAIN", "SKIPPED", "UNDER_LOCK",
            "AFTER", "CHECKOUT_PREFIX", "MERGE_TIMEOUT_S", "PUSH_TIMEOUT_S", "ActionFailed",
-           "Action", "Finished", "finish", "finish_member", "open_build", "seen_now",
+           "Action", "Finished", "Held", "finish", "finish_member", "open_build", "seen_now",
            "gates_now", "MergeGit"]

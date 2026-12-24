@@ -59,8 +59,11 @@ def launcher(monkeypatch):
     is services' own loader."""
     from moxi_services import asking
 
-    held = {"api": None, "real": asking.launcher}
+    held = {"api": None, "real": asking.launcher, "unattended": None}
     monkeypatch.setattr(asking, "launcher", lambda: held["api"])
+    # The watch's own ask, at the launcher's later interface: absent unless a test sets
+    # `launcher["unattended"]`.
+    monkeypatch.setattr(asking, "unattended", lambda: held["unattended"])
     return held
 
 

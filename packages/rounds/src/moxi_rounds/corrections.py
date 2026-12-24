@@ -70,6 +70,9 @@ CREDIT = builds.CREDIT
 #: stage off what another waits for.
 UNSTAGE = questions.UNSTAGE
 UNAFTER = questions.UNAFTER
+#: A kind opened to the round's builds, `kind:KIND`: a kind that needs the operator's
+#: ruling before a build of the round is given it.
+KIND = "kind:"
 
 #: The thing a ruling that stands on its own rules: any such ruling may replace another.
 ALONE = ""
@@ -233,6 +236,9 @@ KINDS: tuple[Kind, ...] = (
     Kind("a ruling of a switch",
          lambda rules: rules.partition("=")[0]
          if rules and _SWITCH.fullmatch(rules) else None, undo=lambda ruling: {}),
+    # Readers take the kind rulings that stand, so one taken back closes the kind to the
+    # round's builds unless another stands; it may be ruled again.
+    Kind("a kind opened", _starts(KIND), undo=lambda ruling: {}),
 )
 
 
