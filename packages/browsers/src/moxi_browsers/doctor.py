@@ -34,12 +34,22 @@ opens a browser, takes a profile's mutex or writes a profile's state.
 - guard: the profile-open guard (`guard`). `off` with neither its switch nor turns'
   `guards.run` turning it on, naming the command the person runs; `fail` when it is on
   but turns is not installed, its loader reports a problem with it, or doesn't run it;
-  `ok` naming the harnesses it covers, and that an agent on any other, or on a Codex
-  session Moxi's launcher didn't start, can't open a profile.
+  `ok` naming the harnesses it covers, and that an agent on any other, on a Codex
+  session Moxi's launcher didn't start, or on Grok, whose session's toolset and route
+  can't be read yet, can't open a profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
-  person's open is available and an agent's is refused, naming each piece it still waits
-  for in this version (`launch.NOT_BUILT`) and a separate display it can't have (on
-  macOS, `display_mac.REASON`). Starts nothing and asks no session.
+  person's open is available and an agent's is refused, naming the profile-open guard
+  when it is off or not run (what `guard.guard_state` and `guard.profile_open` say,
+  without a session), each piece it still waits for in this version
+  (`launch.NOT_BUILT`) and a separate display it can't have (on macOS,
+  `display_mac.REASON`). Starts nothing and asks no session.
+- network: for each registered profile that isn't retired, whether this computer is
+  among its `machines`, the networks it records and whether this computer is on one of
+  them now (`network.read` of the neighbour table as it is: the doctor sends nothing,
+  so a router not seen lately can read as missing until an open asks it). `ok` when
+  every one is; `warn` naming each that isn't, with `moxi browsers record-network`, and
+  a web route that can't be recorded, such as a full-tunnel VPN's; `off` with no
+  profile.
 - shim: the PATH shims (`shim`). `off` with none written, naming `moxi browsers shim`;
   `warn` when the shim folder isn't first on this process's PATH, with the line that puts
   it there, or a shim's program has gone or it runs another install's Moxi, with the
@@ -226,8 +236,29 @@ def check_display(places: Places, policy) -> Row:
     return Row(MODULE, "display", "ok", detail)
 
 
+def _guard_refusal(policy) -> str:
+    """Why the profile-open guard refuses every agent's open, read without a session, or
+    "" when it is on and turns runs it."""
+    from moxi import modules
+
+    turns = modules.available("turns")
+    found, problem = guard.guard_state() if turns else (None, None)
+    if not policy.guard_profile_open and not (found is not None and "list" in found.by):
+        return "the profile-open guard is off"
+    if not turns:
+        return "the profile-open guard is on but turns is not installed"
+    if problem is not None:
+        return f"the profile-open guard is on but turns' guard loader reports: {problem}"
+    if found is None:
+        return "the profile-open guard is on but turns doesn't run it"
+    return ""
+
+
 def check_open(places: Places, policy) -> Row:
     missing = launch.not_built()
+    refused = _guard_refusal(policy)
+    if refused:
+        missing.insert(0, refused)
     found = display.status(places)
     if not found.available:
         missing.append(found.detail)
@@ -235,6 +266,43 @@ def check_open(places: Places, policy) -> Row:
         return Row(MODULE, "open", "ok", "a person's open and an agent's are available")
     return Row(MODULE, "open", "off", "a person's open is available; an agent's is "
                "refused: " + "; ".join(missing))
+
+
+def check_network(places: Places, policy) -> Row:
+    from . import machine, network
+
+    live = [one for one in policy.profiles if not one.retired]
+    if not live:
+        return Row(MODULE, "network", "off", "no profile is registered")
+    this = machine.read()
+    links = frozenset().union(*(network.allowed_links(one) for one in live))
+    reading = network.read(allowed=links, resolve=False)
+    good, bad, fixes = [], [], []
+    for profile in live:
+        labels = ", ".join(one.label for one in profile.networks) or "none recorded"
+        if not machine.granted(profile, this):
+            bad.append(f"{profile.name}: this computer ("
+                       + (this.id if this.known else this.problem) + ") isn't among its "
+                       "machines")
+            fixes.append(f"add this computer to {profile.name}'s machines: moxi browsers "
+                         f"show {profile.name} --machine-id prints its id")
+            continue
+        problem = network.profile_problem(profile, reading)
+        if problem:
+            bad.append(f"{profile.name} (networks: {labels}): {problem}")
+            if not reading.problems():
+                fixes.append(f"{network.RECORD_COMMAND.format(name=profile.name)}: "
+                             f"{PERSON_RUNS}")
+            continue
+        now = {one.link: one.label for one in profile.networks}
+        good.append(f"{profile.name} on {now[reading.routes[0].link]}")
+    if reading.problems():
+        fixes.append("a VPN or exit node that carries all traffic can't be recorded: turn "
+                     "it off while agents use a profile")
+    if bad:
+        return Row(MODULE, "network", "warn", "; ".join(bad), "; ".join(fixes) or None)
+    shown = ", ".join(one.shown() for one in reading.routes)
+    return Row(MODULE, "network", "ok", f"{'; '.join(good)} ({shown})")
 
 
 def check_profiles(places: Places, policy) -> Row:
@@ -314,8 +382,9 @@ def check_guard(places: Places, policy) -> Row:
                    f"the profile-open guard is on ({on}) but turns doesn't run it")
     return Row(MODULE, "guard", "ok",
                f"the profile-open guard is on ({on}); turns judges "
-               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, or "
-               "on Codex not started by Moxi's launcher, can't open a profile")
+               f"{', '.join(guard.COVERED)} calls, and an agent on any other harness, "
+               "on Codex not started by Moxi's launcher, or on Grok, whose session's "
+               "toolset and route can't be read yet, can't open a profile")
 
 
 def check_shim(places: Places, policy) -> Row:
@@ -373,6 +442,7 @@ CHECKS = (
     ("display", check_display),
     ("guard", check_guard),
     ("open", check_open),
+    ("network", check_network),
     ("shim", check_shim),
     ("places", check_places),
 )
@@ -385,6 +455,7 @@ __all__ = [
     "check_guard",
     "check_holds",
     "check_locks",
+    "check_network",
     "check_open",
     "check_places",
     "check_profiles",

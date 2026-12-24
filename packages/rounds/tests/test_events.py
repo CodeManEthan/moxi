@@ -24,6 +24,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "build.claimed",
         "build.handed_in",
         "build.level",
+        "drive.did", "drive.ended",
         "step.claimed", "step.worker",
         "act.agent", "check.ran", "check.requested",
         "check.sending", "check.sent", "check.unfinished", "ci.read",

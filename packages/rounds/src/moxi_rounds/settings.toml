@@ -356,10 +356,27 @@ unit = "packages"
 [defaults.start_when_ready]
 type = "bool"
 default = false
-doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. Read at each finish and each pass of the round notice timer."
+doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. The driver runs it: at each finish, each pass of the round notice timer, and each drive of the round (moxi rounds drive, and, where drive or land_command is on, a drive after a verdict, a hand-in, a ruling, a skip or a drop). With drive on, the line told for a stage with no brief given ahead says what the driver takes from its hand-in."
 read = "use"
 label = "Start a stage once what it waits for has finished"
 line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
+
+[defaults.drive]
+type = "bool"
+default = false
+doc = "Let the driver run the steps of a build that need no judgment, through the verbs that own them: once the newest hand-in at the build's tip reads state done, it writes the check brief and queues the first verification; it queues each fix while the build has had fewer than drive_fix_passes fix passes and its stage declared no slices, and each re-check after a verdict. It writes no build brief, records no verdict, ruling, skip or drop, leaves any step a person marked or named a worker for, or that an open queue job carries, and a build claimed since its commission until the queue run that claimed it has ended (a claim by hand holds until a --worker none mark of the step), and queues one job per step at one tip. Woken after a finish, after a verdict, a hand-in, a ruling, a skip or a drop, by the sweep, and by moxi rounds drive."
+read = "use"
+label = "Drive a build's steps that need no judgment"
+line = "Queues the first check, each fix and each re-check; never a build brief or a verdict."
+
+[defaults.drive_fix_passes]
+type = "int"
+default = 2
+doc = "How many fix passes the driver queues for a build since its last publishable verdict. Once a build has had this many and its stage is still fold-first, the driver stops and tells the round's lead once, who routes the next pass. A whole number, at least 0. At 0, the driver queues no fix."
+read = "use"
+label = "Fix passes the driver queues for a build"
+line = "At least 0. Past it the lead is told and routes the next pass."
+unit = "passes"
 
 [defaults.hurry_words]
 type = "list"
@@ -369,6 +386,15 @@ doc = "Words and short phrases that say the operator wants work soon. A ruling r
 read = "use"
 label = "Words that ask for haste"
 line = "Put a question on the round when a ruling giving it a plain or lower kind holds them. [] turns it off."
+
+[defaults.land_command]
+type = "list"
+items = "str"
+default = []
+doc = "The command the queue runs to land a build after its check passed, as argv words with no shell: {round}, {slug} (the round's part after the slash), {stage} and {worktree} are filled for the build. Set, it is a switch of its own: the driver marks a ready finish for the queue, with no brief, whenever the repo's merge queue is not paused, and the sweep reads the project with drive off. Empty, the driver never lands, and a queued finish needs a brief."
+read = "use"
+label = "Command that lands a passed build"
+line = "Argv words; {round}, {slug}, {stage} and {worktree} are filled. [] never lands."
 
 [defaults.widening_words]
 type = "list"
@@ -454,6 +480,22 @@ label = "A leftover must sit unchanged for"
 line = "At least 1."
 unit = "hours"
 
+[start_lines.max]
+type = "int"
+default = 8
+doc = "The most lines a lead's or the queue tender's session start shows of its rounds, with turns installed and rounds on turns' start.order."
+read = "use"
+label = "Start lines, at most"
+line = "With rounds on turns' start.order."
+
+[start_lines.rounds]
+type = "int"
+default = 5
+doc = "How many of a lead's rounds its session start shows a line for; the rest are counted, with the command that lists them."
+read = "use"
+label = "Rounds shown at a start"
+line = "The rest are counted."
+
 [notices.timer]
 type = "bool"
 default = false
@@ -465,10 +507,28 @@ line = "Retries queue notices and tells the queue owner about stalled rounds."
 [notices.tell_stalls]
 type = "bool"
 default = true
-doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it; the same goes for the stages that read ready with nobody on them for ready_notice_days. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
+doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it; the same goes for the stages that read ready with nobody on them for ready_notice_days. When false the pass still closes install steps, retries notices, runs the self-start where start_when_ready is on and sweeps rounds for the driver, but reads no round for stalls and records none, and next, the list and the page show none."
 read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."
+
+[drive.per_tick]
+type = "int"
+default = 4
+doc = "How many rounds one call of the driver drives from its due set: each queue job's end, each pass of the round notice timer and each moxi rounds drive with no round named. The rounds over it stay due for the next call. A whole number, at least 1."
+read = "use"
+label = "Rounds the driver drives per call"
+line = "At least 1. The rest stay due."
+unit = "rounds"
+
+[drive.sweep_minutes]
+type = "int"
+default = 30
+doc = "How often, in minutes, the driver adds every open round of each project with drive, start_when_ready or land_command on to its due set. A whole number, at least 0. At 0, no sweep: only a finish, a verb's writes, a queue job's end and moxi rounds drive wake it."
+read = "use"
+label = "Minutes between the driver's sweeps"
+line = "At least 0. At 0, nothing sweeps."
+unit = "minutes"
 
 [check_lock.at_once]
 type = "int"

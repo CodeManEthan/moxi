@@ -1000,6 +1000,20 @@ def test_each_round_listed_as_data_carries_its_lead(rounds, capsys):
                      B: {"name": "kestrel", "from": "project"}, C: None}
 
 
+def test_lead_keeps_the_listing_to_the_rounds_a_lead_leads_any_scope_left_off(
+        rounds, capsys):
+    from moxi_rounds import leads
+
+    leads.mark(A, "atlas-lead@home", by="planner")
+    assert cli.main(["projects", "set", "proj-a", "--lead", "kestrel"]) == 0
+    capsys.readouterr()
+
+    assert [one["name"] for one in data(capsys, "--lead", "atlas-lead")["rounds"]] == [A]
+    assert [one["name"] for one in data(capsys, "--lead", "kestrel@x")["rounds"]] == [B]
+    assert data(capsys, "--lead", "nobody")["rounds"] == []
+    assert main(["list", "--waiting", "--lead", "kestrel"]) != 0
+
+
 def test_the_rounds_as_lines_say_no_lead(rounds, capsys):
     from moxi_rounds import leads
 

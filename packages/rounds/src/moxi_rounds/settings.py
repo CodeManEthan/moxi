@@ -182,6 +182,8 @@ def check(settings):
     _check_disposable(settings.file, "defaults.disposable",
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
+    for key, least in DRIVE_COUNTS.items():
+        _check_small_fixes_count(settings.file, key, settings[key], least)
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
@@ -246,6 +248,9 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "hurry_words",
               "ready_notice_days",
+              "drive",
+              "drive_fix_passes",
+              "land_command",
               "small_fixes",
               "small_fixes_days",
               "small_fixes_files",
@@ -266,6 +271,10 @@ STAGE_CAPS = (
 #: before a group is made with fewer, from 0.
 SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
                       "small_fixes_least": 1, "small_fixes_days": 0}
+#: The driver's counts and the least each may be.
+DRIVE_COUNTS = {"defaults.drive_fix_passes": 0,
+                "drive.per_tick": 1,
+                "drive.sweep_minutes": 0}
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
@@ -787,6 +796,9 @@ def _check_project(file, name, table) -> None:
     for count, least in SMALL_FIXES_COUNTS.items():
         if count in table:
             _check_small_fixes_count(file, f"{key}.{count}", table[count], least)
+    if "drive_fix_passes" in table:
+        _check_small_fixes_count(file, f"{key}.drive_fix_passes", table["drive_fix_passes"],
+                                 0)
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
     if "landed_to" in table:
