@@ -349,3 +349,15 @@ def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
     assert not hasattr(moxi_turns, "codex_host_refusal")
     _, out = doctor(env={"PATH": str(tmp_path)})
     assert "moxi comms codex is refused here" not in out
+
+
+def test_a_binarys_version_is_read_with_a_copy_of_this_env(monkeypatch):
+    seen: dict = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="tool 1.2.3\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli._binary_version("tool") == "tool 1.2.3"
+    assert seen["env"] == dict(os.environ) and seen["env"] is not os.environ

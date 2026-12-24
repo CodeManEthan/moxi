@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Detection makes its throwaway repository through the core's git call (`moxi.git`). A
+  `GIT_DIR` in your environment no longer makes it touch the repository that names.
+
 ## 0.1.2 (2026-12-19)
 
 - The module is as it was in 0.1.1, which never reached PyPI: one of its tests was out of

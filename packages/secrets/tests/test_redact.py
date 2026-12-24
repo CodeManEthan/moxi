@@ -6,10 +6,11 @@ The fuzz, whose texts hold allow marks, line-allowlist text and see-through char
 checks each text three ways: the result scans empty with the same arguments, under
 `scan` and under `redact`'s own rules, redacting the result changes nothing, and the
 result equals a reference model of the documented mechanism (up to three passes of
-replacement, overlapping spans merged and labelled by the first, then the line step,
-then the whole text) that tracks which of the original characters survive. In the model
-no character of any hit `redact` acts on survives, so where the two agree, none survives
-in `redact`'s result either.
+replacement, overlapping spans merged and labelled by the first, a span that ends
+inside a run of its rule's value characters carried to the end of that run, then the
+line step, then the whole text) that tracks which of the original characters survive.
+In the model no character of any hit `redact` acts on survives, so where the two agree,
+none survives in `redact`'s result either.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import corpus
 import pytest
 
 import moxi_secrets
-from moxi_secrets import REDACT_VERSION, SETS, Allowlist, fallback, redact, scan
+from moxi_secrets import REDACT_VERSION, SETS, Allowlist, chat_redact, fallback, redact, scan
 
 scan_mod = importlib.import_module("moxi_secrets.scan")
 
@@ -67,21 +68,9 @@ def count_scans(monkeypatch):
 
 # -- the reference model --------------------------------------------------------------------
 
-def _merged(hits):
-    spans = sorted(((h.start, h.end, i, h.rule) for i, h in enumerate(hits)),
-                   key=lambda s: (s[0], -s[1], s[2]))
-    merged = []
-    for start, end, _, rule in spans:
-        if merged and (start < merged[-1][1] or start == merged[-1][0]):
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end, rule])
-    return merged
-
-
 def _replace(text, origin, hits):
     out, keep, at = [], [], 0
-    for start, end, rule in _merged(hits):
+    for start, end, rule in scan_mod._replacement_spans(text, hits):
         out.append(text[at:start])
         keep.extend(origin[at:start])
         out.append(ph(rule))
@@ -664,8 +653,183 @@ def test_a_backslash_before_anything_but_a_quote_builds_no_copy(engine_name,
     assert count_copies() == 0
 
 
+# -- a run of value characters ---------------------------------------------------------
+
+def _bare(text):
+    """`text` with placeholders removed, so a slice of a value can be looked for."""
+    return scan_mod._PLACEHOLDER.sub("", text)
+
+
+def _slices_left(value, out, size=8):
+    """Whether any `size`-character slice of `value` stands outside a placeholder."""
+    bare = _bare(out)
+    return any(value[i:i + size] in bare for i in range(0, len(value) - size + 1))
+
+
+def _whole_or_untouched(text, value, sets, *, strict):
+    """A redacted text holds no slice of `value`; an unredacted text is `text`."""
+    out = redact(text, sets, strict=strict)
+    if scan_mod._PLACEHOLDER.search(out):
+        assert not _slices_left(value, out), out
+    else:
+        assert out == text, out
+    return out
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_github_value_is_replaced_to_the_end_of_its_run(engine_name, strict):
+    # The rule takes 36 letters and digits. What follows in the same run is part of
+    # the replacement; the scan's hit stays on the 36.
+    body = corpus.chars(corpus.rng(70), 36)
+    extra = corpus.chars(corpus.rng(71), 12)
+    text = "ghp_" + body + extra + " end"
+    assert [(h.rule, h.start, h.end) for h in scan(text, ("credentials",), strict=strict)] == [
+        ("github-pat", 0, 40)]
+    assert redact(text, ("credentials",), strict=strict) == ph("github-pat") + " end"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_long_run_after_a_token_is_replaced_and_what_follows_its_break_stays(engine_name,
+                                                                              strict):
+    token = "ghp_" + corpus.chars(corpus.rng(90), 36)
+    # Short enough that the fallback's strict broad scan stays well inside its deadline.
+    after = " " + "b" * 2000 + "\nthe next line"
+    text = "a" * 200 + token + "b" * 2000 + after
+    assert redact(text, ("credentials",), strict=strict) == \
+        "a" * 200 + ph("github-pat") + after
+    out = redact(text, GITLEAKS, strict=strict)
+    assert out.endswith(after) and "b" * 9 not in out[:-len(after)]
+    assert not _slices_left(token, out)
+
+
+def test_a_long_value_is_replaced_to_the_end_of_its_run(engine_name):
+    value = "ab01" * 400
+    text = "api_key=" + value + '"'
+    assert max(h.end for h in scan(text, ("broad",), strict=True)) < text.index('"')
+    assert redact(text, ("broad",), strict=True) == "api_key=" + ph("generic-api-key") + '"'
+    assert _whole_or_untouched(text, value, ("broad",), strict=False) == text
+
+
+def test_a_value_at_the_end_of_the_text_is_replaced_whole(engine_name):
+    body = corpus.chars(corpus.rng(72), 36)
+    extra = corpus.chars(corpus.rng(73), 8)
+    text = "ghp_" + body + extra
+    for strict in (False, True):
+        assert redact(text, ("credentials",), strict=strict) == ph("github-pat")
+        assert [(h.start, h.end) for h in scan(text, ("credentials",), strict=strict)] == [
+            (0, 40)]
+
+
+@pytest.mark.parametrize("suffix", [', next', "] next", '" next', " next words", "'; end"])
+def test_a_run_stops_before_a_word_a_quote_a_bracket_or_a_comma(engine_name, suffix):
+    value = "ab01" * 80
+    text = "api_key=" + value + suffix
+    assert redact(text, ("broad",), strict=True) == \
+        "api_key=" + ph("generic-api-key") + suffix
+    kept = redact('api_key="' + corpus.chars(corpus.rng(74), 24) + '", next (item)',
+                  ("broad",))
+    assert kept.endswith('", next (item)')
+
+
+@pytest.mark.parametrize("form", ["plain", "escaped once"])
+def test_a_long_value_before_an_escaped_quote_keeps_the_quote(engine_name, form):
+    value = "ab01" * 80
+    plain = '{"api_key":"' + value + '"}'
+    text = plain if form == "plain" else json_escaped(plain)
+    out = redact(text, ("broad",), strict=True)
+    assert out == text.replace(value, ph("generic-api-key"))
+    assert _whole_or_untouched(text, value, ("broad",), strict=False)
+
+
+def test_seeded_long_values_leave_no_tail(engine_name):
+    r = corpus.rng(75)
+    alphabet = corpus.ALNUM + "+/"
+    for strict in (False, True):
+        for _ in range(50):
+            value = corpus.chars(r, 1600, alphabet)
+            _whole_or_untouched("api_key=" + value + "\n", value, ("broad",), strict=strict)
+
+
+def test_seeded_short_auth_values_leave_no_tail(engine_name):
+    r = corpus.rng(76)
+    alphabet = corpus.ALNUM + "+/"
+    for strict in (False, True):
+        for _ in range(50):
+            value = corpus.chars(r, 32, alphabet)
+            _whole_or_untouched("_auth=" + value, value, ("broad",), strict=strict)
+
+
+@pytest.mark.parametrize("text", [
+    "See the note, then close the [bracket].",
+    'api_key = "hello", next',
+    "a word, then (more) [left].",
+    "",
+])
+@pytest.mark.parametrize("strict", [False, True])
+def test_ordinary_text_comes_out_unchanged(engine_name, text, strict):
+    assert redact(text, ("credentials", "broad"), strict=strict) == text
+
+
+def test_every_set_replaces_a_run_to_its_end(engine_name, names_config):
+    names_config()
+    body = corpus.chars(corpus.rng(77), 36)
+    extra = corpus.chars(corpus.rng(78), 10)
+    text = "ghp_" + body + extra + "\n"
+    for strict in (False, True):
+        # With broad on, the longer high-entropy span keeps the label. Either way the
+        # characters after the github rule's own match are inside the placeholder.
+        out = redact(text, SETS, strict=strict)
+        assert scan_mod._PLACEHOLDER.fullmatch(out[:-1]) and out.endswith("\n")
+        assert not _slices_left(body, out) and not _slices_left(extra, out)
+        assert [(h.rule, h.end) for h in scan(text, ("credentials",), strict=strict)] == [
+            ("github-pat", 40)]
+
+
+def test_a_stripe_value_is_replaced_to_the_end_of_its_run(engine_name):
+    value = "sk_live_" + corpus.chars(corpus.rng(79), 120)
+    text = value + " end"
+    hits = scan(text, ("credentials",), strict=True)
+    assert [(h.rule, h.start) for h in hits] == [("stripe-access-token", 0)]
+    assert hits[0].end < len(value)
+    assert redact(text, ("credentials",), strict=True) == ph("stripe-access-token") + " end"
+    assert _whole_or_untouched(text, value, ("credentials",), strict=False) == text
+
+
+def test_chat_redact_replaces_a_run_to_its_end(engine_name):
+    value = "ab01" * 80
+    text = "api_key=" + value
+    assert chat_redact(text) == "api_key=" + ph("generic-api-key")
+
+
+def test_value_characters_come_from_the_rules_token_classes():
+    rules = scan_mod.load_sets()
+
+    def chars(set_name, rule_id):
+        return rules.by_id[(set_name, rule_id)].value_chars
+
+    stops = set(" \t\n\r\"'`[](){}<>,;\\")
+    generic = chars("broad", "generic-api-key")
+    assert set("+/.=_") <= generic
+    assert generic.isdisjoint(stops)
+    assert chars("credentials", "stripe-access-token") == set(string.ascii_letters + string.digits)
+    assert chars("credentials", "github-pat") == set(string.ascii_letters + string.digits)
+    assert chars("broad", "credential-assignment") == frozenset()
+    entropy = chars("broad", "high-entropy-run")
+    assert "+" in entropy and "/" not in entropy and "." not in entropy
+    slash = chars("broad", "high-entropy-slash-run")
+    assert "/" in slash and "+" in slash and "_" not in slash
+    curl = chars("credentials", "curl-auth-header")
+    assert curl and "+" in curl and curl.isdisjoint(stops)
+    # An escaped hyphen in a class is a literal, so the run includes it.
+    duffel = chars("credentials", "duffel-api-token")
+    assert set("-_=") <= duffel and duffel.isdisjoint(stops)
+    assert "-" in scan_mod._expand_class(r"a-z0-9\-=_")
+    for rule in rules.by_id.values():
+        assert rule.value_chars.isdisjoint(stops), rule.id
+
+
 def test_redact_version():
-    assert REDACT_VERSION == 3
+    assert REDACT_VERSION == 4
     assert "REDACT_VERSION" in moxi_secrets.__all__
 
 

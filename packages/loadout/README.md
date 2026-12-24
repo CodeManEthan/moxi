@@ -292,6 +292,19 @@ in the package. Take the `#` off an item, put the item's files in the folder
 (`skills/<name>/SKILL.md`, `agents/<name>.md` or `agents/<name>.toml`, `global.md`), then run
 `moxi loadout install`.
 
+Once loadout has placed something, a loadout folder with no `loadout.toml` in it, or no
+folder at all, is not read as a manifest that lists nothing. `moxi loadout install`
+changes nothing and exits 3; its lines name the folder and the `source` setting, and say
+what to do: point the setting at the folder where it went (`moxi config set loadout
+source DIR`), mount the disk it is on, or, to take out everything loadout placed, create
+an empty `loadout.toml` there and install again. `status` leads with the same lines and
+says of each row an install would take out that the folder isn't there, `install
+--dry-run` exits 3, the doctor's manifest row reads `fail`, and `add`, `enable`,
+`disable`, the global verbs, `take`, the page's changes, setup and a module's install
+write no new manifest in its place. `moxi uninstall loadout` still takes everything out.
+A `loadout.toml` that is there and lists nothing still removes everything, and a first
+install, with nothing placed yet and no folder, runs as before.
+
 ## What a write keeps
 
 No write of loadout's destroys bytes it can't show it wrote. Before an install, a

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -200,7 +201,8 @@ def sweep_machine(machine, *, dry_run: bool = False,
     work_dir = machine_settings.work_dir
     try:
         done = subprocess.run(argv, input=far.packet(payload), capture_output=True,
-                              timeout=SWEEP_TIMEOUT_S, check=False)
+                              timeout=SWEEP_TIMEOUT_S, check=False,
+                              env=dict(os.environ))
     except OSError as exc:
         found = machines.unreached(machine, error=exc)
         return Result(machine.name, work_dir, reason=found.reason, fix=found.fix)

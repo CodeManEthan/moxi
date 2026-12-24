@@ -531,8 +531,8 @@ class Run:
         that starts the real Python as its child."""
         log_path = _run_log(self.request_id, self.env)
         token = secrets.token_hex(8)
-        argv = [sys.executable, "-m", __name__, HOLD, str(self.lock_path), str(target.pid),
-                repr(target.started), token]
+        argv = [sys.executable, "-P", "-m", __name__, HOLD, str(self.lock_path),
+                str(target.pid), repr(target.started), token]
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             spawned_pid = int(_spawn(argv, detached=True, output=str(log_path),

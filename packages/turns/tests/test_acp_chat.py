@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -364,19 +365,19 @@ def test_standard_config_options_are_read_and_set(turns_env, tmp_path):
 
 def test_clear_replaces_the_config_options_with_the_new_sessions_values(turns_env,
                                                                         tmp_path):
-    env = {**os.environ, "FAKE_ACP_OPTIONS": "config"}
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "both"}
     with hosted(tmp_path, env=env) as (host, _):
-        assert host.option_set("model", "deep") is True
-        assert host.options()[0]["currentValue"] == "deep"
+        assert host.option_set("mode", "code") is True
+        assert host.options()[1]["currentValue"] == "code"
         host.command(CommandRequest("clear-options", "clear"))
-        assert host.options()[0]["currentValue"] == "fast"
+        assert host.options()[1]["currentValue"] == "ask"
 
 
 @pytest.mark.parametrize(("clear_kind", "expected"), [
     ("none", []),
-    ("config", [("model", "fast")]),
+    ("config", [("model", "deep")]),
     ("legacy", [("mode", "ask")]),
-    ("both", [("model", "fast"), ("mode", "ask")]),
+    ("both", [("model", "deep"), ("mode", "ask")]),
 ])
 def test_clear_remembers_only_what_the_replacement_session_offers(
         turns_env, tmp_path, clear_kind, expected):
@@ -389,6 +390,139 @@ def test_clear_remembers_only_what_the_replacement_session_offers(
         assert host.option_set("mode", "code") is True
         host.command(CommandRequest("clear-options", "clear"))
         assert [(row["id"], row["currentValue"]) for row in host.options()] == expected
+
+
+# -- the launch's model --------------------------------------------------------------------
+
+def model_sets(log: Path) -> list[object]:
+    return [frame["params"]["value"] for frame in logged(log)
+            if frame.get("method") == "session/set_config_option"
+            and frame["params"]["configId"] == "model"]
+
+
+def test_the_launchs_model_is_set_and_read_back_before_any_prompt(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        assert host.options()[0]["currentValue"] == "deep"
+        assert endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", LIVE_S)
+        methods = [frame.get("method") for frame in logged(log) if frame.get("method")]
+        assert methods.index("session/set_config_option") < methods.index("session/prompt")
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1", "model": "nosuch"},
+     "Test ACP doesn't offer the model 'nosuch' here; it offers fast, deep; "
+     "type --model, or --leave-out model"),
+    ({"model": "deep"}, "Test ACP offers no choice of model here; type --model"),
+    ({"FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "keep", "model": "deep"},
+     "Test ACP did not take the model 'deep'; it has 'fast'"),
+    ({"FAKE_ACP_OPTIONS": "config", "model": "deep"},
+     "Test ACP did not read the model 'deep' back after setting it"),
+])
+def test_a_model_that_is_not_read_back_fails_the_launch_before_any_prompt(
+        turns_env, tmp_path, env, said):
+    log = tmp_path / "agent.jsonl"
+    given = {key: value for key, value in env.items() if key != "model"}
+    with pytest.raises(ValueError, match=re.escape(said)):
+        launch_test_host(cwd=tmp_path, env={**os.environ, **given, "FAKE_ACP_LOG": str(log)},
+                         model=env["model"])
+    assert "session/prompt" not in [frame.get("method") for frame in logged(log)]
+    # An unlisted name is refused before the call.
+    assert model_sets(log) == ([] if env["model"] == "nosuch" or "FAKE_ACP_OPTIONS" not in env
+                               else ["deep"])
+
+
+def test_an_update_after_the_answer_that_names_the_model_before_is_late(turns_env,
+                                                                        tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1"}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        def told(value):
+            host._update({"sessionUpdate": "config_option_update",  # noqa: SLF001
+                          "configOptions": [{"id": "model", "category": "model",
+                                             "currentValue": value}]})
+            return host.options()[0]["currentValue"]
+
+        assert told("fast") == "deep"
+        assert told("fast") == "deep"
+        assert told("third") == "third"
+        assert told("fast") == "fast"
+
+
+def told_model(host, value):
+    """The model the host shows after an update from the harness that names `value`."""
+    host._update({"sessionUpdate": "config_option_update",  # noqa: SLF001 -- seam test
+                  "configOptions": [{"id": "model", "category": "model",
+                                     "currentValue": value}]})
+    return next(row["currentValue"] for row in host.options() if row["id"] == "model")
+
+
+def finish_held(host):
+    """Answer the prompt the fake agent holds, and wait for its turn to end in the host."""
+    host._call("test/finish", {})  # noqa: SLF001 -- seam test
+    until(lambda: host._turn_id is None)  # noqa: SLF001 -- seam test
+
+
+def test_an_answer_to_another_set_naming_the_model_before_is_taken_and_kept(turns_env,
+                                                                             tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_EFFORT": "fast"}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        assert host.option_set("effort", "high") is True
+        assert [(row["id"], row["currentValue"]) for row in host.options()] == [
+            ("model", "fast"), ("effort", "high")]
+        assert told_model(host, "fast") == "fast"
+
+
+def test_the_model_before_is_held_back_until_the_first_turn_after_the_set_ends(
+        turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert told_model(host, "fast") == "deep"
+        assert told_model(host, "fast") == "deep"
+        finish_held(host)
+        assert told_model(host, "fast") == "fast"
+
+
+def test_a_turn_open_at_the_set_does_not_end_the_guard(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env) as (host, endpoint):
+        endpoint.deliver("hold-me", by="test")
+        until(lambda: "hold-me" in log.read_text(encoding="utf-8"))
+        assert host.option_set("model", "deep") is True
+        finish_held(host)
+        assert told_model(host, "fast") == "deep"
+        after = endpoint.deliver("hello", by="test")
+        assert endpoint.wait(after.id, "ended", LIVE_S).outcome == "answer"
+        assert told_model(host, "fast") == "fast"
+
+
+def test_a_pick_in_the_chat_outlives_a_clear_and_a_lost_model_says_so(turns_env,
+                                                                      tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config", "FAKE_ACP_SET_READS": "1",
+           "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env, model="deep") as (host, _):
+        assert host.option_set("model", "fast") is True
+        host.command(CommandRequest("clear-pick", "clear"))
+        assert model_sets(log) == ["deep", "fast", "fast"]
+    log.unlink()
+    env = {**env, "FAKE_ACP_CLEAR_OPTIONS": "none"}
+    with hosted(tmp_path, env=env, model="deep") as (host, endpoint):
+        host.command(CommandRequest("clear-lost", "clear"))
+        assert host.session_id is not None and not endpoint.is_gone
+        said = [item.get("text") for item in host.chat()["items"]
+                if item.get("event") == "option"]
+        assert said == ["Test ACP offers no choice of model here"]
 
 
 def test_legacy_modes_read_as_one_mode_option_and_set_by_set_mode(turns_env, tmp_path):

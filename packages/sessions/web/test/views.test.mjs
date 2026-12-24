@@ -5,7 +5,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
-  AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
+  AGENT_OWN_SESSION, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
   textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
@@ -54,8 +54,16 @@ test("the added harnesses are named in the page's harness table", () => {
 });
 
 test("an agent under a harness whose subagents are sessions of their own is refused", () => {
-  assert.deepEqual(parseRoute("codex/t1/a1"), { view: "unknown", line: AGENT_ONLY_CLAUDE });
-  assert.deepEqual(parseRoute("opencode/ses_1/a1"), { view: "unknown", line: AGENT_ONLY_CLAUDE });
+  assert.deepEqual(parseRoute("codex/t1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+  assert.deepEqual(parseRoute("opencode/ses_1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+  assert.deepEqual(parseRoute("grok/g1/a1"), { view: "unknown", line: AGENT_OWN_SESSION });
+});
+
+test("a Muse Code subagent opens under its parent's session", () => {
+  const target = { harness: "muse", session: "m1", agent: "sub-1" };
+  assert.deepEqual(parseRoute("muse/m1/sub-1"), { view: "session", target });
+  assert.equal(routeOf(target), "muse/m1/sub-1");
+  assert.equal(windowPath(target), "api/window?harness=muse&session=m1&agent=sub-1");
 });
 
 test("a route the page has no view for says so", () => {
@@ -101,7 +109,7 @@ test("a Pi session's route opens its view, named by the core row's name for Pi",
   assert.equal(HARNESS_LABELS.pi, "Pi");
   assert.deepEqual(parseRoute(`pi/${id}`), { view: "session", target });
   assert.equal(routeOf(target), `pi/${id}`);
-  assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_ONLY_CLAUDE });
+  assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_OWN_SESSION });
   assert.equal(windowPath(target), `api/window?harness=pi&session=${id}`);
   const answer = { ...WINDOW, harness: "pi", session: id, header: { cwd: "/work/project", parent: "p1", unknown: [] } };
   assert.equal(headerFields(answer, UTC)[0].value, "Pi");

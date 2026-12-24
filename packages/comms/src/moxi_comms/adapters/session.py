@@ -1028,7 +1028,7 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
         log_fd = _open_log(log_path)
         try:
             return moxi_proc.spawn(
-                [sys.executable, "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
+                [sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
                 lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
         finally:
             os.close(log_fd)

@@ -8185,6 +8185,8 @@ rounds	packages/rounds/src/moxi_rounds/settings.py	if any(part in (".", "..") fo
 rounds	packages/rounds/src/moxi_rounds/settings.py	at = part.find("[")	keep	find	find
 rounds	packages/rounds/src/moxi_rounds/settings.py	end = part.find("]", end)	keep	find	find
 rounds	packages/rounds/src/moxi_rounds/settings.py	at = part.find("[", end + 1)	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/start_lines.py	self._indexed.set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/start_lines.py	self.done.set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	_named: set[tuple] = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	_said: set[str] = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	return any(matched(pattern[1:], parts[n:]) for n in range(len(parts) + 1))	keep	any	any

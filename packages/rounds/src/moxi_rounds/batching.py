@@ -144,7 +144,11 @@ The check of the merge (`check_plan`) starts at the carry's own step (`start_car
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
 the carry is about to move. It runs in the background (`queue_ci.QueueCi.start_check`) in
 a worktree of its own, `CARRY_PLACE`, reset at `K` (`checkout --force --detach`, `git
-clean -fdq`), the run's tag in that worktree's git folder. One check runs per repo, and
+clean -fdq`), the run's tag in that worktree's git folder. In a repo with
+`generated_files` its first command runs there first when the lockfiles at `K` are not
+the ones it last ran with (`rebuilding.install`), as it does in the local check's
+worktree; one that fails is said, and the check starts at a later pass, the batch and its
+run kept. One check runs per repo, and
 it enters the check line only when nothing else of this lander is in it (`clear_line`):
 a newer batch's local check gives way to it. The
 first step of every later pass (`resolve_carry`), before the message retries, reads it,
@@ -182,10 +186,16 @@ green one does, with `H` and `K` in place of `M` and `C`: the re-read requires t
 target still at `H` (moved again, the next pass carries onto the new head from the
 start), and the checkout is fast-forwarded to `K`. Each member's landing is its merge in
 `K`. A refused carry ends the batch `the target moved`, and the next pass builds it
-again. A red batch is never carried. A lander killed after the `carry` event lands that
-`K` on the next pass when the target is still at its `onto` and `K` is in git; one
-killed after the fast-forward resumes the member finishes, as it does when `C` is
-already on the target. A lander that ends while the check runs leaves its `carry
+again. The path rule (`carry_rule`) is also asked of a batch whose CI still reads
+pending, outside a critical hold, with no rerun of its red path and built of no red
+batch's group (a hunt's halves keep their run), as soon as its target moved off `M` to
+an `H` that `M` is an ancestor of (`refused_while_running`): a shared path or a path
+both change ends it there, its `carry` recorded with `reading` pending, so it is built
+again without waiting for its run. One the rule carries, or whose rule git cannot read,
+goes on as before. A red batch is never carried. A lander killed after the `carry`
+event lands that `K` on the next pass when the target is still at its `onto` and `K` is
+in git; one killed after the fast-forward resumes the member finishes, as it does when
+`C` is already on the target. A lander that ends while the check runs leaves its `carry
 check` with no end: under a systemd unit the unit's end ends the check, and started
 detached the check runs on, holding its place in the line. The next lander's first pass,
 with no check of its own, finds that start (`sweep_carry`), ends every process carrying
@@ -254,8 +264,11 @@ found a test failing twice there, or main is known red and the head is a landing
 pushed, so the fix's landing gets a run whose green read ends the spell
 (`main_afterwards`). A green landing pushes nothing. One helper does every push
 (`push_head`), and pushes nothing while an older owed head's run still goes, since a
-newer push to the ref cancels it. An owed head, one pushed and neither read nor given
-up (`owed_heads`), is read each pass until its run ends; a push that shows no run
+newer push to the ref cancels it. An owed head (`owed_heads`), one pushed and neither
+read nor given up, or one whose full run was read going (pushed by hand or on a
+schedule), is read each pass until its run ends, also after the target moved; one read
+going stops being owed once its read says no run is there, or once a newer full run
+is read first, so its result never follows a newer one. A push that shows no run
 `ABSENT_S` after it is pushed again once while its run is still wanted, else given up
 quietly; after a second push with no run it is given up and the director told. Each
 pass also reads the target's head with no push, so a full run there (pushed by hand, or
@@ -407,7 +420,7 @@ from moxi import times
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
                critical_hold, drift, finish_gates, finish_lock, finishing, folders, landed,
                leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
-               removal, retesting,
+               removal, retesting, small_fixes,
                step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
@@ -983,6 +996,7 @@ class _Pass:
         self.resolve_local_check()
         self.resolve_carry()
         retried = self.teller.retry(reread=self.reread_owner)
+        self.retry_timer_notices()
         handled: set[str] = set()
         for ended in retried:
             if ended.get("delivery") != telling.UNSENT:
@@ -1008,6 +1022,23 @@ class _Pass:
         finally:
             self.lift_after_landing()
             self.main_afterwards()
+
+    def retry_timer_notices(self) -> None:
+        """With `notices.timer` off, try again the notices only its pass would: the
+        Landed lines (`landed.retry`) and the small fixes' ones, `broken` among them
+        (`small_fixes.pass_due`'s retry), each within the bound comms keeps for it. With
+        the timer on they are left to it; and comms' write rule makes one try of a send
+        however many passes retry it at once."""
+        comms = self.teller.comms
+        if comms is None or self.settings["notices.timer"]:
+            return
+        try:
+            landed.retry(comms)
+        except UnfencedTest:
+            raise
+        except Exception:  # a later pass retries the same durable teller keys
+            pass
+        small_fixes._retry_told(comms)
 
     def remote_bound(self) -> float | None:
         """The bound of a rerun, a failure log and a ref's removal: `ci.status_timeout_s`
@@ -2426,7 +2457,7 @@ class _Pass:
                 if member is not None:
                     self.end_member(member, queue_file.EJECTED, reason=SCAN_WHY,
                                     output=pushed.said, batch=batch.id)
-            first = (pushed.said.splitlines() or ["no output"])[0]
+            first = checking.refusal_line(pushed.said) or "no output"
             if named:
                 self.end_batch(batch, SCAN_WHY)
             elif any(one.get("kind") == PUSH_FAILED for one in batch.runs):
@@ -2804,6 +2835,8 @@ class _Pass:
                 batch.runs, rerun, read, commit=str(batch.candidate), batch=batch)):
             return
         if word == ci.PENDING:
+            if not held and rerun is None:
+                self.refused_while_running(batch, head)
             return
         if word == ci.ABSENT:
             pushed = next(one for one in batch.runs if one.get("kind") == PUSHED)
@@ -4144,7 +4177,8 @@ class _Pass:
             return
         head = QueueGit(self.root).branch(target)
         for one in owed_heads(queue_file.read(self.repo, self.env)):
-            self.read_said(target, one)
+            if one != head:
+                self.read_said(target, one)
         queue = queue_file.read(self.repo, self.env)
         failed = _retest_failed_heads(queue)
         retested = next((one.main for one in reversed(queue.batches)
@@ -4468,21 +4502,11 @@ class _Pass:
         if left:
             self.say_leftovers(left, "carried")
             return None
-        change, rewritten = self.main_change(batch, head)
-        if change is None:
-            self.record_carry(batch, onto=head, base=batch.main, carried=False,
-                              why=rewritten)
+        common, why = self.carry_rule(batch, head)
+        if common is None:
+            self.record_carry(batch, onto=head, base=batch.main, carried=False, why=why)
             self.end_moved(batch)
             return None
-        batch_ignored = self.side_ignored(
-            QueueGit(self.root).changed_paths(batch.main, str(batch.candidate)),
-            batch.main, str(batch.candidate))
-        shared, meeting = self.overlap(batch, change["paths"], batch_ignored=batch_ignored,
-                                       main_ignored=change["ignored"])
-        common = {"onto": head, "base": batch.main, "paths": change["paths"],
-                  "shared": shared, "meeting": meeting,
-                  "ignored": {"batch": batch_ignored, "main": change["ignored"]}}
-        why = _disjoint_why(shared, meeting)
         if why is not None:
             self.record_carry(batch, carried=False, why=why, **common)
             self.end_moved(batch)
@@ -4501,6 +4525,53 @@ class _Pass:
             return self.settle_carry(batch, head, commit, common, *done)
         self.start_carry(batch, _Carrying(batch.id, head, commit, common, plan))
         return None
+
+    def carry_rule(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
+        """The carry's path rule for `batch` onto `head`: the fields each `carry` record
+        of it holds (`onto`, `base`, main's `paths`, the `shared` and `meeting` paths and
+        each side's `ignored`), and why the two changes may not be carried past each
+        other, None when they may. None and why when the target was rewritten and main's
+        change cannot be read."""
+        change, rewritten = self.main_change(batch, head)
+        if change is None:
+            return None, rewritten
+        batch_ignored = self.side_ignored(
+            QueueGit(self.root).changed_paths(batch.main, str(batch.candidate)),
+            batch.main, str(batch.candidate))
+        shared, meeting = self.overlap(batch, change["paths"], batch_ignored=batch_ignored,
+                                       main_ignored=change["ignored"])
+        common = {"onto": head, "base": batch.main, "paths": change["paths"],
+                  "shared": shared, "meeting": meeting,
+                  "ignored": {"batch": batch_ignored, "main": change["ignored"]}}
+        return common, _disjoint_why(shared, meeting)
+
+    def refused_while_running(self, batch: queue_file.Batch, head: str | None) -> bool:
+        """End a batch whose CI still runs as `the target moved` when its target moved
+        off its base to `head` and the carry's path rule (`carry_rule`) already refuses
+        it, so it is built again now and not when its run is green. Only a batch whose
+        base is an ancestor of `head` is asked, which leaves out one stacked on a batch
+        that has not landed or that landed carried, and only one built of no red batch's
+        group (no `source`), so a hunt's halves keep their run; one the rule carries, or
+        whose rule git cannot read, goes on. The refusal is recorded as a `carry` with
+        `reading` pending. Whether the batch ended."""
+        if (head is None or head == batch.main or self.declared is None or self.short
+                or batch.source or batch.id in self.carry_held):
+            return False
+        git = QueueGit(self.root)
+        try:
+            if not (git.present([batch.main]) and git.is_ancestor(batch.main, head)):
+                return False
+            common, why = self.carry_rule(batch, head)
+        except GitError:
+            return False
+        if common is None or why is None:
+            return False
+        self.record_carry(batch, carried=False, why=why, reading=ci.PENDING, **common)
+        self.say(f"lander of {self.repo}: batch {batch.id}: the target moved to "
+                 f"{head[:12]} and its change can't be carried past the batch's ({why}); "
+                 "building it again without waiting for its run")
+        self.end_moved(batch)
+        return True
 
     def settle_carry(self, batch: queue_file.Batch, head: str, commit: str, common: dict,
                      check: dict, check_why: str | None, machine: str | None) -> str | None:
@@ -4748,8 +4819,11 @@ class _Pass:
 
     def ready_check_place(self, place: Path, commit: str, what: str) -> bool:
         """The worktree at `place` (the carry's, or the local check's), made when missing,
-        detached at `commit` with nothing git doesn't ignore; False, said, while a process
-        `what` left there can't be ended."""
+        detached at `commit` with nothing git doesn't ignore, and, in a project with
+        `generated_files`, what its first command installs there for the lockfiles at
+        `commit` (`rebuilding.install`). False, said, while a process `what` left there
+        can't be ended, or when the install fails: the fault is the lander's place, not
+        the batch's, so the check starts at a later pass."""
         if places.worktree_git_dir(place) is None:
             git = QueueGit(self.root)
             git.run_git("worktree", "prune")
@@ -4764,6 +4838,15 @@ class _Pass:
         there = QueueGit(place)
         there.run_git("checkout", "--quiet", "--force", "--detach", commit)
         there.run_git("clean", "-fdq")
+        generated_files = own.generated_files(self.settings, self.repo)
+        if generated_files is None:
+            return True
+        why, _output = rebuilding.install(place, generated_files)
+        if why is not None:
+            self.say(f"lander of {self.repo}: the first command of generated_files could "
+                     f"not install in {place} at {commit[:12]}: {why}; the check starts at "
+                     "a later pass")
+            return False
         return True
 
     def side_ignored(self, paths, base: str, head: str) -> list[str]:
@@ -5798,23 +5881,49 @@ def _runs(event: dict) -> str:
 
 
 def owed_heads(queue: queue_file.Queue) -> list[str]:
-    """The target's heads the lander pushed for a full run and has neither read nor
-    given up since, oldest push first."""
+    """The target's heads owed a read, oldest first, none of them read to its end: each
+    the lander pushed for a full run and has not given up since, and each whose full run
+    was read going, by hand or on a schedule as much as by the lander. A head read going
+    is owed while its newest read says a run is there (anything but `absent`) and no
+    full run of the target, at any head, has been read to its end since it was first
+    read so: a newer result already says what the target is, and an older one recorded
+    after it would turn it."""
     first: dict[str, int] = {}
-    for index, one in enumerate(queue.head_runs):
-        head = str(one.get("head"))
-        if one.get("kind") == GAVE_UP:
+    pushed: set[str] = set()
+    going: dict[str, int] = {}
+    ended = -1
+    for index, one in enumerate(queue.events):
+        if one.get("event") in (queue_file.GREEN, queue_file.RED):
+            ended = index
+            continue
+        if one.get("event") != queue_file.RUN or not one.get("head") or one.get("batch"):
+            continue
+        head, kind = str(one.get("head")), one.get("kind")
+        if kind == GAVE_UP:
             first.pop(head, None)
-        elif one.get("kind") == PUSHED and head not in first:
-            first[head] = index
+            pushed.discard(head)
+            going.pop(head, None)
+            continue
+        if kind == PUSHED:
+            pushed.add(head)
+            first.setdefault(head, index)
+        elif kind == READ and one.get("reading") == ci.ABSENT:
+            going.pop(head, None)
+            if head not in pushed:
+                first.pop(head, None)
+        elif kind == READ:
+            going.setdefault(head, index)
+            first.setdefault(head, index)
     return [head for head in sorted(first, key=first.__getitem__)
-            if queue.main_at(head) is None]
+            if queue.main_at(head) is None
+            and (head in pushed or going.get(head, ended) > ended)]
 
 
 def main_owed(queue: queue_file.Queue) -> bool:
-    """Whether a head the lander pushed is still owed a read (`owed_heads`), so the
-    lander stays. Each one is read or given up within one full run, or two
-    `ABSENT_S` windows after its pushes."""
+    """Whether a head is still owed a read (`owed_heads`), so the lander stays. A head
+    the lander pushed is read or given up within one full run, or two `ABSENT_S`
+    windows after its pushes; one read going is read until its run ends, its read says
+    no run is there, or a newer full run is read first."""
     return bool(owed_heads(queue))
 
 
@@ -5846,9 +5955,9 @@ def _never_pushed_out(runs: list[dict]) -> bool:
 
 
 def _first_line(said) -> str:
-    """The first non-blank line of a refusal's words."""
-    return next((line.strip() for line in str(said or "").splitlines() if line.strip()),
-                "no words given")
+    """The line that quotes a refusal's words: its first `repo:` line, else its first
+    non-blank line (`checking.refusal_line`)."""
+    return checking.refusal_line(said) or "no words given"
 
 
 def _where(name: str, settings) -> write.Where:

@@ -285,6 +285,29 @@ def test_read_line_skips_what_is_not_the_answer():
     assert remote.read_line(b'{"no": "v"}\n') is None
 
 
+def test_the_ssh_session_starts_with_a_copy_of_this_process_s_env(monkeypatch):
+    """The ssh client gets the environment the command was given, as a mapping of its
+    own, as when the user types ssh."""
+    import subprocess
+
+    seen = []
+    real = subprocess.Popen
+
+    def popen(argv, *args, **kwargs):
+        seen.append(kwargs.get("env"))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setenv("REMOTE_SESSION_NOTE", "from-the-caller")
+    code = ("import json, os, sys\nsys.stdin.read()\n"
+            "print(json.dumps({'v': 1, 'note': os.environ.get('REMOTE_SESSION_NOTE')}))\n")
+    with remote._Session([sys.executable, "-c", code], b"{}") as session:
+        found = session.next_object(30)
+        assert session.wait() == 0
+    assert seen == [dict(os.environ)] and seen[0] is not os.environ
+    assert found == {"v": 1, "note": "from-the-caller"}
+
+
 # -- the far side ---------------------------------------------------------------------------
 
 

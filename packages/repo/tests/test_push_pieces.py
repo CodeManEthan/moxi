@@ -13,8 +13,9 @@ import pytest
 
 import moxi_repo
 from moxi_repo import _records, cli, committer
+from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, git, head, problems
-from tests.test_commit_records import is_open, push_key
+from tests.test_commit_records import doctor_records, is_open, push_key
 from tests.test_committer import deny, make_remote, remote_head, spec, write
 
 pytestmark = POSIX_ONLY
@@ -367,6 +368,31 @@ def test_a_piece_that_cannot_be_cut_doubles_its_limit_up_to_the_cap(demo, clock,
     assert entry(repo)["push_step"] == {"main": {"slow": 4}}
     assert is_open(push_key(repo)) == {"record", "ledger"}
     assert remote_head(bare) == start
+
+
+def test_a_push_past_its_limit_gives_the_command(demo, clock, monkeypatch):
+    """At the last limit the record's way on is the command that pushes the branch once by
+    hand; run as it stands, it sends the branch, and the next pass closes the record."""
+    repo, bare = pushed_repo(demo)
+    shas = pile(repo, 1)
+    set_step(repo, {"slow": committer.MAX_SLOW})
+    Cap(monkeypatch, clock, 0)
+    result = run(repo)
+    assert result.push_error == ("main: origin did not answer within 1920 s while sending "
+                                 "1 commit of main")
+    fix = doctor_records()[push_key(repo)]["fix"]
+    lead, _, rest = fix.partition(": ")
+    command, _, then = rest.partition("; ")
+    assert lead == "push it once by hand, which has no time limit"
+    assert command == (f"git -C {quote_arg(repo)} push origin "
+                       "refs/heads/main:refs/heads/main")
+    assert then == "the first pass after 300 s then finds it sent"
+    assert subprocess.run(command, shell=True, check=False).returncode == 0
+    assert remote_head(bare) == shas[-1]
+    clock[0] += 301
+    result = run(repo)
+    assert result.push_error is None
+    assert is_open(push_key(repo)) == set()
 
 
 def test_a_raised_limit_comes_down_only_on_a_push_under_half_the_next_lower_one(
