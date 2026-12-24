@@ -227,7 +227,8 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
                          age_hours=machine_settings.age_hours, tar_bytes=tree.size, **names)
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=dict(os.environ))
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
     progress = _Progress()
@@ -386,7 +387,7 @@ def _session(machine, payload: bytes, timeout_s: float, nonce: str) -> int:
     """Run the far session; its code is the far exit line's, or 255 without one."""
     try:
         child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
+                                 stderr=subprocess.PIPE, env=dict(os.environ))
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
     exit_filter = _ExitFilter(nonce, _stderr_out())
@@ -444,7 +445,8 @@ def _remove(machine, work_dir: str, run_dir: str) -> tuple[bool, str]:
     payload = far.script(machine.os, "remove", work_dir=work_dir, run_dir=run_dir)
     try:
         done = subprocess.run(_argv(machine), input=far.packet(payload),
-                              capture_output=True, timeout=REMOVE_TIMEOUT_S, check=False)
+                              capture_output=True, timeout=REMOVE_TIMEOUT_S, check=False,
+                              env=dict(os.environ))
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     if done.returncode == 0:
