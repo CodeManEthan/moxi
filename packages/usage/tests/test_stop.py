@@ -19,6 +19,8 @@ from moxi_usage import mark, stop, thresholds
 from conftest import write_config
 
 SESSION = "0190b000-0000-7000-8000-0000000004d1"
+#: The stop's own limit for a git asked for HEAD, which the `repo` fixture lengthens.
+HEAD_READ_S = stop.HEAD_READ_S
 AGENT = "a0190b00000004d1"
 NOW = 1793400000.0
 
@@ -1390,6 +1392,8 @@ def repo(where, monkeypatch):
     open(empty, "w").close()
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", empty)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # What a read of HEAD decides is tested here, not how soon a busy machine's git answers.
+    monkeypatch.setattr(stop, "HEAD_READ_S", 30.0)
     git(where.work, "init", "-q")
     commit(where.work)
     return where
@@ -1630,7 +1634,7 @@ def test_a_commit_before_the_crossing_is_the_baseline_and_latches_nothing(repo):
 
 def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeypatch):
     run = ClaudeRun()
-    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
     env = commit_env(repo, switch_on=False)
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x", env=env) is None
@@ -1641,7 +1645,7 @@ def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeyp
 
 def test_with_no_stop_mark_the_switch_reads_no_head(repo, monkeypatch):
     run = ClaudeRun()
-    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
     env = {**stamps(repo, "1.5x"), stop.STOP_AT_COMMIT_ENV: "1"}
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x", env=env) is None
@@ -1653,7 +1657,7 @@ def test_a_head_that_cannot_be_read_latches_nothing(repo, monkeypatch, fails):
     real = stop.read_head
     reads = iter([fails != "current", fails != "baseline"])
     monkeypatch.setattr(stop, "read_head",
-                        lambda cwd: real(cwd) if next(reads) and fails != "all" else None)
+                        lambda *a: real(*a) if next(reads) and fails != "all" else None)
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x") is None
     commit(repo.work)
@@ -1833,6 +1837,127 @@ def test_two_sessions_share_no_baseline(repo):
     assert stop.decide(again) is None                     # its own first read is the new one
 
 
+# --- the commit switch, the record before git ---------------------------------------------
+
+@pytest.fixture()
+def hung_git(repo, monkeypatch):
+    """`on()` puts a program that never answers in git's place, under the stop's own
+    limit; `off()` gives git back. `limits` holds the limit each one was started with."""
+    import sys
+
+    from moxi import proc
+
+    real, limits = proc.run, []
+
+    def run(argv, **options):
+        limits.append(options["timeout_s"])
+        return real([sys.executable, "-c", "import time; time.sleep(60)"], **options)
+
+    def on():
+        monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+        monkeypatch.setattr(proc, "run", run)
+
+    def off():
+        monkeypatch.setattr(proc, "run", real)
+        monkeypatch.setattr(stop, "HEAD_READ_S", 30.0)
+
+    return SimpleNamespace(on=on, off=off, limits=limits)
+
+
+def asked(where, run, call_id):
+    """turns' answer for the run's call `call_id` from a process of its own, the stop's
+    judge held to its own time."""
+    from moxi_turns.guards import ToolCall
+    from moxi_turns.guards.run import GuardRunner
+
+    stop.reset()
+    env = commit_env(where)
+    call = ToolCall(run.harness, SESSION, None, "Grep", call_id, {"pattern": "x"},
+                    where.work, run.path, env)
+    runner = GuardRunner(run.harness, env=env, settings=lambda: ([], 3000), watched=False,
+                         warms=False, record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        runner.load_judges(call, [stop.GUARD_ID])
+        return runner.ask(call, [stop.GUARD_ID])
+    finally:
+        runner.close()
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_the_hard_mark_is_decided_before_git_is_asked(repo, hung_git, make):
+    run = make()
+    run.request(settles_at("1.5x"), "call_x")
+    hung_git.on()
+    answer = asked(repo, run, "call_x")
+    assert answer.deny is not None and "past its stop mark" in answer.deny
+    assert answer.breaks == () and hung_git.limits == []
+    assert stop.latched(run.harness, SESSION)["mark"] == "1.5x"
+
+
+def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert asked(repo, run, "call_x").judged == (stop.GUARD_ID,)
+    before = kept(run)
+    assert before["baselines"]
+    commit(repo.work)                                     # call_x commits
+    run.request(crossing_tokens() + 500, "call_y")
+    hung_git.on()
+    answer = asked(repo, run, "call_y")
+    assert (answer.deny, answer.breaks, answer.judged) == (None, (), (stop.GUARD_ID,))
+    [limit] = hung_git.limits
+    assert 0 < limit < HEAD_READ_S < 0.5
+    assert kept(run) == before
+    hung_git.off()
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert "past its stop mark" in asked(repo, run, "call_z").deny
+
+
+@pytest.mark.parametrize("alone_each", [False, True])
+@pytest.mark.parametrize("shown_late", [False, True])
+def test_a_head_not_known_between_two_known_ones_leaves_the_baseline(
+        repo, monkeypatch, alone_each, shown_late):
+    judge = alone if alone_each else judged
+    run, real = CodexRun(), stop.read_head
+    run.calls("call_x")
+    if not shown_late:
+        run.count(crossing_tokens())
+    assert judge(repo, run, "call_x") is None
+    commit(repo.work)                                     # call_x commits
+    if shown_late:
+        run.count(crossing_tokens())
+    run.calls("call_y")
+    monkeypatch.setattr(stop, "read_head", lambda *a: None)
+    before = kept(run)
+    assert judge(repo, run, "call_y") is None
+    assert kept(run) == before
+    monkeypatch.setattr(stop, "read_head", real)
+    run.count(crossing_tokens() + 500)
+    run.calls("call_z")
+    assert judge(repo, run, "call_z") is not None
+
+
+def test_a_call_shown_under_the_mark_as_it_is_judged_keeps_no_read(repo):
+    run = ClaudeRun()
+    for n in range(3):
+        run.request(41_000, f"call_{n}")
+        assert judged(repo, run, f"call_{n}") is None
+    assert stop._record_readers["claude", SESSION].commits.heads == {}
+
+
+def test_a_call_whose_record_could_not_be_read_keeps_the_head_before_it(repo):
+    run = ClaudeRun()
+    os.rename(run.path, run.path + ".away")
+    with pytest.raises(Exception):  # noqa: B017 - whatever the read raises
+        judged(repo, run, "call_x")
+    os.rename(run.path + ".away", run.path)
+    commit(repo.work)                                     # call_x commits
+    run.request(crossing_tokens(), "call_x")
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is not None
+
+
 START, NEXT = ("/g", "a" * 40), ("/g", "b" * 40)
 CROSSED = (90, 80, "m", None)
 
@@ -1872,6 +1997,29 @@ def test_a_read_another_process_dropped_does_not_come_back_as_a_baseline(tmp_pat
     late.request(None)
     late.record_head(NEXT)
     assert set(json.loads(path.read_bytes())["heads"]) == {"x"}
+
+
+def test_a_head_not_known_fixes_and_clears_nothing():
+    made = stop.CommitWatch()
+    made.before_call("x2", START)
+    made.before_call("x1", None)
+    made.call("x1")
+    made.request(CROSSED)
+    assert made.record_head(None) is False
+    assert (made.baselines, made.heads) == (None, {"x2": START})
+    made.call("x2")                                       # x2 ran, and committed
+    made.before_call("y", NEXT)
+    assert made.record_head(NEXT) is True
+
+
+def test_a_call_judged_again_after_a_head_not_known_keeps_the_read_it_then_gets():
+    made = stop.CommitWatch()
+    made.before_call("x", None)
+    made.before_call("x", START)
+    made.before_call("x", NEXT)                           # the first known one stands
+    made.call("x")
+    made.request(CROSSED)
+    assert made.record_head(NEXT) is True
 
 
 def test_a_record_read_again_from_its_start_keeps_the_baselines_on_disk(tmp_path):
@@ -1959,9 +2107,10 @@ def test_read_head_ends_a_git_that_gives_no_answer_at_its_limit_at_once(repo, mo
         raise subprocess.TimeoutExpired(argv, options["timeout_s"])
 
     monkeypatch.setattr(proc, "run", run)
-    assert stop.read_head(repo.work) is None
+    assert stop.read_head(repo.work, 0.25) is None
+    assert stop.read_head(repo.work, 0.0) is None         # no time left: none is started
     [options] = seen
-    assert options["timeout_s"] == stop.HEAD_READ_S == 2.0
+    assert options["timeout_s"] == 0.25
     assert options["grace_s"] == 0
     assert options["no_window"] is True
     assert options["env"] is not None

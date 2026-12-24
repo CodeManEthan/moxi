@@ -31,9 +31,11 @@ database hands a whole message on again whenever one of its rows changes, so the
 takes each tool call, finished request and marker of it once (`Rereads`).
 
 **The commit switch.** A launch that also stamps `MOXI_USAGE_STOP_AT_COMMIT=1` latches at
-its first commit after its stop mark (the warn mark). The guard reads the worktree's
-`HEAD` before every call (`read_head`: `git rev-parse` in the call's folder,
-`HEAD_READ_S` at most) and keeps it by the call's id (`CommitWatch`). The crossing
+its first commit after its stop mark (the warn mark). The record is read first: where it
+shows the hard mark or a compaction past the warn mark, the run latches and no git is
+started. Else the guard reads the worktree's `HEAD` before the call runs (`read_head`:
+`git rev-parse` in the call's folder, ended `HEAD_READ_S` after the check began) and
+keeps it by the call's id (`CommitWatch`). The crossing
 request is the first request the record shows at or past the warn mark, its threshold
 read at that request. Each git directory's baseline is its first `HEAD` read before a
 call made by that request or a later one, so a call in another repository doesn't hide
@@ -42,7 +44,8 @@ latches. So a commit made by a call of the crossing request latches at the next 
 whether the guard reads that request at that call or one call later, and the calls of one
 request share one baseline. Any git directory latches, not only the worktree's: a commit
 in another repository between two of the run's calls there latches, whoever made it. A
-`HEAD` that can't be read latches nothing. The reads and the baselines are also kept in
+`HEAD` that can't be read latches nothing and leaves the reads and baselines as they are;
+the next call reads it again. The reads and the baselines are also kept in
 `STATE/usage/stop/<harness>-<session_id>.heads`, so they hold from one process to the
 next; the sweep that deletes the latches deletes it.
 
@@ -122,8 +125,9 @@ STOP_ROOT_ENV = "MOXI_USAGE_STOP_ROOT"
 #: first commit after its stop mark.
 STOP_AT_COMMIT_ENV = "MOXI_USAGE_STOP_AT_COMMIT"
 SWITCH_ON = "1"
-#: The seconds one read of a worktree's `HEAD` may take.
-HEAD_READ_S = 2.0
+#: The seconds from the start of the stop's check in which a git asked for `HEAD` answers
+#: or is ended: less than the check's own time, which ending git and the rest need too.
+HEAD_READ_S = 0.4
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -669,6 +673,9 @@ def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
     """The first hard request or post-warn compaction in the record gained by `call`, as
     `(mark, tokens, threshold, model, at, estimate)`, `estimate` what an estimated mark
     rested on (`moxi_usage.estimates.record`) or None."""
+    import time
+
+    head_by = time.monotonic() + HEAD_READ_S
     harness = call.harness
     session_id = call.session_id
     key = (harness, session_id)
@@ -677,22 +684,44 @@ def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
         if reader is None:
             reader = _record_readers[key] = _RecordReader(harness)
     with reader.lock:
-        return _read_cause_locked(reader, call, hard_mark, session_env, env)
+        return _read_cause_locked(reader, call, hard_mark, session_env, env, head_by)
 
 
-def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
-                       env) -> tuple | None:
-    """`_read_cause` with the run's reader held. Raises `Unchecked` when the record can't
-    be found or a mark it needs can't be worked out (the module's "What raises")."""
+def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env, env,
+                       head_by: float) -> tuple | None:
+    """`_read_cause` with the run's reader held, `HEAD` read by the monotonic time
+    `head_by`. Raises `Unchecked` when the record can't be found or a mark it needs can't
+    be worked out (the module's "What raises")."""
+    import time
+
     from .mark import selected
 
     warn_mark = selected(session_env)[0]
-    watch, head = None, None
+    watch, head, cause = None, None, None
     if warn_mark is not None and has_commit_switch(session_env):
         watch = reader.commits = reader.commits or CommitWatch(
             heads_file(call.harness, call.session_id, env))
-        head = read_head(getattr(call, "cwd", None))
-        watch.before_call(getattr(call, "tool_use_id", None), head)
+    try:
+        cause = _record_cause(reader, call, hard_mark, warn_mark, watch, env)
+    finally:
+        # A record that couldn't be read may show this call later, so its read is kept.
+        if watch is not None and cause is None:
+            head = read_head(getattr(call, "cwd", None), head_by - time.monotonic())
+            watch.before_call(getattr(call, "tool_use_id", None), head)
+    if cause is None and watch is not None and watch.record_head(head):
+        tokens, limit, model, kept = watch.crossing
+        cause = (warn_mark, tokens, limit, model, time.time(), kept)
+    if cause is None:
+        why = reader.unworked or reader.unjudged
+        if why is not None:
+            raise _unchecked("mark", why)
+    return cause
+
+
+def _record_cause(reader: _RecordReader, call, hard_mark: str, warn_mark: str | None,
+                  watch: CommitWatch | None, env) -> tuple | None:
+    """`_read_cause`'s answer from the record alone, `watch` told of the calls and
+    requests it gained."""
     source = _record_source(reader, call)
     from moxi_sessions import api as sessions
 
@@ -784,15 +813,6 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     for request_id in batch.closed:
         reader.open_ids.discard(request_id)
     reader.cursor = batch.cursor
-    if cause is None and watch is not None and watch.record_head(head):
-        tokens, limit, model, kept = watch.crossing
-        import time
-
-        cause = (warn_mark, tokens, limit, model, time.time(), kept)
-    if cause is None:
-        why = reader.unworked or reader.unjudged
-        if why is not None:
-            raise _unchecked("mark", why)
     return cause
 
 
@@ -821,18 +841,20 @@ def has_commit_switch(session_env) -> bool:
     return session_env.get(STOP_AT_COMMIT_ENV) == SWITCH_ON
 
 
-def read_head(cwd) -> tuple[str, str] | None:
+def read_head(cwd, timeout_s: float | None = None) -> tuple[str, str] | None:
     """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
     rev-parse --absolute-git-dir HEAD` run there by the core's `moxi.git.run`, ended at
-    once at `HEAD_READ_S`; None when it can't be read, whatever the reason. The folder
-    decides the repository, not a `GIT_DIR` in this process's environment."""
-    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+    once at `timeout_s` (`HEAD_READ_S` when None); None when it can't be read, whatever
+    the reason, and with no time left no git is started. The folder decides the
+    repository, not a `GIT_DIR` in this process's environment."""
+    timeout_s = HEAD_READ_S if timeout_s is None else timeout_s
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or timeout_s <= 0:
         return None
     from moxi import git
 
     try:
         answer = git.run(cwd, "rev-parse", "--absolute-git-dir", "HEAD",
-                         timeout_s=HEAD_READ_S, grace_s=0)
+                         timeout_s=timeout_s, grace_s=0)
     except (OSError, ValueError):                         # a NUL in `cwd`
         return None
     lines = answer.text.splitlines() if answer.ok else []
@@ -847,15 +869,17 @@ def read_head(cwd) -> tuple[str, str] | None:
 class CommitWatch:
     """The commit switch's reading of one run.
 
-    `before_call` keeps the `HEAD` read before each call by the call's id. The record's
-    tool calls (`call`) wait for the request that made them (`request`): a call comes
-    before its request in both Claude's and Codex's records. A request with a `crossing`
+    The record's tool calls (`call`) wait for the request that made them (`request`): a
+    call comes before its request in both Claude's and Codex's records. `before_call`
+    keeps the `HEAD` read before each call by the call's id, unless the record has just
+    shown that call's request to be under the mark. A request with a `crossing`
     (context, threshold, model and, for the stop guard, what an estimated mark rested on)
     at or past the stop mark is the crossing request; until
     then the reads of the calls each request made are dropped. `record_head` fixes one
     baseline per git directory: the first read in that directory before a call of the
     crossing request or a later one, else the first read there it is given. It answers
-    whether the current read is a different commit from its git directory's baseline.
+    whether the current read is a different commit from its git directory's baseline. A
+    `HEAD` that isn't known (None) is not kept and fixes, moves and drops nothing.
 
     With a `path` the reads, and once fixed the baselines and the crossing, are also kept
     in that file, which a new watch starts from. A process writes it at its first call
@@ -867,12 +891,14 @@ class CommitWatch:
     counts as none, and one that can't be written leaves the watch in memory (each logged
     once)."""
 
-    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baselines", "path",
-                 "make", "known", "kept")
+    __slots__ = ("heads", "pending", "dropped", "crossed", "crossing", "after",
+                 "baselines", "path", "make", "known", "kept")
 
     def __init__(self, path=None, make=None):
-        self.heads: dict[str, tuple[str, str] | None] = {}
+        self.heads: dict[str, tuple[str, str]] = {}
         self.pending: list[str] = []
+        #: The calls under the mark the record showed since the last `before_call`.
+        self.dropped: set[str] = set()
         self.crossed = False
         self.crossing: tuple | None = None
         self.after: list[str] = []
@@ -887,9 +913,12 @@ class CommitWatch:
             self._merge(self._load())
 
     def before_call(self, call_id, head: tuple[str, str] | None) -> None:
-        """Keep the read made before the call `call_id` (the first, if judged twice)."""
-        if self.baselines is None and isinstance(call_id, str) and call_id:
+        """Keep the read made before the call `call_id` (the first known, if judged
+        twice)."""
+        if (head is not None and self.baselines is None and isinstance(call_id, str)
+                and call_id and call_id not in self.dropped):
             self.heads.setdefault(call_id, head)
+        self.dropped.clear()
 
     def call(self, call_id) -> None:
         """A tool call the record shows."""
@@ -907,6 +936,7 @@ class CommitWatch:
         else:
             for call_id in self.pending:
                 self.heads.pop(call_id, None)
+            self.dropped.update(self.pending)
         self.pending = []
 
     def restart(self) -> None:
@@ -919,17 +949,20 @@ class CommitWatch:
     def record_head(self, head: tuple[str, str] | None) -> bool:
         """Take `head`, the read before this call, fixing the baselines when the
         crossing's calls first show and a git directory's baseline at its first read;
-        return whether `head` is a commit past its git directory's baseline."""
+        return whether `head` is a commit past its git directory's baseline. For None it
+        does nothing."""
+        if head is None:
+            return False
         if self.path is not None and self._has_news(head):
             self._keep(head)
         else:
             self._settle(head)
-        if self.baselines is None or head is None:
+        if self.baselines is None:
             return False
         git_dir, commit = head
         return self.baselines[git_dir] != commit
 
-    def _settle(self, head: tuple[str, str] | None) -> None:
+    def _settle(self, head: tuple[str, str]) -> None:
         """Fix what the reads so far fix (`record_head`)."""
         if self.baselines is None:
             if not self.crossed or not self.after:
@@ -941,18 +974,17 @@ class CommitWatch:
                     self.baselines.setdefault(read[0], read[1])
             self.heads.clear()
             self.after = []
-        if head is not None:
-            self.baselines.setdefault(head[0], head[1])
+        self.baselines.setdefault(head[0], head[1])
 
-    def _has_news(self, head: tuple[str, str] | None) -> bool:
+    def _has_news(self, head: tuple[str, str]) -> bool:
         """Whether the next process needs more than the file holds."""
         if self.baselines is not None:
-            return head is not None and head[0] not in self.baselines
+            return head[0] not in self.baselines
         if self.crossed and self.after:
             return True
-        return not self.kept and (bool(self.known) or any(self.heads.values()))
+        return not self.kept and bool(self.known or self.heads)
 
-    def _keep(self, head: tuple[str, str] | None) -> None:
+    def _keep(self, head: tuple[str, str]) -> None:
         """`_settle` with what the file holds, and write the outcome there."""
         settled = []
 
@@ -1012,8 +1044,7 @@ class CommitWatch:
     def _bytes(self) -> bytes:
         import json
 
-        heads = [(call_id, head) for call_id, head in self.heads.items() if head is not None]
-        heads = dict(heads[-HEADS_KEPT:])
+        heads = dict(list(self.heads.items())[-HEADS_KEPT:])
         self.known = set(heads)
         body = {"schema": HEADS_SCHEMA, "heads": heads, "baselines": self.baselines,
                 "crossing": None if self.baselines is None else self.crossing}
