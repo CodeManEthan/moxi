@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New public module `moxi.git`: `run(root, *args)` runs git and returns an `Answer` that
+  tells five things apart: git exited 0, git failed, the folder is in no repository (with
+  `tell_no_repo=True`), git ran out of time, and git couldn't be started. The folder given
+  decides the repository, whatever `GIT_DIR` and its like say, and git asks no question
+  unless `asks=True`. `env`, `without_repo` and `find` give the environment and the program
+  to code that has to start git itself.
 - `moxi.proc.run` takes `no_window=True`: on Windows the command gets a console with no
   window, so one started by a process without a console opens none. It does nothing
   elsewhere.
