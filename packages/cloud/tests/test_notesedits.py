@@ -682,6 +682,36 @@ def test_a_lost_memory_sends_nothing_a_second_time(session, steps):
     assert "after" in session.at_home().values()
 
 
+BRANCH, LEAVE = "git checkout -q -b mine", "git checkout -q -f main"
+FIRST = ["write a.md first", COMMIT]
+
+
+@pytest.mark.parametrize("steps, has, changes", [
+    ([BRANCH, *FIRST, LEAVE], "newer", {"a.md": "newer", "a.copy-2.md": "first"}),
+    ([BRANCH, *FIRST, "write a.md second", COMMIT, LEAVE], "newer",
+     {"a.md": "newer", "a.copy-2.md": "second"}),
+    ([BRANCH, *FIRST, LEAVE], None, {"a.md": "first"}),
+    ([BRANCH, *FIRST, "write a.md second", COMMIT, LEAVE], None, {"a.md": "second"}),
+    (["upstream a=up", "git pull -q --ff-only origin main", *FIRST], None,
+     {"a.md": "first"}),
+    ([*FIRST, "write a.md newer"], "newer", {"a.md": "newer"}),
+    ([*FIRST, "write a.md newer", COMMIT, "write a.md last"], "newer", {"a.md": "last"}),
+], ids=["left", "left after two", "home has the base's", "home has the base's, two",
+        "home has the base's, a newer main", "replaced in the file", "replaced and edited again"])
+def test_a_lost_memory_puts_no_older_text_over_a_newer_one(session, steps, has, changes):
+    base = dict(session.home.texts)
+    texts = dict(base)
+    if has:
+        write(session.path / "newer", body(has))
+        texts["notes/a.md"] = said(session.path, "hash-object", "-w", "newer").strip()
+        (session.path / "newer").unlink()
+    session.run(steps)
+    for held in (frozenset(texts.values()), frozenset()):
+        session.begin(held, notesedits.Home(dict(texts), base, dict(texts)))
+        session.look()
+        assert session.at_home() == expected(changes)
+
+
 def test_a_deletion_cut_off_before_it_was_remembered_can_be_taken_back(session):
     session.look()
     remembered = session.memory

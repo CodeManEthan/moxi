@@ -40,13 +40,25 @@ def token():
     return "".join(("gh", "p_", *(rng.choice(letters) for _ in range(36))))
 
 
-def export(tmp_path, name="api", text="hello\n", more=()):
-    """An export's bare remote, with the notes a.md and `more`, and a session's clone."""
-    bare = tmp_path / "remotes" / f"{name}.git"
-    bare.parent.mkdir(exist_ok=True)
-    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
-    made = tmp_path / "remotes" / f"{name}-made"
-    git("clone", "-q", str(bare), str(made), cwd=tmp_path)
+#: The folder this session's exports are made in once, each to be copied by `export`.
+MADE = {}
+#: What a made export's clones have as origin's address, until a copy's own is written.
+NO_ADDRESS = "no-address"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def made_exports(tmp_path_factory):
+    MADE["top"] = tmp_path_factory.mktemp("exports")
+    yield
+    MADE.clear()
+
+
+def make_export(top, name, text, more):
+    """An export in `top`: its bare remote, the clone that made it and a session's clone."""
+    bare, made, clone = (top / part for part in ("bare", "made", "clone"))
+    top.mkdir()
+    git("init", "-q", "--bare", "--template=", "-b", "main", str(bare), cwd=top)
+    git("clone", "-q", "--template=", str(bare), str(made), cwd=top)
     (made / "notes").mkdir()
     (made / "notes" / "a.md").write_text(text)
     for note in more:
@@ -55,12 +67,26 @@ def export(tmp_path, name="api", text="hello\n", more=()):
         "format": 1, "name": name, "made": "2026-01-01T00:00:00Z", "source": "x",
         "files": 1, "left_out": 0, "include_binaries": False, "catalogue": []}))
     git("add", "-A", cwd=made)
-    for text in ("export", "export again", "export once more"):
-        git("commit", "-q", "--allow-empty", "-m", text, cwd=made)
+    for message in ("export", "export again", "export once more"):
+        git("commit", "-q", "--allow-empty", "-m", message, cwd=made)
     git("push", "-q", "origin", "main", cwd=made)
-    clone = tmp_path / "work" / name
-    clone.parent.mkdir(exist_ok=True)
-    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    git("clone", "-q", "--template=", str(bare), str(clone), cwd=top)
+    for path in (made, clone):
+        git("remote", "set-url", "origin", NO_ADDRESS, cwd=path)
+
+
+def export(tmp_path, name="api", text="hello\n", more=()):
+    """An export's bare remote, with the notes a.md and `more`, and a session's clone."""
+    key = (name, text, more)
+    if key not in MADE:
+        MADE[key] = MADE["top"] / str(len(MADE))
+        make_export(MADE[key], *key)
+    remotes, clone = tmp_path / "remotes", tmp_path / "work" / name
+    bare = remotes / f"{name}.git"
+    for part, path in (("bare", bare), ("made", remotes / f"{name}-made"), ("clone", clone)):
+        shutil.copytree(MADE[key] / part, path)
+        config = path / ("config" if part == "bare" else ".git/config")
+        config.write_text(config.read_text().replace(NO_ADDRESS, json.dumps(str(bare))))
     return bare, clone
 
 
@@ -563,6 +589,39 @@ def test_a_clone_that_fetches_one_branch_counts_its_pushes(tmp_path, clock):
     assert "push_error" not in info and info["waiting"] == {}
 
 
+def test_a_count_git_cannot_give_never_reads_as_pushed(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    helper = linked(clone)
+    write(helper, "one.md")
+    away(bare)
+    error = row(passes(clone), helper)["push_error"]
+    run = watch.git.run
+
+    def refuses(args, **how):
+        if args[:2] == ["rev-list", "--count"]:
+            return watch.git.Ran(128, err="fatal: not today")
+        return run(args, **how)
+
+    monkeypatch.setattr(watch.git, "run", refuses)
+    # A failed push stays one, though nothing was tried.
+    clock.at += 5
+    info = row(passes(clone), helper)
+    assert info["push_error"] == error and list(info["waiting"]) == ["notes/one.md"]
+    assert "git can't say what of notes-cloud/" in info["reason"]
+    assert any(line.endswith(f": {info['reason']}") for line in watch.doctor_lines())
+    # It is still pushed, and a gone clone's tree stays until git can say so.
+    back(bare)
+    clock.at += 61
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    state = passes(clone)
+    assert "notes/one.md" in on_remote(bare)
+    assert (notestree.trees_dir() / info["id"]).exists()
+    assert "not today" in state["retired"][info["id"]]["reason"]
+    monkeypatch.setattr(watch.git, "run", run)
+    assert passes(clone)["retired"] == {}
+
+
 def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
     bare, clone = export(tmp_path)
     first = loop(clone, {1: lambda: write(clone, "one.md")}, stop_s=30)
@@ -907,6 +966,30 @@ def test_a_lost_state_brings_no_older_text_back(tmp_path):
     lose_state("missing")
     passes(clone)
     assert remote_text(bare, "one.md") == "second"
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_lost_state_puts_no_older_text_over_a_newer_one(tmp_path, monkeypatch, saved):
+    bare, clone = export(tmp_path)
+    git("checkout", "-q", "-b", "claude/x", cwd=clone)
+    write(clone, "one.md", "first\n")
+    commit(clone)
+    write(clone, "one.md", "second\n")
+
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    if saved:
+        passes(clone)
+    else:
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(watch, "_save", killed)
+            passes(clone)
+    git("checkout", "-q", "-f", "main", cwd=clone)
+    lose_state("missing")
+    passes(clone)
+    assert held_texts(bare) == {branches(bare)[0]: {
+        "a.md": "hello", "one.md": "second", "one.copy-2.md": "first"}}
 
 
 def test_a_tree_lost_before_its_commit_is_filled_again(tmp_path, clock):

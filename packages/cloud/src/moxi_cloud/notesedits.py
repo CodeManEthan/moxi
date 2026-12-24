@@ -118,7 +118,7 @@ class Clone:
         return self._tree(commit)[1]
 
     def parents(self, commit: str) -> list[str]:
-        out = self.read("rev-list", "--parents", "-n1", commit).decode("ascii")
+        out = self.read("rev-list", "--parents", "-n1", commit, "--").decode("ascii")
         return out.split()[1:]
 
     def is_ancestor(self, older: str, newer: str | None) -> bool:
@@ -547,7 +547,8 @@ def judge(clone: Clone, look: Look, memory: Memory, home: Home,
     returns what to remember and whether the log's lines alone changed home.
 
     `held_before` is given after the watcher's memory was lost: every text its branch ever
-    held. A line of the log then sends no such text and no deletion."""
+    held, empty when it has no commit of its own. A line of the log then sends no such text,
+    no deletion once the branch has a commit, and no text over a newer one at home."""
     return _Judge(clone, look, memory, home, held_before).run()
 
 
@@ -609,11 +610,24 @@ class _Judge:
         if copy not in self.home.texts and self.home.clash(copy) is None:
             self.home.texts[copy] = text
 
-    def sent_before(self, note: str, text: str | None) -> bool:
-        if self.held_before is None or (text is not None and text not in self.held_before):
+    def sent_before(self, note: str, text: str | None, commit: str) -> bool:
+        """After a loss, whether home got this text of a line's `commit` before, or has
+        the one a later commit or the file has in its place."""
+        if not self.held_before and (self.held_before is None or text is None):
             return False
+        if text is not None and text not in self.held_before:
+            since = {self.look.files.get(note), self.clone.texts(self.look.head).get(note)}
+            if (not any(self.home.holder(note, each) for each in since)
+                    or not self.clone.is_ancestor(commit, self.look.head)):
+                return False
         self.copies[note] = self.home.holder(note, text)
         return True
+
+    def made_from(self, note: str, old: str | None) -> str | None:
+        """The copy a text made from `old` replaces when nothing is remembered: the one that
+        holds `old`, else the note itself while home has it as the base does."""
+        same = self.home.texts.get(note) == self.home.base.get(note)
+        return self.home.holder(note, old) or (note if same else None)
 
     # -- the log
 
@@ -690,12 +704,15 @@ class _Judge:
     def read_one(self, line: Line) -> None:
         self.see((line,))
         if line.kind == "commit":
+            before = self.clone.texts(line.old)
             for note in self.differing(line.old, line.new):
                 text = self.clone.texts(line.new).get(note)
                 if text in self.left_behind.get(note, ()):
                     continue
                 self.touched.add(note)
-                if not self.sent_before(note, text):
+                if not self.sent_before(note, text, line.new):
+                    if self.held_before is not None:
+                        self.copies[note] = self.made_from(note, before.get(note))
                     self.send(note, text)
         elif line.kind == "merge":
             self.merged(self.clone.parents(line.new), line.new)
@@ -726,7 +743,7 @@ class _Judge:
             self.touched.add(note)
             if text is None or any(side.get(note) == text for side in sides[1:]):
                 self.moved(note, result)
-            elif not self.sent_before(note, text):
+            elif not self.sent_before(note, text, result):
                 found = [self.home.holder(note, side.get(note)) for side in sides]
                 found = [copy for copy in found if copy is not None]
                 if found:

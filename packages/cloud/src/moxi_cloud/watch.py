@@ -191,7 +191,7 @@ def _tip_text(clone: str, path: str) -> str | None:
         return None
     for each in dict.fromkeys((path, notesedits.copied_from(path))):
         try:
-            done = subprocess.run(["git", "show", f"{ref}:{each}"], cwd=clone,
+            done = subprocess.run(["git", "show", f"{ref}:{each}", "--"], cwd=clone,
                                   capture_output=True, timeout=15)
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -266,8 +266,8 @@ def _has_foreign_commit(tree: notestree.Tree) -> bool:
     """True when the tree's branch holds a commit since its base that the watcher didn't
     both author and commit, or git can't say: it would be pushed unscanned. Each email is
     printed in `<>`, so an empty one is still a line."""
-    ran = git.run(["log", "--format=<%ae>%n<%ce>", f"{tree.base}..refs/heads/{tree.branch}"],
-                  cwd=tree.path)
+    ran = git.run(["log", "--format=<%ae>%n<%ce>", f"{tree.base}..refs/heads/{tree.branch}",
+                   "--"], cwd=tree.path)
     own = f"<{_author(tree)[1]}>"
     return not ran.ok or any(line != own for line in ran.out.splitlines())
 
@@ -288,14 +288,21 @@ def _pushed(work_dir, branch: str, pushed_tip: str | None) -> str | None:
             or (_tip(work_dir, pushed_tip) if pushed_tip else None))
 
 
-def _unpushed(work_dir, branch: str, pushed_tip: str | None) -> int:
-    """How many commits on `branch` its remote doesn't have. For a branch never pushed,
-    those on none of the remote's branches."""
-    there = _pushed(work_dir, branch, pushed_tip)
-    ref = f"refs/heads/{branch}"
+def _note_pushed(info: dict, tree: notestree.Tree) -> bool:
+    """Returns whether the remote has every commit of the tree's branch; for a branch never
+    pushed, whether they are all on the remote's other branches. When git can't say, it
+    hasn't, and the row's `reason` gets to say so."""
+    there = _pushed(tree.path, tree.branch, info.get("pushed_tip"))
+    ref = f"refs/heads/{tree.branch}"
+    # Without the `--`, git first looks for a file of that name, which fails on Windows
+    # where the whole path gets too long.
     ran = git.run(["rev-list", "--count", *((f"{there}..{ref}",) if there else
-                                           (ref, "--not", "--remotes=origin"))], cwd=work_dir)
-    return int(ran.out) if ran.ok else 0
+                                           (ref, "--not", "--remotes=origin")), "--"],
+                  cwd=tree.path)
+    if not ran.ok:
+        info.setdefault("reason", f"git can't say what of {tree.branch} isn't pushed "
+                                  f"({ran.line()})")
+    return ran.ok and ran.out == "0"
 
 
 def _is_data_repo(clone_path: str, env) -> bool:
@@ -450,8 +457,8 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
     tip = clone.commit(f"refs/heads/{tree.branch}") if tree else base
     if memory is None:
         memory = notesedits.Memory.first(base)
-        if tip != base:
-            held_before = notestree.ever_held(tree)
+        if tree is not None:
+            held_before = notestree.ever_held(tree) if tip != base else frozenset()
     look = notesedits.read_look(clone, memory)
     base_texts = clone.texts(base)
     before = notestree.load(tree) if tree else dict(base_texts)
@@ -531,14 +538,14 @@ def _save(env, info: dict, *, commit: bool, push: bool, settle: bool,
             and not (notestree.mark_of(info["path"]) == info["mark"]
                      and notesedits.Clone(info["path"]).is_listed())):
         committing = False
-    if committing or (push and _unpushed(tree.path, tree.branch, info.get("pushed_tip"))):
+    if committing or (push and not _note_pushed(info, tree)):
         error = _run_committer(info, tree, commit=committing, push=push,
                                push_retry_s=push_retry_s, unsaved=unsaved)
         if error:
             info["push_error"] = error
             info.setdefault("push_error_since", _now_stamp())
         unsaved = _unsaved(reader, tree, texts)
-    if not error and not _unpushed(tree.path, tree.branch, info.get("pushed_tip")):
+    if not error and _note_pushed(info, tree):
         info.pop("push_error", None)
         info.pop("push_error_since", None)
     # A note that no commit ever held leaves no change to commit when it is deleted. Its
@@ -688,7 +695,7 @@ def _save_retired(env, state: dict, branch_id: str, **how) -> None:
     if _known_default(tree.path, info) is None:
         return
     _save(env, info, **{**how, "settle": False})
-    if not info.get("waiting") and not _unpushed(tree.path, tree.branch, info.get("pushed_tip")):
+    if not info.get("waiting") and _note_pushed(info, tree):
         notestree.remove(tree)
         del state["retired"][branch_id]
 
