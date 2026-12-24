@@ -96,7 +96,8 @@ launcher's queue:
   level at rank 0 with `old_urgent` true, or None for a stage whose open build has
   neither, or that has no open build. A stage with no open build that a park mark covers
   (`mark --park`, its own or its project's) gives the configured level that never runs,
-  at rank 0.
+  at rank 0, unless its build finished: a finished stage gives None whatever mark
+  covers it, as the list leaves it out.
 
 Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
 `check_due` may answer `check-waits-verdict`, and every answer carries `early`.
@@ -517,7 +518,7 @@ def build_levels(stages) -> list[dict | None]:
     ends, in a round that is open. Each answer is None for a stage with no open build, or
     whose open build has neither a level on record nor an urgent mark, apart from a
     stage with no open build that a park mark covers, which is at the level that never
-    runs, rank 0; else
+    runs, rank 0, unless its build finished, which is None whatever mark covers it; else
     `{"level", "as_set", "order", "rank", "configured", "old_urgent"}`. `as_set` is what
     the level declared when it was set (`runs`, `lands_while_paused`, and `side`:
     `before`, `plain` or `after` the plain level), which every reader takes over the
@@ -528,7 +529,7 @@ def build_levels(stages) -> list[dict | None]:
 
     Raises `BadName`, `UnknownProject`, `NoFolder`, `NoRound` or `Unreadable` for a
     round that can't be read, and `Unreadable` for its project's log where a stage with
-    no open build and no mark of its own is asked."""
+    no open build, no finished build and no mark of its own is asked."""
     from . import levels as level_reads
 
     return level_reads.build_levels([(name, stage) for name, stage in stages])

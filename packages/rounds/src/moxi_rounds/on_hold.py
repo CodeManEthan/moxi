@@ -18,7 +18,8 @@ held job nor a held member of a merge queue, and each keeps its own words.
 `of(state, register, stage_id)` is the read: whether a stage is on hold, by whose mark
 or by its level, and under which pointer. It reads two folded logs, the round's and its project's, and no
 file. `of_project(register)` says the same of a project, and `listed(summary, project)`
-gives every stage on hold of a round from the index, with no log read.
+gives every stage on hold of a round from the index, with no log read. A stage whose
+build finished (`finished`) waits for nothing: what lists holds leaves it out.
 """
 
 from __future__ import annotations
@@ -76,6 +77,14 @@ def of(state: states.State, register: states.State | None, stage_id: str) -> Hol
     own = state.hold_marks.get(stage_id)
     marked = _standing(own, None if register is None else register.hold_marks.get(None))
     return marked if marked is not None else by_level(state, stage_id)
+
+
+def finished(state: states.State, stage_id: str) -> bool:
+    """Whether the stage's current build is finished, its finish on record: such a stage
+    waits for nothing, so the list, `show` and the build's level leave its hold out. The
+    index keeps it on the stage's row (`finished`), which `listed` reads."""
+    build = builds.current(state, stage_id)
+    return build is not None and build.ended == builds.FINISHED
 
 
 def by_level(state: states.State, stage_id: str) -> Hold | None:
@@ -157,4 +166,4 @@ def listed_said(held: Iterable[Mapping]) -> str:
 
 
 __all__ = ["STAGE", "PROJECT", "LEVEL", "NEVER", "WORDS", "Hold", "of", "of_project",
-           "by_level", "items", "listed", "said", "listed_said"]
+           "finished", "by_level", "items", "listed", "said", "listed_said"]

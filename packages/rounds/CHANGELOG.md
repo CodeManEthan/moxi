@@ -12,7 +12,8 @@
   or level that runs on a stage a park mark covers writes the stage's `released` mark (a
   rank alone leaves the mark), and a build parked in a running batch is told `finish
   --leave`. `build_levels` gives the level that never runs
-  for a stage with no open build that a park mark covers. The index is derived again.
+  for a stage with no open build that a park mark covers, and None for a stage whose
+  build finished, as the list reads it. The index is derived again.
 
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off

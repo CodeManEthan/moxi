@@ -188,8 +188,7 @@ def _stages(folded: state.State):
         build = builds.current(folded, stage_id)
         own = (() if build is None or build.ended == builds.DROPPED
                else decisions.of_build(folded, build))
-        yield stage_id, {**body, "finished": build is not None
-                         and build.ended == builds.FINISHED,
+        yield stage_id, {**body, "finished": on_hold.finished(folded, stage_id),
                          "decisions": [one.key for one in own]}
 
 

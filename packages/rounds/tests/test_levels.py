@@ -300,3 +300,40 @@ def test_a_projects_log_unread_is_raised_only_where_the_answer_needs_it(a_round)
     assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, PARKED]
     with pytest.raises(Unreadable):
         levels.build_levels([(ROUND, "B3")])
+
+
+
+def landed(path, stage):
+    """The stage's build, landed by the queue and finished, as the lander leaves it."""
+    by_hand(path, "queue.landed", stage=stage, by="lander")
+    by_hand(path, "finish.done", stage=stage, tip=BASE, by="lander")
+
+
+def test_a_finished_stage_under_its_own_old_mark_is_at_no_level(a_round):
+    # Each mark is made while the build is open, so its commission doesn't release it.
+    for stage in ("B1", "B2"):
+        commission(a_round, stage)
+    by_hand(a_round, "hold.marked", stage="B1", state="held", record="comms:1")
+    by_hand(a_round, "stage.parked", stage="B2", state="parked", reason="backlog")
+    for stage in ("B1", "B2"):
+        landed(a_round, stage)
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, None]
+
+
+def test_a_finished_stage_under_its_projects_mark_is_at_no_level_even_unread(a_round):
+    log.append(log.project_log(a_round.parent.parent), "stage.parked",
+               {"state": "parked", "record": "comms:2"}, by="lead")
+    commission(a_round, "B1")
+    landed(a_round, "B1")
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, PARKED]
+    with log.project_log(a_round.parent.parent).open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert levels.build_levels([(ROUND, "B1")]) == [None]
+
+
+def test_a_held_stage_with_no_build_or_a_dropped_one_is_at_the_never_level(a_round):
+    by_hand(a_round, "stage.parked", stage="B1", state="parked", reason="backlog")
+    commission(a_round, "B2")
+    by_hand(a_round, "stage.parked", stage="B2", state="parked", reason="backlog")
+    log.append(a_round, "build.dropped", {"stage": "B2"}, by="lead")
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [PARKED, PARKED]

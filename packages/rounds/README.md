@@ -927,7 +927,8 @@ Every mark that takes a build out of the level that never runs starts its repo's
 where none runs. A build parked inside a running batch lands with it if the batch reads
 green; `mark` names `moxi rounds finish ROUND B<n> --leave` to take it out now. A stage
 with no open build that a park mark covers reads at the level that never runs in the read
-API's `build_levels`.
+API's `build_levels`, unless its build finished: a finished stage, like the list, reads
+at none whatever mark covers it.
 
 `next` says `on hold: stage's mark, record PTR`, `project's mark`, or `level parked`
 for a build parked by its level (`reason TEXT` where the mark gave no pointer). The list

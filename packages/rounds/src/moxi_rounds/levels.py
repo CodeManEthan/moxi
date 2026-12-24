@@ -17,8 +17,8 @@ build across a side, into a batch or out of the never level. `build_levels()` re
 for each stage asked, the level its open build is at, by one rule for a build marked
 urgent before levels (`queue_log.urgent_by`): it is old urgent while it has no level on
 record, and once a level is on record the level is all that is read; a stage with no
-open build that a park mark covers (`on_hold.of`) is at the level that never runs.
-`changed_notes()`
+open build that a park mark covers (`on_hold.of`) is at the level that never runs,
+unless its build finished (`on_hold.finished`). `changed_notes()`
 names every open build whose recorded level is gone from the config or now declares
 other values; `settings.check_text` prints them under `moxi config rounds check`.
 """
@@ -172,8 +172,10 @@ def build_levels(stages, *, settings=None) -> list[dict | None]:
     """For each `(round, stage)` of `stages`, the level its open build is at
     (`stage_level`), in the order asked; for a stage with no open build that a park mark
     covers, its own or its project's (`on_hold.of`), the configured level that never
-    runs, at rank 0. Reads each round once; raises as `showing.show` does for a round
-    that can't be read, and its project's log's `Unreadable` when an answer needs it."""
+    runs, at rank 0, as for a stage with no build yet or whose build was dropped. A stage
+    whose build finished (`on_hold.finished`, as the list reads it) is at none, whatever
+    mark covers it. Reads each round once; raises as `showing.show` does for a round that
+    can't be read, and its project's log's `Unreadable` when an answer needs it."""
     from . import on_hold, showing
 
     settings = own.load() if settings is None else settings
@@ -190,6 +192,9 @@ def build_levels(stages, *, settings=None) -> list[dict | None]:
         state = found.state
         if open_build(state, stage) is not None or state.status != states.OPEN:
             answers.append(stage_level(state, stage, levels))
+            continue
+        if on_hold.finished(state, stage):
+            answers.append(None)
             continue
         if stage not in state.hold_marks and found.register_unreadable is not None:
             raise found.register_unreadable
