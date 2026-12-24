@@ -71,7 +71,8 @@ OPTIONAL = {
                  "refuses.",
     "projects": "Sessions by project on the Projects page: each project's sessions active "
                 "recently and this week, its last activity, and the folders worked in "
-                "this week that are no project. Needs projects' read API at interface 2.",
+                "this week that are no project. A cloud copy's checkout is looked for "
+                "first in the projects' roots. Needs projects' read API at interface 2.",
     "comms": "The notice that Moxi stopped copying cloud sessions, sent to comms' queue "
              "owner. Without it `moxi doctor sessions` and `moxi sessions cloud list` say "
              "so. Needs comms' API at interface 5.",

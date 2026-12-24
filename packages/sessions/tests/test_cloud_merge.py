@@ -77,13 +77,14 @@ def test_a_cut_last_line_is_skipped():
     assert uuids(cloudmerge.cloud_lines(copy, SINCE)) == ["c-000", "c-001", "c-stop-0"]
 
 
-def test_a_kept_line_gets_the_store_id_and_loses_its_cwd_and_nothing_else_changes():
+def test_a_kept_line_gets_the_store_id_and_loses_its_cwd_and_entrypoint_and_nothing_else():
     line = cloudmerge.cloud_lines(copy_of(cloud_session("c", 1)), SINCE)[0]
+    assert line["entrypoint"] == "sdk-cli" and line["cwd"] == PULL_DIR
     stored = cloudmerge.as_stored(line, SID)
-    assert stored["sessionId"] == SID and "cwd" not in stored
+    assert stored["sessionId"] == SID and "cwd" not in stored and "entrypoint" not in stored
     assert {k: v for k, v in stored.items() if k != "sessionId"} == {
-        k: v for k, v in line.items() if k not in ("sessionId", "cwd")}
-    assert list(stored) == [k for k in line if k != "cwd"]
+        k: v for k, v in line.items() if k not in ("sessionId", "cwd", "entrypoint")}
+    assert list(stored) == [k for k in line if k not in ("cwd", "entrypoint")]
     assert "sessionId" not in cloudmerge.as_stored({"uuid": "x", "cwd": "/w"}, SID)
 
 
