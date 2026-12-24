@@ -36,6 +36,13 @@
   `--unblocks` with a kind that names nothing, or naming the build's own stage, is
   refused, by `mark` too.
 
+- `moxi rounds next` and `next_line` say when a job the queue re-queued runs again:
+  `job X waiting: re-queued (2), runs at <time>`, `re-queued (2), due, waiting for room`
+  once that time has passed, and `re-queued` for a re-queue with no time, such as a quota
+  card's. They read the launcher's `requeued`, `requeues` and `requeue_at` row fields
+  (launcher interface 17) where a row has them; with an older launcher the line says the
+  job's plain state as before. Each job in `next --json`'s `jobs` gains `requeued`: None,
+  or `{"count", "at"}`.
 - `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
   work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
   ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,

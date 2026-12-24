@@ -286,6 +286,8 @@ def test_a_quota_card_is_requeued_with_no_count_and_no_time(usage, brief, tmp_pa
     [ended] = [e for e in events(job, "ended") if e.detail["state"] == "waiting"]
     assert ended.detail["cause"] == quota.REASON
     assert requeue.REQUEUES not in job.settings and requeue.REQUEUE_AT not in job.settings
+    row = row_of("j")
+    assert (row["requeued"], row["requeues"], row["requeue_at"]) == (True, 0, None)
     [event] = events(job, requeue.EVENT)
     assert event.detail["not_before"] is None
     assert "not counted" in queue_store.event_line(event)
@@ -443,3 +445,30 @@ def test_stage_jobs_rows_carry_reason_and_requeues(usage, brief, tmp_path):
     add(brief, tmp_path, "--id", "k")
     [other] = [r for r in api.stage_jobs("2000-01-01T00:00:00Z") if r["job_id"] == "k"]
     assert other["requeues"] == 0
+
+
+def row_of(job_id: str) -> dict:
+    [row] = [r for r in api.stage_jobs("2000-01-01T00:00:00Z") if r["job_id"] == job_id]
+    return row
+
+
+def test_stage_jobs_rows_say_a_job_waits_requeued_and_until_when(usage, brief, tmp_path):
+    job, at = lost_twice(usage, brief, tmp_path)
+    row = row_of("j")
+    assert row["requeued"] is True
+    assert row["requeue_at"] == job.settings[requeue.REQUEUE_AT]
+    add(brief, tmp_path, "--id", "k")
+    assert (row_of("k")["requeued"], row_of("k")["requeue_at"]) == (False, None)
+    queue.release("j")
+    assert (row_of("j")["requeued"], row_of("j")["requeue_at"]) == (True, None)
+    run_tick(usage, at=at + timedelta(seconds=1))
+    assert find("j").state == "running"
+    assert (row_of("j")["requeued"], row_of("j")["requeue_at"]) == (False, None)
+
+
+def test_a_requeued_job_taken_out_has_no_requeue_time(usage, brief, tmp_path):
+    lost_twice(usage, brief, tmp_path)
+    queue.remove("j")
+    row = row_of("j")
+    assert row["state"] == "removed"
+    assert (row["requeued"], row["requeue_at"]) == (False, None)

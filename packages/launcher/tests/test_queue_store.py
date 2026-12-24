@@ -128,7 +128,7 @@ def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
     assert rows[0] == {"job_id": "waiting", "state": "waiting",
                        "work_dir": "/work/site", "round": "site/fix", "stage": "B2",
                        "step": "build", "ended_at": None, "reason": None,
-                       "requeues": 0}
+                       "requeues": 0, "requeued": False, "requeue_at": None}
     assert rows[-1]["ended_at"] == at(3)
 
 

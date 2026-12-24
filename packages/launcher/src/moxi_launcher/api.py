@@ -2462,17 +2462,22 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     are optional. A time without an offset is refused.
 
     Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
-    `ended_at` and `level`, and from interface 16 `reason` and `requeues`. `round`,
-    `stage`, `step` and `ended_at` are None where the job records no round step or has
-    not ended. `reason` is the job's reason, None for none: a re-queued job's reads
-    `requeued <cause>` until the tick holds it `requeued-until <time>`. `requeues` is how
-    many times the queue re-queued the job for a reason not its work's fault. `level` is the name of the urgency level the
-    queue's walk takes the job at: its build's, the plain level's for a build with none,
-    or for a job with no build the level `queue add --level` gave it; None for an ended
-    job, a job with no build and no level of its own, and where the levels can't be read
-    or rounds offers none. The levels are read from rounds once the launch log is closed,
-    one call per round; a failure to read them fails nothing. Times are UTC ISO 8601
-    text as the queue stores them. Jobs stay in added order.
+    `ended_at` and `level`, from interface 16 `reason` and `requeues`, and from interface
+    17 `requeued` and `requeue_at`. `round`, `stage`, `step` and `ended_at` are None where
+    the job records no round step or has not ended. `reason` is the job's reason, None for
+    none: a re-queued job's reads `requeued <cause>` until the tick holds it
+    `requeued-until <time>`. `requeues` is how many times the queue re-queued the job for
+    a reason not its work's fault. `requeued` is True while the job waits because the
+    queue re-queued it, for any cause, a quota card's (not counted) included;
+    `requeue_at` is the earliest time such a job may run again, None for a job that
+    doesn't wait re-queued, for a quota card's re-queue, and once `queue release` let it
+    go. Both go once the job launches or ends. `level` is the name of the urgency level
+    the queue's walk takes the job at: its build's, the plain level's for a build with
+    none, or for a job with no build the level `queue add --level` gave it; None for an
+    ended job, a job with no build and no level of its own, and where the levels can't be
+    read or rounds offers none. The levels are read from rounds once the launch log is
+    closed, one call per round; a failure to read them fails nothing. Times are UTC ISO
+    8601 text as the queue stores them. Jobs stay in added order.
 
     This opens an existing launch log read-only, without migrating it or taking a lock
     a queue writer waits for. It returns an empty tuple when there is no launch log or

@@ -33,6 +33,10 @@
   entry has a `fork_base` table. The page server started `git` sharing its own stdin,
   and there that `git` never came back. Every `git` the launcher starts now gets its
   stdin closed.
+- Interface 17 adds `requeued` and `requeue_at` to each `stage_jobs` row: whether the
+  job waits because the queue re-queued it, for any cause, a quota card included, and
+  the earliest time it may run again (None where it has none). Both go once the job
+  launches or ends.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same
