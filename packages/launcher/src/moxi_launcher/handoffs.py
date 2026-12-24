@@ -54,6 +54,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -205,27 +206,30 @@ class KeyFolder:
 
 
 def handoff_dir_of_key(key: str, *, cwd: str | Path | None = None,
-                  env: Mapping[str, str] | None = None, create: bool = False) -> KeyFolder:
+                  env: Mapping[str, str] | None = None, create: bool = False,
+                  timeout_s: float = 5.0) -> KeyFolder:
     """`key`'s own handoff folder: the one of its newest launch (`handoff_dir_of_row`), so a
     seat that works in another project is read where it files. A key with no launch, or
     no launch log at all, gets the folder of `cwd` (this directory by default). Raises
-    `NoNotesDir` as `handoff_dir` does."""
-    launch = newest_launch(key, env=env)
+    `NoNotesDir` as `handoff_dir` does. `timeout_s` bounds the wait for the launch log."""
+    launch = newest_launch(key, env=env, timeout_s=timeout_s)
     if launch is not None:
         return KeyFolder(handoff_dir_of_row(launch, env=env, create=create), launch)
     where = cwd if cwd is not None else Path.cwd()
     return KeyFolder(handoff_dir(where, env=env, create=create), None)
 
 
-def newest_launch(key: str, *, env: Mapping[str, str] | None = None) -> LaunchRow | None:
+def newest_launch(key: str, *, env: Mapping[str, str] | None = None,
+                  timeout_s: float = 5.0) -> LaunchRow | None:
     """The newest launch whose key (`key_of_row`) is `key`, or None, also when the launch
-    log was never made. Raises `moxi.store.StoreTooNew` when a newer launcher wrote it."""
+    log was never made or is held past `timeout_s`. Raises `moxi.store.StoreTooNew` when
+    a newer launcher wrote it."""
     from moxi import store as core_store
 
     from . import store
 
     try:
-        conn = store.connect(env=env, create=False)
+        conn = store.connect(env=env, create=False, timeout=timeout_s)
     except core_store.StoreTooNew:
         raise
     except core_store.StoreError:
@@ -381,6 +385,31 @@ def waiting(conn, where: str | Path, key: str) -> Handoff | None:
 
     left = unpicked(where, key, store.picked(conn, key) if conn is not None else [])
     return left[0] if left else None
+
+
+def seat_written(key: str, *, cwd: str | Path | None = None,
+                 env: Mapping[str, str] | None = None,
+                 timeout_s: float = 1.0) -> dict[str, str] | None:
+    """The newest handoff file of the seat `key`, picked or not, in its own handoff folder
+    (`handoff_dir_of_key`, `cwd` for a key with no launch), as `{"path", "written_at"}`:
+    the newest by its name's date and count (`parse`), `written_at` the file's last write
+    as the store stamps times. None for a key that can't be one, a seat with no handoff
+    folder, and a folder with no handoff of the key. Reads only: it marks nothing picked
+    and creates no folder. Raises `moxi.store.StoreTooNew` as `newest_launch` does."""
+    if check_key(key) is None:
+        return None
+    try:
+        where = handoff_dir_of_key(key, cwd=cwd, env=env, timeout_s=timeout_s).handoff_dir
+    except NoNotesDir:
+        return None
+    for found in handoffs(where, key):
+        written_ns = _mtime(found.path)
+        if written_ns:
+            from . import store
+
+            moment = datetime.fromtimestamp(written_ns / 1_000_000_000, timezone.utc)
+            return {"path": str(found.path), "written_at": store.stamp(moment)}
+    return None
 
 
 def pointer(handoff: Handoff) -> str:
@@ -728,6 +757,7 @@ __all__ = [
     "own_handoffs_dir",
     "parse",
     "pointer",
+    "seat_written",
     "take",
     "take_command",
     "unpicked",

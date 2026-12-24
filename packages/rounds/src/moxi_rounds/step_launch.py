@@ -63,6 +63,8 @@ def queue_work(*, settings=None) -> list[dict]:
     job is open is still given. Where the queue can't be read, no step waits on it.
 
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
+    A `finish` queued with no brief adds `command`, the project's `land_command` filled
+    for the build, and `tip`, its branch's tip; its `brief` is None.
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
     """
     settings = own.load() if settings is None else settings
@@ -98,7 +100,7 @@ def queue_work(*, settings=None) -> list[dict]:
                 group = ready.get((item.step, item.stage))
                 if group is None:
                     continue
-                rows.append({
+                row = {
                     "round": summary.name,
                     "stage": item.stage,
                     "step": item.step,
@@ -106,8 +108,31 @@ def queue_work(*, settings=None) -> list[dict]:
                     "brief": _resolve_brief(item.brief, summary.log_dir),
                     "brief_sha256": item.brief_sha256,
                     "harness": item.harness,
-                })
+                }
+                if item.step == steps.FINISH and item.brief is None:
+                    row.update(_land_row(round_state, summary.name, item.stage, settings,
+                                         home.project))
+                rows.append(row)
     return rows
+
+
+def _land_row(round_state: states.State, name: str, stage: str, settings,
+              project: str) -> dict:
+    """A finish queued with no brief: the project's `land_command` filled for the build,
+    and the build's `tip` as its branch reads now (None where it can't be read)."""
+    from . import driving  # driving reads next, so it is loaded here
+
+    build = builds.current(round_state, stage)
+    stored = None if build is None else checking.commission_of(
+        round_state, build).get("worktree")
+    worktree = places.expand_home(stored) if stored else None
+    tip = None
+    if build is not None:
+        seen = checking.seen_of(round_state, name, settings=settings, run_trial=False)
+        tip = getattr(seen.get(stage), "tip", None)
+    return {"command": driving.filled_command(driving.land_command(settings, project),
+                                              name=name, stage=stage, worktree=worktree),
+            "tip": tip}
 
 
 def work_of(step: str, found: showing.Shown, group: dict,

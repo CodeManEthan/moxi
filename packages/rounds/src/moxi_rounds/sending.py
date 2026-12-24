@@ -767,6 +767,12 @@ class PollSession:
                                "the session ended before its try was sent", wait_s=0.0)
         self.answer_by = now + float(self.lane["connect_timeout_s"]) + ANSWER_WAIT_S
 
+    @property
+    def no_answer(self) -> str:
+        """What `read` says of a lane that gave no polling answer in its time."""
+        return (f"lane {self.name}: {self.lane['host']} gave no answer from its check lock "
+                f"within {deadline_words(self.lane)}")
+
     def read(self, until: float) -> tuple[str, object] | None:
         """Read one polling answer without waiting past `until`. None means no frame
         was due by then."""
@@ -780,8 +786,7 @@ class PollSession:
                 return None
             self.close()
             raise Unreachable(
-                self.name, f"lane {self.name}: {self.lane['host']} gave no answer from "
-                f"its check lock within {deadline_words(self.lane)}",
+                self.name, self.no_answer,
                 f"check that ssh {self.lane['host']} works here, then run the check "
                 "again") from None
         except frames.FrameError as exc:

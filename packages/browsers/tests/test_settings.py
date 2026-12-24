@@ -37,7 +37,7 @@ def test_a_profile_reads_with_every_key(write_config, places_env, store_root):
     text = profile_text(
         store_root / "work", brand='"Acme"', sites='["Example.com", "news.example.org"]',
         agents='["writer"]', machines='[{ name = "desk", id = "abc123" }]',
-        networks='[{ router = "aa:bb", label = "home" }]', password_store='"basic"',
+        networks='[{ label = "home", link = "aa:bb:cc:dd:ee:ff" }]', password_store='"basic"',
         extra_args='["--lang=en"]', note='"post the plan"', min_gap_s="30",
         navigations_max="5")
     policy = settings.read(path=write_config(text), env=places_env)
@@ -46,7 +46,7 @@ def test_a_profile_reads_with_every_key(write_config, places_env, store_root):
     assert work.sites == ("example.com", "news.example.org")
     assert work.agents == ("writer",)
     assert work.machines == (settings.Machine(name="desk", machine_id="abc123"),)
-    assert dict(work.networks[0]) == {"router": "aa:bb", "label": "home"}
+    assert work.networks == (settings.Network(label="home", link="aa:bb:cc:dd:ee:ff"),)
     assert (work.brand, work.password_store, work.note) == ("Acme", "basic", "post the plan")
     assert work.extra_args == ("--lang=en",)
     assert work.retired is False
@@ -221,3 +221,7 @@ def test_a_policy_broken_between_two_reads_refuses(account_places, broken):
     with pytest.raises(ConfigError) as caught:
         settings.read_at(account_places)
     assert caught.value.file == str(account_places.config_file)
+
+
+def test_the_settings_names_are_listed_in_sorted_order():
+    assert settings.__all__ == sorted(settings.__all__)
