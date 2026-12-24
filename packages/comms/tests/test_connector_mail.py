@@ -1,6 +1,7 @@
 """comms' `mail` section of the connector's `startup` tool: the lines, their counts, their
 redaction, what is said when the mail can't be counted, that it leaves the mail unread,
-and the provider's interface fallback."""
+and the provider's interface fallback; and that `check_messages` pages, with nothing
+cleared, show ten long texts and their question whole."""
 
 from __future__ import annotations
 
@@ -618,6 +619,82 @@ def test_front_mail_on_the_rig_gets_its_own_line(rig, link):
     got = mail.read(link, Reading)
     assert got.lines[1:] == (f"{FIRST}1 late reply and 1 urgent message.",)
     assert got.counts == {"waiting": 3, "front": 2}
+
+
+#: Characters in each of ten texts, as long as a module's words sent in parts take
+#: (14,000 of the words and a line before and after them).
+PART_CHARS = 14_219
+
+
+def _long_texts() -> list[str]:
+    """Ten texts of `PART_CHARS`, each with a first and a last line of its own, then a
+    question that names them: what one long request sends, in order."""
+    texts = []
+    for number in range(1, 11):
+        head = f"Part {number} of 10 of request 42, a module's, about: a timer."
+        tail = f"End of part {number} of 10 of request 42."
+        fill = PART_CHARS - len(head) - len(tail) - 2
+        body = "".join(chr(ord("a") + (number + n) % 26) for n in range(fill))
+        texts.append(f"{head}\n{body}\n{tail}")
+    texts.append("A module asks: a timer. The whole text is in the 10 parts before this "
+                 "one, request 42, parts 1 to 10. Read all of them, in order.")
+    return texts
+
+
+def _page(rig, link, args) -> tuple[str, list]:
+    """One `check_messages` with `args`, answered: its text and the ids it shows."""
+    t = tools_mod.Tools(link, result=provider_api.Result,
+                        on_refused=provider_api.Result.refused, wait_default_s=2,
+                        wait_max=5, record=rig.record)
+
+    class Ctx:
+        def after_answer(self, fn):
+            self.after = fn
+
+        def log(self, **_fields):
+            pass
+
+    async def go():
+        ctx = Ctx()
+        got = await t.check_messages(dict(args), ctx)
+        written = True
+        await ctx.after(written)
+        return got
+
+    got = asyncio.run(go())
+    shown = (got.structured.get("front") or []) + (got.structured.get("messages") or [])
+    return got.text, [str(m["id"]) for m in shown]
+
+
+@pytest.mark.parametrize("order", ["newest", "oldest"])
+@pytest.mark.parametrize("around", ["older", "newer"])
+def test_paging_alone_shows_every_long_text_and_its_question_whole(rig, link, around,
+                                                                   order):
+    assert wait_until(lambda: link.bound)
+
+    def others() -> list[str]:
+        return [str(rig.post_as("planner@proj-a", [ME], f"other {n}").id)
+                for n in range(15)]
+
+    texts = _long_texts()
+    before = others() if around == "older" else []
+    ids = []
+    for number, text in enumerate(texts, 1):
+        posture = (machine_line.POSTURE_NONE if number < len(texts)
+                   else machine_line.POSTURE_OPEN)
+        body = machine_line.compose([ME], text, posture=posture)
+        ids.append(str(rig.post_as("planner@proj-a", body, raw=True).id))
+    after = others() if around == "newer" else []
+    assert wait_until(lambda: len(link.pending()) == len(before) + len(ids) + len(after))
+    whole: dict[str, bool] = {}
+    for _ in range(10):
+        text, shown = _page(rig, link, {"order": order})
+        if not shown:
+            break
+        for mid in shown:
+            if mid in ids:
+                whole[mid] = texts[ids.index(mid)] in text
+    assert whole == dict.fromkeys(ids, True)
 
 
 # --------------------------------------------------------------------------- the provider

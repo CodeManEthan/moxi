@@ -40,6 +40,10 @@ Each guard declares the rows of its calls (`schedule.CALLS`, `prompt_approval.CA
 whose harness turns' guard table (`moxi_turns.guards.HARNESSES`) lists when this module is
 imported, since turns' loader refuses a guard that names a harness it doesn't know.
 
+`SETTING_KEYS` beside `GUARDS` names, per guard, services' settings that can move its
+verdict: its switch alone. The judges read services' store (rows, waiting requests, the
+approval watch) and the files a command names, never another of services' settings.
+
 turns is reached through `moxi.modules.load`, since services installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.
 """
@@ -94,4 +98,16 @@ GUARDS = (
             "agent's moxi services enable goes through. It refuses nothing."),
 )
 
-__all__ = ["GUARDS"]
+#: Each guard's settings of services' that can move its verdict, by its name.
+SETTING_KEYS = {
+    NAME: (SWITCH,),
+    SCRIPTS_NAME: (SWITCH,),
+    prompt_approval.NAME: (prompt_approval.SWITCH,),
+}
+
+__all__ = [
+    # keep-sorted start
+    "GUARDS",
+    "SETTING_KEYS",
+    # keep-sorted end
+]

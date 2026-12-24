@@ -8,6 +8,7 @@ import os
 import random
 import re
 import sys
+from dataclasses import replace
 from itertools import product
 import time
 from types import SimpleNamespace
@@ -70,7 +71,7 @@ def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"antigravity": ("run_command",),
                              "claude": ("Bash",), "codex": ("Bash",),
                              "copilot": ("Bash",),
-                             "grok": ("run_terminal_command", "monitor"),
+                             "grok": ("run_terminal_command", "monitor", "Shell"),
                              "muse": ("bash", "bash_input", "monitor", "powershell",
                                       "powershell_input"),
                              "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
@@ -95,7 +96,7 @@ def test_the_declarations_match_the_design():
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
                             "copilot": ("Agent",),
-                            "grok": ("spawn_subagent",),
+                            "grok": ("spawn_subagent", "Task"),
                             "muse": ("workflow",),
                             "opencode": ("task", "subagent")}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
@@ -104,8 +105,8 @@ def test_the_declarations_match_the_design():
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
         {"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
-         "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)}, "any",
-        ("prompts",), "deny", "guards.question_mode")
+         "copilot": ("AskUserQuestion",), "grok": ("ask_user_question", "AskQuestion")},
+        "any", ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),
@@ -381,6 +382,7 @@ def test_the_reason_gives_two_fixes_and_names_no_ones_paths():
 @pytest.mark.parametrize("harness,tool", [("codex", "Bash"),
                                            ("grok", "run_terminal_command"),
                                            ("grok", "monitor"),
+                                           ("grok", "Shell"),
                                            ("opencode", "bash"),
                                            ("opencode", "shell")])
 def test_removal_refuses_a_codex_and_an_opencode_shell_call_with_that_harness_reason(
@@ -682,6 +684,8 @@ def test_a_long_call_is_refused_through_the_runner(harness, tool, watched):
     ("codex", "Agent", "a-1", "next"),
     ("grok", "spawn_subagent", "child", "deny"),
     ("grok", "spawn_subagent", None, "next"),
+    ("grok", "Task", "child", "deny"), ("grok", "Task", None, "next"),
+    ("grok", "Shell", "child", "next"),
     ("opencode", "task", "ses_child", "deny"), ("opencode", "task", None, "next"),
     ("opencode", "subagent", "ses_child", "deny"),
     ("opencode", "subagent", None, "next"),
@@ -730,6 +734,18 @@ def ask(*prompts, agent=None, env=None) -> ToolCall:
 def test_a_subagent_is_refused(turns_env, argv):
     got = qm.judge(ask(Prompt("composer", "any questions?"), agent="a-1"))
     assert got == Deny(qm.R_SUBAGENT) and not argv.reads
+
+
+def test_question_mode_judges_groks_askquestion_as_its_own_question(turns_env, argv):
+    q = BY_NAME["question-mode"]
+    for tool in ("ask_user_question", "AskQuestion"):
+        assert tool in q.patterns("grok")
+        call = replace(ask(Prompt("composer", "any questions?")), harness="grok", tool=tool)
+        assert qm.judge(call) is None
+        assert qm.judge(replace(call, prompts=())) == Deny(
+            qm.R_NOT_ASKED.replace("AskUserQuestion", tool))
+        assert qm.judge(replace(call, agent_id="child")) == Deny(
+            qm.R_SUBAGENT.replace("AskUserQuestion", tool))
 
 
 def test_a_typed_prompt_mentioning_a_question_allows(turns_env, argv):

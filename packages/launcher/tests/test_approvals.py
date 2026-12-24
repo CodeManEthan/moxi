@@ -271,7 +271,7 @@ def test_with_no_door_it_answers_no_door_and_a_quoted_yes_still_counts(capsys, q
 
 @pytest.mark.parametrize("value", [
     dict(module="Browsers"), dict(module=""), dict(digest="has space"), dict(digest=""),
-    dict(words="   "), dict(words="x" * 14001), dict(command=[]), dict(command="moxi go"),
+    dict(words="   "), dict(words="x" * 140001), dict(command=[]), dict(command="moxi go"),
     dict(command=["moxi", ""])])
 def test_a_call_of_the_wrong_shape_is_refused(comms, value):
     args = {"module": MODULE, "words": WORDS, "digest": DIGEST, "command": COMMAND, **value}
@@ -1010,10 +1010,16 @@ def test_a_yes_quoted_without_its_message_found_is_not_used(comms):
     assert (used.outcome, used.stopped) == (approvals.REFUSED, approvals.UNCHECKED)
 
 
-def test_words_up_to_the_limit_are_sent_whole(comms):
-    words = "w" * approvals.words_limit()
+def test_words_up_to_the_limit_are_sent_whole_in_parts_then_the_question(comms):
+    words = "".join(chr(ord("a") + n % 26) for n in range(approvals.words_limit()))
     asked = ask(words=words)
+    assert approvals.words_limit() == 140000
+    assert (asked.outcome, asked.state) == (approvals.ASKED, allow.ASKED)
     assert row_of(asked.id).allow_question == words
-    assert words in comms.sent[0].text
+    *parts, question = comms.sent
+    assert len(parts) == 10 and {p.posture for p in parts} == {allow.POSTURE_NONE}
+    assert "".join("\n".join(p.text.split("\n")[1:-1]) for p in parts) == words
+    assert question.posture == allow.POSTURE_OPEN and words[:1000] not in question.text
     with pytest.raises(catalog.BadValue):
         ask(words=words + "w", digest="sha256:more")
+    assert len(comms.sent) == 11

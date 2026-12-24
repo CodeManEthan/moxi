@@ -434,6 +434,22 @@ class AcpHost(Harness):
         why = self.profile.exit_codes.get(code)
         return f"the ACP agent exited with status {code}" + (f": {why}" if why else "")
 
+    def held_guards(self) -> tuple[str, ...] | None:
+        """The ids of the guards this session runs, for a harness that runs turns' own hook:
+        known only once that hook was heard from the session open now, and on the version
+        its guard tool list was read from, since a tool a later version adds may reach no
+        guard; None otherwise. A profile with no `guard_list_tested` has its version
+        unchecked: its guards are given on any version."""
+        if self.guards is None or not isinstance(self.profile.hooks, HookPath):
+            return None
+        with self._lock:
+            heard = self.hook_heard and self._unguarded is None
+        read_from = self.profile.guard_list_tested
+        if not heard or (read_from is not None
+                         and self.agent_info.get("version") != read_from):
+            return None
+        return tuple(dict.fromkeys(entry.id for entry in self.guards.entries))
+
     def _covering(self) -> list[str]:
         """The guards that judge this harness's calls before they run."""
         return [] if self.guards is None else \

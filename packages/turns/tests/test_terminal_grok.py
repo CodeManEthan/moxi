@@ -329,6 +329,111 @@ def test_an_old_copy_of_the_same_words_does_not_prove_a_new_ref(start, fake, chu
     assert fake.control.conversation(sid) == ["same words", "same words"]
 
 
+def hold(way, monkeypatch, at: str) -> tuple[threading.Event, threading.Event]:
+    """Hold the host's thread at the person's next frame: `first`, the turn's first
+    notice, or `chunk`, the copy of the words. Gives the events `reached` and `gate`: the
+    thread waits at the frame until the gate is set."""
+    reached, gate = threading.Event(), threading.Event()
+    name = {"first": "_note", "chunk": "_chunk"}[at]
+    real = getattr(way, name)
+
+    def held(*args):
+        if not gate.is_set():
+            reached.set()
+            assert gate.wait(WAIT_S)
+        return real(*args)
+    monkeypatch.setattr(way, name, held)
+    return reached, gate
+
+
+def persons_turn(fake: Fake, sid: str, reached: threading.Event,
+                 words: str = "same words") -> None:
+    """The person types `words`, and the turn is over in Grok while the host's thread is
+    held."""
+    fake.control.type(words)
+    assert reached.wait(WAIT_S)
+
+    def over():
+        found = fake.control.state_of()["sessions"][sid]
+        return found["conversation"] == [words] and found["activity"] == "idle"
+    until(over, what="the person's turn over in Grok")
+
+
+@pytest.mark.parametrize("at", ["first", "chunk"])
+@pytest.mark.parametrize("chunk", ["whole", "no-index", "split"])
+def test_a_copy_the_host_has_not_read_yet_refuses_the_text(start, fake, monkeypatch,
+                                                           chunk, at):
+    """The person's copy of the same words is in Grok and not yet read by the host's
+    thread, which stays held: nothing is written, and the text is refused `no-answer`."""
+    running = start()
+    sid = shown_session(running)
+    way = running.host.way
+    fake.control.case(chunk=chunk)
+    reached, gate = hold(way, monkeypatch, at)
+    persons_turn(fake, sid, reached)
+    fake.control.case(prompt="hold")
+    try:
+        first = put(running, "same words", "r1")
+        asked = put(running)
+    finally:
+        gate.set()
+    drained(running)
+    assert (first.state, first.code) == ("refused", "no-answer")
+    assert "still reading what Grok sent" in first.reason
+    assert (asked.state, asked.code, asked.sessions) == ("refused", "no-answer", "one")
+    assert prompt_writes(fake) == 0
+    assert put(running, "same words", "r2") == PutIn("taken")
+    drained(running)
+    assert running.host.shown("r2") == Shown("not-yet")
+    fake.control.ask(control="release")
+    assert wait_shown(running, "r2") == Shown("shown")
+    assert fake.control.conversation(sid) == ["same words", "same words"]
+
+
+@pytest.mark.parametrize("at", ["first", "chunk"])
+@pytest.mark.parametrize("chunk", ["whole", "no-index", "split"])
+def test_a_copy_read_before_the_write_does_not_prove_the_new_text(start, fake, monkeypatch,
+                                                                 chunk, at):
+    """The host's thread is let go by the write, or by the check's mark coming into its
+    queue: the person's copy is counted before Moxi's text goes in, and only the text's
+    own copy shows it."""
+    monkeypatch.setattr(host, "LIST_WAIT_S", WAIT_S)
+    monkeypatch.setattr(host, "PUT_IN_WAIT_S", WAIT_S)
+    running = start()
+    sid = shown_session(running)
+    way = running.host.way
+    fake.control.case(chunk=chunk)
+    reached, gate = hold(way, monkeypatch, at)
+    persons_turn(fake, sid, reached)
+    fake.control.case(prompt="hold")
+    write, events = way.write, way._events
+
+    def writing(*args):
+        sent = write(*args)
+        gate.set()
+        return sent
+
+    class Queue:
+        """The host's queue, which lets the thread go at the first item that is no
+        frame of Grok's and no stop."""
+
+        def put(self, item):
+            events.put(item)
+            if item[0] not in ("note", "answer", "loaded", "gone", "refresh", "stop"):
+                gate.set()
+
+        def __getattr__(self, name):
+            return getattr(events, name)
+    monkeypatch.setattr(way, "write", writing)
+    monkeypatch.setattr(way, "_events", Queue())
+    assert put(running, "same words", "r1") == PutIn("taken")
+    drained(running)
+    assert running.host.shown("r1") == Shown("not-yet")
+    fake.control.ask(control="release")
+    assert wait_shown(running, "r1") == Shown("shown")
+    assert fake.control.conversation(sid) == ["same words", "same words"]
+
+
 def test_a_second_ref_with_the_same_words_waits_for_its_own_copy(start, fake):
     running = start()
     shown_session(running)

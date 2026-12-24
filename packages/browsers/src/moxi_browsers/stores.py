@@ -26,8 +26,18 @@ store's accounts are then not compared.
 `name` by hand (`clear NAME --signed-in-by-hand`), from `accounts/<name>.json` in
 browsers' state; `accept` adds to them, under the profile's mutex its caller holds.
 
-Misses: a copy made by hand of a store signed in to no account browsers can see, and an
-account with no gaia id.
+The pins: an agent's first open of a profile whose store is signed in pins the accounts
+of its `Default` folder, by gaia id, in `pins/<name>.json` in browsers' state. Each later
+agent open, and turns' `stop` of a session with the profile open, compares the store's
+accounts with them (`account_change`): an account the pins don't name, added or put in
+place of one, holds the profile (`ACCOUNT_REASON`). An account signed out holds nothing.
+A clear of that hold pins the accounts it showed the person before their yes (`pin`),
+none for a `new` store, once the store, read again under the profile's mutex, still
+holds those alone; a store that can't be read pins nothing and keeps the hold. The pins are kept
+apart from the accepted accounts, which answer the copy check alone.
+
+Misses: a copy made by hand of a store signed in to no account browsers can see, an
+account with no gaia id, and an account switched and switched back between two checks.
 """
 
 from __future__ import annotations
@@ -54,6 +64,9 @@ REGISTERED_DIR = "Default"
 LOCAL_STATE = "Local State"
 PREFERENCES = "Preferences"
 ACCOUNTS_DIR = "accounts"
+PINS_DIR = "pins"
+#: How the reason of a hold for an account change starts.
+ACCOUNT_REASON = "an account was added or changed"
 #: A read's states.
 NEW = "new"
 READABLE = "readable"
@@ -272,6 +285,61 @@ def accept(places: Places, name: str, accounts: Iterable[Account]) -> tuple[Acco
     return tuple(have.values())
 
 
+def pins_path(places: Places, name: str) -> Path:
+    return places.state_dir / PINS_DIR / f"{name}.json"
+
+
+def pinned(places: Places, name: str) -> tuple[Account, ...] | None:
+    """The accounts pinned for profile `name`, or None when none are yet. A file that
+    can't be read raises `StoreUnreadable`: it is never taken as no pins."""
+    path = pins_path(places, name)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise StoreUnreadable(f"{path} can't be read ({exc})") from None
+    listed = value.get("pinned") if isinstance(value, dict) else None
+    if not isinstance(listed, list) or value.get("v") != 1 or not all(
+            isinstance(one, dict) and isinstance(one.get("gaia"), str) for one in listed):
+        raise StoreUnreadable(f"{path} is not a list of pinned accounts")
+    return tuple(Account(one["gaia"], str(one.get("email", ""))) for one in listed)
+
+
+def pin(places: Places, name: str, accounts: Iterable[Account]) -> tuple[Account, ...]:
+    """Pin `accounts` for profile `name` in place of any before, written whole; returns
+    them. The caller holds the profile's mutex."""
+    found = tuple({one.gaia: one for one in accounts}.values())
+    files.private_dir(places.state_dir / PINS_DIR)
+    at = stamp(time.time())  # noqa: MX7 -- a stored stamp
+    files.atomic_write(pins_path(places, name), json.dumps({
+        "v": 1, "at": at, "pinned": [{"gaia": one.gaia, "email": one.email}
+                                     for one in found]}) + "\n")
+    return found
+
+
+def account_change(places: Places, name: str, store: str | os.PathLike) -> str:
+    """Why profile `name` is held for its store's accounts, or "" (module doc). With no
+    pins yet, a signed-in store is pinned now, and so the caller holds the profile's mutex.
+    A store that isn't readable is the copy check's to refuse: it changes nothing here.
+    Raises `StoreUnreadable` for pins that can't be read."""
+    found = read(store)
+    if found.state != READABLE or not found.accounts:
+        return ""
+    pins = pinned(places, name)
+    if pins is None:
+        pin(places, name, found.accounts)
+        return ""
+    known = {one.gaia for one in pins}
+    new = [one for one in found.accounts if one.gaia not in known]
+    if not new:
+        return ""
+    return (f"{ACCOUNT_REASON}: {', '.join(one.shown() for one in new)} is signed in to "
+            f"its store, which its first signed-in open didn't find ("
+            + (", ".join(one.shown() for one in pins) or "none") + " pinned); a profile "
+            "holds one brand's accounts and an agent never switches them")
+
+
 def _json(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -298,10 +366,12 @@ def _inside(user_dir: Path, store: Path) -> bool:
 
 __all__ = [
     "ACCOUNTS_DIR",
+    "ACCOUNT_REASON",
     "Account",
     "Check",
     "LOCAL_STATE",
     "NEW",
+    "PINS_DIR",
     "PREFERENCES",
     "READABLE",
     "REGISTERED_ACCOUNT",
@@ -315,10 +385,14 @@ __all__ = [
     "WHOLE_STORE",
     "accept",
     "accepted",
+    "account_change",
     "accounts_in",
     "accounts_path",
     "copy_check",
+    "pin",
+    "pinned",
+    "pins_path",
+    "profile_dirs",
     "read",
     "signed_in",
-    "profile_dirs",
 ]

@@ -191,7 +191,10 @@ other hook harnesses do. Nothing is written into your settings or the project's,
 own settings, deny rules, hooks and MCP servers all stay. The hook sees every tool agy
 1.6.1 has, whether agy asks about the call or not and whatever mode or allow rule is set,
 so no mode or setting refuses a launch. A refusal stops the call; no answer leaves it to
-agy's own asks. A subagent's calls come to the same hook. The removal guard does
+agy's own asks. A subagent's calls come to the same hook. The text `manage_task` types
+into a running shell (`send_input`) reaches the guards as that call's `command`. Once the
+hook was heard from the session open now, and agy is the version turns read its tools
+from, the session's answer names the guards it runs (`Session.guards`). The removal guard does
 not read the script inside `run_workflow`, nor text typed into a running shell
 (`manage_task` with `send_input`), and `guards.no_nested_agents` declares no Antigravity
 call, so it stops no subagent there. The host says all three in one line when it starts,
@@ -846,6 +849,15 @@ turns asks once, when the session starts; it then runs in those sessions with no
 and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
 environment, so a guard on only in certain sessions reads off there.
 
+A module's switch is read from its announcement and its settings alone, without importing
+the module's API. So a module whose API doesn't import keeps a guard on while its switch
+is on: the guard judges as always when its judge imports, and otherwise breaks by its own
+`on_error`. A refusal for a judge that doesn't import names the guard, says why, and says
+how to go on: repair or reinstall the module, or the command that turns the guard off.
+`moxi doctor` names the module whose API doesn't import. An absent module, one whose
+announcement doesn't import and one with no settings read their guards' switches as off,
+with the reason in `moxi doctor turns`.
+
 A judge that can't check a call raises; None means it looked and lets the call run. With
 `on_error = "allow"` the call still runs on your machine, and the agent reads a line that
 says it ran unchecked. A judge that answers None when something it needs is missing hides
@@ -1157,7 +1169,9 @@ OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
 `GROK_HOME` (else `~/.grok`), so every Grok run on the machine is judged: one typed by
 hand, a headless `grok -p`, one over ACP, and a subagent's calls. Grok runs it before each
 shell command (`run_terminal_command`, `monitor`), each subagent start (`spawn_subagent`)
-and each call a guard of your own names. It writes two files there and nothing else of
+and each call a guard of your own names. The guards' Grok rows also name the shell and
+subagent tools of the `cursor` tool set, which Grok's agent type can pick (`Shell` and
+`Task`), so the hook runs before those too; a tool set that brings other names passes. It writes two files there and nothing else of
 Grok's: `moxi-turns.json`, which Grok reads, and beside it `moxi-turns.sh`
 (`moxi-turns.cmd` on Windows), the script it runs, which holds the ping's path and the
 record's path. On Linux and macOS the hook runs `/bin/sh`, which runs the script; on
@@ -1888,9 +1902,12 @@ It refuses a text, and gives the reason, when a turn runs (an earlier text of Mo
 in Grok's queue counts), when no session is shown yet (a sign-in, trust or start screen),
 when it can't be certain which session the terminal shows (two new ones at once, a list
 that doesn't say which Grok holds, a leader that isn't this launch's own, or
-`features.shared_daemon` on in a config file Grok reads), and when Grok or its client
-doesn't answer in time. After `/clear`, or a turn of yours in another session the window
-holds, the next text goes there.
+`features.shared_daemon` on in a config file Grok reads), when Grok or its client
+doesn't answer in time, and while the host hasn't yet read everything Grok sent before its
+session list (`no-answer`): only then does it count the copies of the same words already
+in the session, so that a copy Grok sent before its list never reads as Moxi's text's.
+After `/clear`, or a turn of yours in another session the window holds, the next
+text goes there.
 
 `sessions` is `one` while Grok's list holds one session of this launch's leader, and
 `several` once it holds more: after `/clear`, `/new` or a `/resume` back, Grok keeps the

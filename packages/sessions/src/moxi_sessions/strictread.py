@@ -647,8 +647,8 @@ def _dialects(tool: str) -> tuple[str, ...]:
 def _command_dialects(harness: object, tool: str) -> tuple[str, ...]:
     """The dialects a command is read in. On Windows both are read for the shell tools
     whose names don't say which shell runs them (`readguard._EITHER_SHELL`: Copilot's
-    `Bash`, Grok's `run_terminal_command` and `monitor`, Antigravity's `run_command`), as
-    the transcript-read guard reads them."""
+    `Bash`, Grok's `run_terminal_command`, `monitor` and `Shell`, Antigravity's
+    `run_command`), as the transcript-read guard reads them."""
     if (harness, tool) in readguard._EITHER_SHELL and readguard._WINDOWS:
         return ("sh", "powershell")
     return _dialects(tool)

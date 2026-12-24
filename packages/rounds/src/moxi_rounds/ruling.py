@@ -63,6 +63,20 @@ its append has recorded the whole ruling, and run again it is refused as already
 builds (`kind_guards.ruled`): an act on the process, of a round, for a configured kind
 that declares `needs_ruling`. It may be ruled again; `revoke:` takes one back.
 
+**The round's kind.** A round's own ruling of substance, a plain one or an answer to a
+question, may give the kind the round's work goes in at (`build_kind`), which goes in
+its event beside its `kind`. The kind's guards that read no stage run first
+(`kind_guards.refusals`), and what the kind asks goes in the same append
+(`level_asks.round_asks`): the level question when its level asks and no yes is on
+record, and the hurry question when the ruling's words (`said`, the ask included, or
+its sentence) hold a hurry word (`hurry_words`) and the kind's level is the plain one or
+a lower one. It is refused, with nothing written, on a project, beside `standing`, on
+an act on the process, a decision or a switch, on an answer to a level or hurry question
+(whose answer sets the level itself), and on a round that has ended, a replacement
+included. The returned ruling says what the round's kind is once it is written
+(`level_asks.round_kind`), whenever the ruling gives a kind, replaces or takes back one
+that gave one, or answers a level or hurry question.
+
 **Corrections.** A ruling may replace an earlier one, or take one back; `corrections`
 has the rules. To replace, the same thing is ruled again with `supersedes`, the id of
 the ruling it replaces: a question's answer, parking, narrowing or withdrawal, or a
@@ -234,6 +248,14 @@ class Ruled:
     #: Who asked the question an answer is to, None when it answers none or a decision.
     asked_by: str | None = None
     note: str | None = None
+    #: Whether the ruling bears on its round's kind, and that kind once it is written.
+    kind_bears: bool = False
+    round_kind: level_asks.RoundKind | None = None
+    #: The questions its kind put, and the open ones it named instead of putting more.
+    kind_put: tuple[str, ...] = ()
+    kind_named: tuple[str, ...] = ()
+    #: Why an option it chose set no level, None when it did or chose none.
+    kind_note: str | None = None
 
     @property
     def holder(self) -> str:
@@ -273,7 +295,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
          until: str | None = None, chose: str | None = None,
          supersedes: str | None = None, said: str | None = None,
          answered_by: str | None = None, tags: str | Iterable[str] | None = None,
-         settings=None, wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
+         build_kind: str | None = None, settings=None, wait_s: float = write.WAIT_S,
+         at: str | None = None) -> Ruled:
     """Record one ruling on `target`, a round `<project>/<slug>` or a project's key, and
     return it as recorded.
 
@@ -312,6 +335,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       `said` and `said_from`, so no `text`, `chose`, `record` or `said` goes with it.
     - `tags`: the ruling's tags, `a,b` as `--tags` takes them or a list; none when left
       out or empty. An answer to a question takes the question's tags before them.
+    - `build_kind`: the kind the round's work goes in at, a configured kind, on a
+      round's own plain ruling or answer to a question.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
@@ -370,6 +395,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         raise BadArgument("--chose names the option the operator chose in answer to a "
                           "question",
                           "give it with the question's id, Q<n>, or leave --chose out")
+    if build_kind is not None:
+        _gives_a_kind(build_kind, slug=slug, standing=standing, item=item)
     if supersedes is not None:
         if not _ID.fullmatch(supersedes):
             raise BadArgument(f"--supersedes {supersedes!r} is not a ruling's id",
@@ -435,20 +462,29 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             "them; an answer that is one of the question's options is --chose K with "
             "no --text")
     # The command that records it, with the sentence only where the form has one.
+    kind_given = "" if build_kind is None else f" --build-kind {build_kind}"
     if answered_by is not None:
         again = (f"moxi rounds rule {name} {item} --answered-by {answered_by.strip()}"
+                 f"{kind_given}"
                  f"{' --standing' if standing and slug is not None else ''}")
     else:
         again = (f"moxi rounds rule {name}{'' if item is None else ' ' + item}"
                  f"{'' if chose is None else ' --chose ' + chose}"
-                 f"{TEXT_AND_SAID if 'text' in form.fields else ''} "
+                 f"{TEXT_AND_SAID if 'text' in form.fields else ''}{kind_given} "
                  f"--record PTR{' --standing' if standing and slug is not None else ''}")
     corrects = supersedes is not None or (item or "").startswith(corrections.REVOKE)
     gates = [*form.gates]
-    if not corrects and not standing:
+    if (not corrects or build_kind is not None) and not standing:
         # A correction changes what is read and reopens nothing, so an ended round
-        # takes it; any other ruling of the round's own is new work.
+        # takes it; any other ruling of the round's own is new work, and so is a kind
+        # given to its work.
         gates.insert(0, ending.takes_new_work(name, "a new ruling"))
+    if build_kind is not None:
+        gates += _kind_gates(build_kind, form, name=name, settings=settings,
+                             again=again)
+    hurry_words = (() if build_kind is None
+                   else tuple(own.round_setting(settings, home.project, "hurry_words")))
+    asks: list[level_asks.Asks] = [level_asks.Asks()]
     if supersedes is not None:
         gates.append(corrections.replaces(
             supersedes, form.rules, name=name, again=again,
@@ -520,11 +556,19 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         if corrects and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)
-        # One append is the whole ruling, so a stopped verb never leaves half of one.
+        if build_kind is not None:
+            fields["build_kind"] = build_kind
+            asks[0] = level_asks.round_asks(
+                view.state, name=name, kind=kind_guards.configured(settings)[build_kind],
+                configured=levels.configured(settings), said=said, text=text,
+                hurry_words=hurry_words, origin=record, by=by, at=at)
+        # One append is the whole ruling, so a stopped verb never leaves half of one:
+        # the questions its kind asks go in it too.
         entry = write.Entry("ruling.recorded", fields,
                             log=write.PROJECT if standing else write.ROUND)
-        return [entry, *(write.Entry(levels.LEVEL, line, log=write.ROUND)
-                         for line in (result or ()))]
+        return [entry, *asks[0].entries,
+                *(write.Entry(levels.LEVEL, line, log=write.ROUND)
+                  for line in (result or ()))]
 
     def levels_set(view):
         # An answer to a level question sets the level of every build it was put for.
@@ -554,10 +598,83 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         raise NoRound(name) from None
     event = written.events[0]
     sentence = event.get("text")
+    bears, now, kind_note = (False, None, None) if standing else _kind_after(
+        event, written.round_events, settings)
     return Ruled(id=event["id"], name=name, standing=standing, text=sentence, event=event,
                  long=sentence is not None and len(sentence) > LONG, ended=ended[0],
                  answers=answers[0], failed=written.failed, asked_by=asked_by[0],
-                 note=note)
+                 note=note, kind_bears=bears, round_kind=now,
+                 kind_put=tuple(str(one.fields["id"]) for one in asks[0].entries),
+                 kind_named=asks[0].named, kind_note=kind_note)
+
+
+def _gives_a_kind(build_kind: str, *, slug: str | None, standing: bool,
+                  item: str | None) -> None:
+    """Refuse a kind for the round's work where the ruling can't give one: on a project,
+    beside --standing, and with an item that is not a question's answer."""
+    if not build_kind.strip():
+        raise BadArgument("--build-kind says nothing", "name a configured kind, or leave "
+                                                       "--build-kind out")
+    if slug is None or standing:
+        raise BadArgument("--build-kind gives the kind of a round's work, and a standing "
+                          "ruling is the project's",
+                          "record it on the round without --standing, or leave "
+                          "--build-kind out")
+    if item is not None and not _QUESTION.fullmatch(item):
+        raise BadArgument(f"--build-kind goes with a plain ruling or an answer to a "
+                          f"question, and {item} is an act on the process, a decision "
+                          "or a switch",
+                          "record the kind with its own ruling, or leave --build-kind "
+                          "out")
+
+
+def _kind_gates(build_kind: str, form: Form, *, name: str, settings,
+                again: str) -> list[write.Gate]:
+    """The gates of a ruling that gives the round's work a kind: the kind's guards that
+    read no stage, and no answer to a level or hurry question, whose answer sets the
+    level itself."""
+    def guards(view):
+        return kind_guards.refusals(build_kind, name=name, state=view.state,
+                                    settings=settings)
+
+    def answers_no_level_question(view):
+        question = questions.find(view.state, form.rules) if form.rules else None
+        if not (level_asks.is_level_question(question)
+                or level_asks.is_hurry_question(question)):
+            return None
+        return Unmet(f"{form.rules} asks the operator how urgent {name}'s work is, and "
+                     "its answer sets the level itself",
+                     again.replace(f" --build-kind {build_kind}", ""))
+
+    return [guards, answers_no_level_question]
+
+
+def _kind_after(event: dict, round_events, settings
+                ) -> tuple[bool, level_asks.RoundKind | None, str | None]:
+    """Whether the ruling just written bears on its round's kind (it gives one, replaces
+    or takes back one that gave one, or answers a level or hurry question), the round's
+    kind as the log now gives it, and a note when the option it chose gives a level no
+    longer configured."""
+    after = states.fold(list(round_events))
+    corrected = event.get("supersedes") or event.get("revokes")
+    was = None if corrected is None else corrections.find(after, corrected)
+    question = questions.find(after, event.get("rules") or "") if event.get("rules") else None
+    hurried = level_asks.is_hurry_question(question)
+    bears = (bool(event.get("build_kind")) or (was is not None and bool(was.build_kind))
+             or hurried or level_asks.is_level_question(question))
+    if not bears:
+        return False, None, None
+    configured = levels.configured(settings)
+    now = level_asks.round_kind(after, configured=configured,
+                                kinds=kind_guards.configured(settings))
+    note = None
+    chose = event.get("chose")
+    if hurried and chose is not None:
+        gives = level_asks.hurry_levels(question).get(chose)
+        if gives is not None and all(one.name != gives for one in configured):
+            note = (f"{question.id}'s option {chose} gives the level {gives}, which is no "
+                    "longer configured, so it sets nothing")
+    return True, now, note
 
 
 #: A ruling an answer names as the one that answers it: `C<n>`, `S<n>`, or

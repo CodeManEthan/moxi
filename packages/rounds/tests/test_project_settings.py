@@ -36,6 +36,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
         "exists_check": True,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
         "stall_notice_minutes": 60, "ready_notice_days": 7,
+        "hurry_words": ["urgent", "urgently", "asap", "right away", "immediately",
+                        "hurry", "rush", "top priority"],
         "small_fixes": "any",
         "small_fixes_days": 7,
         "small_fixes_files": 15,

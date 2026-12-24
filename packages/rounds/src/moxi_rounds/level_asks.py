@@ -18,6 +18,22 @@ takes the level at once when the build's kind needs its target red and the targe
 The level line written then names the question (`asked`), so the answer (`answered`)
 sets the level on every build whose newest level line still names it: a yes the level
 asked, a no the level option b names, each with `agreed` the ruling.
+
+**The round's kind.** A ruling of the round may name the kind its work goes in at
+(`build_kind`). The newest such ruling that stands is the round's kind, and `round_kind`
+reads it with the level that work goes in at: the kind's level, unless the operator's
+newest standing word since says otherwise (a no to the level question about that level
+gives the level option b names, a yes gives it back, and an answer to a hurry question
+gives the level its option names), and the ruling that agreed to it. A ruling that gives
+the round its kind puts what that kind asks (`round_asks`): the level question, when its
+level asks and no yes to it is on record, with no stage named; and when the ruling's
+words (its `said`, the ask included, or its sentence) hold one of the hurry words and the
+kind's level is the plain one or a lower one, the hurry question (`HURRY`), which offers
+to keep the level or take one of up to three levels above it, and recommends the highest
+of those that is batched and doesn't ask.
+Its `about` names the level each key gives, so the answer is read from the question's
+own record and never from the config as it is later. Choosing a level that asks is the
+operator's yes to it (`agreed`). One hurry question for a round while it is open.
 """
 
 from __future__ import annotations
@@ -25,7 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import (builds, checking, kind_guards, levels, log, pointers, questions, queue_file,
-               queue_log, write)
+               queue_log, widening, write)
 from . import state as states
 from .corrections import stands
 
@@ -37,6 +53,13 @@ TAGS = ("urgency", "level-ask", "kind:permission")
 YES, NO = "a", "b"
 #: What a build does while the answer is out, as `unanswered` declares it.
 BELOW, TARGET_RED, REASON, WAIT = "below", "target-red", "reason", "wait"
+#: The `about` of a hurry question, before the level each key gives, `a=normal,b=priority`.
+HURRY = "hurry:"
+#: The tags every hurry question carries.
+HURRY_TAGS = ("urgency", "hurry-ask", "kind:decision")
+#: The keys of a hurry question's options: the first keeps the level, the others each
+#: take a level above it, nearest first.
+HURRY_KEYS = ("a", "b", "c", "d")
 #: Why a level question carries no recommendation.
 NO_RECOMMENDATION = ("no recommendation: only you can weigh this work against holding "
                      "every other batch's CI")
@@ -75,10 +98,17 @@ def open_question(state: states.State, level: str) -> states.Question | None:
 
 def agreed(state: states.State, level: str) -> str | None:
     """The ruling that holds the operator's yes to `level` for the round: an answer
-    choosing the yes of a question about it, neither replaced nor taken back."""
+    choosing the yes of a question about it, or the option of a hurry question that
+    gives it, neither replaced nor taken back."""
     asked = {question.id for question in state.questions if question.about == about(level)}
+    chosen = {question.id: hurry_levels(question) for question in state.questions
+              if is_hurry_question(question)}
     for ruling in reversed(state.rulings):
-        if ruling.rules in asked and ruling.chose == YES and stands(ruling):
+        if not stands(ruling):
+            continue
+        if ruling.rules in asked and ruling.chose == YES:
+            return ruling.id
+        if ruling.rules in chosen and chosen[ruling.rules].get(ruling.chose) == level:
             return ruling.id
     return None
 
@@ -87,26 +117,212 @@ def is_level_question(question: states.Question | None) -> bool:
     return question is not None and str(question.about or "").startswith(ABOUT)
 
 
-def question_entry(state: states.State, *, name: str, stage: str, level: levels.Level,
-                   configured: tuple[levels.Level, ...], kind: str | None,
-                   origin: str, by: str, at: str | None) -> write.Entry:
-    """The question the round's record takes for `level`, asked for `stage`."""
+def is_hurry_question(question: states.Question | None) -> bool:
+    return question is not None and str(question.about or "").startswith(HURRY)
+
+
+def hurry_levels(question: states.Question) -> dict[str, str]:
+    """The level each key of a hurry question gives, as its `about` names them."""
+    pairs = str(question.about or "")[len(HURRY):].split(",")
+    return dict(pair.partition("=")[::2] for pair in pairs if "=" in pair)
+
+
+def open_hurry(state: states.State) -> states.Question | None:
+    """The round's open hurry question, or None."""
+    for question in state.questions:
+        if (is_hurry_question(question)
+                and questions.current(question, state) == questions.OPEN):
+            return question
+    return None
+
+
+def question_entry(state: states.State, *, name: str, stage: str | None,
+                   level: levels.Level, configured: tuple[levels.Level, ...],
+                   kind: str | None, origin: str, by: str, at: str | None,
+                   qid: str | None = None) -> write.Entry:
+    """The question the round's record takes for `level`, asked for `stage`, or for the
+    round's work as a whole when `stage` is None. `qid` is its id when another question
+    goes in the same append; the next free one otherwise."""
     below = levels.below(configured)
     alone = level.runs == queue_file.ALONE
-    kind_said = f", kind {kind}" if kind else ""
+    kind_said = ", ".join(([f"{stage} now"] if stage else [])
+                          + ([f"kind {kind}"] if kind else []))
+    kind_said = f" ({kind_said})" if kind_said else ""
     costs = (f"Every other batch's CI waits for each {level.name} build" if alone
              else f"{level.name}: {level.doc or 'a level that asks you first'}")
-    text = (f"Should {name} run {level.name} work ({stage} now{kind_said})? {costs}, "
+    text = (f"Should {name} run {level.name} work{kind_said}? {costs}, "
             f"and a yes holds for every stage of {name} at {level.name} "
             f"({NO_RECOMMENDATION}).")
     yes = (f"Yes: run it {level.name}; every other batch's CI waits for it" if alone
            else f"Yes: run it {level.name}")
-    fields = {"id": questions.next_id("Q", state), "text": text, "from": origin,
+    fields = {"id": qid or questions.next_id("Q", state), "text": text, "from": origin,
               "blocks": questions.NONE, "state": questions.OPEN, "asked_by": by,
               "asked_at": at or log.stamp(),
               "options": {YES: yes, NO: f"No: give it {below.name}"},
               "tags": list(TAGS), "about": about(level.name)}
     return write.Entry("question.asked", fields, log=write.ROUND)
+
+
+def above(configured: tuple[levels.Level, ...], level: levels.Level) -> tuple[levels.Level, ...]:
+    """The levels a hurry question offers above `level`: those ordered before it that
+    build, nearest first, up to three."""
+    found = [one for one in configured
+             if one.order < level.order and one.runs != queue_file.NEVER]
+    return tuple(sorted(found, key=lambda one: -one.order))[:len(HURRY_KEYS) - 1]
+
+
+def _cost(level: levels.Level, name: str) -> str:
+    """What taking `level` costs, in the words of what it declares."""
+    said = ("through CI alone; every other batch's CI waits for it"
+            if level.runs == queue_file.ALONE
+            else level.doc or "taken into batches with the other builds")
+    if level.asks:
+        said += f"; choosing it is a yes to {level.name} for {name}"
+    return said
+
+
+def hurry_entry(state: states.State, *, name: str, kind: str, level: levels.Level,
+                configured: tuple[levels.Level, ...], words: tuple[str, ...],
+                origin: str, by: str, at: str | None,
+                qid: str | None = None) -> write.Entry | None:
+    """The hurry question for the round whose kind `kind` gives `level`, put by the
+    ruling whose words (`said`, the ask included, or its sentence) hold `words`; None
+    when no level stands above it."""
+    offered = above(configured, level)
+    if not offered:
+        return None
+    keys = dict(zip(HURRY_KEYS, (level, *offered), strict=False))
+    options = {HURRY_KEYS[0]: f"Keep it {level.name}"
+               + (f": {level.doc}" if level.doc else "")}
+    options.update({key: f"Run it {one.name}: {_cost(one, name)}"
+                    for key, one in keys.items() if one is not level})
+    # The highest offered level that is batched and doesn't ask: for a kind below the
+    # plain level the nearest one above may still be slow.
+    best = next((key for key, one in reversed(keys.items()) if one is not level
+                 and one.runs == queue_file.BATCHED and not one.asks), None)
+    recommended = (f"recommended: {best}, {keys[best].name}: its words ask for haste, and "
+                   f"{keys[best].name} puts the work ahead without holding anyone's CI"
+                   if best is not None else
+                   f"no recommendation: each level above {level.name} holds every other "
+                   "batch's CI or asks you first, and only you can weigh that")
+    text = (f"The ruling that starts this work says {widening.listed(words)}; kind {kind} "
+            f"gives {level.name}. Should {name}'s work go first? ({recommended}.)")
+    fields = {"id": qid or questions.next_id("Q", state), "text": text, "from": origin,
+              "blocks": questions.NONE, "state": questions.OPEN, "asked_by": by,
+              "asked_at": at or log.stamp(), "options": options,
+              "tags": list(HURRY_TAGS),
+              "about": HURRY + ",".join(f"{key}={one.name}" for key, one in keys.items())}
+    return write.Entry("question.asked", fields, log=write.ROUND)
+
+
+@dataclass(frozen=True)
+class Asks:
+    """What a ruling that gives the round its kind asks: the `entries` it puts, and the
+    ids of the open questions it names instead of putting another (`named`)."""
+
+    entries: tuple[write.Entry, ...] = ()
+    named: tuple[str, ...] = ()
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(str(entry.fields["id"]) for entry in self.entries) + self.named
+
+
+def round_asks(state: states.State, *, name: str, kind: kind_guards.Kind,
+               configured: tuple[levels.Level, ...], said: str | None, text: str | None,
+               hurry_words, origin: str, by: str, at: str | None) -> Asks:
+    """What the ruling giving the round `name` the kind `kind` asks the operator: the
+    level question when the kind's level asks and no yes to it is on record, and the
+    hurry question when `said` or `text` holds one of `hurry_words` and the level is the
+    plain one or a lower one. An open question of either sort is named, not put again."""
+    level = next((one for one in configured if one.name == kind.level), None)
+    if level is None:
+        return Asks()
+    entries: list[write.Entry] = []
+    named: list[str] = []
+
+    def free_id() -> str:
+        taken = len(entries)
+        number = int(questions.next_id("Q", state)[1:]) + taken
+        return f"Q{number}"
+
+    if level.asks and agreed(state, level.name) is None:
+        found = open_question(state, level.name)
+        if found is not None:
+            named.append(found.id)
+        else:
+            entries.append(question_entry(state, name=name, stage=None, level=level,
+                                          configured=configured, kind=kind.name,
+                                          origin=origin, by=by, at=at, qid=free_id()))
+    words = tuple(dict.fromkeys(widening.found(said, hurry_words)
+                                + widening.found(text, hurry_words)))
+    if words and level.order >= levels.plain(configured).order:
+        found = open_hurry(state)
+        if found is not None:
+            named.append(found.id)
+        else:
+            put = hurry_entry(state, name=name, kind=kind.name, level=level,
+                              configured=configured, words=words, origin=origin, by=by,
+                              at=at, qid=free_id())
+            if put is not None:
+                entries.append(put)
+    return Asks(tuple(entries), tuple(named))
+
+
+@dataclass(frozen=True)
+class RoundKind:
+    """The round's kind as its rulings give it: the `kind`'s name and the `ruling` that
+    gave it; the `level` its work goes in at, None when the kind or its level is no
+    longer configured; the ruling that `agreed` to that level (the operator's answer
+    that set it, or the operator's yes to a level that asks), None when none did; and
+    `asked`, the open question whose answer would set it, None when none is open."""
+
+    kind: str
+    ruling: str
+    level: str | None
+    agreed: str | None = None
+    asked: str | None = None
+
+
+def round_kind(state: states.State, *, configured: tuple[levels.Level, ...],
+               kinds: dict[str, kind_guards.Kind]) -> RoundKind | None:
+    """The round's kind and the level its work goes in at; None when no ruling of the
+    round that names a kind stands."""
+    given = next((ruling for ruling in reversed(state.rulings)
+                  if ruling.build_kind and stands(ruling)), None)
+    if given is None:
+        return None
+    by_name = {one.name: one for one in configured}
+    kind = kinds.get(given.build_kind)
+    level = None if kind is None else by_name.get(kind.level)
+    agreed_by = None
+    if kind is not None and level is not None:
+        found = {question.id: question for question in state.questions}
+        since = state.rulings[state.rulings.index(given) + 1:]
+        for ruling in since:
+            question = found.get(ruling.rules or "")
+            if question is None or ruling.chose is None or not stands(ruling):
+                continue
+            if is_hurry_question(question):
+                chosen = by_name.get(hurry_levels(question).get(ruling.chose, ""))
+                if chosen is not None:
+                    level, agreed_by = chosen, ruling.id
+            elif question.about == about(kind.level) and ruling.chose in (YES, NO):
+                level = (by_name[kind.level] if ruling.chose == YES
+                         else levels.below(configured))
+                agreed_by = ruling.id
+    asked = None
+    if level is not None and level.asks and agreed_by is None:
+        agreed_by = agreed(state, level.name)
+        if agreed_by is None:
+            waiting = open_question(state, level.name)
+            asked = None if waiting is None else waiting.id
+    if asked is None:
+        waiting = open_hurry(state)
+        asked = None if waiting is None else waiting.id
+    return RoundKind(kind=given.build_kind, ruling=str(given.id),
+                     level=None if level is None else level.name, agreed=agreed_by,
+                     asked=asked)
 
 
 def origin_of(build: builds.Build, stage: str) -> str:
@@ -224,20 +440,32 @@ def answered(state: states.State, question: states.Question, chose: str | None, 
 __all__ = [
     # keep-sorted start
     "ABOUT",
+    "Asks",
+    "HURRY",
+    "HURRY_KEYS",
+    "HURRY_TAGS",
     "NO",
     "NO_RECOMMENDATION",
     "Placed",
+    "RoundKind",
     "TAGS",
     "YES",
     "about",
+    "above",
     "agreed",
     "answered",
     "as_set",
+    "hurry_entry",
+    "hurry_levels",
+    "is_hurry_question",
     "is_level_question",
     "move_waiting",
+    "open_hurry",
     "open_question",
     "origin_of",
     "placed",
     "question_entry",
+    "round_asks",
+    "round_kind",
     # keep-sorted end
 ]

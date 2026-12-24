@@ -127,7 +127,8 @@ def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
     assert [row["job_id"] for row in rows] == [job.job_id for job in made] + ["recent"]
     assert rows[0] == {"job_id": "waiting", "state": "waiting",
                        "work_dir": "/work/site", "round": "site/fix", "stage": "B2",
-                       "step": "build", "ended_at": None}
+                       "step": "build", "ended_at": None, "reason": None,
+                       "requeues": 0}
     assert rows[-1]["ended_at"] == at(3)
 
 
@@ -321,7 +322,7 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 17 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [
@@ -376,7 +377,7 @@ def test_a_replace_refused_inside_its_write_leaves_the_row_and_its_events(conn):
         queue_store.replace(conn, job, brief="x" * (store.CAP + 1), settings={},
                             columns={}, event=queue_store.NewEvent("replaced"))
     assert _row_and_events(conn, job.seq) == before
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 17 == len(store.STEPS)
 
 
 def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):

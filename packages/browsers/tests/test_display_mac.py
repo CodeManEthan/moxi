@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from moxi_browsers import display, display_mac, doctor, launch, places
+from moxi_browsers import display, display_mac, doctor, places
 from moxi_browsers.records import Display
 
 MAC = pytest.mark.skipif(sys.platform != "darwin", reason="reads macOS's own provider")
@@ -52,7 +52,7 @@ def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,
     monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
     row = doctor.check_open(account_places, type("Policy", (), {"guard_profile_open": False}))
     assert row.state == "off" and row.detail.endswith(display_mac.REASON)
-    assert launch.NOT_BUILT["watch"] in row.detail
+    assert "in this version yet" not in row.detail
 
 
 @MAC

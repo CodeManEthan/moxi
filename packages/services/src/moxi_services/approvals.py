@@ -11,7 +11,8 @@ The rule, which `acts` and the CLI follow:
   digest equals the row's digest now; without one it records a request (one per row, with
   a two-word code) and is refused with exit 3 and the block. A row the operator declined,
   unchanged, is refused with the decline's words.
-- An approval is given at the operator's own terminal (`moxi services approve`), by a
+- An approval is given at the operator's own terminal (`moxi services approve`), on the
+  services page opened from there (its press carries the person mark; way `page`), by a
   message read through comms (`--approved comms:<id>`, `message_refusal`), or by a prompt
   typed to the asking agent's Claude session, which the prompt-approval guard records
   (`moxi_services.prompt_approval`, way `prompt`). Where the launcher is installed, an
@@ -19,15 +20,16 @@ The rule, which `acts` and the CLI follow:
   way `launcher`). A yes by any way counts for a row behind a settings switch only while
   the core's settings history shows no change of the switch since the request
   (`switched_since`).
-- An off ends an approval in use: the operator's off, the page's, and any off made
+- An off ends an approval in use: the operator's off, the page's with the mark, and any
+  off made
   outside `moxi services` (`ended_by_read`). Only another run's own `moxi services
-  disable` of a row that is on is a pause, and a paused approval turns the unchanged row
+  disable` of a row that is on, the page's without the mark among them, is a pause, and a paused approval turns the unchanged row
   on again. An approval is in use, and a pause of it over, from when its row is on,
   whoever turned it on: a turn-on outside `moxi services` ends nothing, and the next off
   outside does. No write may turn an off that `ended_by_read` would end into a standing
   approval: an approval of a row that is on is recorded as used (the person's turn-on
   once it succeeded, an approval of a row that already reads on), and an off by another
-  run and the page's turn-on record what a read works out (`settle`), under the core
+  run records what a read works out (`settle`), under the core
   lock and before they switch, so a pause is written only over an approval that still
   stands. The alert pass records it too, for a row that moved with no act (`moved`).
 - An on and an off both made outside `moxi services` during a pause go unseen, and leave
@@ -62,6 +64,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import moxi.config
+import moxi.modules
 from moxi import units
 
 from . import rows, state, store
@@ -78,6 +81,9 @@ MARK_INTERFACE = 11
 COMMS_SECONDS = 3.0
 #: Who an approval given at the operator's own terminal is recorded as given by.
 BY_PERSON = "the operator at their terminal"
+#: Who an approval given on the services page, by a press with the person mark, is
+#: recorded as given by.
+BY_PAGE_PERSON = "the operator on the services page"
 #: Who the settings history names for a switch `moxi services` changed: the acts, and the
 #: services page.
 BY_ACTS, BY_PAGE = "moxi services", "services page"
@@ -141,14 +147,16 @@ ENDED_SWITCHED = "the row's switch was changed outside moxi services since the r
 
 # --- who asks -----------------------------------------------------------------------------
 
-PERSON_KIND, OTHER_KIND, PAGE_KIND = "person", "other", "page"
+PERSON_KIND, OTHER_KIND = "person", "other"
+#: The ways an approval is recorded by (the store's `approvals.way`).
+WAY_TERMINAL, WAY_PAGE = "terminal", "page"
 
 
 @dataclass(frozen=True)
 class Caller:
     """Who an act is for. `kind` is `person` (the operator at their own terminal, as
-    `is_person` answered), `other` (any other run: its turn-on needs an approval), or
-    `page` (the services page, whose acts record no approval). `name` is who asks, shown
+    `is_person` answered, or a press on the services page that carries ui's person mark)
+    or `other` (any other run: its turn-on needs an approval). `name` is who asks, shown
     and never judged (None: worked out when a request is recorded). `message` is the comms
     message id `--approved comms:<id>` names."""
 
@@ -160,12 +168,15 @@ class Caller:
     asker: str | None = None
     #: The launcher's request `--request RID` names (`asking`).
     request: str | None = None
+    #: The way the person's approval is recorded by: `terminal`, or `page` for a press
+    #: on the services page.
+    way: str = WAY_TERMINAL
 
 
 #: The operator at their own terminal.
 PERSON = Caller(PERSON_KIND, BY_PERSON)
-#: The services page.
-PAGE = Caller(PAGE_KIND, "the services page")
+#: A press on the services page that carries the person mark.
+PAGE_PERSON = Caller(PERSON_KIND, BY_PAGE_PERSON, way=WAY_PAGE)
 
 
 def other(name: str | None = None, message: str | None = None,
@@ -590,9 +601,12 @@ def ways(row, code_words: str) -> list[str]:
     always; a message through the connector's chat only when comms reads the chat as
     linked; a comms message of the operator's own only when comms keeps the person
     mark; a prompt typed to this Claude session only when the prompt-approval guard runs
-    in it (`prompt_approval.typed_yes_works`) and there is a code to say."""
+    in it (`prompt_approval.typed_yes_works`) and there is a code to say; the services
+    page only when the shell installed here offers it (`page_offered`)."""
     name = arg(row)
     out = [f"at their own terminal: moxi services approve {name}"]
+    if page_offered():
+        out.append("on the services page")
     link = chat_link()
     identity = getattr(link, "identity", None)
     if link is not None and getattr(link, "linked", False) is True and identity:
@@ -608,6 +622,21 @@ def ways(row, code_words: str) -> list[str]:
         if prompt_approval.typed_yes_works():
             out.append(f'by saying "approve {code_words}" to you in this session')
     return out
+
+
+#: The ui interface whose shell keeps the person mark on a page's request.
+UI_MARK_INTERFACE = 4
+
+
+def page_offered() -> bool:
+    """Whether the services page, where the operator approves with a press, is offered
+    here: ui loads at the interface whose shell keeps the person mark, and gives that
+    mark's read. A load that fails, an older ui, and any error say no."""
+    try:
+        found = moxi.modules.load("ui", interface=UI_MARK_INTERFACE)
+        return bool(found.ok) and callable(getattr(found.api, "person", None))
+    except Exception:  # noqa: BLE001 - a read that fails says no
+        return False
 
 
 def chat_linked() -> bool:
@@ -1074,7 +1103,8 @@ def state_lines(found: State | None) -> list[str]:
                 f"{times.moment(found.decline.declined)}")
     elif found.state == APPROVED and found.approval is not None:
         approval = found.approval
-        how = ("at the terminal" if not approval.pointer
+        how = ("on the services page" if approval.way == WAY_PAGE
+               else "at the terminal" if not approval.pointer
                else f"by a prompt in session {escape(approval.pointer.rpartition('@')[0])}"
                if approval.way == "prompt" else f"through {approval.pointer}")
         head = f"approved {how} at {times.moment(approval.given)}"
@@ -1185,7 +1215,8 @@ def _end_told(conn, row, why: str, digest: Digest, *, was_on: bool) -> str | Non
 
 def forget(conn, row, *, caller: Caller | None) -> None:
     """In the caller's transaction: forget a removed row's approvals; a row approved and
-    removed by a run that isn't the person's or the page's also records the message."""
+    removed by a run that isn't the person's (the page's without the mark among them)
+    also records the message."""
     from . import told
 
     ledger = store.ledger_of(conn)
@@ -1263,15 +1294,15 @@ def mark_used(row, *, by: str) -> None:
 
 
 def turned_off(row, caller: Caller) -> None:
-    """After `disable`: an approval of the row ends when the person or the page turned it
-    off, and is paused when any other run did. For another run the caller has already
-    settled, before the switch and under the same core lock, the end a read works out
-    (`settle`), so only an approval that still stands is paused (the module doc's rule).
-    The person's or the page's off also ends the row's open request, approval or none:
-    a yes given before it counts for nothing.
+    """After `disable`: an approval of the row ends when the person turned it off, at
+    their terminal or on the page with the mark, and is paused when any other run did.
+    For another run the caller has already settled, before the switch and under the
+    same core lock, the end a read works out (`settle`), so only an approval that still
+    stands is paused (the module doc's rule). The person's off also ends the row's open
+    request, approval or none: a yes given before it counts for nothing.
     """
     by = caller.name or (BY_PERSON if caller.kind == PERSON_KIND else NO_SESSION)
-    reason = ENDED_OFF_PERSON if caller.kind == PERSON_KIND else ENDED_OFF_PAGE
+    reason = ENDED_OFF_PAGE if caller.way == WAY_PAGE else ENDED_OFF_PERSON
 
     idents = covered(row)
     ledger = store.read_ledger()
@@ -1322,6 +1353,7 @@ __all__ = [
     "BY_INSTALL",
     "BY_OUTSIDE",
     "BY_PAGE",
+    "BY_PAGE_PERSON",
     "BY_PERSON",
     "CHANGED",
     "COMMS_INTERFACE",
@@ -1335,12 +1367,15 @@ __all__ = [
     "NEGATIONS",
     "NONE",
     "NO_SESSION",
-    "PAGE",
+    "PAGE_PERSON",
     "PERSON",
     "STATES",
     "State",
+    "UI_MARK_INTERFACE",
     "UNAPPROVED",
     "WAITING",
+    "WAY_PAGE",
+    "WAY_TERMINAL",
     "WORDS",
     "acted_change",
     "applies",
@@ -1368,6 +1403,7 @@ __all__ = [
     "message_refusal",
     "moved",
     "other",
+    "page_offered",
     "person_mark",
     "phrase_approves",
     "read_digest",

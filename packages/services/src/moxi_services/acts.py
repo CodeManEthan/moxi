@@ -42,16 +42,16 @@ Every act on a row terminates in every state. The rules that make it so:
 - A turn-on of a timer or a daemon (`enable`, and `add_written` or `add_adopted` with
   `enable`) is for the caller its `caller` names (`approvals.Caller`). The person's acts
   at once and records an approval of the row as it then stands, in use, once it
-  succeeded. The
-  page's acts at once and records none, only what a read works out of one there is
-  (`approvals.settle`), before and after the switch. Any other caller's, and a call
+  succeeded, by the caller's way: the terminal's, or the services page's for a press
+  that carries ui's person mark. A press without the mark is another caller. Any other
+  caller's, and a call
   that names no caller, needs a standing approval of the row's digest as it is now. The
   approval, the digest and the switch are read and made under the one core lock, so
   nothing changes between them. Without an approval it records a request and is refused
   (exit 3) with the block and the ways to approve; an add adds the row off first. An
   adopted unit that a caller other than the person adds with `enable` and that is fully on
   already is registered on, with nothing at the supervisor changed, and reads as running
-  without approval. `disable` by the person or the page ends the row's approval; by any
+  without approval. `disable` by the person ends the row's approval; by any
   other caller it first records, under the core lock, the end a read works out (an off
   made outside `moxi services`, a change), then pauses only an approval that still
   stands; `remove` ends it and its waiting request.
@@ -502,7 +502,8 @@ def enable(ident: str, *, by: str = BY,
     returns. A module row through its declared switch.
 
     `caller` says who asks (module doc): the person's turn-on acts at once and records an
-    approval; the page's acts as before; any other, and None, needs a standing approval of
+    approval, by the caller's way (`terminal`, or `page` for a press with the person
+    mark); any other, and None, needs a standing approval of
     the row as it is now, or it records a request and is refused (exit 3). With
     `caller.message`, that comms message is read as the approval first."""
     return _outcome("enable")(_switch_body)(ident, enabled=True, by=by, caller=caller)
@@ -512,7 +513,7 @@ def disable(ident: str, *, by: str = BY,
             caller: approvals.Caller | None = None) -> Outcome:
     """Turn a row off: a daemon disabled and stopped, a timer's schedule off (a run in
     progress finishes) or its runs held by the gate. A module row through its switch.
-    The row's approval ends when `caller` is the person or the page, and is paused for
+    The row's approval ends when `caller` is the person, and is paused for
     any other caller and for None, unless a read already ends it (turned off outside
     `moxi services`, changed): that end is recorded instead."""
     return _outcome("disable")(_switch_body)(ident, enabled=False, by=by, caller=caller)
@@ -532,10 +533,8 @@ def _switch_body(ident: str, *, enabled: bool, by: str,
         return _switch_row(row, enabled=enabled, by=by, lines=lines)
     if not enabled:
         return _turn_off(ident, caller, by=by, lines=lines)
-    if caller.kind == approvals.PAGE_KIND:
-        return _page_on(ident, caller, by=by, lines=lines)
     if caller.kind == approvals.PERSON_KIND:
-        return _person_on(ident, by=by, lines=lines)
+        return _person_on(ident, caller, by=by, lines=lines)
     return _other_on(ident, caller, by=by, lines=lines)
 
 
@@ -650,7 +649,7 @@ def settle_seen(views: Sequence[verdict.View]) -> None:
 
 def _turn_off(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
     """A turn-off of a row with an on and off of its own, under the core lock. For a
-    caller that isn't the person or the page, the end a read works out (an off made
+    caller that isn't the person, the end a read works out (an off made
     outside `moxi services`, a change) is recorded first, before the switch, so its
     pause is written only over an approval that still stands (approvals' rule)."""
     with _locked():
@@ -674,22 +673,10 @@ def _switch_row(row: Row, *, enabled: bool, by: str, lines: list[str]):
     return _switch_adopted(row, enabled=enabled, by=by, lines=lines)
 
 
-def _page_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
-    """The page's turn-on: at once, recording no approval. An end a read works out is
-    recorded before the switch, and the use of an approval that still stands after it
-    (approvals' rule), all under the core lock."""
-    with _locked():
-        row = resolve(ident)
-        _settle(row, lines=lines)
-        code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
-        if code == moxi.exit.OK:
-            _settle(resolve(ident), by=caller.name or by, lines=lines)
-    return code, fix
-
-
-def _person_on(ident: str, *, by: str, lines: list[str]):
+def _person_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
     """The person's turn-on: at once, and, once it succeeded, an approval of the row as
-    it stood, read under the same lock, recorded as in use (approvals' rule)."""
+    it stood, read under the same lock, recorded as in use (approvals' rule), by the
+    caller's way and name."""
     with _locked():
         row = resolve(ident)
         _refuse_unless_actable(row)
@@ -697,12 +684,17 @@ def _person_on(ident: str, *, by: str, lines: list[str]):
         code, fix = _switch_row(row, enabled=True, by=by, lines=lines)
     if code == moxi.exit.OK and digest.value is not None:
         with _locked():
-            approvals.record(row, digest.value, way="terminal", pointer=None,
-                             by=approvals.BY_PERSON, used_by=approvals.BY_PERSON,
-                             block=digest.block)
+            _record_person(row, digest, caller)
             _clear_mark(row)
             _release(row, lines)
     return code, fix
+
+
+def _record_person(row: Row, digest: approvals.Digest, caller: approvals.Caller) -> None:
+    """The person's approval of `row` at `digest`, in use: it is on now."""
+    name = caller.name or approvals.BY_PERSON
+    approvals.record(row, digest.value, way=caller.way, pointer=None, by=name,
+                     used_by=name, block=digest.block)
 
 
 def _clear_mark(row: Row) -> None:
@@ -1116,7 +1108,7 @@ def add_written(name: str, argv: Sequence[str], *, is_timer: bool = False,
     Whenever the core will not write the unit, the row is deleted again.
 
     With `enable`, `caller` says who asks, as `enable`'s does: a caller other than the
-    person or the page, and None, gets the row added off and its request recorded, and
+    person, and None, gets the row added off and its request recorded, and
     the outcome is the refusal (exit 3)."""
     caller = approvals.other() if caller is None else caller
     gated = enable and caller.kind == approvals.OTHER_KIND
@@ -1132,7 +1124,7 @@ def _after_add(added: Outcome, name: str, *, enable: bool | None,
     """After an add: the person's added on records an approval, in use (approvals'
     rule); another caller's added off when it asked for on takes the request path, its
     lines after the add's."""
-    if not added.ok or enable is not True or caller.kind == approvals.PAGE_KIND:
+    if not added.ok or enable is not True:
         return added
     row = store.get(name)
     if row is None:
@@ -1141,9 +1133,7 @@ def _after_add(added: Outcome, name: str, *, enable: bool | None,
         digest = approvals.read_digest(row)
         if digest.value is not None:
             with _locked():
-                approvals.record(row, digest.value, way="terminal", pointer=None,
-                                 by=approvals.BY_PERSON, used_by=approvals.BY_PERSON,
-                                 block=digest.block)
+                _record_person(row, digest, caller)
         return added
     if row.enabled:
         # An adopted unit that was on already: registered on, without approval.
@@ -1206,8 +1196,8 @@ def _list(value) -> list | None:
 
 def _forget(name: str) -> None:
     """Delete row `name`, ending its approval and its waiting request in the same write;
-    its decline stays on record, to show. A removal by a run that isn't the person's or
-    the page's of a row the operator approved records the message in the same write."""
+    its decline stays on record, to show. A removal by a run that isn't the person's
+    of a row the operator approved records the message in the same write."""
     caller = getattr(_remover, "caller", None)
     row = store.get(name)
     if row is not None:
@@ -1246,7 +1236,7 @@ def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = Fa
     row holds: the service a timer triggers, or the timer that triggers a service.
 
     With `enable` True, `caller` says who asks, as `enable`'s does. For a caller other
-    than the person or the page, and for None, nothing that runs is changed: a unit the
+    than the person, and for None, nothing that runs is changed: a unit the
     supervisor reads as fully on (a timer's schedule armed; a daemon starting at login
     and running) is registered on, with no approval, and reads as running without
     approval; any other is stored off with its unit left as the supervisor has it (a
@@ -1498,26 +1488,59 @@ PERSON_ONLY = ("moxi services {verb} is for the operator at their own terminal, 
                "unit, or a run Moxi started). Nothing was asked or written.")
 
 
+#: What a press approves or declines: the id of the waiting request it showed (None when
+#: none waited) and the digest it showed.
+Shown = tuple[str | None, str]
+
+
 def approve(ident: str, *, caller: approvals.Caller,
-            ask: Callable[[Sequence[str], str], bool], by: str = BY) -> Outcome:
+            ask: Callable[[Sequence[str], str], bool], by: str = BY,
+            shown: Shown | None = None) -> Outcome:
     """The person's approval of a row: the block of its waiting request, or of the row
     as it is now when none waits, shown through `ask(block, question)`, and on a yes an
     approval recorded of that digest, in use when the row already reads on. Nothing is
     turned on. When the row's digest moved
     while the question stood, nothing is approved and a new request is recorded (exit
-    3). Refused (exit 3), with nothing asked or written, unless `caller` is the person."""
+    3). Refused (exit 3), with nothing asked or written, unless `caller` is the person.
+    It is recorded by the caller's way and name.
+
+    `shown` is what a press on the services page showed: the waiting request's id, or
+    None, and the digest. Unless both are still the open ones when it is read, and
+    again under the core lock, nothing is approved and nothing is written (exit 3), so
+    the page draws the row again."""
     return _outcome("approve")(_approve_body)(ident, caller=caller, ask=ask, by=by,
-                                              declining=False)
+                                              declining=False, expect=shown)
 
 
 def decline(ident: str, *, caller: approvals.Caller,
-            ask: Callable[[Sequence[str], str], bool], by: str = BY) -> Outcome:
+            ask: Callable[[Sequence[str], str], bool], by: str = BY,
+            shown: Shown | None = None) -> Outcome:
     """The person's decline of a row, after the same question as `approve`: its waiting
     request and its approval end, and the decline is kept by the row's id, so the same
     turn-on of the row unchanged is refused with the decline's words. Refused (exit 3),
-    with nothing asked or written, unless `caller` is the person."""
+    with nothing asked or written, unless `caller` is the person. `shown` as
+    `approve`'s."""
     return _outcome("decline")(_approve_body)(ident, caller=caller, ask=ask, by=by,
-                                              declining=True)
+                                              declining=True, expect=shown)
+
+
+def _moved(row: Row, verb: str) -> Refused:
+    """A press whose request or digest is no longer the open one."""
+    return Refused(f"{row.id} is not as the page showed it: its request was replaced or "
+                   f"what it runs changed. Nothing is {verb}d; look at it again.", None)
+
+
+def _same_as_shown(row: Row, ledger: store.Ledger, expect: Shown, verb: str) -> None:
+    """Refuse unless the row's open request is the one a press showed (or none waits and
+    it showed none), and the digest it approves, the request's or else the row's now,
+    is the one shown."""
+    waiting = ledger.waiting(row.id)
+    if (waiting.id if waiting is not None else None) != expect[0]:
+        raise _moved(row, verb)
+    digest = (waiting.digest if waiting is not None
+              else approvals.read_digest(row, decline=ledger.decline(row.id)).value)
+    if digest is None or digest != expect[1]:
+        raise _moved(row, verb)
 
 
 def _approvable(ident: str) -> Row:
@@ -1529,13 +1552,16 @@ def _approvable(ident: str) -> Row:
 
 
 def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
-                  declining: bool, lines: list[str]):
+                  declining: bool, lines: list[str], expect: Shown | None = None):
     verb = "decline" if declining else "approve"
     if caller.kind != approvals.PERSON_KIND:
         raise Refused(PERSON_ONLY.format(verb=verb), None)
+    name_by = caller.name or approvals.BY_PERSON
     row = _approvable(ident)
     ledger = store.read_ledger()
     waiting = ledger.waiting(row.id)
+    if expect is not None:
+        _same_as_shown(row, ledger, expect, verb)
     if waiting is not None:
         shown, block = waiting.digest, waiting.block.split("\n")
     else:
@@ -1549,8 +1575,10 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
     request = None
     with _locked():
         row = _approvable(ident)
+        if expect is not None:
+            _same_as_shown(row, store.read_ledger(), expect, verb)
         if declining:
-            approvals.decline(row, shown, by=approvals.BY_PERSON)
+            approvals.decline(row, shown, by=name_by)
         else:
             ledger = store.read_ledger()
             current = approvals.read_digest(row, decline=ledger.decline(row.id))
@@ -1558,14 +1586,13 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
                 raise Refused(f"{current.problem}; nothing is approved", None)
             if current.value != shown:
                 request = approvals.ask(row, current, asked_by=(
-                    waiting.asked_by if waiting is not None else approvals.BY_PERSON))
+                    waiting.asked_by if waiting is not None else name_by))
             else:
                 # A row that already reads on runs on this approval from now: in use,
                 # so an off made outside moxi services ends it (approvals' rule).
                 on = approvals.reads_on(row, state.read_one(row), flag=state.flag(row))
-                approvals.record(row, shown, way="terminal", pointer=None,
-                                 by=approvals.BY_PERSON,
-                                 used_by=approvals.BY_PERSON if on else None)
+                approvals.record(row, shown, way=caller.way, pointer=None, by=name_by,
+                                 used_by=name_by if on else None)
     name = approvals.arg(row)
     if declining:
         lines.append(f"{row.id} declined. A turn-on of it as it stands is refused until "
@@ -1638,8 +1665,8 @@ def remove(ident: str, *, by: str = BY,
     since without the gate it would run). A module row is refused: it goes with its
     module. A user row stored under the name of one of services' own units, which every
     other act and read leaves hidden, is removed here. `caller` is who it is for: a
-    removal by a run that isn't the person's or the page's of a row the operator
-    approved tells them (None: no one is told)."""
+    removal by a run that isn't the person's of a row the operator approved tells
+    them (None: no one is told)."""
     before = getattr(_remover, "caller", None)
     _remover.caller = caller
     try:

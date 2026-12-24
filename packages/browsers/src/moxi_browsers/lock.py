@@ -6,7 +6,8 @@ left in place. The audit's own mutex, `audit.mutex`, is taken after the profile 
 never before: `profile_mutex` refuses (`OrderError`) a profile mutex asked for while this
 thread holds the audit mutex, or one whose name doesn't sort after every profile mutex
 the thread holds, so two commands never wait on each other. A mutex another process holds
-past the bound raises `Busy`, naming that process.
+past the bound raises `Busy`, naming that process. Threads of one process (an agent's
+supervisor and its watch) take a mutex in turn.
 
 `locks/<name>.json` holds one `OpenRecord`, written whole by `publish` under the mutex.
 `new_generation` names an open; `release` removes the record only while it still holds
@@ -79,6 +80,9 @@ UNCERTAIN = "uncertain"
 
 _WINDOWS = sys.platform == "win32"
 _held = threading.local()
+#: One lock per mutex path, so threads of this process take a mutex in turn.
+_turns: dict[str, threading.Lock] = {}
+_turns_guard = threading.Lock()
 
 
 class Busy(Exception):
@@ -179,15 +183,34 @@ def audit_mutex(places: Places, *, timeout_s: float = MUTEX_TIMEOUT_S) -> Iterat
 @contextlib.contextmanager
 def _take(path: Path, key: str, what: str, timeout_s: float) -> Iterator[None]:
     files.private_dir(path.parent)
+    with _turn(path, key, what, timeout_s):
+        try:
+            with files.lock(path, timeout_s=timeout_s):
+                _stack().append(key)
+                try:
+                    yield
+                finally:
+                    _stack().remove(key)
+        except files.LockTimeout as exc:
+            raise Busy(what, _describe(exc.holder)) from None
+
+
+@contextlib.contextmanager
+def _turn(path: Path, key: str, what: str, timeout_s: float) -> Iterator[None]:
+    """Wait behind another thread of this process that holds the mutex at `path`, as one
+    process waits behind another; `moxi.files.lock` refuses a second thread outright. A
+    thread that holds it already goes straight on, for `files.lock` to refuse."""
+    if key in _stack():
+        yield
+        return
+    with _turns_guard:
+        turn = _turns.setdefault(os.path.abspath(path), threading.Lock())
+    if not turn.acquire(timeout=timeout_s):
+        raise Busy(what, "another thread of this process")
     try:
-        with files.lock(path, timeout_s=timeout_s):
-            _stack().append(key)
-            try:
-                yield
-            finally:
-                _stack().remove(key)
-    except files.LockTimeout as exc:
-        raise Busy(what, _describe(exc.holder)) from None
+        yield
+    finally:
+        turn.release()
 
 
 def _describe(pid: int | None) -> str:

@@ -484,7 +484,8 @@ class GrokPing(Ping):
             answer = runner.ask(call, decision.ask)
             if answer.deny is None:
                 return render(self.harness, lines=[*answer.lines, *answer.broken])
-            if answer.deny in {break_deny(b.id, b.why) for b in answer.breaks if b.denied}:
+            if answer.deny in {break_deny(b.id, b.why, fix=b.fix) for b in answer.breaks
+                               if b.denied}:
                 return render(self.harness, deny=self.way_out(answer.deny))
             return render(self.harness, deny=answer.deny)
         # Marked: each judge asked alone, so a break's refusal never hides a judge's own.

@@ -105,8 +105,12 @@ def _indented(lines: Sequence[str]) -> str:
 
 
 def approve_way(arg: str) -> str:
-    """How the operator approves a row, for a message to them."""
-    return f"at your own terminal, with `moxi services approve {arg}`"
+    """How the operator approves a row, for a message to them: at their terminal, and on
+    the services page when the shell installed here offers it (`page_offered`)."""
+    from .approvals import page_offered
+
+    terminal = f"at your own terminal, with `moxi services approve {arg}`"
+    return f"{terminal}, or on the services page" if page_offered() else terminal
 
 
 def code_line(code: str | None, arg: str) -> str:
@@ -286,7 +290,19 @@ def found(rows_on: int, units_found: int) -> tuple[str, str]:
                     f"{'it' if rows_on + units_found == 1 else 'them'} running.",
                     f"`{LOOK_WITH}` lists each one with what it runs and when. You can "
                     "approve each one at your own terminal with `moxi services approve "
-                    "NAME`, or turn it off with `moxi services disable NAME`."))
+                    "NAME`, or turn it off with `moxi services disable NAME`.",
+                    _page_line(rows_on)))
+
+
+def _page_line(rows_on: int) -> str:
+    """The line that names the services page in `found`, for rows of moxi services only:
+    a timer no row holds isn't on the page. Empty when the page isn't offered here."""
+    from .approvals import page_offered
+
+    if not rows_on or not page_offered():
+        return ""
+    return ("A timer or daemon of moxi services can also be approved on the services "
+            "page.")
 
 
 def watch_back(ident: str, *, since: str | None, missing: bool) -> tuple[str, str]:

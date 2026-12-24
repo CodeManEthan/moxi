@@ -805,10 +805,10 @@ def test_an_approval_the_row_has_not_used_is_not_ended_by_the_row_being_off(
     assert run(capsys, "enable", "nightly")[0] == 0
 
 
-def test_the_pages_off_ends_the_approval(fake, capsys, monkeypatch, person):
+def test_the_marked_pages_off_ends_the_approval(fake, capsys, monkeypatch, person):
     a_timer(fake)
     assert run(capsys, "enable", "nightly")[0] == 0
-    out = acts.disable("nightly", caller=approvals.PAGE)
+    out = acts.disable("nightly", caller=approvals.PAGE_PERSON)
     assert out.ok and standing() is None
     assert ledger().last_ended("services/nightly").end_reason == approvals.ENDED_OFF_PAGE
 
@@ -1041,22 +1041,33 @@ def test_an_adopted_timers_pause_with_nothing_done_outside_turns_on_again(
 
 
 @pytest.mark.parametrize("on_approved", KINDS, indirect=True)
-def test_the_pages_enable_of_a_paused_row_ends_the_pause(paused, capsys):
+def test_the_marked_pages_enable_of_a_paused_row_ends_the_pause(paused, capsys):
     row = paused
-    assert acts.enable(row.name, caller=approvals.PAGE).ok
+    assert acts.enable(row.name, caller=approvals.PAGE_PERSON).ok
     assert row.is_on() and standing(row.id).paused is None
     row.off_outside()
     _refused_and_asked(capsys, row)
 
 
 @pytest.mark.parametrize("on_approved", KINDS, indirect=True)
-def test_the_pages_enable_of_a_row_turned_off_outside_leaves_no_approval(on_approved,
-                                                                        capsys):
+def test_the_marked_pages_enable_of_a_row_turned_off_outside_records_its_approval(
+        on_approved, capsys):
     row = on_approved
     row.off_outside()
-    assert acts.enable(row.name, caller=approvals.PAGE).ok
-    assert row.is_on() and standing(row.id) is None
-    assert ledger().last_ended(row.id).end_reason == approvals.ENDED_OFF_OUTSIDE
+    assert acts.enable(row.name, caller=approvals.PAGE_PERSON).ok
+    found = standing(row.id)
+    assert row.is_on() and found.way == approvals.WAY_PAGE and found.paused is None
+    assert found.given_by == found.used_by == approvals.BY_PAGE_PERSON
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_an_unmarked_pages_enable_of_a_row_turned_off_outside_is_asked(on_approved,
+                                                                      capsys):
+    row = on_approved
+    row.off_outside()
+    out = acts.enable(row.name, caller=approvals.other(name="the services page"))
+    assert out.code == 3 and not row.is_on()
+    assert ledger().waiting(row.id).asked_by == "the services page"
 
 
 # --- a decline ---------------------------------------------------------------------------
@@ -1588,3 +1599,31 @@ def test_the_reads_write_nothing(fake, no_modules, capsys, monkeypatch, store_pa
     assert sorted(store_path.parent.iterdir()) == files
     assert {p: p.read_bytes() for p in files} == before
 
+
+
+# --- the services page, named only after its read ----------------------------------------
+
+def test_the_page_is_named_among_the_ways_where_the_shell_offers_it(fake, capsys,
+                                                                   agent_run,
+                                                                   page_offered):
+    a_timer(fake)
+    page_offered["on"] = True
+    assert _ways(capsys) == [*TERMINAL_ONLY, "on the services page"]
+
+
+@pytest.mark.parametrize("ui", ["absent", "older", "raises", "offers"])
+def test_page_offered_reads_ui_at_the_marks_interface(monkeypatch, page_offered, ui):
+    import moxi.modules
+
+    asked = []
+
+    def load(name, interface=None):
+        asked.append((name, interface))
+        if ui == "raises":
+            raise OSError("no entry points")
+        if ui == "offers":
+            return SimpleNamespace(ok=True, api=SimpleNamespace(person=lambda: False))
+        return SimpleNamespace(ok=False, api=None, reason=ui)
+    monkeypatch.setattr(moxi.modules, "load", load)
+    assert page_offered["real"]() is (ui == "offers")
+    assert asked == [("ui", approvals.UI_MARK_INTERFACE)]

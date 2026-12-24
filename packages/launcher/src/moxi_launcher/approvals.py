@@ -29,6 +29,16 @@ same asker asking again for the same module and digest, while its request waits 
 or its yes is unused and in time, gets that request back (`again`): the user is not asked
 twice.
 
+**Long words** (up to `words_limit()`, ten parts of `allow.PART_CAP`): words longer than
+one message takes go out whole, in numbered parts that take no reply, before a question
+of their own that names what is asked, how many parts there are and that a yes is to all
+of it. Such a row is recorded `untold` and reads `asked` only once its question went;
+each part is noted as soon as comms took it, and the first part not taken leaves the row
+`untold` with that part named, so asking again sends the parts not taken, then the
+question (all of them again to a door that changed). One call at a time finds or makes
+such a request and sends it, by the row: a call with words that fit one message waits
+for that call too when the open request it finds goes out in parts.
+
 **The answer** is the allow list's, held to a stricter rule (interface 12): a yes counts
 only as a whole message of the person's, sent after the request, that says yes and
 nothing else. So a reply on the user's own lane (tier `operator`) counts only with comms'
@@ -69,12 +79,15 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from moxi import exit as exits
+from moxi import files
 from moxi import store as core_store
 
 from . import allow, catalog, store
@@ -123,11 +136,16 @@ USED, UNKNOWN, OTHER_DIGEST, UNUSED = "used", "unknown", "other-digest", "unused
 ENDED, UNCHECKED = "ended", "unchecked"
 #: The `events` kind that keeps that the asker of an ended request was told.
 ENDED_TOLD = "approval-ended"
+#: What a request whose words go out in parts reads while they are sent, and how long a
+#: second call waits for the first to send them.
+PARTS_WHY = "its words are being sent in parts"
+PARTS_WAIT_S = 20.0
 
 #: A module's name, its digest and the words it asks, as these calls take them.
 _MODULE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 _DIGEST = re.compile(r"[A-Za-z0-9._:+/=-]{1,256}")
-WORDS_CAP = 14000
+#: The words go out in up to `allow.PARTS_CAP` parts of `allow.PART_CAP` characters.
+WORDS_CAP = allow.PART_CAP * allow.PARTS_CAP
 COMMAND_CAP = 64
 #: The most characters of an end's reason kept.
 WHY_CAP = 500
@@ -347,7 +365,12 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     agent asks). An open request is never asked twice and never gets a new id: one that
     reached no door is sent now, and one no agent asks takes the calling agent as its
     asker. With `no_agent` (interface 14) nobody in a session asks: the request goes by
-    `allow.ask_unattended`, and nobody is told of its answer. Raises `catalog.BadValue`
+    `allow.ask_unattended`, and nobody is told of its answer. A request whose words are
+    longer than one message takes (`allow.PART_CAP`) goes out in parts before the
+    question, and only a call that holds the parts lock makes such a request or sends
+    it, whatever the length of its own words: a call with shorter words that meets one
+    still untold takes the lock and reads the open requests again. A call that waits
+    past `PARTS_WAIT_S` for another gets `no-door` for later. Raises `catalog.BadValue`
     for a module name, words, digest or command of the wrong shape."""
     from . import first
 
@@ -360,6 +383,35 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     by = None if no_agent else first.actor(env)
     keys = ([] if no_agent else
             allow.shown_keys(_session_id(env), first.comms_name(env)))
+    try:
+        if len(question) <= allow.PART_CAP:
+            try:
+                return _ask(module, question, digest, argv, found=found, api=api,
+                            env=env, work_dir=work_dir, at=at, by=by, keys=keys,
+                            no_agent=no_agent, locked=False)
+            except _NeedsLock:
+                pass
+        with _parts_lock():
+            return _ask(module, question, digest, argv, found=found, api=api, env=env,
+                        work_dir=work_dir, at=at, by=by, keys=keys, no_agent=no_agent,
+                        locked=True)
+    except files.LockTimeout:
+        return _busy(module, digest, found, at)
+
+
+class _NeedsLock(Exception):
+    """A call that holds no parts lock met a request whose words go out in parts, before
+    it sent or wrote anything."""
+
+
+def _ask(module: str, question: str, digest: str, argv: list[str], *,
+         found: Mapping[str, Any], api: Any, env: Mapping[str, str],
+         work_dir: str | None, at: datetime, by: str | None, keys: Sequence[str],
+         no_agent: bool, locked: bool) -> Approval:
+    """`ask_approval` once its arguments are checked: the open request of `module` and
+    `digest` given back or sent, else a new one made and sent. Without `locked` (the
+    parts lock held) it raises `_NeedsLock` where it would make or send a request in
+    parts."""
     conn = store.connect()
     try:
         waiting = store.requests_open(conn, module=module, digest=digest)
@@ -369,6 +421,8 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
         if row.allow == allow.UNTOLD:
             if at >= allow.until_of(row, found):
                 continue
+            if allow.in_parts(row) and not locked:
+                raise _NeedsLock
             row = _take_on(row, by, keys, at)
             return _send(row, found, at, api=api, work_dir=work_dir, no_agent=no_agent)
         answer = allow.answer_of(row, found=found, api=api, at=at)
@@ -384,6 +438,9 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
         except allow.NoDoor:
             pass
     created = store.now()
+    long = len(question) > allow.PART_CAP
+    if long and not locked:
+        raise _NeedsLock
     conn = store.connect()
     try:
         row = store.add_declaration(
@@ -391,7 +448,9 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
             kind=store.REQUEST_KIND, seat=False, new=False,
             actor_request_id=None if no_agent else env.get(REQUEST_ENV) or None,
             at=created,
-            allow={"allow": allow.ASKED, "allow_module": module, "allow_digest": digest,
+            allow={"allow": allow.UNTOLD if long else allow.ASKED,
+                   "allow_why": PARTS_WHY if long else None,
+                   "allow_module": module, "allow_digest": digest,
                    "allow_question": question, "allow_command": json.dumps(argv),
                    "allow_asker": by,
                    "allow_shown": allow.with_shown({}, keys, store.parse_time(created))})
@@ -430,11 +489,49 @@ def _take_on(row: store.Declaration, by: str | None, keys: Sequence[str],
         conn.close()
 
 
+#: The threads of this process that ask a long request queue here, since the file lock
+#: is the process's own.
+_PARTS_THREADS = threading.Lock()
+
+
+@contextmanager
+def _parts_lock() -> Iterator[None]:
+    """Held while one call finds or makes a request whose words go out in parts and sends
+    it: by one thread of one process at a time, freed when the process dies;
+    `files.LockTimeout` after `PARTS_WAIT_S`."""
+    path = store.path().with_name("parts.lock")
+    if not _PARTS_THREADS.acquire(timeout=PARTS_WAIT_S):
+        raise files.LockTimeout(path, None)
+    try:
+        with files.lock(path, timeout_s=PARTS_WAIT_S):
+            yield
+    finally:
+        _PARTS_THREADS.release()
+
+
+def _busy(module: str, digest: str, found: Mapping[str, Any], at: datetime) -> Approval:
+    """`no-door`, for later, while another call sends a long request of `module` and
+    `digest`: its row where there is one by now."""
+    lines = ("no-door: another call is sending this request's parts now",
+             "ask again in a minute")
+    conn = store.connect()
+    try:
+        waiting = store.requests_open(conn, module=module, digest=digest)
+    finally:
+        conn.close()
+    if waiting:
+        return _approval(waiting[0], found, at, outcome=NO_DOOR, lines=lines, later=True)
+    return Approval(id=None, module=module, state=UNKNOWN, outcome=NO_DOOR,
+                    why=lines[0].removeprefix("no-door: "), lines=lines, later=True)
+
+
 def _send(row: store.Declaration, found: Mapping[str, Any], at: datetime, *, api: Any,
           work_dir: str | None, no_agent: bool) -> Approval:
     """Send request `row`, new or `untold`, by the asking agent's doors or, with
-    `no_agent`, by `allow.ask_unattended`; outcome `asked`, else `no-door`."""
-    if row.allow == allow.UNTOLD:
+    `no_agent`, by `allow.ask_unattended`; outcome `asked`, else `no-door`. A request
+    whose words go out in parts (`allow.in_parts`) reads `untold` until its question
+    went."""
+    if row.allow == allow.UNTOLD and not allow.in_parts(row):
         conn = store.connect()
         try:
             store.set_allow(conn, row.declaration_id, states=(allow.UNTOLD,),
@@ -453,6 +550,10 @@ def _send(row: store.Declaration, found: Mapping[str, Any], at: datetime, *, api
                          lines=(f"no-door: {exc.problem}", exc.hint),
                          later=not isinstance(exc, allow.NoDoorForGood))
     lines = [f"request {row.declaration_id}: {allow.where_words(asked.row)}"]
+    taken = allow.parts_held(asked.row).get("taken") or {}
+    if taken:
+        lines.append(f"its words went first in {len(taken)} parts: "
+                     + ", ".join(f"comms:{taken[k]}" for k in sorted(taken, key=int)))
     if no_agent and not asked.replies:
         lines.append(f"no reply is read: {asked.row.allow_why}")
     if asked.ring:

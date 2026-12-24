@@ -565,7 +565,7 @@ def test_a_step_four_store_migrates_keeping_every_row(store_path):
     assert [r.name for r in before] == ["agent", "backup", "mail", "nightly", "note", "web"]
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 10
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
     conn.close()
@@ -589,6 +589,13 @@ def test_a_step_four_store_migrates_keeping_every_row(store_path):
     assert [a.digest for a in found.approvals] == ["d", "e"]
     assert found.standing("services/web").digest == "e"
     assert found.approvals[0].end_reason == "replaced by a new approval"
+    # The services page's way, with no pointer, as the terminal's.
+    store.write(lambda c: store.insert_approval(c, row="services/web", digest="f",
+                                                way="page", pointer=None, by="x"))
+    assert store.read_ledger().standing("services/web").way == "page"
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(lambda c: store.insert_approval(c, row="services/web", digest="g",
+                                                    way="page", pointer="page:1", by="x"))
 
 
 @pytest.mark.parametrize("version", [1, 2, 3, 4])

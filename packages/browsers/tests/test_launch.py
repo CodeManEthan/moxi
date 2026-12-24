@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import proc
 
-from moxi_browsers import audit, display, launch, lock, network, records, settings
+from moxi_browsers import audit, display, launch, lock, network, records, settings, watch
 from moxi_browsers.records import Display, OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
@@ -68,9 +68,10 @@ def test_the_launch_line_holds_browsers_own_switches_and_never_automation():
                      "--profile-directory=Default", "--remote-debugging-port=0",
                      "--no-first-run", "--no-default-browser-check",
                      "--disable-blink-features=AutomationControlled", "--no-proxy-server",
-                     "--password-store=basic", "--lang=fr", "https://example.com/a"]
+                     "--password-store=basic", "--lang=fr", launch.BLANK]
     person = launch.browser_argv("/opt/chrome", profile(password_store="basic"),
                                  "https://example.com", agent=False, system="win32")
+    assert person[-1] == "https://example.com"
     assert not any(word.startswith("--remote-debugging") for word in person)
     assert not any("proxy" in word for word in person)
     assert not any(word.startswith("--password-store") for word in person)
@@ -165,7 +166,7 @@ def test_an_agents_open_names_each_missing_piece(account_places, monkeypatch):
         available=False, detail="no separate display"))
     missing = launch.agent_missing(account_places, None)
     assert "browsers has no guard for this harness" in missing[0]
-    assert missing[1:] == [launch.NOT_BUILT["watch"], "no separate display"]
+    assert missing[1:] == ["no separate display"]
 
     def boom(places, session):
         raise RuntimeError("bad")
@@ -228,16 +229,42 @@ class FakeDisplay:
         self.closed = True
 
 
+class FakeWatch:
+    """A watch that watches nothing: it keeps what it was attached with and asked."""
+
+    def __init__(self, **attached):
+        self.attached = attached
+        self.went = []
+        self.closed = False
+
+    def go(self, url):
+        self.went.append(url)
+
+    def problem(self):
+        return ""
+
+    def close(self):
+        self.closed = True
+
+
 @pytest.fixture
 def supervise(account_places, tmp_path, monkeypatch):
     """Runs one open's supervisor in a thread of this process, an agent's on a stand-in
-    display; returns the supervisor, its thread and its result list."""
+    display and under a stand-in watch (`attach_failure` makes its attach fail); returns
+    the supervisor, its thread and its result list."""
     shown = FakeDisplay()
     monkeypatch.setattr(display, "start", lambda places, generation, **_: shown)
     monkeypatch.setattr(network, "check", lambda places, record: "")
     runs = []
 
-    def supervise(owner, *, command=None, ready_s=10.0, mode="", publish=True):
+    def attach(places, **attached):
+        if supervise.attach_failure:
+            raise watch.WatchFailed(supervise.attach_failure)
+        return FakeWatch(**attached)
+    monkeypatch.setattr(watch, "attach", attach)
+
+    def supervise(owner, *, command=None, ready_s=10.0, mode="", publish=True,
+                  url="https://example.com/start"):
         store = tmp_path / "stores" / "work"
         argv = [sys.executable, FAKE] + launch.browser_argv(
             "chrome", profile(store_dir=str(store)), "https://example.com",
@@ -249,7 +276,7 @@ def supervise(account_places, tmp_path, monkeypatch):
         spec = {"places": launch.places_dict(account_places), "profile": "work",
                 "generation": "g1", "argv": argv, "env": env, "owner": owner.to_dict(),
                 "command": records.proc_dict(command), "ready_s": ready_s,
-                "approval": None}
+                "approval": None, "url": url if owner.kind == "agent" else ""}
         if publish:
             with lock.profile_mutex(account_places, "work"):
                 lock.publish(account_places, OpenRecord(
@@ -261,6 +288,7 @@ def supervise(account_places, tmp_path, monkeypatch):
         thread.start()
         runs.append(one)
         return one, thread, result, shown
+    supervise.attach_failure = ""
     yield supervise
     for one in runs:
         one._end()
@@ -281,20 +309,44 @@ def test_an_agents_supervisor_answers_its_endpoint_and_closes_when_its_session_e
     handshake_dir = one.handshake_dir
     assert until(lambda: launch._read_answer(handshake_dir) is not None)
     ready = launch.await_ready(account_places, "work", "g1", proc.identity(os.getpid()))
-    assert ready.endpoint == "http://127.0.0.1:39217"
+    port = (one.store / launch.DEVTOOLS_FILE).read_text(encoding="utf-8").split()[0]
+    assert ready.endpoint == f"http://127.0.0.1:{port}"
     assert ready.display == shown.display
     ran = json.loads((one.store / "fake-browser.json").read_text(encoding="utf-8"))
-    assert ran["env"]["DISPLAY"] == ":99"
+    assert ran["env"]["DISPLAY"] == ":99" and ran["argv"][-1] == launch.BLANK
+    assert one.watcher.attached["endpoint"] == ready.endpoint
+    assert one.watcher.attached["store"] == one.store and one.watcher.went == []
     launch.commit(account_places, "work", "g1")
     assert until(lambda: not handshake_dir.exists())
+    assert one.watcher.went == ["https://example.com/start"]
     browser = one.child.proc
     assert proc.alive(browser) and thread.is_alive()
     session.kill()
     session.wait()
     thread.join(timeout=20)
     assert result == [0] and shown.closed and not proc.alive(browser)
+    assert one.watcher.closed
     assert lock.read_open(account_places, "work") is None
     assert closes(account_places)[-1].detail["why"] == "the session that opened it ended"
+
+
+def test_an_agents_browser_whose_watch_cant_attach_fails_and_ends(account_places,
+                                                                  supervise, started):
+    supervise.attach_failure = "the browser's DevTools socket doesn't answer"
+    _, session_proc = started()
+    one, thread, result, shown = supervise(agent_owner(session_proc))
+    thread.join(timeout=20)
+    assert result == [1] and shown.closed and not proc.alive(one.child.proc)
+    assert launch._read_answer(one.handshake_dir)["failed"] == (
+        "the watch of its pages couldn't be attached (the browser's DevTools socket "
+        "doesn't answer)")
+
+
+def test_a_persons_supervisor_attaches_no_watch(account_places, supervise):
+    supervise.attach_failure = "a person's open asks for no watch"
+    one, thread, result, _ = supervise(Owner("person"), ready_s=1.0)
+    thread.join(timeout=20)
+    assert "ready" in launch._read_answer(one.handshake_dir) and one.watcher is None
 
 
 def test_a_watch_that_answers_a_reason_closes_the_open(account_places, supervise,

@@ -1215,7 +1215,7 @@ def test_the_pass_makes_no_group_where_it_should_not_and_the_others_still(
     for n in range(3):
         add(f"b-{n}", "pkg-a", files=(f"b{n}.py",), project=OTHER)
     if why == "on hold":
-        assert main(["mark", PROJ, "--hold", "--record", "comms:6", "--as", "lead"]) == 0
+        assert main(["mark", PROJ, "--park", "--record", "comms:6", "--as", "lead"]) == 0
     if why == "no lead":
         assert cli.main(["projects", "set", PROJ, "--no-lead"]) == 0
     if why == "unreadable":
@@ -1382,7 +1382,7 @@ def test_no_due_group_is_named_where_one_would_be_made_or_none_is_due(
     else:
         three(project)
     if why == "on hold":
-        assert main(["mark", PROJ, "--hold", "--record", "comms:6", "--as", "lead"]) == 0
+        assert main(["mark", PROJ, "--park", "--record", "comms:6", "--as", "lead"]) == 0
     capsys.readouterr()
 
     argv = {"json": ["list", "--json"], "closed": ["list", "--closed"],

@@ -20,7 +20,8 @@ from moxi_turns.acp import grok, profiles
 from moxi_turns.acp.grok import PROFILE
 from moxi_turns.acp.host import AcpHost, launch
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import Found, Guard, Loaded, On
+from moxi_turns.guards import GUARDS, Found, Guard, Loaded, On
+from moxi_turns.guards import question as qm
 from moxi_turns.guards.run import GuardRunner
 from moxi_turns.harness import CommandRequest
 from moxi_turns.results import LeftShell, Ran, Refused, Shells
@@ -263,6 +264,55 @@ def test_a_hook_call_left_from_before_clear_and_a_subagents_call_are_judged(host
     assert hook(host, sessionId="child-7")["decision"] == "deny"
     assert hook(host, sessionId=host.session_id,
                 _meta={"x.ai/requestingSessionId": "child-8"})["decision"] == "deny"
+
+
+#: turns' own guards by name, as they ship.
+SHIPPED = {g.name: g for g in GUARDS}
+#: A hook call of the main agent, and of a subagent: in its own session, or in the main
+#: one with the child named.
+CHILDREN = ({"sessionId": "child-7"}, {"_meta": {"x.ai/requestingSessionId": "child-8"}})
+
+
+def shipped(name):
+    return On(Found(f"turns.{name}", SHIPPED[name], "py", path="/g/turns.py"), ("switch",))
+
+
+def denied(answer) -> bool:
+    return answer.get("decision") == "deny"
+
+
+@pytest.mark.parametrize("child", [{}, *CHILDREN])
+@pytest.mark.parametrize("tool", ["Shell", "run_terminal_command"])
+def test_the_shipped_removal_row_refuses_the_cursor_sets_shell_as_the_normal_one(
+        hosted, tool, child):
+    host, _ = hosted(on=[shipped("removal")])
+    rm = {"command": "cd t && rm -rf *", "working_directory": str(host.cwd),
+          "description": "d"}
+    assert denied(hook(host, toolName=tool, toolInput=rm, **child))
+    assert not denied(hook(host, toolName=tool, toolInput={**rm, "command": "ls"}, **child))
+
+
+@pytest.mark.parametrize("tool", ["Task", "spawn_subagent"])
+def test_the_shipped_no_nested_agents_row_refuses_a_subagents_task(hosted, tool):
+    host, _ = hosted(on=[shipped("no-nested-agents")])
+    spawn = {"description": "d", "prompt": "p", "subagent_type": "generalPurpose"}
+    for child in CHILDREN:
+        assert denied(hook(host, toolName=tool, toolInput=spawn, **child)), child
+    assert not denied(hook(host, toolName=tool, toolInput=spawn))
+
+
+@pytest.mark.parametrize("tool", ["AskQuestion", "ask_user_question"])
+def test_the_shipped_question_mode_row_judges_the_cursor_sets_askquestion(hosted, tool):
+    host, _ = hosted(on=[shipped("question-mode")])
+    asked = {"title": "t", "questions": [{"id": "q", "prompt": "Pick?", "options": [
+        {"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}]}
+    answer = hook(host, toolName=tool, toolInput=asked)
+    assert answer == {"decision": "deny",
+                      "reason": qm.R_NOT_ASKED.replace("AskUserQuestion", tool)}
+    for child in CHILDREN:
+        assert denied(hook(host, toolName=tool, toolInput=asked, **child)), child
+    host._prompts.append(("composer", "any questions?"))  # noqa: SLF001 -- seam test
+    assert not denied(hook(host, toolName=tool, toolInput=asked))
 
 
 def test_live_subagents_and_tasks_merge_with_notifications(hosted):

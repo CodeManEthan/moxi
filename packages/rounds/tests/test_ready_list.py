@@ -96,7 +96,7 @@ def line(name, scope, since, days, lead):
             f"commission {name} {scope} --builder NAME")
 
 
-HINT = "If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR"
+HINT = "If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR"
 
 
 # -- when a stage is named ---------------------------------------------------------------

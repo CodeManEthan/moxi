@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -116,6 +117,33 @@ def test_a_mutex_held_past_the_bound_names_its_holder(account_places, start):
         pass
     assert f"pid {child.pid} " in str(caught.value)
     assert time.monotonic() - began < 5
+
+
+def test_two_threads_of_one_process_take_a_mutex_in_turn(account_places):
+    taken = threading.Event()
+    let_go = threading.Event()
+    order = []
+
+    def first():
+        with lock.audit_mutex(account_places):
+            order.append("first")
+            taken.set()
+            let_go.wait(5)
+
+    one = threading.Thread(target=first)
+    one.start()
+    try:
+        assert taken.wait(5)
+        with pytest.raises(lock.Busy, match="another thread of this process"):
+            with lock.audit_mutex(account_places, timeout_s=0.1):
+                pass
+        threading.Timer(0.2, let_go.set).start()
+        with lock.audit_mutex(account_places, timeout_s=5):
+            order.append("second")
+    finally:
+        let_go.set()
+        one.join(5)
+    assert order == ["first", "second"]
 
 
 def test_mutexes_are_taken_profile_first_and_in_name_order(account_places):
