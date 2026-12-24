@@ -137,7 +137,7 @@ def context(values: Mapping[str, object], *, request_id: str,
             replay: Mapping[str, object] | None = None,
             launch_scratch_dir: str | None = None,
             given: catalog.Settings | None = None,
-            seat: memory_seat.Seat | None = None) -> Context:
+            seat: memory_seat.Seat | None = None, persons: bool = False) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -155,7 +155,11 @@ def context(values: Mapping[str, object], *, request_id: str,
     it (`codex.user_config`). `seat` is the launch's memory
     snapshot seat as already planned, None to plan it here; a seat whose main session is
     a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
-    the copy is made, of the session it copies."""
+    the copy is made, of the session it copies. `persons` says that a person started the
+    launch (`seat_names.is_persons_launch`): an ACP launch whose values carry the
+    `mode_from_defaults` mark then takes its mode row unchosen (`Context.acp_saved_mode`),
+    and at the row's loosest value it skips the files check and tells the host
+    `--off-posture`, since no file can make the harness ask less."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -271,12 +275,15 @@ def context(values: Mapping[str, object], *, request_id: str,
             else opencode_host_script() if harness == "opencode" else None)
     acp_launch = values.get("target") == acp.TARGET
     acp_warnings: tuple[str, ...] = ()
+    acp_saved = (acp_launch and persons
+                 and values.get(presets.MODE_FROM_DEFAULTS) is True)
+    saved_loosest = acp_saved and acp.is_loosest(str(harness), values)
     if acp_launch:
         presets.acp_command(harness, launch_env)
         # Read here and not with the posture rows, so a resume or a relaunch, which keeps
         # its stored values, is checked against the files as they are now.
         acp_cwd = str(values.get("cwd") or os.getcwd())
-        if not values.get("off_posture"):
+        if not values.get("off_posture") and not saved_loosest:
             presets.check_posture_files(harness, acp_cwd, launch_env)
         acp_warnings = presets.check_acp_guards(harness, acp_cwd, launch_env)
     additions = None
@@ -316,8 +323,10 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    acp_host=presets.acp_host() if acp_launch else None,
-                   acp_off_posture=(acp_launch and bool(values.get("off_posture"))
+                   acp_off_posture=(acp_launch
+                                    and (bool(values.get("off_posture")) or saved_loosest)
                                     and presets.acp_takes_off_posture(harness)),
+                   acp_saved_mode=acp_saved,
                    acp_needs_guards=acp_launch and values.get("needs_guards") is True,
                    acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
@@ -455,6 +464,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["off_posture"] = bool(resolved.off_posture)
     if getattr(resolved, "needs_guards", False):
         values["needs_guards"] = True
+    if getattr(resolved, "mode_from_defaults", False):
+        values[presets.MODE_FROM_DEFAULTS] = True
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
                  by=getattr(request, "actor", None),
@@ -466,7 +477,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                  create=create, replay=_with_fork_name(
                      replay if replay is not None else _stamped(request), fork_of_name),
                  launch_scratch_dir=launch_scratch_dir,
-                 given=getattr(resolved, "settings", None))
+                 given=getattr(resolved, "settings", None),
+                 persons=bool(getattr(resolved, "persons_launch", False)))
     ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
         return compose(values, ctx)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import test from "node:test";
 
-import { defaultTheme, manifest, themeCss, themes } from "../gen.mjs";
+import { defaultTheme, manifest, namesAnotherFile, themeCss, themes } from "../gen.mjs";
 
 const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
 
@@ -380,4 +380,14 @@ test("a dimension or a font names no set", () => {
                                                      $extensions: { moxi: { sets: { paper: ["serif"] } } } } })),
                 /only a colour/);
   assert.throws(() => themeCss(file({ Bad: { $type: "dimension", $value: "1px" } })), /not a token name/);
+});
+
+test("the client's declarations may not take a type from another file", () => {
+  for (const text of [
+    'import type { A } from "./a.ts";', 'export { panels } from "./panels.ts";', 'export * from "./a.ts";',
+    'export * as a from "./a.ts";', 'export type { A } from "./a.ts";', 'export {\n  A,\n  B,\n} from "./a.ts";',
+  ]) assert.equal(namesAnotherFile(`export declare const X: number;\n${text}\n`), true, text);
+  for (const text of ["export {};", "export type A = { from: string };", "export interface B {\n    from: string;\n}"]) {
+    assert.equal(namesAnotherFile(text), false, text);
+  }
 });

@@ -48,7 +48,10 @@ systemctl --user restart moxi-connector-server
 
 That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it:
 `disable` revokes every grant, so every app is signed out and each needs a fresh code
-(or key) to come back.
+(or key) to come back. A stop revokes only when it reads the switch as off. A config file
+it can't read (a missing quote, an unknown key, a wrong type, a file it may not open)
+keeps every sign-in, and the log says why. The connector then refuses to start until the
+file reads again, and `moxi doctor connector` names the file and what is wrong with it.
 
 A stop first gives tool calls already in flight 5 seconds to finish. It then cuts the
 rest and gives each caller a `restarting` answer before the listener stops. A provider

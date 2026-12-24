@@ -8,7 +8,10 @@ The rule:
 
 - A timer is judged by whether its schedule is armed against its on/off, and by its last
   result; never by whether a process runs. Idle between runs is `ok`; a last run that
-  failed is `warn`; a gate run line `off` (the run held by its switch) is no failure.
+  failed is `warn`; a gate run line `off` (the run held by its switch) or `paused` (held
+  by a pause) is no failure. A timer that is on and paused reads as its pause does
+  (`moxi.units.pause_of`): `off` while timed entries stand, `warn` with a kept one, `fail`
+  when its pause record can't be read, with the record's path.
 - A state is `fail` only for a daemon that is on and not running with no stop recorded,
   a timer that is on whose schedule is not armed, and a unit that is missing while on.
 - A value the supervisor can't give is `unknown`, with the reason, and shows as `warn`.
@@ -27,7 +30,8 @@ The first case that matches gives the verdict:
                                                     warn, none fail "not running"
     a daemon that is off                            running or starting at login: warn;
                                                     else off
-    a timer that is on                              not armed: fail; last run failed:
+    a timer that is on                              not armed: fail; paused: as its
+                                                    pause reads; last run failed:
                                                     warn (an adopted Windows task's says
                                                     it is judged as a timer); else ok
     a timer that is off                             a module or adopted Linux timer: off
@@ -75,7 +79,7 @@ AS_TIMER = ("judged as a timer, so if it should keep running, remove it and add 
 CAUSES = ("elsewhere", "no-supervisor", "removing", "switched-off", "unknown", "not-here",
           "missing", "not-wrapped", "listening", "idle", "stopped", "not-running",
           "no-login", "running", "running-off", "login-off", "off", "armed-off",
-          "not-armed", "schedule-failed", "last-run", "armed", "health")
+          "not-armed", "schedule-failed", "paused", "last-run", "armed", "health")
 
 
 @dataclass(frozen=True)
@@ -143,10 +147,15 @@ def _gate_line(line: Mapping) -> LastRun:
     number = code if isinstance(code, int) and not isinstance(code, bool) else None
     if result == "off":
         return LastRun(failed=False, text="held off by its switch", at=at, exit=number)
+    if result == "paused":
+        return LastRun(failed=False, text="paused", at=at, exit=number)
     if result == "ran" and code == 0:
         return LastRun(failed=False, text="ok", at=at, exit=number)
     if result == "ran":
         return LastRun(failed=True, text=f"exit {code}", at=at, exit=number)
+    if result == "unreadable" and line.get("pause_file"):
+        return LastRun(failed=True, text=f"its pause record {line['pause_file']} could not "
+                       "be read", at=at, exit=number)
     if result == "unreadable":
         return LastRun(failed=True, text="its switch's config file could not be read", at=at,
                        exit=number)
@@ -396,6 +405,9 @@ def _timer(row: Row, st, *, is_enabled: bool) -> Verdict:
         return Verdict("fail", "its schedule failed"
                        + (f" ({st.detail})" if st.detail else ""), st.log or fix,
                        cause="schedule-failed")
+    held = _paused(row, st)
+    if held is not None:
+        return held
     last = last_run(st)
     if last is not None and last.failed:
         ran = f" at {times.moment(last.at)}" if last.at else ""
@@ -405,6 +417,21 @@ def _timer(row: Row, st, *, is_enabled: bool) -> Verdict:
     if last is None:
         return Verdict("ok", "armed, no run yet", cause="armed")
     return Verdict("ok", "armed", cause="armed")
+
+
+def _paused(row: Row, st) -> Verdict | None:
+    """A timer's pause, as the core's status read gives it (`UnitState.pause`)."""
+    found = getattr(st, "pause", None)
+    if found is None:
+        return None
+    arg = row.name if isinstance(row, UserRow) else row.id
+    if found.level == "fail":
+        return Verdict("fail", f"{found.text} ({found.file})",
+                       f"moxi services resume {arg}, run by the operator at their own "
+                       "terminal, empties it", cause="paused")
+    kept = any(entry.get("until") is None for entry in found.entries)
+    return Verdict(found.level, found.text,
+                   f"moxi services resume {'--kept ' if kept else ''}{arg}", cause="paused")
 
 
 def _adopted_task(row: Row, st) -> bool:

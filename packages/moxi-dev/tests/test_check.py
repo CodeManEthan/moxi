@@ -23,9 +23,11 @@ from pathlib import Path
 
 import pytest
 from moxi import exit as codes
+from moxi import git as moxi_git
 from moxi import proc
 
-from moxi_dev import check, release, stamp, tags, temp, testing
+from moxi_dev import (check, gitcalls, machine_text, naming, pronouns, reads, refs, release, stamp,
+                      tags, temp, testing)
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -763,7 +765,7 @@ def run_check(repo, runs, **kw):
 STATIC_STOP = ("moxi-dev check: a static step failed, so the check stops before the "
                "packages' steps\n")
 LINT_STOP = "moxi-dev check: a package's import rules failed, so the check runs no tests\n"
-NOT_REACHED = ("| stamps not run | web not run | sync not run | lint not run | "
+NOT_REACHED = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                "no suites run | timed not run |")
 
 
@@ -803,7 +805,7 @@ def test_with_nothing_picked_a_static_failure_reads_as_before(repo, monkeypatch,
     result = run_check(repo, runs, with_dependents=False)
     assert result.code == 1 and result.refs == "fail"
     assert ("packages: none | lock pass | tags pass | refs fail" in result.line()
-            and "| stamps skipped | web skipped | sync skipped | lint not run | "
+            and "| stamps skipped | web skipped | sync skipped | starts pass | lint not run | "
                 "no suites run |" in result.line())
     assert STATIC_STOP not in capsys.readouterr().out
 
@@ -1356,7 +1358,8 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
             "release not run | pronouns not run | machine not run | "
-            "times not run | reads not run | stamps not run | web not run | sync not run | lint not run") in result.line()
+            "times not run | reads not run | stamps not run | web not run | sync not run | "
+            "starts not run | lint not run") in result.line()
 
 
 def _no_whole_tree_step(monkeypatch):
@@ -1377,7 +1380,7 @@ def _one_rule(package, work, members):
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | release not run | pronouns not run | "
                  "machine not run | times not run | reads not run | stamps not run | "
-                 "web not run | sync pass | lint pass")
+                 "web not run | sync pass | starts not run | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1478,7 +1481,8 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "release pass | pronouns pass | machine pass | times pass "
-            "| reads pass | stamps none | web skipped | sync skipped | lint not run | no suites run") \
+            "| reads pass | stamps none | web skipped | sync skipped | starts pass | lint not run | "
+            "no suites run") \
         in result.line()
 
 
@@ -1587,6 +1591,27 @@ def test_a_target_that_cant_be_read_is_said_and_the_base_is_used(
            "apart": "shares no history with HEAD here"}[target]
     assert (f"moxi-dev check: --target {target} {why}, so CHANGELOG lines are compared with "
             f"--base {fork} instead") in capsys.readouterr().out
+
+
+def test_a_target_git_fails_to_compare_is_said_with_gits_words_and_the_base_is_used(
+        repo, released_since, monkeypatch, capsys):
+    # As where a commit between the two is missing from the repository.
+    fork, target = released_since
+    ask = gitcalls.ask
+
+    def failing(root, *args, **options):
+        if args == ("merge-base", target, "HEAD"):
+            return moxi_git.Answer(("git", *args), moxi_git.FAILED, 128, b"",
+                                   b"error: Could not read it\nfatal: no such commit\n", 600.0)
+        return ask(root, *args, **options)
+
+    monkeypatch.setattr(gitcalls, "ask", failing)
+    assert run_check(repo, Runs(), base=fork, target="main").release == "pass"
+    out = capsys.readouterr().out
+    assert ("moxi-dev check: --target main can't be compared with HEAD here (error: Could not "
+            "read it fatal: no such commit), so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in out
+    assert "shares no history" not in out
 
 
 def test_a_copy_of_the_target_older_than_the_base_is_said_and_not_used(
@@ -1701,7 +1726,7 @@ def test_a_failed_sync_runs_no_lint(repo):
     runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
     calls = []
     result = run_check(repo, runs, full=True, plan=lambda *a: calls.append(a) or [])
-    assert calls == [] and "| sync fail | lint not run |" in result.line()
+    assert calls == [] and "| sync fail | starts pass | lint not run |" in result.line()
 
 
 def test_the_real_plan_runs_over_the_real_layout(repo):
@@ -2267,7 +2292,7 @@ def test_only_lint_of_a_path_in_no_package_exits_2_and_syncs_nothing(repo, capsy
 
 # --- --static: the whole-tree static steps alone ------------------------------------------
 
-STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | lint not run | "
+STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | starts pass | lint not run | "
                   "no suites run | timed not run | durations none | temp not run |")
 
 
@@ -2281,7 +2306,7 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (release, "audit"), (check.pronouns, "scan"),
                              (check.machine_text, "scan"), (check.times, "scan"),
-                             (check.reads, "scan")):
+                             (check.starts, "scan"), (check.reads, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -2292,12 +2317,13 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
-        "moxi_dev.reads"]
+        "moxi_dev.starts", "moxi_dev.reads"]
     assert ("moxi_dev.release", {"fork": None, "target": None,
                                   "target_fork": None}) in scanned, \
         "no fork or target is compared"
-    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "release", "pronouns",
-                                  "machine", "times", "reads")
+    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff",
+                                  "release", "pronouns", "machine", "times", "starts",
+                                  "reads")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
@@ -2347,7 +2373,7 @@ def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
                         lambda command, **kwargs: calls.append((command, kwargs)) or Child())
     assert check.main(argv) == 6
     command, kwargs = calls[0]
-    assert command == [sys.executable, "-m", "moxi_dev", "check", *argv]
+    assert command == [sys.executable, "-P", "-m", "moxi_dev", "check", *argv]
     assert (kwargs["cap"].max_mib, kwargs["cap"].group, kwargs["cap"].name) == (
         3584, "tests", "static")
 
@@ -2487,7 +2513,7 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
     assert ("| packages: unknown | lock not run | tags not run | refs not run | names not "
             "run | ruff not run | release not run | pronouns not run | "
             "machine not run | times not run | reads not run | stamps not run | "
-            "web not run | sync not run | lint not run "
+            "web not run | sync not run | starts not run | lint not run "
             "| no suites run |") in line
     assert line.endswith("exit 2") and runs.calls == []
 
@@ -2651,6 +2677,7 @@ LINE = re.compile(
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "
+    r"starts (pass|fail|not run) \| "
     r"lint (?P<lint>pass|none|not run|fail \([^)]+\)) \| (?P<suites>[^|]+) \| "
     r"timed (?P<timed>held \d+|none|not run) \| "
     r"(?P<durations>durations none|durations \d+\.\d+s, slowest 5% \d+%, delta "
@@ -2730,6 +2757,113 @@ def test_main_outside_a_checkout_still_prints_a_line(tmp_path, monkeypatch, caps
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     assert check.main([]) == 2
     assert capsys.readouterr().out.strip().endswith("exit 2")
+
+
+# --- a git that gives no answer, and the caller's own index ---------------------------------
+
+SCANS = {"tags": tags.scan, "refs": refs.scan, "names": naming.scan,
+         "pronouns": pronouns.scan, "machine": machine_text.scan, "reads": reads.scan}
+
+
+@pytest.fixture
+def silent(monkeypatch):
+    """Make each git whose arguments start with the ones given run out of time."""
+    ask = gitcalls.ask
+
+    def silence(*start):
+        def asked(root, *args, **options):
+            if args[:len(start)] == start:
+                return moxi_git.Answer(("git", *args), moxi_git.TIMED_OUT, None, b"", b"",
+                                       600.0)
+            return ask(root, *args, **options)
+
+        monkeypatch.setattr(gitcalls, "ask", asked)
+
+    return silence
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_each_step_that_lists_files_reads_the_callers_index(repo, tmp_path, monkeypatch, step):
+    """A pre-commit hook's index holds a file the repository's own doesn't."""
+    bad = {
+        "tags": ("x.py", "# see " + "D" + "07\n"),
+        "refs": ("x.py", "# `no_such_name`\n"),
+        "names": ("src/moxi_cache/x.py", "def wait(environ):\n    pass\n"),
+        "pronouns": ("src/moxi_cache/x.py", '"""Tell ' + 'him."""\n'),
+        "machine": ("src/moxi_cache/x.py", 'HOME = "/home/' + 'sam/x"\n'),
+        "reads": ("tests/x.py", 'import importlib\nimportlib.import_module("moxi_comms")\n'),
+    }[step]
+    comms = repo / "packages/comms/src/moxi_comms/__init__.py"
+    comms.parent.mkdir(parents=True, exist_ok=True)
+    comms.write_text("")
+    path = repo / "packages/cache" / bad[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(bad[1])
+    (repo / ".git/info/exclude").write_text(path.name + "\n")
+
+    def found() -> list[str]:
+        hits = SCANS[step](repo)
+        return [str(hit) for hit in getattr(hits, "reads", hits)
+                if path.name in str(hit)]
+
+    assert found() == []
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "hook-index"))
+    git(repo, "add", "-f", ".")
+    assert found() != []
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_a_step_whose_listing_git_never_answers_cannot_run(repo, monkeypatch, capsys, silent,
+                                                           step):
+    silent("ls-files")
+    with pytest.raises(subprocess.TimeoutExpired):
+        SCANS[step](repo)
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result())
+    method = {"refs": "references"}.get(step, step)
+    with pytest.raises(check.CheckError, match="timed out after 600"):
+        getattr(steps, method)()
+
+
+def test_a_base_git_gives_no_answer_for_is_not_a_missing_one(repo, silent):
+    assert check.target_commit(repo, "no-such-rev") is None
+    with pytest.raises(check.CheckError, match="no merge base of no-such-rev"):
+        check.fork_point(repo, "no-such-rev")
+    silent("rev-parse", "--verify")
+    with pytest.raises(check.GitError, match="git gave no answer in 600 seconds"):
+        check.target_commit(repo)
+    silent("merge-base")
+    with pytest.raises(check.GitError, match="^git merge-base main HEAD: git gave no answer"):
+        check.fork_point(repo)
+
+
+def test_a_target_git_gives_no_answer_for_is_not_said_to_share_no_history(repo, silent):
+    commit_file(repo, "packages/cache/x.py")
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result(), target="main")
+    fork = check.fork_point(repo)
+    assert steps._landing(fork) == (fork, fork)
+    silent("merge-base")
+    with pytest.raises(check.GitError):
+        steps._landing(fork)
+
+
+def test_main_says_not_in_a_checkout_only_where_git_said_so(repo, tmp_path, monkeypatch,
+                                                            capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert check.main(["--pick"]) == 2
+    assert "not in a git checkout" in capsys.readouterr().err
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "git gave no answer in 0 seconds" in err and "not in a git checkout" not in err
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "no git is on PATH" in err and "not in a git checkout" not in err
 
 
 # --- what the suites run: the kit's selection ----------------------------------------------
@@ -3476,3 +3610,18 @@ def test_the_check_takes_no_passed_flag_and_no_suite_inherits_the_list(listed):
         if "pytest" in cmd:
             assert check.PASSED_ENV not in env
     assert check.PASSED_ENV in check.SUITE_DROPPED_ENV
+
+
+def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setenv("MADE_UP_SETTING", "one")
+    check._git(tmp_path, "status", "--porcelain", "-z")
+    env = calls[0]["env"]
+    assert env == dict(os.environ) and env is not os.environ
+    assert env["MADE_UP_SETTING"] == "one"

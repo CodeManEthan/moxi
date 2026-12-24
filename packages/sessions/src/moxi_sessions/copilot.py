@@ -1,9 +1,14 @@
-"""Map GitHub Copilot CLI's `events.jsonl` lines into sessions' shared shape.
+"""Map GitHub Copilot CLI's `events.jsonl` lines into sessions' shared shape, and list a
+session's helpers from its file.
 
-A Copilot session is `<home>/session-state/<session id>/events.jsonl`, one JSON object a
-line: `type`, `data`, `id`, `timestamp`, `parentId`, and `agentId` on a line a helper
-wrote. A helper has no file of its own: the lines of every agent of the session, a
-helper's helper's included, are in the one file, each helper's with its own `agentId`.
+A Copilot session is `<home>/session-state/<session id>/events.jsonl` (`STATE_DIR`,
+`EVENTS_FILE`), one JSON object a line: `type`, `data`, `id`, `timestamp`, `parentId`, and
+`agentId` on a line a helper wrote. Copilot writes the file at its first flush, so a
+session folder can hold `workspace.yaml` and no file yet. A helper has no file of its own:
+the lines of every agent of the session, a helper's helper's included, are in the one
+file, each helper's with its own `agentId`. So a source names its agent as well as the
+file: the session's source (`agent_id` None) reads the main agent's lines and a helper's
+source (its `agentId`) the helper's.
 
 **Whose lines a read gives.** A mapper made for the main agent (`agent_id` None) maps the
 lines with no `agentId`; one made for a helper maps the lines with that `agentId`; every
@@ -34,8 +39,15 @@ the file.
 writes it on the prompt and on most lines after it, but not on every line (a tool call's
 start, a usage record, a turn's end), so the mapper carries each agent's newest one to
 the lines that have none. A read that starts past the prompt gives `UNKNOWN` until a line
-names it. Copilot's own `turnId` counts the model rounds of a prompt from 0 and starts
-again at the next prompt, so it isn't a turn key.
+names it, unless it is handed the turns an earlier read held (`turns`), as
+`read.records_since` hands them on through its cursor. Copilot's own `turnId` counts the
+model rounds of a prompt from 0 and starts again at the next prompt, so it isn't a turn
+key.
+
+**Helpers.** `helper_starts` reads a file's `subagent.started` lines, each naming the
+helper's `agentId` and, in `data`, its `agentName`, `agentDescription`, `agentType`,
+`model` and `toolCallId`, the call of its parent that started it; the parent is the
+agent whose `tool.execution_start` has that `toolCallId`.
 
 `workspace_name` reads the session's title from `workspace.yaml` beside the file.
 """
@@ -43,6 +55,8 @@ again at the next prompt, so it isn't a turn key.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +67,9 @@ from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, 
 
 COPILOT = "copilot"
 CHECKED_VERSIONS = ("1.0.129",)
+#: The folder under Copilot's home that holds one folder per session, and a session's file.
+STATE_DIR = "session-state"
+EVENTS_FILE = "events.jsonl"
 
 #: Every event type in the session-events schema Copilot 1.0.129 ships.
 SCHEMA_TYPES = frozenset({
@@ -157,20 +174,28 @@ def _said(data: dict[str, Any], key: str) -> Any:
 
 class Mapper:
     """Map one Copilot session's lines, for the agent it was made for or, with `helpers`,
-    for all of them. It holds each agent's newest `interactionId` as read so far."""
+    for all of them. It holds each agent's newest `interactionId` as read so far:
+    `turns`, which starts from the one handed in (agent id, None for the main agent, to
+    interaction id), so a read that goes on from an earlier one keeps its turns."""
 
     def __init__(self, *, session_id: str | None, agent_id: str | None = None,
-                 keep_raw: bool = False, helpers: bool = False, **_: Any):
+                 keep_raw: bool = False, helpers: bool = False,
+                 turns: Mapping[str | None, str] | None = None, **_: Any):
         self.session_id = session_id
         self.agent_id = agent_id
         self.keep_raw = keep_raw
         self.helpers = helpers
-        self._turns: dict[str | None, Any] = {}
+        self._turns: dict[str | None, Any] = dict(turns or {})
         self.closed: tuple[str, ...] = ()
 
     @property
     def held(self) -> bool:
         return False
+
+    @property
+    def turns(self) -> dict[str | None, str]:
+        """Each agent's newest `interactionId` read so far, as `turns` takes it."""
+        return dict(self._turns)
 
     def feed(self, data: bytes, *, line: int, offset: int,
              unterminated: bool = False) -> list[Any]:
@@ -303,6 +328,98 @@ def _result(data: dict[str, Any]) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class Started:
+    """One `subagent.started` line: the helper's `agent_id`, the parent's call that
+    started it (`call_id`), what the line says of it (`name`, `description`, `agent_type`,
+    `model`, each None where it says nothing), and its line number."""
+
+    agent_id: str
+    call_id: str | None
+    name: str | None
+    description: str | None
+    agent_type: str | None
+    model: str | None
+    line: int
+
+
+@dataclass(frozen=True)
+class Helpers:
+    """What `helper_starts` read of a file: each helper's start (`started`, in file
+    order, one per helper), the agent each tool call belongs to (`callers`, call id to
+    agent id, None for the main agent), and the `subagent.started` lines that name no
+    helper or can't be read (`unread`, `(line, why)`)."""
+
+    started: tuple[Started, ...]
+    callers: Mapping[str, str | None]
+    unread: tuple[tuple[int, str], ...]
+
+    def parent(self, start: Started) -> tuple[bool, str | None]:
+        """`(known, parent)`: whether the agent that started `start` is told, and which
+        (None for the main agent)."""
+        if start.call_id is None or start.call_id not in self.callers:
+            return False, None
+        return True, self.callers[start.call_id]
+
+
+def _named(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    return value if isinstance(value, str) and value else None
+
+
+def helper_starts(path: str | Path, end: int | None = None) -> Helpers:
+    """The helpers a session's file starts and the agent of each tool call, read from its
+    lines up to `end` (the whole file with None). Only a line that holds
+    `subagent.started` or `tool.execution_start` is decoded. Raises OSError when the file
+    can't be read."""
+    started: list[Started] = []
+    seen: set[str] = set()
+    callers: dict[str, str | None] = {}
+    unread: list[tuple[int, str]] = []
+    with open(path, "rb") as fh:
+        offset = number = 0
+        while end is None or offset < end:
+            data = fh.readline(-1 if end is None else end - offset)
+            if not data:
+                break
+            number += 1
+            offset += len(data)
+            is_start = b'"subagent.started"' in data
+            if not is_start and b'"tool.execution_start"' not in data:
+                continue
+            try:
+                entry = json.loads(data)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                entry = None
+            body = entry.get("data") if isinstance(entry, dict) else None
+            kind = entry.get("type") if isinstance(entry, dict) else None
+            if not isinstance(body, dict) or not isinstance(kind, str):
+                if is_start:
+                    unread.append((number, "a line that names subagent.started can't "
+                                           "be read"))
+                continue
+            if kind == "tool.execution_start":
+                call_id = _named(body, "toolCallId")
+                if call_id is not None:
+                    callers.setdefault(call_id, _owner(entry))
+                continue
+            if kind != "subagent.started":
+                continue
+            agent = _owner(entry)
+            if agent is None:
+                unread.append((number, "its subagent.started line names no agentId"))
+                continue
+            if agent in seen:
+                continue
+            seen.add(agent)
+            started.append(Started(agent_id=agent, call_id=_named(body, "toolCallId"),
+                                   name=_named(body, "agentName"),
+                                   description=_named(body, "agentDescription"),
+                                   agent_type=_named(body, "agentType"),
+                                   model=_named(body, "model"), line=number))
+    return Helpers(tuple(started), callers, tuple(unread))
+
+
 def workspace_name(session_dir: str | Path) -> str | None:
     """The `name` a session's `workspace.yaml` gives, read as one plain line: a line
     `name: <value>` at the left edge whose value is a plain one-line YAML value. None when
@@ -337,5 +454,5 @@ def workspace_name(session_dir: str | Path) -> str | None:
     return None
 
 
-__all__ = ["CHECKED_VERSIONS", "COPILOT", "Mapper", "SCHEMA_TYPES", "WORKSPACE_MAX_BYTES",
-           "workspace_name"]
+__all__ = ["CHECKED_VERSIONS", "COPILOT", "EVENTS_FILE", "Helpers", "Mapper", "SCHEMA_TYPES",
+           "STATE_DIR", "Started", "WORKSPACE_MAX_BYTES", "helper_starts", "workspace_name"]

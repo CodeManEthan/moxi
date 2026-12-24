@@ -11,6 +11,16 @@
   names wait on the operator's reply (`@<name>`, `waiting on you`). The rows layout and
   the phone's Home are unchanged. Needs the moxi-ui released with it. comms.db moves to
   schema step 13 at its next write; an older comms can't open it afterwards.
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
+- `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
+  ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
+  started before and its adapter waited for the name, so a headless launch's brief went
+  to nobody.
+- A child's streamed finding that reaches a Codex, OpenCode, ACP or Pi session between
+  turns goes to turns as a finding, and only the final report ends the call; such a
+  finding ended the call before, as a report.
 - The chat tools' answers set out each message as the session's mail does: in the text
   of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
   text is indented two spaces on every line, whatever line breaks it holds, and ends

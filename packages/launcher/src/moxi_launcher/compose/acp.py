@@ -29,10 +29,13 @@ Where the harness's catalog has an `acp` mode, its other rows are checked agains
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
 own command line; one it does not take is refused when it was chosen for this launch, and
 left out and recorded when it is only a default (`catalog.fit`). A mode row in
-`ACP_MODE_VALUES` goes to the host only at the values named there, and unchosen only where
-the launch carries `--off-posture`, as a replay of one that needed it does.
+`ACP_MODE_VALUES` goes to the host only at the values named there; a value where nothing
+asks goes unchosen only where the launch carries `--off-posture`, as a replay of one that
+needed it does, or where it is the person's saved `[defaults]` mode in a launch a person
+started (`Context.acp_saved_mode`, `seat_names.is_persons_launch`).
 `--off-posture` goes to the host where the harness's profile reads files for its posture,
-since the host reads them again before each session it opens. `--needs-guards` goes to the
+since the host reads them again before each session it opens, and also for the loosest
+value of the row from the person's saved defaults, which no file can loosen further. `--needs-guards` goes to the
 host for a launch the prompts-off grant let run in a mode where nothing asks, and for a
 resume or relaunch of one (its row's `needs_guards`), so the host ends it before any
 prompt when its session would read `interaction-guards`.
@@ -84,15 +87,54 @@ ANTIGRAVITY_HOST_FLAGS = {
     "model": "--model",
 }
 #: A harness's `--mode` row that takes fewer values over ACP than in its other modes, with
-#: those values. Chosen for the launch, another value is refused; from a default it is left
-#: out and recorded, and so is a value where the harness asks nobody unless the launch
-#: carries `--off-posture` (a resume or relaunch of a launch that chose it), so that a
-#: default set for the harness's other launches never takes its asking off here.
+#: those values, from the strictest to the loosest. Chosen for the launch, another value
+#: is refused; from a default it is left out and recorded. A value where the harness asks
+#: nobody goes unchosen only where the launch carries `--off-posture` (a resume or
+#: relaunch of a launch that chose it) or where it is the person's saved `[defaults]`
+#: mode in a launch a person started (`Context.acp_saved_mode`); anywhere else it is left
+#: out and recorded, so that a default never takes the asking off for a launch nobody
+#: watches.
 ACP_MODE_VALUES = {"grok": ("permission_mode", ("default", "auto", "bypassPermissions"))}
+#: The name a mode row's lines give the harness, by harness (`saved_mode_line`).
+ACP_MODE_TITLES = {"grok": "Grok"}
 #: What a launch and its preview say of a mode row's value that goes to the host.
 ACP_MODE_NOTES = {("grok", "permission_mode", "auto"): (
     "permission_mode auto: Grok judges shell commands itself and refuses one it finds "
     "unsafe without asking you")}
+
+
+#: `saved_mode_line`'s cases: the saved mode goes to the host, Moxi can't tell that a
+#: person started the launch, or the mode takes no such value over ACP.
+SAVED_APPLIED, SAVED_UNWATCHED, SAVED_NOT_TAKEN = "applied", "unwatched", "not-taken"
+
+
+def saved_mode_line(harness: str, value: object, case: str) -> str | None:
+    """The line a launch of `harness` on this target says of its `ACP_MODE_VALUES` row's
+    `value` from the person's saved `[defaults]`, by `case` (`SAVED_APPLIED`,
+    `SAVED_UNWATCHED` or `SAVED_NOT_TAKEN`); None where it says nothing: the row's
+    shipped default, and an applied value with no line of its own. An applied `auto`
+    goes on with its `ACP_MODE_NOTES` line, which the composer adds."""
+    name, taken = ACP_MODE_VALUES[harness]
+    title = ACP_MODE_TITLES.get(harness, harness)
+    if value == catalog.load(harness)[name].default:
+        return None
+    head = f"{name} {value}"
+    if case == SAVED_NOT_TAKEN:
+        return (f"{head} from your saved defaults is not applied: {title} over ACP takes "
+                f"{', '.join(taken[:-1])} or {taken[-1]}")
+    if case == SAVED_UNWATCHED:
+        return (f"{head} from your saved defaults is not applied: Moxi can't tell that a "
+                "person started this launch")
+    if value == taken[-1]:
+        return f"{head}, from your saved defaults: {title} runs tools without asking you"
+    return f"{head}, from your saved defaults"
+
+
+def is_loosest(harness: str, values: Mapping[str, object]) -> bool:
+    """Whether `values` hold the loosest value of `harness`'s `ACP_MODE_VALUES` row, one
+    no file the harness reads can loosen further."""
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    return name is not None and values.get(name) == taken[-1]
 
 
 class NotCarried(catalog.Refused):
@@ -287,8 +329,9 @@ def _fit_mode_values(harness: str, fit: catalog.Fit | None, ctx: Context
     """`fit` with the harness's `ACP_MODE_VALUES` row left out where it carries no value
     over ACP: refused, naming the values the mode takes, when another value was chosen;
     left out and recorded as not applied when another value is a default, or a value
-    where nothing asks that the launch neither chose nor carries `--off-posture` for. The
-    row's own default, unchosen, is left out unrecorded: the host's default sends nothing."""
+    where nothing asks that the launch neither chose, nor carries `--off-posture` for, nor
+    takes as the person's saved mode (`Context.acp_saved_mode`). The row's own default,
+    unchosen, is left out unrecorded: the host's default sends nothing."""
     name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
     if fit is None or name is None or name not in fit.applied:
         return fit
@@ -301,7 +344,7 @@ def _fit_mode_values(harness: str, fit: catalog.Fit | None, ctx: Context
                                f"{', '.join(taken)}",
                          f"choose {' or '.join(taken)}, or launch with another target")
     shipped = catalog.load(harness)[name].default
-    if value in taken and value != shipped and ctx.acp_off_posture:
+    if value in taken and value != shipped and (ctx.acp_off_posture or ctx.acp_saved_mode):
         return fit
     applied = {key: one for key, one in fit.applied.items() if key != name}
     left = fit.not_applied if value == shipped else (*fit.not_applied, name)
@@ -311,8 +354,13 @@ def _fit_mode_values(harness: str, fit: catalog.Fit | None, ctx: Context
 __all__ = [
     "MODE",
     "NotCarried",
+    "SAVED_APPLIED",
+    "SAVED_NOT_TAKEN",
+    "SAVED_UNWATCHED",
     "TARGET",
     "cache_row_problem",
     "compose",
+    "is_loosest",
     "refuse_cache_rows",
+    "saved_mode_line",
 ]

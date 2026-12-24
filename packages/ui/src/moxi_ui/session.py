@@ -80,8 +80,9 @@ IDLE = 30 * 24 * 3600
 LIMIT = 20
 #: The last-used time is written to the store at most this often.
 TOUCH_EVERY = 3600
-#: A ticket can be redeemed for this long after it is minted.
-TICKET_TTL = 30
+#: A ticket can be redeemed for this long after it is minted, in seconds: 5 minutes, room
+#: for a browser that starts cold and for a printed link typed into another browser.
+TICKET_TTL = 5 * 60
 
 STORE_FILE = "sessions.json"
 TICKETS_DIR = "tickets"
