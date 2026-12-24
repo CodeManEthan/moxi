@@ -297,13 +297,46 @@ def test_an_open_hurry_question_rides_on_the_build_and_its_answer_moves_it(
     done = commission(kind="work")
     assert (done.level["level"], done.level["asked"]) == ("normal", "Q1")
     declare(round_log, "B2")
-    other = commission("B2", kind="low")
+    other = commission("B2", kind="low", reason="it can wait")
     assert "asked" not in other.level
     answer = ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
     line = lines(round_log)[-1]
     assert (line["stage"], line["level"], line["agreed"]) == ("B1", "priority", answer.id)
     declare(round_log, "B3")
     assert commission("B3", kind="work").level["agreed"] == answer.id
+
+
+def test_a_kind_at_another_level_needs_a_reason_and_the_rounds_own_does_not(
+        repo, declare, round_log):
+    give_kind("work", "Do the export asap.")
+    declare(round_log)
+    commission(kind="work")
+    declare(round_log, "B2")
+    assert refused("B2", kind="low") == [
+        "kind low gives low, and the round's kind work goes in at normal: a kind at "
+        "another level needs --reason TEXT"]
+    assert refused("B2", kind="low", reason="  ") == [
+        "kind low gives low, and the round's kind work goes in at normal: a kind at "
+        "another level needs --reason TEXT"]
+    assert commission("B2", kind="low", reason="it can wait").level["level"] == "low"
+    ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
+    declare(round_log, "B3")
+    assert commission("B3", kind="work").level["level"] == "priority"
+    declare(round_log, "B4")
+    assert refused("B4", kind="lander") == [
+        "kind lander gives critical, and the round's kind work goes in at priority: a "
+        "kind at another level needs --reason TEXT"]
+    assert commission("B4", kind="lander", reason="the queue is stuck").level["kind"] == "lander"
+
+
+def test_a_kind_at_the_rounds_level_needs_no_reason(repo, declare, round_log):
+    give_kind("red-main", "Build the export.")
+    declare(round_log)
+    done = commission(kind="lander")
+    assert (done.level["kind"], done.level["level"]) == ("lander", "priority")
+    declare(round_log, "B2")
+    assert all("--reason" not in one and "another level" not in one
+               for one in refused("B2", kind="red-main"))
 
 
 def test_a_release_gives_the_level_the_commission_would(repo, declare, round_log):

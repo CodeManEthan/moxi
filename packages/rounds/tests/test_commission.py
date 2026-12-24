@@ -16,6 +16,7 @@ from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
 from moxi_rounds import (by_branch, commissioning, freezing, log, marking, on_hold,
                          opening, places, steps, write)
+from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -435,7 +436,7 @@ def test_the_landed_branch_refusal_gives_a_way_that_commissions(repo, opened, tm
     root, _branch, gone, branch = delete.split(" ")
 
     assert (gone, branch) == ("-d", "work")
-    assert fix.endswith(f"moxi rounds commission {ROUND} B1 --builder coder")
+    assert fix.endswith(f"moxi rounds commission {ROUND} B1 --builder coder --kind KIND")
     repo.git("-C", root, "branch", gone, branch)
     made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     assert repo.git("-C", str(made.worktree), "rev-parse", "HEAD") == repo.rev("main")
@@ -900,7 +901,9 @@ def test_declaring_while_the_repo_has_an_unbuilt_stage_names_that_stage(repo, op
 
     assert unmet.reason.startswith(f"B1 is a stage of {ROUND} in proj-a with no open or "
                                    "finished build")
-    assert unmet.fix == f"moxi rounds commission {ROUND} B1 --builder coder"
+    assert unmet.fix == commissioning.with_kind(
+        f"moxi rounds commission {ROUND} B1 --builder coder",
+        states.State(), settings=own.load())
 
 
 def test_declaring_a_second_stage_in_a_repo_with_a_build_is_refused(repo, opened):

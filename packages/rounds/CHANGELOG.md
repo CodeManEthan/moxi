@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Every `moxi rounds commission` line rounds prints carries `--kind`. Where the round
+  has a kind and that kind's guards pass, the line names it, and adds `--unblocks REF`
+  when the kind names what it unblocks; otherwise it says `--kind KIND` and names the
+  configured kinds, each as `name (level): doc`. `--kind` on the command stays optional.
+  A kind whose level differs from the level the round's kind goes in at needs
+  `--reason`; the round's own kind needs none.
+
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that

@@ -940,6 +940,9 @@ class _Ready:
     lead: str | None
     since: str
     row: str | None = None
+    #: The kind words for the line's commission command, `--kind KIND` or the round's
+    #: kind, with the configured kinds on the same line when the kind is `KIND`.
+    kind_line: str = ""
 
 
 @dataclass
@@ -964,6 +967,8 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
     lead = _lead_name(state, shown)
     register = getattr(shown, "register", None)
     on_closed = getattr(shown, "on_closed", None)
+    from . import commissioning
+
     found = []
     for stage in stages.in_plan(state):
         if (stages.build_of(state, stage.id) is not None
@@ -979,7 +984,9 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
                                register=register, on_closed=on_closed)
         if commission is None or commission.state != steps.READY:
             continue
-        found.append(_Ready(shown.name, stage.id, lead, stamp))
+        told = commissioning.printed_kind(state, settings=settings, stage=stage.id)
+        kind_line = told.words if told.kinds is None else f"{told.words}; {told.kinds}"
+        found.append(_Ready(shown.name, stage.id, lead, stamp, kind_line=kind_line))
     return found
 
 
@@ -1050,7 +1057,8 @@ def _ready_plan(found: _ReadyFound, folded: notices.Book, *, gone) -> _ReadyPlan
             plan.end.append(row.id)
             continue
         kept.add(key)
-        plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id))
+        plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id,
+                                one.kind_line))
     for key, one in found.stages.items():
         if key not in kept:
             plan.begin.append(one)
@@ -1117,9 +1125,10 @@ def _ready_words(items: list[_Ready], now: float) -> str:
     for one in items:
         days = int(notices.elapsed(one.since, now) // 86400)
         lead = f"lead {one.lead}" if one.lead else "no lead"
+        kind = f" {one.kind_line}" if one.kind_line else ""
         lines.append(f"- {one.name} {one.scope}: ready since {times.moment(one.since)} "
                      f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: moxi "
-                     f"rounds commission {one.name} {one.scope} --builder NAME")
+                     f"rounds commission {one.name} {one.scope} --builder NAME{kind}")
     lines.append("If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR")
     return "\n".join(lines)
 

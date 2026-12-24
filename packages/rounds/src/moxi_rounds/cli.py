@@ -11,8 +11,10 @@
     moxi rounds fold ROUND [--records-only --record PTR] [--as NAME]
     moxi rounds verdict ROUND REPORT.md [--as NAME]
     moxi rounds commission ROUND STAGE --builder NAME [--record PTR] [--existing]
+                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
+                           [--kind KIND [--rank N] [--unblocks REF] [--reason TEXT]]
                            [--as NAME]
     moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
                       [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
@@ -2408,9 +2410,12 @@ def _declare_commission(verbs) -> None:
                              "open build (a branch inside or around one is taken), or "
                              "came onto the target by another build's finish")
     parser.add_argument("--kind", metavar="KIND",
-                        help="the build's kind, a configured one; it sets the level the "
-                             "build goes in at, after its guards run; a level that asks "
-                             "the operator first puts the question on the round's record")
+                        help="optional; the build's kind, a configured one; it sets the "
+                             "level the build goes in at, after its guards run; a level "
+                             "that asks the operator first puts the question on the "
+                             "round's record. Left out, the build has no kind. A kind "
+                             "whose level differs from the level the round's kind goes "
+                             "in at needs --reason; the round's own kind needs none")
     parser.add_argument("--rank", metavar="N",
                         help="with --kind, the build's rank within its level, a whole "
                              "number from -99 to 99, higher first; the kind's when left "
@@ -2419,7 +2424,9 @@ def _declare_commission(verbs) -> None:
                         help="with --kind, what a kind that names what it unblocks "
                              "unblocks: B<n>, Q<n>, <round>:B<n> or <round>:Q<n>")
     parser.add_argument("--reason", metavar="TEXT",
-                        help="with --kind, why, in words; recorded with the build")
+                        help="with --kind, why, in words; required when the kind's level "
+                             "differs from the level the round's kind goes in at, and "
+                             "recorded whenever it is given")
     _writes(parser)
 
 

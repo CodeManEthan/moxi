@@ -93,7 +93,7 @@ def line(name, scope, since, days, lead):
     who = f"lead {lead}" if lead else "no lead"
     return (f"- {name} {scope}: ready since {moxi_times.moment(log.stamp(since))} "
             f"({days} {'day' if days == 1 else 'days'}), {who}. Next: moxi rounds "
-            f"commission {name} {scope} --builder NAME")
+            f"commission {name} {scope} --builder NAME --kind KIND")
 
 
 HINT = "If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR"
