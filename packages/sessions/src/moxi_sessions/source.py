@@ -1063,7 +1063,7 @@ def root_kind(harness: str, path: str | os.PathLike,
 # --- the cut list ---------------------------------------------------------------------------
 
 #: How an entry that no longer checks out is refused.
-CHANGED_SINCE = "changed since the snapshot"
+CHANGED_SINCE = "changed since it was listed"
 #: A `CutCheck`'s kind for an entry whose archive folder doesn't answer; the other kinds
 #: are `cutlist.CHANGED` and `cutlist.GONE`.
 OFFLINE = "offline"
@@ -1133,8 +1133,8 @@ class ConfiguredCut:
 
     def not_held(self, what: str) -> str:
         """Why something the list doesn't hold is not read, in words."""
-        return (f"{what} is not in the cut list {self.path} (cut_list): while it is set, "
-                "past sessions are read only from it")
+        return (f"{what} is not among the sessions shown here: past sessions are read only "
+                f"from those listed in {self.path}")
 
 
 _cut_lock = threading.Lock()
@@ -1236,7 +1236,7 @@ def check_cut(entries: Iterable[Any]) -> dict[Any, CutCheck]:
     folder is opened, every archive folder the entries need is tested together, one wait
     of at most `archives.answer_wait_s`: one that doesn't answer, or answers empty, is
     not opened, and its entries are refused as offline. An entry whose file is gone or
-    differs from both is refused as changed since the snapshot. Never raises for what a
+    differs from both is refused as changed since it was listed. Never raises for what a
     file holds; raises `moxi.config.ConfigError` when sessions' config can't be read."""
     from .archives import archive_answers
     from .cutlist import CHANGED, GONE

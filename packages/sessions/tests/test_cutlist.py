@@ -782,8 +782,9 @@ def test_a_file_changed_or_gone_since_the_cut_is_refused_by_name_with_nothing_wr
     with pytest.raises(cutlist.CopyRefused) as caught:
         api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
 
-    assert str(agent.path) in str(caught.value) and f"{how} since the snapshot" in str(
+    assert str(agent.path) in str(caught.value) and f"{how} since it was listed" in str(
         caught.value)
+    assert "snapshot" not in str(caught.value).replace(str(tmp_path), "")
     assert files_under(tmp_path) == before
 
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
+  as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
+  the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
+  60 s now waits at most 30 s; before, its wait of up to two minutes ran past its bound
+  and ended its pytest-xdist worker. A `margin_s` given to `Days` or `wait_out_midnight`
+  is kept as it is.
+
 - A page server whose stop its watchdog has to end now waits for its last line, "the stop
   passed its exit deadline", until the exit deadline itself. Before, it waited only
   0.05 s, so on a loaded machine the process could end with exit 1 and no line saying

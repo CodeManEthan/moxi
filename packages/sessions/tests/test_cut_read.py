@@ -162,13 +162,14 @@ def test_a_root_the_list_doesnt_hold_and_a_harness_it_leaves_out_are_refused(roo
     cut(roots)
 
     listing = find.sources("claude", root=other)
-    assert not listing.ok and "is not in the cut list" in listing.reason
+    assert not listing.ok and "is not among the sessions shown here" in listing.reason
     probe = find.find("claude", SESSION_B, root=other).probes[0]
-    assert probe.outcome.startswith("refused: ") and "cut list" in probe.outcome
+    assert probe.outcome.startswith("refused: ") and f"listed in {roots['list']}" in probe.outcome
     left_out = find.sources("opencode")
-    assert not left_out.ok and "leaves opencode out" in left_out.reason
+    assert not left_out.ok
+    assert "no opencode session is among those shown here" in left_out.reason
     assert [listing.ok for listing in find.corpus("opencode")] == [False]
-    with pytest.raises(Unreadable, match="is not in the cut list"):
+    with pytest.raises(Unreadable, match="is not among the sessions shown here"):
         texts(source.Source("claude", str(other / "-work-project" / f"{SESSION_B}.jsonl"),
                             SESSION_B))
 
@@ -184,13 +185,13 @@ def test_an_entry_whose_file_changed_is_refused_with_why_and_never_read_whole(ro
     listing = find.sources("claude")
     assert listing.ok and list(listing) == []
     assert [why for _, why in listing.unreadable] == [
-        "changed since the snapshot: the file's bytes before its cut differ"]
+        "changed since it was listed: the file's bytes before its cut differ"]
     found = find.find("claude", SESSION_A)
     assert not found.found and found.unknown
-    assert found.probes[0].outcome.startswith("unreadable: changed since the snapshot")
+    assert found.probes[0].outcome.startswith("unreadable: changed since it was listed")
     at = locate.locate("claude", SESSION_A)
-    assert at.source is None and at.refused[0][1].startswith("changed since the snapshot")
-    with pytest.raises(Unreadable, match="changed since the snapshot"):
+    assert at.source is None and at.refused[0][1].startswith("changed since it was listed")
+    with pytest.raises(Unreadable, match="changed since it was listed"):
         texts(source.Source("claude", str(path), SESSION_A))
 
 
@@ -210,7 +211,7 @@ def test_a_gone_live_file_is_read_from_its_archive_copy_up_to_its_byte(roots):
     copy.unlink()
     listing = find.sources("claude")
     assert [why for _, why in listing.unreadable] == [
-        "changed since the snapshot: the file is gone, and its archive copy is gone"]
+        "changed since it was listed: the file is gone, and its archive copy is gone"]
 
 
 def test_an_archive_that_doesnt_answer_is_refused_within_one_wait_never_opened(
@@ -378,15 +379,16 @@ def test_a_cut_list_that_cant_be_read_refuses_every_read_and_the_guard_keeps_the
     assert ("claude", str(roots["claude"])) in readguard.transcript_roots()
 
 
-def test_sessions_root_prints_the_lists_roots_while_it_is_set(roots, capsys):
+def test_sessions_root_prints_the_lists_roots_while_it_is_set(roots, capsys, tmp_path):
     claude_session(roots["claude"]).write()
     cut(roots)
 
     assert cli.main(["root"], prog="moxi sessions") == 0
     out = capsys.readouterr().out
-    assert f"claude: read only from the cut list {roots['list']} (cut_list)\n" in out
-    assert f"  cut: {roots['claude']}\n    from: cut_list, listed when it was live\n" in out
-    assert "opencode: read only from the cut list" in out
+    assert f"claude: only the sessions listed in {roots['list']} are read here\n" in out
+    assert f"  listed: {roots['claude']}\n    listed when it was live\n" in out
+    assert f"opencode: only the sessions listed in {roots['list']} are read here, and" in out
+    assert "cut" not in out.replace(str(roots["list"]), "").replace(str(tmp_path), "")
     assert cli.main(["root", "--json"], prog="moxi sessions") == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["claude"]["roots"] == [{"root": str(roots["claude"]), "held_in": "cut",

@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -756,20 +757,74 @@ def record_ended(ended: Mapping, *, settings) -> bool:
 
 
 def _hand_in(ended: Mapping, *, settings) -> None:
-    """The hand-in of a build or fix job that ran, from its hand-off file."""
-    if ended.get("step") not in (steps.BUILD, steps.FIX) or not ended.get("started"):
+    """The hand-in of a build or fix job that ran, the first of: its run's hand-off
+    file, when it can be read and holds a block; the round's build report when it holds
+    a `## Hand-in` section and was written after the run started; else the end's own
+    state (`done`, `failed`, `left` for `continuing`) with no block. A removed job made
+    no pass, and hands in nothing."""
+    if ended.get("step") not in (steps.BUILD, steps.FIX) or not ended.get("started") \
+            or ended.get("state") == "removed":
         return
-    handoff = ended.get("handoff")
-    if not handoff:
-        return
+    name, stage = str(ended["round"]), str(ended["stage"])
+    file = _handoff_with_block(ended.get("handoff"))
+    state = None
+    if file is None:
+        file = _report_after(name, stage, ended.get("started"), settings=settings)
+    if file is None:
+        state = {"continuing": "left"}.get(str(ended.get("state")), ended.get("state"))
+        if state not in ("done", "failed", "left"):
+            return
     try:
-        hand_in.hand_in(str(ended["round"]), str(ended["stage"]), handoff, by=ACTOR,
-                        job=str(ended.get("job")), run=int(ended.get("run") or 1),
-                        settings=settings)
+        hand_in.hand_in(name, stage, file, by=ACTOR, job=str(ended.get("job")),
+                        run=int(ended.get("run") or 1), settings=settings, state=state)
     except UnfencedTest:
         raise
     except RoundsError:
         return
+
+
+def _handoff_with_block(handoff: object) -> str | None:
+    """The run's hand-off file `handoff`, when it can be read and holds a block; else
+    None."""
+    if not handoff:
+        return None
+    try:
+        text = Path(str(handoff)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return str(handoff) if hand_in.parse(text) is not None else None
+
+
+def _report_after(name: str, stage: str, started: object, *, settings) -> str | None:
+    """The round's build report for `stage`, when it holds a `## Hand-in` section and
+    was written after `started` (an ISO time or epoch seconds); else None."""
+    project, slug = folders.split(name)
+    path = Path(folders.home(project, settings).rounds_dir) / slug / briefing.report_name(stage)
+    try:
+        written = path.stat().st_mtime
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    since = _epoch(started)
+    if since is None or written <= since:
+        return None
+    block = hand_in.parse(text)
+    if block is None or block.where != hand_in.REPORT:
+        return None
+    return str(path)
+
+
+def _epoch(value: object) -> float | None:
+    """`value`, an ISO time or epoch seconds, as epoch seconds; None when it is neither."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
 
 
 def drive_due(ended: Sequence[Mapping] = (), *, settings=None,
@@ -808,7 +863,7 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
             errors[name] = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
         if name and name not in first:
             first.append(name)
-    if not first and not start and not _any_wanted(settings, start=False):
+    if not first and not _any_wanted(settings, start=start):
         return [], []
     now = time.time()
     minutes = settings["drive.sweep_minutes"]

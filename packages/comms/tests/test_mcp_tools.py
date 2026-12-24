@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import math
 import re
+import time
 
 import pytest
 from conftest import (LIVE_S, projects_root, same_history_lines, wait_until, warm_session,
@@ -272,8 +274,11 @@ def test_a_send_with_no_expires_takes_the_configs_and_never_has_none(rig, planne
     default = send(tools, ["reviewer"], "a").structured_content
     assert config.load().delivery.expiry == "never"     # the suite's config
     assert default["expires_at"] is None and default["interrupt"] is False
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     days = send(tools, ["reviewer"], "a", expires="3d").structured_content
-    assert abs(days["expires_at"] - (rig.clock() + 3 * 86400)) <= 2
+    after = time.time()
+    assert before + 3 * 86400 <= days["expires_at"] <= after + 3 * 86400
     never = send(tools, "reviewer", "b", expires="never").structured_content
     assert never["expires_at"] is None
 

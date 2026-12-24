@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import statistics
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -921,19 +922,36 @@ def test_importing_the_judge_costs_next_to_nothing():
     assert sorted(out) == ["moxi_usage", "moxi_usage.ceiling"]
 
 
+def bare_read(path: Path) -> None:
+    """The yardstick: the agent's record read whole, each line decoded."""
+    with open(path, "rb") as fh:
+        for line in fh:
+            json.loads(line)
+
+
 @pytest.mark.timed
-def test_the_judge_below_the_warning_band_takes_under_two_milliseconds(timed_reading):
+def test_the_judge_below_the_warning_band_costs_under_twenty_bare_reads(timed_reading):
+    """A judge below the band costs under 20 bare reads of the agent's record (about 9 on
+    Linux, 6 on Windows), so a slow machine moves both sides of the bound."""
     write_config(THRESHOLDS)
     a = started()
     a.context(30_000)
     call = a.call()
     assert ceiling.judge(call) is None
-    t0 = time.perf_counter()
-    for _ in range(50):
-        assert ceiling.judge(call) is None
-    per_call = (time.perf_counter() - t0) / 50 * 1000
-    timed_reading(per_call, 2.0, "ms")
-    assert per_call < 2.0 * timed_slack(), f"{per_call:.3f} ms per call"
+    record = a.child.path
+    judged, bare = [], []
+    for _ in range(7):                       # interleaved, so a busy machine slows both
+        t0 = time.perf_counter()
+        for _ in range(10):
+            bare_read(record)
+        bare.append(time.perf_counter() - t0)
+        t0 = time.perf_counter()
+        for _ in range(10):
+            assert ceiling.judge(call) is None
+        judged.append(time.perf_counter() - t0)
+    judge_ms, bare_ms = statistics.median(judged) * 100, statistics.median(bare) * 100
+    timed_reading(judge_ms / bare_ms, 20, "x")
+    assert judge_ms < 20 * bare_ms, f"judge {judge_ms:.3f} ms, bare read {bare_ms:.3f} ms"
 
 
 def test_an_opencode_child_session_past_the_ceiling_hands_off_by_opencodes_tools(tmp_path):

@@ -638,6 +638,14 @@ class Daemon:
         #: the verdict. Keyed and cleared exactly like `injected_through`: it lives
         #: as long as the binding does and no longer. Nothing routes off it.
         self.injected_digest: dict[str, str] = {}
+        #: The digest id of the text `injected_digest` holds, and the names whose that
+        #: digest's hand-in failed before a turn took it: a `turn_ended` marked
+        #: `hand_in_failed` put its rows back while it had no start. A refusal and a
+        #: loss read alike here (the frame doesn't say which), so `explain` says it
+        #: isn't known whether the text went in. Keyed and cleared like
+        #: `injected_digest`.
+        self.injected_ref: dict[str, int] = {}
+        self.injected_failed: set[str] = set()
         self.activity: dict[str, float] = {}
         #: Last ping `seq` accepted per SOURCE, where a source is one (connection,
         #: identity) pair -- see `_ping_ordered`. Dropped with the connection.
@@ -1365,6 +1373,11 @@ class Daemon:
                 self.injected_through[identity] = max(ids, key=_as_id)
             if text is not None:
                 self.injected_digest[identity] = str(text)
+                self.injected_failed.discard(identity)
+                if found is None:
+                    self.injected_ref.pop(identity, None)
+                else:
+                    self.injected_ref[identity] = digest
         if found is not None and text is not None:
             self._book("keep the digest text of", identity,
                        lambda: self.books.injected(identity, digest, str(text)))
@@ -1404,12 +1417,34 @@ class Daemon:
         with self._lock:
             self.activity[b.qualified] = self.clock()
             self._take_session(b, params, at=self.clock(), turn=not hand_in_failed)
+        unshown = self._unshown_injected(b, lists["unhandled"]) if hand_in_failed else None
         ended = self.books.turn_ended(b.qualified, lists["handled"], lists["unhandled"])
+        if unshown is not None:
+            with self._lock:
+                if self.injected_ref.get(b.qualified) == unshown:
+                    self.injected_failed.add(b.qualified)
         if hand_in_failed:
             self._on_hand_in_failed(b, ended)
         else:
             self._on_turn(b, ended, answered=params.get("answered") is True)
         return {"cursor": ended.cursor}
+
+    def _unshown_injected(self, b: Binding, unhandled: list) -> int | None:
+        """The digest id of the text last injected for `b`, when a `turn_ended` marked
+        `hand_in_failed` puts it back while it is open and no turn took it. Else None."""
+        with self._lock:
+            ref = self.injected_ref.get(b.qualified)
+        if ref is None or str(ref) not in {str(d) for d in unhandled}:
+            return None
+        try:
+            found = self.books.digest(ref)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read digest %s of %s", ref, b.qualified)
+            return None
+        if (found is None or found["name"] != b.qualified or found["ended_at"] is not None
+                or found["started_at"] is not None):
+            return None
+        return ref
 
     def _activity(self, conn, params: dict, kind: str | None = None) -> None:
         """`activity` and its kinds: the session reports, from the binding's own
@@ -1574,6 +1609,8 @@ class Daemon:
                             self.injected_through[q] = mid
                         if text is not None:
                             self.injected_digest[q] = text
+                            self.injected_ref.pop(q, None)
+                            self.injected_failed.discard(q)
                     self.unseen.seen(q, mid)
             else:
                 moved = self._put_back_hand(q, hand, state, by=q, reason=reason)
@@ -2430,6 +2467,8 @@ class Daemon:
                     self.auto_windows[b.name][1] = self.clock()
                 self.injected_through.pop(b.qualified, None)
                 self.injected_digest.pop(b.qualified, None)
+                self.injected_ref.pop(b.qualified, None)
+                self.injected_failed.discard(b.qualified)
                 # Its settle window closes with it.
                 self._close_window(b)
                 # The unanswered record's third drop: the owing binding ended.
@@ -2872,6 +2911,7 @@ class Daemon:
             pushed = set(b.delivered - b.handled) if b is not None else set()
             through = self.injected_through.get(identity)
             digest = self.injected_digest.get(identity)
+            unknown = identity in self.injected_failed
             activity = self.activity.get(identity)
         # A message sent into the name's terminal and not shown there has no row.
         try:
@@ -2972,6 +3012,7 @@ class Daemon:
                 "waiting": waiting,
                 "injected_through": through,
                 "digest": digest,
+                "injected_unknown": unknown,
                 "activity_for": None if activity is None else now - activity,
                 "cursor": cursor,
                 "case": case,

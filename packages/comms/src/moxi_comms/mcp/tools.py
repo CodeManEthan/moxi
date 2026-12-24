@@ -34,12 +34,12 @@ from typing import Literal
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent
 
-from .. import (archive, asks, attribution, config, directory, machine_line, sending,
+from .. import (asks, attribution, config, directory, history_page, machine_line, sending,
                words)
 from ..client import DaemonError, DaemonOffline
 from ..provision import NAMES
 from ..roster_view import SEND_ONLY, render_agents
-from ..scoping import identity_of, is_auto_name, split_tag, tag_matches
+from ..scoping import identity_of, is_auto_name, split_tag
 from ..store import books
 from . import inprocess
 
@@ -513,9 +513,9 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
              skip: int = 0):
     """`moxi comms history <identity> --limit <limit>`'s rows, in its words, with each
     message's state: withdrawn by its author, waiting for a recipient, expired before
-    reaching one, delivered, or archived (from an older comms' record). `skip` passes
-    over the newest messages first (`archive.timeline`), so a page reaches further back
-    than `HISTORY_LIMIT` allows in one.
+    reaching one, delivered, or archived (from an older comms' record). The rows are
+    `history_page`'s: the newest `limit` messages from or to the identity, after its
+    newest `skip`, so a page reaches further back than `HISTORY_LIMIT` allows in one.
 
     The verb's rendering lives in the CLI, which nothing in the daemon may import (it
     reads cards); its row is spelled again here, and a test holds the two lines equal."""
@@ -528,23 +528,9 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
             return _result(text, {"messages": []})
     with ctx.db() as db:
         room = directory.room_by_name(db, NAMES)
-        # An older comms' record (`[archive] record`) reads as the start of this one.
-        msgs, from_archive = archive.timeline(ctx.record, room["room_id"] if room else None,
-                                              limit, skip=skip)
-        rows, effective = [], {}
-        for m in msgs:
-            ml = machine_line.parse(m.content)
-            if ml is None:
-                continue
-            effective[m.id] = ml.audience or (effective.get(ml.reply_to)
-                                              if ml.reply_to else None)
-            author = attribution.from_record(db, m)
-            if window is not None and not _in_window(m, window):
-                continue
-            addressed = any(tag_matches(t, identity) for t in ml.recipients)
-            if author.qualified != identity and not addressed:
-                continue
-            rows.append((m, ml, author, "from" if author.qualified == identity else "to"))
+        page = history_page.read(db, ctx.record, room["room_id"] if room else None,
+                                 identity, limit, skip=skip, window=window)
+        rows, effective, from_archive = page.rows, page.effective, page.from_archive
         # comms.db's books hold no row for an older message, and a row under its id is
         # another message's.
         ids = [m.id for m, *_ in rows if not from_archive(m)]
@@ -570,14 +556,6 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
         lines.append(f"(time-scoped to the {identity} binding: {window[0]} .. "
                      f"{window[1] if window[1] is not None else 'now'})")
     return _result("\n".join(lines), {"messages": messages})
-
-
-def _in_window(msg, window) -> bool:
-    from ..daemon import _epoch
-
-    start, end = window
-    ts = _epoch(msg.timestamp)
-    return ts >= start - 1 and (end is None or ts <= end + 1)
 
 
 def _dropped(db, ids) -> dict:

@@ -13,7 +13,7 @@ it is asking about.
 from __future__ import annotations
 
 import pytest
-from conftest import cursor_of, put_cursor, wait_for_queue, wait_until
+from conftest import cursor_of, put_cursor, synced, wait_for_queue, wait_until
 
 from moxi_comms.store import books
 from moxi_comms.client import DaemonClient
@@ -136,6 +136,61 @@ def test_delivered_but_the_turn_never_completed(rig):
     assert info["injected_through"] == message_id
     assert info["cursor"]["reason"] == books.NO_CURSOR_YET
     assert "for the reviewer" in info["digest"], "the input, not only the verdict"
+
+
+def _injected(rig, reviewer, text):
+    message_id = deliver_one(rig, reviewer, text)
+    reviewer.on_turn_boundary()                 # injects; the turn does not complete
+    assert wait_until(lambda: rig.daemon.injected_digest.get(IDENTITY))
+    return message_id
+
+
+def test_a_failed_hand_in_never_reads_as_shown(rig):
+    """A hand-in that failed before any turn took it (refused, lost or expired) says
+    that it isn't known whether its text went in, and never that it was shown."""
+    reviewer = rig.shim(name="reviewer", scope="proj-a")
+    message_id = _injected(rig, reviewer, "the text that may not have gone in")
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+
+    info = ask()
+    assert info["injected_unknown"] is True
+    assert message_id in info["waiting"]
+    code, out = rig.cli(["explain", IDENTITY], name="planner", scope="proj-a")
+    assert code == 0
+    assert "isn't known" in out and "whether the text went in" in out
+    assert "characters handed in" in out
+    assert "which may never have been shown" in out
+    assert "the text that may not have gone in" in out
+    assert "this identity was shown" not in out and "characters shown" not in out
+
+
+def test_a_turn_that_took_the_digest_still_reads_as_shown(rig):
+    """A digest a turn took was shown, however its hand-in's wait ended later; a turn
+    that ended unhandled showed it too. The next injection clears a failed one."""
+    reviewer = rig.shim(name="reviewer", scope="proj-a")
+    _injected(rig, reviewer, "taken by a turn")
+    reviewer._client.notify("activity", {"identity": IDENTITY,
+                                         "ref": [reviewer.awaiting_digest]})
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+
+    _injected(rig, reviewer, "a turn that failed")
+    reviewer._complete_turn(failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+
+    _injected(rig, reviewer, "a hand-in that failed")
+    reviewer._complete_turn(failed=True, hand_in_failed=True)
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is True
+    rig.daemon.injected_digest.pop(IDENTITY)
+    _injected(rig, reviewer, "the next one")
+    synced(reviewer._client)
+    assert ask()["injected_unknown"] is False
+    code, out = rig.cli(["explain", IDENTITY], name="planner", scope="proj-a")
+    assert "this identity was shown" in out and "isn't known" not in out
 
 
 def test_handled_says_so_and_names_the_cursor_reason(rig):

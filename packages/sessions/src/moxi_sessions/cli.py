@@ -328,14 +328,14 @@ def _cut_root_lines(cut_list, all_entries: dict[str, list[dict]]) -> None:
     for harness, entries in all_entries.items():
         if not entries:
             how = "leaves it out" if harness in cut_list.left_out else "holds none of it"
-            print(f"{harness}: read only from the cut list {cut_list.path} (cut_list), "
-                  f"which {how}")
+            print(f"{harness}: only the sessions listed in {cut_list.path} are read "
+                  f"here, and that list {how}")
             continue
-        print(f"{harness}: read only from the cut list {cut_list.path} (cut_list)")
+        print(f"{harness}: only the sessions listed in {cut_list.path} are read here")
         for item in entries:
-            print(f"  {item['held_in']}: {item['root']}")
-            was = f", listed when it was {item['cut_from']}" if item.get("cut_from") else ""
-            print(f"    from: {item['from']}{was}")
+            print(f"  listed: {item['root']}")
+            if item.get("cut_from"):
+                print(f"    listed when it was {item['cut_from']}")
 
 
 # --- list -----------------------------------------------------------------------------
@@ -474,8 +474,8 @@ def _not_in_cut(prog: str, session: str, located, cut_list) -> str:
     checks out, or the list holds none for it."""
     if located.refused:
         why = "; ".join(f"{root_dir}: {reason}" for root_dir, reason in located.refused)
-        return (f"{prog} read: session {session} is in the cut list {cut_list.path} "
-                f"(cut_list) but can't be read: {why}")
+        return (f"{prog} read: session {session} is listed in {cut_list.path} but can't be "
+                f"read: {why}")
     return f"{prog} read: {cut_list.not_held(f'session {session}')}"
 
 
