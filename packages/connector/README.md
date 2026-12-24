@@ -245,6 +245,7 @@ never dropped for length. Each section comes from the module that gives it:
 | questions | rounds | the questions and decisions waiting on your answer |
 | mail | comms | how many messages wait for the comms name the chat's identifier picks, and from whom; it marks nothing read |
 | work | launcher | the agent sessions running now, by project |
+| sessions | memory | Recent sessions: at most 4, the identifier's own and then its project's, each with the id `read_session` opens; it comes last, so it is the first dropped for length |
 
 The exact identifier's handoff has its own Handoff block before Start-up context, with a
 single source line and no closing frame. With no valid recent match it says `No handoff
