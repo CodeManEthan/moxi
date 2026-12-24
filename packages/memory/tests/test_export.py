@@ -892,6 +892,137 @@ def test_the_doctor_names_a_remote_it_could_not_ask(world, clone, monkeypatch):
     assert "each pushed" not in row.detail
 
 
+def _untouched(clone):
+    """The clone holds an export's files, none committed, and its remote got nothing."""
+    clone_dir, remote = clone
+    assert (clone_dir / export.MANIFEST).is_file()
+    assert list((clone_dir / export.SESSIONS_DIR).glob("*.jsonl"))
+    assert git("-C", str(clone_dir), "rev-list", "--all") == ""
+    assert git("--git-dir", str(remote), "for-each-ref") == ""
+
+
+def _export_row():
+    from moxi_memory import doctor
+
+    return next(r for r in doctor.rows() if r.name == "export")
+
+
+#: The end of the git command that is silent (none of repo's committer), and what the
+#: export says it couldn't learn.
+COMMON, ORIGIN = ("rev-parse", "--git-common-dir"), ("--push", "--all", "origin")
+REMOTES, UPSTREAM = ("PROJECT", "remote"), ("--push", "--all", "upstream")
+UNREAD = [
+    (COMMON, "is in a work tree of the project's repo"),
+    (ORIGIN, "git couldn't say where origin of"),
+    (REMOTES, "git couldn't say which addresses the project's remotes have"),
+    (UPSTREAM, "git couldn't say which addresses the project's remotes have"),
+]
+
+
+@pytest.fixture
+def exported(tmp_path, clone, monkeypatch):
+    """A project with a remote and a session in the index, and a function that exports it
+    into the clone, and reads the doctor's row, while the git command that ends with the
+    words given is "silent", or exits with the code given."""
+    from moxi import proc
+
+    proj = _project(tmp_path / "api", "upstream=https://example.invalid/acme/api.git")
+    session(proj, "work")
+    run()
+    _reader(monkeypatch, answer=False)
+    real = proc.run
+
+    def go(words, end, **options):
+        wanted = [str(proj) if word == "PROJECT" else word for word in words]
+
+        def fake(argv, **given):
+            if argv[-len(wanted):] != wanted:
+                return real(argv, **given)
+            if end == "silent":
+                raise subprocess.TimeoutExpired(argv, given["timeout_s"])
+            return subprocess.CompletedProcess(argv, end, b"", b"fatal: no good\n")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(proc, "run", fake)
+            done = export.export(proj, to=clone[0], **options)
+            configure(f'[export.dirs]\n{q(proj)} = {q(clone[0])}\n')
+            return done, _export_row()
+
+    return go
+
+
+@pytest.mark.parametrize("end, said", [("silent", NO_ANSWER), (128, "fatal: no good")])
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_nothing_is_pushed_while_git_cant_say_whose_repo_it_would_go_to(
+        exported, clone, words, says, end, said):
+    done, row = exported(words, end)
+    assert not done.ok and done.code == 1 and done.refused is None and done.commit is None
+    assert done.lines[-1].startswith("memory export: not pushed: git couldn't say")
+    assert says in done.lines[-1] and f"({said})" in done.lines[-1]
+    assert done.lines[-1].endswith("nothing was pushed, and the next export tries again")
+    _untouched(clone)
+    assert row.state == "warn"
+    assert done.lines[-1].removeprefix("memory export: not pushed: ") in row.detail
+    # The next export, which git answers, pushes.
+    again, row = exported(("no such word",), "silent")
+    assert again.ok and "pushed" in again.commit and row.state == "ok"
+
+
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_no_push_goes_on_whatever_git_cant_say(exported, clone, words, says):
+    done, _ = exported(words, "silent", push=False)
+    assert done.ok and done.commit is None
+    # The addresses aren't read.
+    assert [says in line for line in done.lines] == (
+        [False, True] if words == COMMON else [False])
+    _untouched(clone)
+
+
+@pytest.mark.parametrize("words, says", UNREAD)
+def test_without_repo_the_export_goes_on_and_says_what_git_couldnt_say(
+        exported, clone, monkeypatch, words, says):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    done, row = exported(words, "silent")
+    assert done.ok and says in done.lines[1] and "not committed" in done.lines[2]
+    assert done.lines[1].removeprefix("memory export: ") in row.detail
+    _untouched(clone)
+
+
+def test_a_project_outside_git_is_exported_and_pushed(tmp_path, clone):
+    proj = tmp_path / "plain"
+    proj.mkdir()
+    session(proj, "work")
+    run()
+    done = export.export(proj, to=clone[0])
+    assert done.ok and len(done.lines) == 2 and "pushed" in done.commit
+
+
+def test_a_known_refusal_goes_before_a_read_git_gave_no_answer_to(exported, clone,
+                                                                  monkeypatch):
+    clone_dir, _ = clone
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "git@example.invalid:acme/api.git")
+    done, row = exported(COMMON, "silent")
+    assert "own repo" in (done.refused or "") and done.refused in row.detail
+    git("-C", str(clone_dir), "remote", "set-url", "origin",
+        "https://example.invalid/acme/open.git")
+    _reader(monkeypatch, answer=True)
+    for words in (COMMON, REMOTES, UPSTREAM):
+        done, row = exported(words, "silent")
+        assert "reads with no credentials" in (done.refused or ""), words
+        assert done.refused in row.detail
+    assert not (clone_dir / export.MANIFEST).exists()
+    assert not (clone_dir / export.SESSIONS_DIR).exists()
+
+
+def test_the_doctor_names_a_folder_the_export_would_refuse(world, tmp_path):
+    configure(f'[export.dirs]\n{q(world["a"])} = {q(world["wt"])}\n')
+    assert "is the project's own checkout" in _export_row().detail
+    configure(f'[export.dirs]\n{q(tmp_path / "gone")} = {q(world["out"])}\n')
+    assert f"{tmp_path / 'gone'} is not a folder" in _export_row().detail
+
+
 # -- the import ------------------------------------------------------------------------------
 
 def fresh_machine():

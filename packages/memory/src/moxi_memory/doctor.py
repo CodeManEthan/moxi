@@ -32,11 +32,12 @@
   stops on it.
 - export: each project of config `export.dirs` with its export folder, and the sets an
   export redacts with. `fail` when a set can't run (every export stops on it); `warn` for
-  a folder that isn't there, or, with repo installed, isn't the top of a git clone with
-  an `origin` to push to (or git can't say, in its words), when a push address of that
-  origin reads with no credentials or is an address of the project's own repo, when a
-  remote host could not be asked, and when repo isn't installed (an export writes its
-  files and the user commits and pushes them). The ask is repo's `reads_anonymously`,
+  a project folder or an export folder that isn't there, for an export folder that is the
+  project's own checkout or, with repo installed, isn't the top of a git clone with an
+  `origin` to push to, when a push address of that origin reads with no credentials or is
+  an address of the project's own repo, when a remote host could not be asked, when git
+  can't say one of these (in its words), and when repo isn't installed (an export writes
+  its files and the user commits and pushes them). The ask is repo's `reads_anonymously`,
   which stops at its own time limit, so the row makes no network call of its own. While
   the index came from an export (config `import.from`), the row says so: ingest is off.
   `off` with no project set and no import.
@@ -398,16 +399,20 @@ def _export(config) -> Row:
         if not os.path.isdir(place):
             problems.append(f"{out_dir} isn't there: clone the project's private export "
                             "repo there")
+            continue
+        real_root = os.path.realpath(os.path.expanduser(root))
+        if not os.path.isdir(real_root):
+            problems.append(f"{root} is not a folder")
+            continue
+        own, unread = export._own_checkout(place, real_root)
+        if own:
+            problems.append(export._own_checkout_refusal(out_dir))
         elif repo.ready and (problem := _clone_problem(out_dir, place)) is not None:
             problems.append(problem)
         else:
             reader = repo.api.reads_anonymously if repo.ready else None
-            place_found = export._push_place(
-                place, os.path.realpath(os.path.expanduser(root)), reader=reader)
-            if place_found.refused:
-                problems.append(place_found.refused)
-            elif place_found.held:
-                problems.append(place_found.held)
+            found = export._push_place(place, real_root, unread=unread, reader=reader)
+            problems += [line for line in (found.refused, found.held, *found.unread) if line]
     text = f"{_plural(len(dirs), 'project')} ({'; '.join(parts)}), redacted with " \
            f"{', '.join(sets)}"
     if not repo.ready:
