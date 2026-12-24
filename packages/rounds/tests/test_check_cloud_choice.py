@@ -1,6 +1,6 @@
 """The choice of a build's place with the cloud in its project's list (`check_places`): the
-machines named ahead of it asked once, its own line, the wait for the machines while it
-takes nothing and the way back to it, a cloud that is the only place, and what ends each
+machines named ahead of it, its own line, the wait while the cloud is full or takes
+nothing and the way back to it, a cloud that is the only place, and what ends each
 wait. The cloud is a stand-in, each lane a stand-in with a check line of its own."""
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from test_check_choice import NOT_READY, packages
 from test_check_driver import build_lock, count  # noqa: F401 -- a fixture
 from test_check_in_cloud import ROUND, configure, events  # noqa: F401 -- configure is a fixture
 from test_check_in_cloud_send import (  # noqa: F401 -- cloud, start_set and waits are fixtures
-    FAILS, HOLDER, LINK, PASSES, WAIT_S, a_run_here, answer, at_sleep, cloud, no_remote,
-    start_set, started, the_note, the_turn_is_free, toml, waits)
+    BOOKED, FAILS, HOLDER, LINK, PASSES, WAIT_S, a_run_here, answer, at_sleep, cloud,
+    no_remote, plant, start_set, started, the_note, the_turn_is_free, toml, waits)
 from test_check_parked import COMES_BACK, LEAVES, park, refusal, release, set_level
 from test_lane_send import Lane
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
@@ -76,6 +76,19 @@ def place(waits, write_config, tmp_path, monkeypatch):  # noqa: F811 -- the fixt
     waits.request = lambda: events(waits.path, cloud_check.REQUESTED)[-1]
     waits.runs = lambda: events(waits.path, checking.RAN)
     return waits
+
+
+def _count_real_polls(place, monkeypatch) -> None:
+    """A lane table keeps the real clock, so the stand-in's sessions take real time. Count
+    each machines-line poll on that clock and call `place.on_poll`."""
+
+    def sleep(wait_s: float) -> None:
+        place.polls += 1
+        assert place.polls < 80, "the check waits without end"
+        place.on_poll()
+        time.sleep(wait_s)
+
+    monkeypatch.setattr(checking, "_sleep", sleep)
 
 
 def line() -> list[check_line.Ticket]:
@@ -165,10 +178,217 @@ def test_a_full_cloud_is_waited_for_and_not_passed_over(place):
     place.set(CLOUD_FIRST, at_once=1)
     counted = cloud_send.Sessions("proj-a")
     assert counted.add("another", wait_s=WAIT_S, at_once=1)
-    place.on_sleep = lambda n: (counted.remove("another") if n == 3
-                                else place.answer() if n == 4 else None)
+    during = []
+
+    def free():
+        assert the_turn_is_free()
+        if place.polls < 3:
+            [mine] = line()
+            during.append((mine.fields[check_line.FOR_CLOUD], mine.fields[check_line.TAKES],
+                           place.kinds()))
+        if place.polls == 3:
+            counted.remove("another")
+
+    place.on_poll = free
+    place.on_sleep = at_sleep(1, place.answer)
+
     assert place.run().state == "green"
-    assert place.sleeps == [cloud_send.POLL_S] * 4 and len(place.runs()) == 1
+
+    assert during and all(flag is True and takes == [] and kinds == []
+                          for flag, takes, kinds in during)
+    assert the_run(place)["place"] == "cloud" and "passed_over" not in the_run(place)
+    assert not any("passed over the cloud" in said for said in place.said)
+    assert place.passed[0] < WAIT_S and place.polls > 0
+    assert any("waiting to send: 1 of proj-a's cloud sessions going, at most 1 at once"
+               in said for said in place.said)
+    assert nothing_held()
+
+
+def _fill(place) -> cloud_send.Sessions:
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("another", wait_s=WAIT_S, at_once=1)
+    return counted
+
+
+@pytest.mark.parametrize("order, runs_at", [
+    ('["here", "cloud"]', "here"), ('["first", "cloud"]', "first")])
+def test_a_machine_ahead_of_a_full_cloud_takes_the_check_when_it_frees(
+        place, holder, monkeypatch, order, runs_at):
+    # A lane table keeps the real clock. This machine does not, so its poll stays on the
+    # test clock.
+    place.set(order, at_once=1, **({} if runs_at == "here" else {"lane": ""}))
+    if runs_at != "here":
+        _count_real_polls(place, monkeypatch)
+    _fill(place)
+    held = holder(checking.lock_file() if runs_at == "here" else place.first.lock)
+    waited = []
+
+    def frees():
+        if line():
+            waited.append(line()[0].fields.get(check_line.FOR_CLOUD) is True)
+        if place.polls == 3:
+            held.communicate(timeout=30)
+
+    place.on_poll = frees
+    assert place.run().passed
+    assert the_run(place)["place"] == runs_at and True in waited
+    assert place.kinds() == ["check.ran"] and not place.cloud.fires
+    assert "cloud" not in over(the_run(place)) and nothing_held()
+
+
+def test_a_machine_named_after_a_full_cloud_is_not_asked(place, monkeypatch):
+    place.set('["cloud", "first"]', lane="", at_once=1)
+    _count_real_polls(place, monkeypatch)
+    counted = _fill(place)
+
+    def free():
+        if place.polls == 4:
+            counted.remove("another")
+
+    place.on_poll = free
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert the_run(place)["place"] == "cloud"
+    assert place.first.relayed() == [] and place.first.tree_dirs() == []
+    assert nothing_held()
+
+
+def test_a_cloud_place_freeing_as_a_lane_offers_takes_the_check_alone(
+        place, holder, monkeypatch):
+    place.set('["first", "cloud"]', lane="", at_once=1)
+    _count_real_polls(place, monkeypatch)
+    counted = _fill(place)
+    held = holder(place.first.lock)
+
+    def both():
+        if place.polls == 2:
+            held.communicate(timeout=30)
+            counted.remove("another")
+
+    place.on_poll = both
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert the_run(place)["place"] == "cloud" and place.first.tree_dirs() == []
+    assert nothing_held()
+
+
+def test_the_first_check_waiting_for_a_full_cloud_gets_the_place(place):
+    place.set('["cloud"]', at_once=1)
+    counted = _fill(place)
+    earlier = another("proj-a/earlier")
+
+    def steps():
+        if place.polls == 1:
+            another("proj-a/later")
+        if place.polls == 3:
+            assert not place.cloud.fires
+            check_line.leave(checking.lock_file(), earlier)
+        if place.polls == 5:
+            counted.remove("another")
+
+    place.on_poll = steps
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert len(place.cloud.fires) == 1
+    later = next(one.path for one in line()
+                 if one.fields.get(write.ROUND) == "proj-a/later")
+    check_line.leave(checking.lock_file(), later)
+    assert nothing_held()
+
+
+def test_a_higher_level_goes_ahead_of_a_check_waiting_for_the_full_cloud(
+        place, monkeypatch):
+    monkeypatch.setattr(checking, "LEVEL_READ_S", 0.4)
+    place.set('["cloud"]', at_once=1)
+    counted = _fill(place)
+    earlier = another()
+
+    def raise_then_free():
+        if place.polls == 2:
+            set_level(place.path, "priority", side="before")
+        if place.polls == 3:
+            assert not place.cloud.fires
+        if place.polls == 5:
+            counted.remove("another")
+
+    place.on_poll = raise_then_free
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert len(place.cloud.fires) == 1
+    assert check_line.ticket_at(earlier) is not None
+    check_line.leave(checking.lock_file(), earlier)
+    assert nothing_held()
+
+
+def test_a_check_only_the_cloud_fits_waits_out_a_full_cloud(place):
+    place.set('["cloud"]', at_once=1)
+    counted = _fill(place)
+    takes = []
+
+    def watch():
+        if line():
+            takes.append(tuple(line()[0].fields[check_line.TAKES]))
+        if place.passed[0] >= WAIT_S + 10:
+            counted.remove("another")
+
+    place.on_poll = watch
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert place.passed[0] >= WAIT_S and set(takes) == {()}
+    assert "took nothing" not in " ".join(place.said)
+    assert nothing_held()
+
+
+def test_a_full_cloud_whose_sessions_do_not_change_is_a_stalled_line(place, monkeypatch):
+    monkeypatch.setattr(check_line, "STALL_S", 1.0)
+    place.set('["cloud"]', at_once=1)
+    _fill(place)
+    with pytest.raises(cloud_send.NoResult, match="stalled"):
+        place.run()
+    assert nothing_held()
+
+
+def test_a_session_ending_starts_the_stall_clock_again(place, monkeypatch):
+    monkeypatch.setattr(check_line, "STALL_S", 1.0)
+    place.set('["cloud"]', at_once=1)
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("one", wait_s=WAIT_S, at_once=9)
+    n = [0]
+
+    def swap():
+        n[0] += 1
+        if n[0] < 6:
+            current = "one" if n[0] % 2 else "two"
+            other = "two" if current == "one" else "one"
+            counted.remove(current)
+            counted.add(other, wait_s=WAIT_S, at_once=9)
+        else:
+            counted.remove("one")
+            counted.remove("two")
+
+    place.on_poll = swap
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert n[0] >= 6 and nothing_held()
+
+
+def test_a_full_cloud_wait_gives_an_idle_booking_away(place, repo, tmp_path):  # noqa: F811
+    place.set('["cloud"]', at_once=1)
+    plant(place, repo, tmp_path, "unsent")
+    counted = cloud_send.Sessions("proj-a")
+    assert counted.add("older-install", wait_s=WAIT_S, at_once=9)
+    gave = []
+
+    def watch():
+        rows = set(counted.going())
+        if BOOKED not in rows and "older-install" in rows and not gave:
+            gave.append(place.passed[0])
+            counted.remove("older-install")
+
+    place.on_poll = watch
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert gave and gave[0] < WAIT_S and nothing_held()
 
 
 # -- what fits ------------------------------------------------------------------------------
@@ -339,7 +559,7 @@ def test_a_later_check_stays_with_its_machines_while_an_earlier_one_waits_for_th
     another()
     assert place.run().passed
     assert place.kinds() == ["check.ran"] and not place.cloud.fires
-    assert "an earlier check waits for it" in over(the_run(place))["cloud"]
+    assert "an earlier check waits for it to take checks again" in over(the_run(place))["cloud"]
 
 
 def test_a_check_goes_back_to_the_cloud_once_each_earlier_one_has_gone(place):
@@ -384,7 +604,8 @@ def test_six_checks_try_one_at_a_time_and_go_back_in_the_order_they_came(
 
         checked = SimpleNamespace(
             repo="proj-a", env=None, say=lambda _line: None, command="", offer=offer,
-            cloud=lambda: None, table=lambda: {"wait_s": WAIT_S})
+            cloud=lambda: None, table=lambda: {"wait_s": WAIT_S},
+            _at_limit=lambda _branch: False)
         found = cloud_place.CloudPlace(checked, lock_path=lock_path, sends=True)
         found.step = check_places.CloudStep(check_places.WEIGHS, {"n": n})
         choice = check_places.Choice(check_places.Fitting(("cloud", "here")))
@@ -572,7 +793,20 @@ def test_a_result_recorded_meanwhile_ends_each_wait_for_the_cloud(place, wait, e
     place.set(order, **({"at_once": 1} if wait == "session" else {}))
     if wait == "session":
         assert cloud_send.Sessions("proj-a").add("another", wait_s=WAIT_S, at_once=1)
-    if wait == "outage":
+
+        def recorded():
+            if place.polls != 3:
+                return
+            head = place.tree.rev()
+            log.append(place.path, checking.RAN, {
+                "stage": "B1", "step": checking.CHECK, "place": checking.HERE,
+                "commit": head,
+                "merge_base": place.tree.git("merge-base", "main", head).strip(),
+                "argv": ["check"], "exit_code": exit_code, "duration_s": 1.0,
+                "output": "check.log"}, by="coder")
+
+        place.on_poll = recorded
+    elif wait == "outage":
         place.cloud.answers = [answer(**AWAY)] * 99
         place.on_poll = lambda: (a_run_here(place, exit_code=exit_code)
                                  if place.polls == 40 else None)
@@ -593,13 +827,16 @@ def test_an_update_is_let_in_at_each_wait_for_the_cloud_with_nothing_held(
     other = None
     if wait == "session":
         assert cloud_send.Sessions("proj-a").add("another", wait_s=WAIT_S, at_once=1)
+        place.on_poll = lambda: update.start() if place.polls == 3 else None
     if wait in ("outage", "machines"):
         place.cloud.answers = [answer(**AWAY)] * 99
         place.on_poll = lambda: update.start() if place.polls == 3 else None
     if wait == "machines":
         holder(checking.lock_file())
-    place.on_sleep = at_sleep(1, update.start)
+    if wait == "result":
+        place.on_sleep = at_sleep(1, update.start)
     if wait == "turn":
+        # The cloud has room, so the wait is for the turn, in the turn's own line.
         other = subprocess.Popen(
             [sys.executable, "-c", HOLDER, str(cloud_send.turn_lock("proj-a"))], text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)

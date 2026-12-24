@@ -74,10 +74,10 @@ is not first, opens no window, moves no run behind it and holds no gate open. A 
 line is the tickets that take that lane (`lane_names`). A ticket without the field takes
 this machine and each of its `lanes`.
 
-**Waiting for the cloud to come back.** While a project's cloud takes no check, one that
-may go there says so on its ticket (`FOR_CLOUD`), whatever machines it takes meanwhile,
-none included. Those of one project go back to the cloud in the line's order, and a check
-with no such ticket ahead of it alone may go there (`ahead_for_cloud`).
+**Waiting for a place in the cloud.** While a project's cloud is full, or takes no check,
+one that may go there says so on its ticket (`FOR_CLOUD`), whatever machines it takes
+meanwhile, none included. Those of one project go back to the cloud in the line's order,
+and a check with no such ticket ahead of it alone may go there (`ahead_for_cloud`).
 
 **The check lock is a counting lock** (`slot`): up to `check_lock.at_once` runs hold it
 at once, each holding one of its places, a lock file of its own, `check.lock` for the
@@ -373,8 +373,7 @@ RANK = "rank"
 #: this machine has there; every other name is a lane's.
 TAKES = "takes"
 TAKES_HERE = "here"
-#: The field, true, of a ticket whose check waits for its project's cloud to take checks
-#: again.
+#: The field, true, of a ticket whose check waits for a place in its project's cloud.
 FOR_CLOUD = "for_cloud"
 #: This process's threads take the line's lock file one at a time behind this lock, and
 #: `_line_thread` is the thread that holds it, so a sampler waits for the run's own
@@ -740,8 +739,8 @@ def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str], *,
                   for_cloud: bool | None = None) -> bool:
     """Under the line's lock, write the places the waiter whose ticket is `own` would
     start at now, the ticket keeping its number and all else it holds, and end its
-    ownership of each lane left out. `for_cloud` says whether it waits for its project's
-    cloud to come back (`FOR_CLOUD`); None leaves that as it is. Written only when they
+    ownership of each lane left out. `for_cloud` says whether it waits for a place in its
+    project's cloud (`FOR_CLOUD`); None leaves that as it is. Written only when they
     change. Whether the ticket says so now: False when it is gone or the write was
     refused."""
     wanted = list(dict.fromkeys(takes))
@@ -770,9 +769,9 @@ def rewrite_takes(lock_path: Path, own: Path, takes: Iterable[str], *,
 def ahead_for_cloud(lock_path: Path, repo: str, own: Path | None = None, *,
                     standing: Mapping | None = None) -> Ticket | None:
     """The first ticket in the line's order (`order`) of a check of the project `repo` that
-    waits for its cloud to come back (`FOR_CLOUD`), live and fresh, and stands ahead of the
-    ticket `own`; None with none. A check with no ticket stands behind every one but those
-    that its `standing` goes before by level, rank and priority."""
+    waits for a place in its project's cloud (`FOR_CLOUD`), live and fresh, and stands
+    ahead of the ticket `own`; None with none. A check with no ticket stands behind
+    every one but those that its `standing` goes before by level, rank and priority."""
     now_s = time.time()
     every = tickets(lock_path)
     mine = next((one for one in every if one.path == own), None)

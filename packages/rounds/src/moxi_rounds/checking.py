@@ -2727,9 +2727,9 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     waiting in line (refused at once where `held.wait` is false). With `found.choice`, the
     places are its places in their order, this machine tried first only where it is named
     first, and not at all where it isn't named. With `found.cloud`, a `CloudPlace`, the
-    cloud is one of them: while it takes checks only the machines named ahead of it are
-    asked, once, and where none starts the run, `ReadAgain` is raised with the
-    check sent. What `_run` gives,
+    cloud is one of them: while it is full and may still take the check, only the machines
+    named ahead of it are polled, and it is tried when a place there is free. Where it has
+    room, or takes nothing, every machine it does not keep is polled. What `_run` gives,
     with an `_OnLane` in place of the place held for a run on a lane, or a `_LostRun` for
     one lost there in a project that names its places. Raises
     `quiet.Blocked` where an update of the install is pending or was made: before a place
@@ -2758,7 +2758,11 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         held.level.fields_now(wait=held.wait, look=held.on_look,
                               before_waiting=None if held.count is None
                               else held.count.leave)
-    if cloud is not None and cloud.goes_first(choice):
+    if cloud is not None and choice is not None and choice.cloud:
+        # A takes-nothing note is learned before the check is offered a machine.
+        cloud.is_open(choice)
+    if cloud is not None and choice is not None and (
+            cloud.keeps(choice) or cloud.goes_first(choice)):
         machines = choice.before_cloud()
     if choice is None or HERE in _takes_now(machines):
         try:
@@ -2879,10 +2883,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     reads its build's level as a plain one does (`_LevelWatch.poll`): a build parked
     meanwhile gives up its lanes' polls and ownership and waits out of the line, and its
     ticket taken again starts the stall clock again. With `ahead`,
-    the choice among the machines named before the cloud, those are asked once and the
-    check then goes to the cloud; where that takes nothing it goes on with every machine,
-    and to the cloud again once that may take checks and no machine named before it can
-    start the check."""
+    the choice among the machines named before the cloud, those are asked once. The check
+    then goes to the cloud where it has room, waiting for the turn, and a full cloud is
+    waited for in this line instead. While the cloud is full and may still take the
+    check, only those machines are polled. Where it takes nothing, every machine is, and
+    the cloud is tried again once it may and no machine named before it can start the
+    check. A session that ends, or one that is counted, starts the stall clock again."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -2893,9 +2899,14 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     cloud = found.cloud
 
     def for_cloud() -> bool:
-        """Whether the check waits for the cloud to take checks again, beside machines."""
+        """Whether the ticket says the check waits for a place in the cloud, beside
+        machines: it may send, and the cloud has not cut this check once."""
         return (cloud.sends and choice.cloud
                 and not choice.cloud_waits(_monotonic()))
+
+    def staying() -> bool:
+        """Whether only the machines named ahead of the cloud are asked at this poll."""
+        return choice is not None and cloud is not None and cloud.keeps(choice)
 
     # The one item is the check's ticket in the line, replaced where a lane that ran
     # nothing gives it a new one.
@@ -2915,13 +2926,23 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     figures = check_line.FiguresSaid()
 
     def here_counts() -> bool:
-        """Whether the check would start here now, its ticket saying so first."""
+        """Whether the check would start here now, its ticket saying so first. While it
+        stays with the cloud, only a machine named ahead of the cloud counts."""
         if choice is None:
             return True
-        takes = _takes_now(choice, on_silent=tell)
+        picked = choice.before_cloud() if staying() else choice
+        takes = _takes_now(picked, on_silent=tell)
         return check_line.rewrite_takes(
             lock_path, mine[0], takes,
             for_cloud=None if cloud is None else for_cloud()) and HERE in takes
+
+    def lanes_now() -> tuple[str, ...]:
+        """The lanes this poll asks. While the check stays with the cloud, a lane named
+        after it is left out."""
+        if not staying():
+            return found.lanes
+        ahead_lanes = set(choice.before_cloud().lanes)
+        return tuple(lane for lane in found.lanes if lane in ahead_lanes)
 
     def on_local_wait(reason: tuple, words: str) -> None:
         if choice is not None:
@@ -2993,7 +3014,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if ran is not None:
                     return ran
             _look_at_gate(held)
-            cloud.go(choice, mine[0], wait=True)
+            # A full cloud is waited for in the loop below, with the turn left free.
+            # Where the cloud has room, wait for the turn and send, as before.
+            if not cloud.sends or cloud.has_room():
+                cloud.go(choice, mine[0], wait=True)
         if one_cycle:
             ran = _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
                                     mine=mine, output=output, why=why, say=say,
@@ -3009,6 +3033,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             limits = held.limits()
             for line in figures.note(limits):
                 say(line)
+            if cloud is not None and choice is not None:
+                cloud.is_open(choice, mine[0])
+            if cloud is not None and staying() and not cloud.has_room():
+                cloud.note_full(mine[0])
             if cloud is not None and cloud.is_next(choice, mine[0]):
                 # A machine named ahead of the cloud goes first. A lane there was asked
                 # all through the wait; this machine is asked now.
@@ -3028,12 +3056,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 local = here_now(limits)
                 if local is not None:
                     return local
+            asking = lanes_now()
             owned = set(check_line.own_lanes(lock_path, mine[0]))
             for lane in tuple(polls):
-                if lane not in owned:
+                if lane not in owned or lane not in asking:
                     polls.pop(lane).close()
             now = _monotonic()
-            for lane in found.lanes:
+            for lane in asking:
                 if lane not in owned:
                     if choice is not None and lane in choice.takes(now):
                         choice.said(lane, "an earlier check waits for it")
@@ -3096,11 +3125,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         return local
                 active = frozenset(one.n for one in check_line.tickets(lock_path)
                                    if not one.dead)
+                sessions = () if cloud is None else cloud.going()
                 state = (check_line._shared_state(lock_path, active, limits.at_once),
                          tuple(sorted((lane, owner["wait"], owner["turn"])
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
-                         tuple(sorted(last_reason.items())))
+                         tuple(sorted(last_reason.items())),
+                         sessions)
                 now = _monotonic()
                 if previous_state is not None and state != previous_state or (
                         no_machine and cloud.takes_nothing):
@@ -3123,6 +3154,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     _sleep(remaining)
                 continue
             lane, poll = placed
+            if cloud is not None and choice is not None and cloud.is_next(choice, mine[0]):
+                polls.pop(lane, None)
+                poll.close()
+                close_all()
+                cloud.go(choice, mine[0], wait=False)
+                continue
             if choice is None or (choice.is_here_before(lane) and here_counts()):
                 local = here_now(limits)
                 if local is not None:

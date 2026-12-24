@@ -2869,15 +2869,16 @@ def test_an_offer_that_does_not_wait_takes_only_a_turn_that_is_free(offers):
 
 
 @pytest.mark.parametrize("wait", [True, False])
-def test_an_offer_waits_in_its_turn_while_the_cloud_is_full(offers, wait):
+def test_an_offer_gives_the_turn_back_at_once_when_the_cloud_is_full(offers, wait):
     counted = cloud_send.Sessions("proj-a")
     counted.add("one", wait_s=5000, at_once=2)
     counted.add("two", wait_s=150, at_once=2)
-    offers.on_sleep = lambda n: turns.append(the_turn_is_free())
-    turns = []
+    before = offers.kinds()
 
-    assert offers.offer(wait=wait) is None
-    assert turns == [False] * 3 and len(offers.cloud.fires) == 1
+    assert isinstance(offers.offer(wait=wait), cloud_send.NoRoom)
+
+    assert offers.sleeps == [] and not offers.cloud.fires and the_turn_is_free()
+    assert offers.kinds() == before and counted.others("", wait_s=5000) == 2
 
 
 def test_what_a_poll_raises_ends_the_wait_with_all_given_back(offers):
@@ -2891,8 +2892,7 @@ def test_what_a_poll_raises_ends_the_wait_with_all_given_back(offers):
     cloud_send.Sessions("proj-a").add("two", wait_s=5000, at_once=2)
     check = offers.check()
     check.on_look = ends
-    with pytest.raises(Ended):
-        check.offer(offers.request())
+    assert isinstance(check.offer(offers.request()), cloud_send.NoRoom)
     assert the_turn_is_free() and not offers.cloud.fires
 
     ahead = check_line.take(cloud_send.turn_lock("proj-a"), check_line.me())

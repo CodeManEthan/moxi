@@ -120,9 +120,11 @@ newest request as the log and the branch have it, so nothing is asked or sent tw
 waits for no second try here:
 
 - `Checked.offer` makes one try in the project's turn, or with `wait` false only where the
-  turn is free now (`TurnTaken`). A refusal worth trying again, whatever made it, and a
-  remote that can't be read are noted for the whole project in its count file: why, and
-  when to try again, after what the service said or `POLL_S`, never more than `wait_s`.
+  turn is free now (`TurnTaken`). Where the cloud is full it gives the turn back at once
+  (`NoRoom`) and waits for nothing with it held. A refusal worth trying again, whatever
+  made it, and a remote that can't be read are noted for the whole project in its count
+  file: why, and when to try again, after what the service said or `POLL_S`, never more
+  than `wait_s`.
   The turn is given back at once, and a check that takes it before that time reads the
   note and tries nothing. A note whose time has come goes with the next change of the file.
 - The note's key, `TAKES_NOTHING`, is no branch's name and its value no number, so a Moxi
@@ -486,6 +488,15 @@ class Sessions:
                 rows = {one: until_s for one, until_s in rows.items() if until_s <= latest_s}
         return len(set(rows) - {branch})
 
+    def going(self) -> tuple[str, ...]:
+        """The branches whose sessions count now, in order. A file that can't be read
+        counts none."""
+        try:
+            raw = self.file.read_bytes()
+        except OSError:
+            return ()
+        return tuple(sorted(self._rows(raw)))
+
     def add(self, branch: str, *, wait_s: float, at_once: int,
             request: Mapping | None = None) -> bool:
         """Count the session of `branch` for `wait_s` seconds, unless `at_once` others are
@@ -777,6 +788,12 @@ class _Taken(_Moved):
 
 class TurnTaken(Exception):
     """The project's turn to send isn't free now: another check has it, or waits for it."""
+
+
+@dataclass(frozen=True)
+class NoRoom:
+    """The cloud has as many sessions going as it may. The turn was given back, and nothing
+    was waited for with it held."""
 
 
 class _Full(Exception):
@@ -1365,20 +1382,22 @@ class Checked:
         try:
             with self._turn(request):
                 while (answer := self._try_in_turn(request)) is not None:
+                    assert isinstance(answer, Answer)
                     self._wait_to_try(request, answer)
         except _Moved:
             return
 
-    def offer(self, request: Mapping, *, wait: bool = True) -> TakesNothing | None:
+    def offer(self, request: Mapping, *, wait: bool = True
+              ) -> TakesNothing | NoRoom | None:
         """Offer `request` to the cloud once, in the project's turn: what keeps the cloud
         from taking any check now, noted for the project's other checks too, and the turn
-        given back; or None once a session was started, or may have been, or the request is
-        not there to send any more. A note in force is returned with nothing tried. With
-        `wait` false, `TurnTaken` where the turn isn't free now; with the turn, a check
-        waits until fewer than `cloud_check.at_once` sessions are going either way. Raises
-        `NeedsPerson` for a send a person must fix, `NoResult` where the line stalled or
-        nothing was started and the round's lock stayed held, and `Locked` where a lock was
-        held before anything was sent."""
+        given back; `NoRoom` where it has as many sessions going as it may, the turn given
+        back at once; or None once a session was started, or may have been, or the request
+        is not there to send any more. A note in force is returned with nothing tried. With
+        `wait` false, `TurnTaken` where the turn isn't free now. A full cloud is never
+        waited for with the turn held. Raises `NeedsPerson` for a send a person must fix,
+        `NoResult` where the line stalled or nothing was started and the round's lock stayed
+        held, and `Locked` where a lock was held before anything was sent."""
         counted = Sessions(self.repo, self.env, self.say)
         try:
             with self._turn(request, wait=wait):
@@ -1387,9 +1406,9 @@ class Checked:
                     return found
                 after_s = None
                 try:
-                    answer = self._try_in_turn(request)
-                    if answer is None:
-                        return None
+                    answer = self._try_in_turn(request, wait_for_room=False)
+                    if answer is None or isinstance(answer, NoRoom):
+                        return answer
                     why, after_s = str(answer.why), answer.retry_after_s
                 except cloud_check.ReadFailed as exc:
                     why = _line(f"{' '.join(exc.argv)}: {exc.why}")
@@ -1430,24 +1449,31 @@ class Checked:
                     f"{self.command} --wait") from None
             yield
 
-    def _try_in_turn(self, request: Mapping) -> Answer | None:
+    def _try_in_turn(self, request: Mapping, *, wait_for_room: bool = True
+                     ) -> Answer | NoRoom | None:
         """Wait, with the turn held, until the project may have one more session, then try
         once. While it is at the limit it gives away a booking nothing is going for, at
-        each poll, and never waits holding a place that is free. Returns the refusal that
-        is worth trying again, None once there is nothing left to send, and `NeedsPerson`
-        for one a person must fix."""
+        each poll, and never waits holding a place that is free. With `wait_for_room`
+        false, a cloud that is still full after that one look returns `NoRoom` and the
+        turn is given back, with no wait. Returns the refusal that is worth trying again,
+        None once there is nothing left to send, and `NeedsPerson` for one a person must
+        fix."""
         branch = str(request["branch"])
         while True:
             while self._at_limit(branch):
                 self._give_idle_bookings(branch)
                 if not self._at_limit(branch):
                     break
+                if not wait_for_room:
+                    return NoRoom()
                 self._say_waiting(branch, 0)
                 self._pause(POLL_S)
                 self._still_unsent(request)
             try:
                 answer = self.send_once(request)
             except _Full:
+                if not wait_for_room:
+                    return NoRoom()
                 continue
             if answer.outcome != REFUSED or answer.theirs:
                 return None
@@ -1750,8 +1776,8 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
 
 
 __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", "DONE",
-           "NONE", "NoResult", "POLL_S", "REFUSED", "REQUEST_FOR", "REQUESTS_MAX", "RUNNING",
-           "SENDING", "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING",
+           "NONE", "NoResult", "NoRoom", "POLL_S", "REFUSED", "REQUEST_FOR", "REQUESTS_MAX",
+           "RUNNING", "SENDING", "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING",
            "TakesNothing",
            "TurnTaken", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",

@@ -4503,8 +4503,8 @@ An automatic lane-capable check adds its eligible lane names to its ticket. Each
 has its own head among those tickets, so a check eligible only for one lane does not
 block another lane. In a project that sets `check_places` the ticket also says which
 places the check would start at now (`takes`); one that names lanes alone, or no place, is
-ahead of no run here. `for_cloud` on it says that the check waits for its project's cloud to
-take checks again. `lane-owners.json` in the line folder stores one owner per lane;
+ahead of no run here. `for_cloud` on it says that the check waits for a place in its
+project's cloud. `lane-owners.json` in the line folder stores one owner per lane;
 that owner stays head until it gives up, goes away, dies or is passed by `line --first`.
 While a lane has accepted a check, its ticket is named by its random wait id with an
 `.away` suffix. It is placed, not waiting: local admission, memory admission and older
@@ -5165,9 +5165,13 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 
 - The cloud's limits are `cloud_check.packages_max` and `not_packages`. A build whose pick
   holds no package goes to a machine, since no result of the cloud could be green for it.
-- Each machine named ahead of the cloud is asked once. Where none can start the check now,
-  it goes to the cloud. A cloud with `at_once` sessions going is waited for, not passed over.
-  A booking nothing is going for is given away at that wait.
+- Each machine named ahead of the cloud is asked, and runs the check when it can start
+  it now. A cloud with `at_once` sessions going is waited for in that same line, not
+  passed over: while it is full, only those machines are polled, and the first free place
+  takes the check. A full cloud, and an earlier check waiting for that full cloud, are
+  not reasons to ask a machine named after the cloud. A booking nothing is going for
+  is given away at that wait, and at the wait inside the turn where the project names no
+  machines.
 - A cloud that takes nothing is passed over: the service refuses for now or can't be
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.
