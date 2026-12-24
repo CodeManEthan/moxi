@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `no_window=True`: on Windows the command gets a console with no
+  window, so one started by a process without a console opens none. It does nothing
+  elsewhere.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once
