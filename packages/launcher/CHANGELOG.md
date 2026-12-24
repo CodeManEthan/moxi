@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows, the launch form's preview no longer hangs for a launch that opens a
+  worktree and has a first turn, and the queue's listing no longer hangs when a rotation
+  entry has a `fork_base` table. The page server started `git` sharing its own stdin,
+  and there that `git` never came back. Every `git` the launcher starts now gets its
+  stdin closed.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same

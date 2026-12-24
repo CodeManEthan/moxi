@@ -60,7 +60,8 @@ def _run_git(work_dir: str, *args: str,
     try:
         return subprocess.run(
             ["git", "-C", work_dir, *args],
-            capture_output=True, check=False, timeout=timeout_s,
+            capture_output=True, stdin=subprocess.DEVNULL, check=False,
+            timeout=timeout_s,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

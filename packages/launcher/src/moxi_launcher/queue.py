@@ -1305,7 +1305,8 @@ def _in_git(path: str) -> bool:
     try:
         found = subprocess.run(
             ["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
-            capture_output=True, text=True, timeout=10, check=False)
+            capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=10,
+            check=False)
     except (OSError, subprocess.SubprocessError):
         return False
     return found.returncode == 0 and found.stdout.strip() == "true"

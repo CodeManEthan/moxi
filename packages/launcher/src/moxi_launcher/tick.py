@@ -2828,7 +2828,7 @@ def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     try:
         found = subprocess.run(
             ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, timeout=GIT_WAIT_S, check=False)
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:
@@ -2944,7 +2944,8 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
 def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               text=True, timeout=wait_s, check=False)
+                               stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
+                               check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
