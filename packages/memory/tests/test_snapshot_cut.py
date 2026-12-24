@@ -205,8 +205,8 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     'snapshot.notes_dirs = ["{d}/hand-notes"]\nsnapshot.repo_dirs = ["{d}/hand-repo"]\n'
     "snapshot.near_hours = 5\n"),
 ])
-def test_the_memory_config_copy_names_no_hand_test_folder_or_file(tmp_path, monkeypatch,
-                                                                  short_home, form, text):
+def test_the_memory_config_copy_names_no_hand_test_notes_repo_or_marker(
+        tmp_path, monkeypatch, short_home, form, text):
     stand_in = tmp_path / "stand-in"
     stand_in.mkdir()
     (stand_in / "prompt-p5.md").write_text("a marker line that names the hand test here\n")
