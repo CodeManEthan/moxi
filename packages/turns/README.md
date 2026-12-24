@@ -1888,9 +1888,12 @@ It refuses a text, and gives the reason, when a turn runs (an earlier text of Mo
 in Grok's queue counts), when no session is shown yet (a sign-in, trust or start screen),
 when it can't be certain which session the terminal shows (two new ones at once, a list
 that doesn't say which Grok holds, a leader that isn't this launch's own, or
-`features.shared_daemon` on in a config file Grok reads), and when Grok or its client
-doesn't answer in time. After `/clear`, or a turn of yours in another session the window
-holds, the next text goes there.
+`features.shared_daemon` on in a config file Grok reads), when Grok or its client
+doesn't answer in time, and while the host hasn't yet read everything Grok sent before its
+session list (`no-answer`): only then does it count the copies of the same words already
+in the session, so that a copy Grok sent before its list never reads as Moxi's text's.
+After `/clear`, or a turn of yours in another session the window holds, the next
+text goes there.
 
 `sessions` is `one` while Grok's list holds one session of this launch's leader, and
 `several` once it holds more: after `/clear`, `/new` or a `/resume` back, Grok keeps the

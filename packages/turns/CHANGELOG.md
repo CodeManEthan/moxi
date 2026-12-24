@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- In Grok's terminal, a text of Moxi's with the same words as a turn of yours that had
+  ended when the host asked for Grok's session list no longer reads `shown` by your copy
+  of them. The host lets the text in only once it has read everything Grok sent before
+  the list, and until then refuses it `no-answer` ("Moxi is still reading what Grok
+  sent"), within the second the check already has.
 - A Codex window that is closed or killed just after it opens, while the host's launch
   is still finishing, ends the session as any window's end does: the host exits 0 and
   logs why the session ended. It used to say the launch failed ("the Codex endpoint

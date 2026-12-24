@@ -465,7 +465,12 @@ class Way:
         """The session a text goes to now, or why none, with how many sessions the
         leader holds open (`results.PUT_IN_SESSIONS`): the list is asked first. The count
         is `unknown` unless a list was read and the leader on the socket is this
-        launch's own; with one, a refusal of the session counts as a `can` does."""
+        launch's own; with one, a refusal of the session counts as a `can` does.
+
+        A text can go in only once the host's own thread has read every frame of Grok's
+        that came before the list's answer, so that `write` counts the copies already in
+        the session: a mark goes into the thread's queue after the list, and a check
+        whose mark isn't read by `deadline` is refused `no-answer`."""
         why = shared_service(self.env)
         if why is not None:
             return NotNow("which-session", why), "unknown"
@@ -474,8 +479,12 @@ class Way:
         listed = self._list(deadline=deadline)
         if isinstance(listed, NotNow):
             return listed, "unknown"
+        read = threading.Event()
+        self._events.put(("mark", 0, read))
+        caught_up = read.wait(max(0.0, deadline - time.monotonic()))
         with self._lock:
-            found = self._target_locked()
+            found = self._target_locked() if caught_up else NotNow(
+                "no-answer", "Moxi is still reading what Grok sent")
             resident = len(self._resident or ())
         foreign = self._foreign_leader()
         if foreign is not None:
@@ -753,6 +762,9 @@ class Way:
             self._list(deadline=time.monotonic() + 5.0)
         elif kind == "gone":
             self.side.on_client_gone(item)
+        elif kind == "mark":
+            # `check`'s mark: every frame queued before it has been read.
+            item.set()
 
     def _note(self, method: str, params: Mapping) -> None:
         sid = params.get("sessionId")
