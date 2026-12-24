@@ -57,7 +57,9 @@ it derived again and the old and new value of each field it changed.
 
 Its switches are shown each with its state, who needs it, its stage, how it is turned
 on, the operator's answer or the command that records one, its newest mark, and, while
-it is open, when its step is due and the command that marks it. A finished stage with
+it is open, when its step is due and the command that marks it. An open switch whose
+`how` a report changed carries the earlier text and the report (`how_replaced`), shown
+in one line, until `how` is stated again (`switches.Switch.replaced`). A finished stage with
 an open install step reads as landed, not installed yet, with that step's id and how.
 A finished stage with any other open switch reads as landed, still off, with those
 ids. Nothing here reads the config, so who owes a step is not shown.
@@ -1037,9 +1039,12 @@ def _switches(found: Shown) -> list:
     with whether its step is `due`, the command that marks the step done (`once_done`)
     and what `switches.obligation` says of it: who owes it (`owed_by`), what
     (`owes`: `answer`, `step` or `mark`), the answer that stands (`answered`, an
-    install answer the core reads included), how its step is done (`step_how`), and,
-    while no answer stands, the command that records one (`answer_with`). The core is
-    read, once per module, only when `found.reads_core` says so."""
+    install answer the core reads included), how its step is done (`step_how`),
+    while no answer stands, the command that records one (`answer_with`), and the
+    change of its `how` a report made that stands (`how_replaced`: the text `before`
+    it, the text `now`, the `report` and its verdict's line `n`; None when there is
+    none, and on a closed switch). The core is read, once per module, only when
+    `found.reads_core` says so."""
     state = found.state
     with switches.one_show_per_module():
         return [_switch_data(found, one) for one in switches.of_round(state)]
@@ -1049,7 +1054,7 @@ def _switch_data(found: Shown, one: switches.Switch) -> dict:
     if not one.is_open:
         return {**one.data(), "due": False, "once_done": None, "answer_with": None,
                 "owed_by": None, "owes": None, "answered": one.answer,
-                "step_how": None}
+                "step_how": None, "how_replaced": None}
     reading = switches.reading_of(one) if found.reads_core else None
     due = switches.is_due(found.state, one)
     owed = switches.obligation(one, due=due, reading=reading)
@@ -1060,7 +1065,8 @@ def _switch_data(found: Shown, one: switches.Switch) -> dict:
                             if answered is None else None),
             "owed_by": None if owed is None else owed.by,
             "owes": None if owed is None else owed.what,
-            "answered": answered, "step_how": switches.step_how(one, reading)}
+            "answered": answered, "step_how": switches.step_how(one, reading),
+            "how_replaced": None if one.replaced is None else one.replaced.data()}
 
 
 def switch_line(one: dict) -> str:
@@ -1117,11 +1123,23 @@ def switch_facts(one: dict, *, format_times: bool = False) -> list[str]:
     return said
 
 
+def replaced_line(one: dict) -> str | None:
+    """The line under an open switch whose `how` a report changed: the earlier text
+    and the report whose text stands; None for any other switch."""
+    replaced = one.get("how_replaced")
+    if not replaced:
+        return None
+    return f"how before: {replaced['before']}   replaced by: {replaced['report']}"
+
+
 def _switch_lines(listed: list) -> list[str]:
     lines = [f"switches: {len(listed) or 'none'}"]
     for one in listed:
         lines.append(f"  {switch_line(one)}")
         lines += [f"    {line}" for line in switch_facts(one, format_times=True)]
+        replaced = replaced_line(one)
+        if replaced is not None:
+            lines.append(f"    {replaced}")
     return lines
 
 

@@ -266,7 +266,9 @@ def _standing_rows(root: str, name: str, have: dict) -> Iterator[Row]:
                   f"git -C {quote_arg(root)} remote add origin git@github.com:{github}.git")
         return
     if not any(push.github_repo(url) == github for url in urls):
-        shown = ", ".join(push._shown_url(url) for url in urls)
+        from moxi_repo.api import shown_url
+
+        shown = ", ".join(shown_url(url) for url in urls)
         yield Row(MODULE, name, "warn",
                   f"no push URL of origin ({shown}) reduces to {github} ({flag.GITHUB}) "
                   "in one of the three forms git sends to GitHub, so a push of main "

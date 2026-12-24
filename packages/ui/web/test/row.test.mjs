@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ACT_SLOTS, DOT, FLAG_ATTRIBUTES, ROW_ATTRIBUTES, TEXT_ATTRIBUTES, TOGGLE_EVENT, YOU, drawnLines, isToggleKey,
-  rowPlan,
+  ACT_SLOTS, CELL_CONTROLS, CELL_SLOT, DOT, FLAG_ATTRIBUTES, ROW_ATTRIBUTES, TEXT_ATTRIBUTES, TOGGLE_EVENT, YOU,
+  drawnLines, isTable, isToggleKey, rowPlan, tablePlan,
 } from "../src/row-model.ts";
 
 /** The plan for a row with `attrs`; a flag is given as `""`, as the DOM holds it. */
@@ -12,9 +12,9 @@ const kinds = (pieces) => pieces.map((piece) => piece.kind);
 const texts = (pieces) => pieces.map((piece) => piece.text);
 const dot = { kind: "dot", text: DOT };
 
-test("the row reads its ten text attributes and five flags, and no other", () => {
+test("the row reads its eleven text attributes and six flags, and no other", () => {
   assert.deepEqual([...TEXT_ATTRIBUTES],
-                   ["name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note"]);
+                   ["name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note", "layout"]);
   assert.deepEqual([...FLAG_ATTRIBUTES], ["fact-heavy", "fact-strong", "lead-heavy", "rest-strong", "toggles", "open"]);
   assert.deepEqual(ROW_ATTRIBUTES, [...TEXT_ATTRIBUTES, ...FLAG_ATTRIBUTES]);
   assert.equal(TOGGLE_EVENT, "moxi-row-toggle");
@@ -240,4 +240,42 @@ test("an act in acts-one is not a piece: the plan and its tab stop are unchanged
   assert.equal(bare.stop, "lines");
   assert.equal(drawnLines(bare, ["acts-one"]).drawsOne, true);
   assert.equal(plan({ name: "alpha", toggles: "" }).stop, "one");
+});
+
+/** The table form's plan for a row with `attrs`. */
+const table = (attrs) => tablePlan((name) => (name in attrs ? attrs[name] : null));
+
+test("layout table picks the table form; any other value, or none, the two lines", () => {
+  const form = (attrs) => isTable((name) => (name in attrs ? attrs[name] : null));
+  assert.equal(form({ layout: "table" }), true);
+  for (const layout of [undefined, "", "Table", "lines", "table "]) {
+    assert.equal(form(layout === undefined ? {} : { layout }), false, String(layout));
+  }
+  assert.equal(CELL_SLOT, "cell");
+});
+
+test("the table form draws only the problem line and the chevron, from note, name, toggles and open", () => {
+  assert.deepEqual(table({ layout: "table" }), { note: null, toggles: false, open: false, chevron: null });
+  const row = table({ layout: "table", name: "atlas", where: "slot 3", fact: "warm", lead: "2 subagents",
+                      rest: "said", note: "The read failed: no such folder" });
+  assert.deepEqual(row, { note: "The read failed: no such folder", toggles: false, open: false, chevron: null });
+  assert.deepEqual(table({ note: "  " }).note, null);
+});
+
+test("the table form keeps toggles and open, and the chevron's name and turn follow open", () => {
+  assert.deepEqual(table({ name: "atlas", toggles: "" }),
+                   { note: null, toggles: true, open: false, chevron: { name: "Open atlas", up: false } });
+  assert.deepEqual(table({ name: "atlas", toggles: "", open: "" }),
+                   { note: null, toggles: true, open: true, chevron: { name: "Close atlas", up: true } });
+  assert.deepEqual(table({ toggles: "" }).chevron, { name: "Open", up: false });
+  assert.deepEqual(table({ toggles: "", open: "", name: " " }).chevron, { name: "Close", up: true });
+  // Open without toggles is still open, with no chevron to close it by.
+  assert.deepEqual(table({ name: "atlas", open: "" }), { note: null, toggles: false, open: true, chevron: null });
+});
+
+test("a click that starts on a cell's link, button or field is the cell's, not the row's", () => {
+  for (const control of ["a[href]", "button", "input", "select", "textarea", "label", "summary", "[contenteditable]",
+                         "[role=button]", "[role=link]"]) {
+    assert.ok(CELL_CONTROLS.split(", ").includes(control), control);
+  }
 });
