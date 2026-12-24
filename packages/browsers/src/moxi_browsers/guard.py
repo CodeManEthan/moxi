@@ -64,11 +64,13 @@ its command word before any option value is read:
   whose source is in a personal store or holds one, or whose destination reaches one,
   is refused.
 - A navigation (`playwright-cli goto|open URL` on a browser the caller holds, an MCP
-  `browser_navigate`, or `browser_tabs` with `action = "new"`, for a server `decide` is
-  told belongs to a profile) to a URL on the deny or challenge list, or outside the
-  profile's sites, is refused.
+  `browser_navigate`, or `browser_tabs` with `action = "new"`, called by its own name or
+  through Grok's `use_tool`, for a server `decide` is told belongs to a profile) to a URL
+  on the deny or challenge list, or outside the profile's sites, is refused.
 
-A write tool (`touched_files`) whose file is protected is refused.
+A write tool (`touched_files`, and Grok's `write` and `search_replace` by their
+`file_path`) whose file is protected is refused. Grok's shell tools are read in `sh`, and
+on Windows in PowerShell too.
 
 Antigravity's shell calls are `run_command` and the text `manage_task`'s `send_input`
 types into a shell already running, read in `sh` and, on Windows, PowerShell too
@@ -133,7 +135,11 @@ LOGGER = "moxi.browsers"
 SHELL_INTERFACE = 9
 SESSION_GUARDS_INTERFACE = 13
 #: The harnesses the guard covers, in the order rows name them.
-COVERED = ("antigravity", "claude", "codex", "opencode", "pi")
+COVERED = ("antigravity", "claude", "codex", "grok", "opencode", "pi")
+#: The harnesses of `COVERED` whose calls the guard judges but from whose sessions `ready`
+#: still refuses an agent's open, since it can't tell those sessions run only the tools
+#: it judges.
+JUDGED_ONLY = ("grok",)
 #: The tools it covers, per harness: patterns in turns' form.
 CALLS = {
     "antigravity": ("call_mcp_tool", "edit_file", "manage_task", "run_command", "run_workflow",
@@ -141,6 +147,8 @@ CALLS = {
     "claude": ("Bash", "Edit", "MultiEdit", "NotebookEdit", "Write",
                "mcp__*__browser_navigate", "mcp__*__browser_tabs"),
     "codex": ("Bash", "apply_patch", "*browser_navigate", "*browser_tabs"),
+    "grok": ("monitor", "run_terminal_command", "search_replace", "use_tool", "write",
+             "*browser_navigate", "*browser_tabs"),
     "opencode": ("bash", "edit", "write", "*browser_navigate", "*browser_tabs"),
     "pi": ("bash", "edit", "powershell", "write",
            "mcp__*__browser_navigate", "mcp__*__browser_tabs"),
@@ -148,10 +156,27 @@ CALLS = {
 #: The tools of `CALLS` that run a shell command, per harness. OpenCode's shell tool is
 #: `bash` on 1.x and `shell` on 2.x.
 SHELLS = {"antigravity": ("manage_task", "run_command"), "claude": ("Bash",),
-          "codex": ("Bash",), "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
+          "codex": ("Bash",), "grok": ("monitor", "run_terminal_command"),
+          "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
 #: The shell tools whose name doesn't say which shell runs them on Windows, read there in
 #: PowerShell's dialect as well as `sh`'s.
-EITHER_SHELL = frozenset({("antigravity", "manage_task"), ("antigravity", "run_command")})
+EITHER_SHELL = frozenset({
+    ("antigravity", "manage_task"),
+    ("antigravity", "run_command"),
+    ("grok", "monitor"),
+    ("grok", "run_terminal_command"),
+})
+#: Grok's tools that write a file, named by their `file_path`: `search_replace` with an
+#: empty `old_string` makes one.
+GROK_WRITES = ("search_replace", "write")
+#: Grok's tool that runs an MCP server's tool: its `tool_name` is `<server>__<tool>`, its
+#: `tool_input` that tool's input. Grok's hook names such a call by its `tool_name` and
+#: gives `use_tool`'s own input.
+GROK_MCP = "use_tool"
+#: How long `ready` waits for `grok --version`, in seconds.
+GROK_VERSION_WAIT_S = 10.0
+#: What `ready` tells the person to run when turns' Grok hook is missing or out of date.
+GROK_FIX = "the person runs `moxi install turns`"
 #: The harnesses whose MCP calls go through one tool that names the server and the tool in
 #: its input, with the fields that hold each and the tool's own input.
 MCP_CALLS = {("antigravity", "call_mcp_tool"): ("ServerName", "ToolName", "Arguments")}
@@ -356,15 +381,24 @@ def decide(call, *, places: Places | None = None, policy=None,
                            server=server, inner=inner)
     if (harness, tool) in SCRIPTS:
         return _script(tool, tool_input, SCRIPTS[harness, tool], guarded, session, home, cwd)
+    if harness == "grok" and (tool == GROK_MCP or tool.endswith(NAVIGATE_TOOLS)) \
+            and "tool_name" in tool_input:
+        inner, inner_input = tool_input.get("tool_name"), tool_input.get("tool_input")
+        if isinstance(inner, str) and inner.endswith(NAVIGATE_TOOLS) \
+                and isinstance(inner_input, Mapping):
+            return _navigation(inner, inner_input, guarded, associations or {})
+        return None
     if tool.endswith(NAVIGATE_TOOLS):
         return _navigation(tool, tool_input, guarded, associations or {})
+    if harness == "grok" and tool == GROK_MCP:
+        return None
     if tool in SHELLS.get(harness, ()):
         command = _command_of(harness, tool, tool_input)
         if command is None:
             return None
         if isinstance(command, (list, tuple)):
             dialects = ("sh",)
-        elif (harness, tool) in EITHER_SHELL and _WINDOWS:
+        elif (harness, tool) in EITHER_SHELL and sys.platform == "win32":
             dialects = ("sh", "powershell")
         else:
             dialects = _turns_shell().call_dialects(call, sys.platform)
@@ -373,8 +407,12 @@ def decide(call, *, places: Places | None = None, policy=None,
             if reason is not None:
                 return reason
         return None
-    for touched in _turns_guards().touched_files(call):
-        path = _joined(touched.path, cwd, home)
+    if harness == "grok":
+        written = [tool_input.get("file_path")] if tool in GROK_WRITES else []
+    else:
+        written = [touched.path for touched in _turns_guards().touched_files(call)]
+    for one_path in written:
+        path = _joined(one_path, cwd, home)
         if path is None:
             continue
         hit = guarded.inside(path)
@@ -1808,8 +1846,8 @@ def ready(places: Places, session) -> str:
     harness = getattr(session, "harness", "")
     if harness not in COVERED:
         return (f"browsers has no guard for {harness or 'this harness'} sessions yet, so an "
-                "agent there can't open a profile; it covers "
-                + ", ".join(COVERED))
+                "agent there can't open a profile; an agent may open one only from "
+                + ", ".join(h for h in COVERED if h not in JUDGED_ONLY) + " sessions")
     policy = settings.read_at(places)
     found, problem = guard_state()
     if problem is not None:
@@ -1825,6 +1863,8 @@ def ready(places: Places, session) -> str:
             return ("this Codex session wasn't started by Moxi's launcher, so text typed "
                     "into its running shell reaches no guard; open a profile from a "
                     "session the launcher starts")
+    if harness == "grok":
+        return _grok_route()
     if harness in SESSION_GUARDS:
         title = SESSION_GUARDS[harness]
         turns = _turns(SESSION_GUARDS_INTERFACE)
@@ -1849,6 +1889,57 @@ def ready(places: Places, session) -> str:
             return (f"this {title} session started before the profile-open guard was on; "
                     "start a new session or clear this one")
     return ""
+
+
+def _grok_route() -> str:
+    """What keeps an agent in this Grok session from opening a profile, in words; never "".
+    Read in order: turns' Grok hook is in the hooks folder this process's environment
+    names and its matcher names the guard's tools, Grok lists it (`grok inspect`) under no
+    managed-only policy, and the Grok found is the version turns tested; an answer that
+    can't be read refuses. With all four in place it still refuses, because nothing says
+    which toolset and which route the session runs: Grok's model list, which its server
+    sends, can give the model another set of tools whose names and fields the guard
+    doesn't read, and a Grok build may run its tools through a daemon of its own."""
+    turns = _turns()
+    points = turns.grok_points(os.environ)
+    if not points.get("pre"):
+        return (f"{points.get('reason') or 'turns places no Grok hook'}, so this Grok "
+                f"session's calls reach no guard; {GROK_FIX}")
+    if GUARD_ID in str(points.get("reason") or "").split(", "):
+        return (f"turns' Grok hook doesn't name the profile-open guard's tools, so Grok "
+                f"runs them unjudged; {GROK_FIX}")
+    grok_user = _import("moxi_turns.grok_user")
+    row = grok_user.row(os.environ)
+    if row.state != "ok":
+        return f"Grok isn't shown to run turns' hook: {row.detail}"
+    profile = turns.acp_profile("grok")
+    program = grok_user.find_program(os.environ)
+    if profile is None or program is None:
+        return "turns knows no Grok to check this session's version against"
+    version = _grok_version(program, profile)
+    if version != profile.tested:
+        said = f"Grok {version}" if version else "Grok's version can't be read"
+        return (f"{said}, and turns' Grok route is tested on {profile.tested} only, so an "
+                "agent on it can't open a profile")
+    return ("nothing can read which toolset and which route this Grok session runs, so "
+            "browsers can't tell that its calls are the ones the guard judges: Grok's model "
+            "list can give it other tools, and a Grok build may run them through its own "
+            "daemon; an agent in Grok can't open a profile until both can be read")
+
+
+def _grok_version(program: str, profile) -> str | None:
+    """The version `grok --version` prints, or None when it can't be read."""
+    import subprocess
+
+    try:
+        done = subprocess.run([program, *profile.version_cmd[1:]], capture_output=True,
+                              text=True, timeout=GROK_VERSION_WAIT_S, check=False,
+                              env={**os.environ, **profile.spawn_env},
+                              stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"\b(\d+\.\d+\.\d+)\b", done.stdout or done.stderr or "")
+    return found.group(1) if done.returncode == 0 and found else None
 
 
 def guard_state(env: Mapping[str, str] | None = None):

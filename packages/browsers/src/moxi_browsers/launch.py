@@ -42,9 +42,11 @@ the supervisor, "" while the open may go on and the reason to close it otherwise
 The launch line (`browser_argv`) is the binary itself, never a driver's launcher, with
 browsers' own switches only: the store and its one profile folder, a debugging port
 the browser picks for an agent's open (none for the person's, which gives no endpoint),
-no first-run or default-browser prompt, the automation feature off, the profile's
-password store on Linux, the profile's `extra_args`, then the URL. `--enable-automation`
-is never passed. The browser's environment (`browser_env`) holds no proxy variable,
+no first-run or default-browser prompt, the automation feature off, for an agent's open
+no proxy (`--no-proxy-server`, so its traffic takes no path the check of its network
+can't name, the system's own proxy settings included; the person's keeps them), the
+profile's password store on Linux, the profile's `extra_args`, then the URL.
+`--enable-automation` is never passed. The browser's environment (`browser_env`) holds no proxy variable,
 which would send its traffic past the check of its network; an agent's holds no display
 variable of whoever ran the command either.
 
@@ -138,6 +140,8 @@ def browser_argv(binary: str | os.PathLike, profile, url: str, *, agent: bool,
         argv.append("--remote-debugging-port=0")
     argv += ["--no-first-run", "--no-default-browser-check",
              "--disable-blink-features=AutomationControlled"]
+    if agent:
+        argv.append("--no-proxy-server")
     if system.startswith("linux") and profile.password_store:
         argv.append(f"--password-store={profile.password_store}")
     argv += list(profile.extra_args)
