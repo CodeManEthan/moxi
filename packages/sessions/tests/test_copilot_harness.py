@@ -358,10 +358,10 @@ def judged(home: Path, harness: str, tool: str, tool_input: dict) -> str | None:
 
 
 @pytest.mark.parametrize(("harness", "key"), [("copilot", "path"), ("claude", "file_path")])
-def test_the_guard_refuses_a_read_of_copilots_sessions_and_leaves_its_other_files(
+def test_the_guard_refuses_copilots_events_and_workspace_and_leaves_its_other_files(
         home, harness, key):
     session, _ = helper_run(state(home))
-    for named in (session.path, session.path.with_name("workspace.yaml"), state(home)):
+    for named in (session.path, session.path.with_name("workspace.yaml")):
         reason = judged(home, harness, "Read", {key: str(named)})
         assert reason is not None, named
         assert f"the copilot transcript root {state(home)}" in reason
@@ -371,6 +371,55 @@ def test_the_guard_refuses_a_read_of_copilots_sessions_and_leaves_its_other_file
     for own in (home / ".copilot" / "config.json", home / ".copilot" / "logs" / "a.log"):
         assert judged(home, harness, "Read", {key: str(own)}) is None
     assert judged(home, harness, "Bash", {"command": "ls ~/.copilot/logs"}) is None
+
+
+def _session_work(session_dir: Path, name: str) -> Path:
+    path = session_dir.joinpath(*name.split("/"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("notes\n", encoding="utf-8")
+    return path
+
+
+def assert_only_the_transcript_files_are_refused(home, harness, key, root: Path):
+    """`plan.md`, `files/`, `research/` and `checkpoints/` pass; `events.jsonl` and
+    `workspace.yaml` are refused; a search of the session directory or of `root` is refused."""
+    session, _ = helper_run(root)
+    session_dir = session.path.parent
+    for name in ("plan.md", "files/notes.md", "research/findings.md", "checkpoints/step.md"):
+        path = _session_work(session_dir, name)
+        assert judged(home, harness, "Read", {key: str(path)}) is None, path
+    for name in ("files", "research", "checkpoints"):
+        assert judged(home, harness, "Grep",
+                      {"path": str(session_dir / name), "pattern": "x"}) is None, name
+    for name in ("events.jsonl", "workspace.yaml"):
+        path = session_dir / name
+        reason = judged(home, harness, "Read", {key: str(path)})
+        assert reason is not None, path
+        assert f"the copilot transcript root {root}" in reason
+        assert "moxi sessions read <session> --harness copilot" in reason
+    for searched in (session_dir, root):
+        assert judged(home, harness, "Grep",
+                      {"path": str(searched), "pattern": "x"}) is not None, searched
+        assert judged(home, harness, "Glob",
+                      {"path": str(searched), "pattern": "**/*"}) is not None, searched
+        assert judged(home, harness, "Bash",
+                      {"command": f"ls {searched.as_posix()}"}) is not None, searched
+    assert judged(home, harness, "Bash",
+                  {"command": f"cat {(session_dir / 'plan.md').as_posix()}"}) is None
+
+
+@pytest.mark.parametrize(("harness", "key"), [("copilot", "path"), ("claude", "file_path")])
+def test_the_guard_leaves_a_copilot_sessions_work_files_free(home, harness, key):
+    assert_only_the_transcript_files_are_refused(home, harness, key, state(home))
+
+
+@pytest.mark.parametrize(("harness", "key"), [("copilot", "path"), ("claude", "file_path")])
+def test_the_guard_narrows_a_root_the_copilot_sessions_setting_names(
+        home, harness, key, own_config, tmp_path):
+    root = tmp_path / "moved-state"
+    write_config(own_config, f"[copilot]\nsessions = {json.dumps(str(root))}\n")
+    readguard.reset()
+    assert_only_the_transcript_files_are_refused(home, harness, key, root)
 
 
 # --- what Copilot doesn't join -----------------------------------------------------------

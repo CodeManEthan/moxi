@@ -13,8 +13,10 @@
   Copilot file; for another harness it changes nothing. `records_since` carries each
   agent's turn in its cursor. A helper whose parent can't be told is named among the
   listing's unreadable parts. The resume line is `copilot --resume <session>`. The
-  transcript-read guard refuses a path under `session-state` for every harness, and
-  leaves Copilot's other files alone. A cut list leaves Copilot out, and archive
+  transcript-read guard refuses a session folder's `events.jsonl` and `workspace.yaml`
+  under `session-state` for every harness, and a search of that folder or of
+  `session-state`, and leaves the rest of the session folder and Copilot's other files
+  alone. A cut list leaves Copilot out, and archive
   folders, cloud pulls and subagent ends don't take it.
 - Interface 21: Grok Build's and Muse Code's helpers. `subagents()` lists a Grok
   session's from its `subagents/<id>/meta.json` files and a Muse session's from the

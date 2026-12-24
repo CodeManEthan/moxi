@@ -1232,7 +1232,10 @@ session folder's `.claude/projects` and `audit.jsonl` (letting metadata files, `
 `uploads`, and `skills-plugin` pass), while `Grep`, `Glob`, and shell words also refuse
 folders that may hold one (the root, folders above a session folder within five segments, a
 session folder, and its `.claude`) while letting `outputs`, `uploads`, and `.claude`'s other
-folders pass.
+folders pass. Copilot's `session-state` root is narrowed by that same check: `Read` refuses
+only a session folder's `events.jsonl` and `workspace.yaml`, and a search (`Grep`, `Glob`,
+or a shell word) of that session folder or of `session-state` is refused too. `plan.md`,
+`files/`, `research/`, `checkpoints/` and the rest of the session folder pass.
 
 A simple command that runs this environment's own `moxi sessions` passes whatever paths it
 names. The command after it on the same line is judged on its own, so `moxi sessions root;
@@ -1290,8 +1293,10 @@ The guard is a nudge, not a boundary. Its known gaps:
   compares an archive folder by its written path and never resolves it.
 - OpenCode's root is its database file, so the `opencode.db-wal` and `opencode.db-shm`
   files beside it are not under it.
-- Copilot's root is its `session-state` folder, refused for every harness's calls, so
-  Copilot's other files in its home, such as its config and logs, pass.
+- Copilot's root is its `session-state` folder. A session folder's `events.jsonl` and
+  `workspace.yaml` are refused for every harness's calls, and so is a search of that
+  session folder or of `session-state`. The rest of the session folder passes, and so do
+  Copilot's other files in its home, such as its config and logs.
 - The doctor's `ok` means the switch is on, turns is installed and it offers the shell
   interface. It doesn't check that turns' guard loader has the guard on, so a loader that
   misses it without reporting a problem still reads `ok`.
