@@ -66,6 +66,7 @@ import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { panels as sidePanels } from "./panels.ts";
 import { reviewOf } from "./review-model.ts";
 import { hold, holds } from "./takeover.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
@@ -73,6 +74,20 @@ import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPa
 
 /** The component contract version this script speaks. */
 export const CONTRACT: number = 1;
+
+/** What the right side can be asked for: `needs`, `live` or `all`. */
+export type PanelSection = "needs" | "live" | "all";
+
+/** Home's right side, as a page asks it. */
+export interface Panels {
+  /** True only while the right side is docked open on Home and has `section` drawn. */
+  shows(section: PanelSection): boolean;
+  /** Opens the right side at `section` and moves the focus there. False, and nothing done,
+   * where the side can't show it. */
+  open(section: PanelSection): boolean;
+}
+
+export const panels: Panels = sidePanels;
 
 /** One attribute a component declares; a host passes it as an HTML attribute. */
 export interface AttributeInfo {

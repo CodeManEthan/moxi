@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Home can show a collapsible panel at each side. Nothing is drawn until a section fills
+  a side, so Home is unchanged until then. With one installed, each side opens and closes
+  to a 44 px strip, the page area is the window less what the sides take, and
+  `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
 - The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
   the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
   row's one control, the problem line under it, and a card at 720 px and under.
