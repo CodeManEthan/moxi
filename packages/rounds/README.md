@@ -490,7 +490,12 @@ commission of the round's oldest open build, and each group of the stage lists t
 queue jobs of its step (`jobs` in the data): `queue: job X running`, with the job's own
 state word, for each open one, and `queue: job Y failed at <time>` for each that failed
 since the build was commissioned; the `verify-build` group lists the jobs of the step
-`fix` too, marked `(fix)`. A job of a step's own is no wait of it: the step reads ready
+`fix` too, marked `(fix)`. A job the queue put back after a run that failed by no fault
+of its work says so, from the launcher's fields (interface 17; an older launcher's rows
+read as their plain state): `queue: job X waiting: re-queued (2), runs at <time>`, with
+how many counted re-queues it has had, `re-queued (2), due, waiting for room` once that
+time has passed, and `re-queued` alone where the re-queue set no time, as for a quota
+card. The line `next_line` gives a notice says the same. A job of a step's own is no wait of it: the step reads ready
 while its job waits, is held or runs. An open `fix` job holds the re-check back: the
 `verify-build` group waits for it, with `moxi launcher queue show JOB` as the fix, until
 the job ends, whatever the fixer has committed. In a flow with a step of your own called
@@ -576,8 +581,10 @@ in use, that loses messages or data, or that stops other builds from landing now
 flow that has a design step `--broken` is refused, and the refusal gives the options
 that open the round. The reason and the proof are recorded, shown by `show`
 and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
-list's JSON row), and told to the project's lead at once. `--broken` never speaks for
-something that may break later; that goes on the list.
+list's JSON row), and told to the project's lead at once. A message comms couldn't take
+yet, as from inside a session, is tried again by the notice timer's pass, or with
+`notices.timer` off by each lander pass. `--broken` never speaks for something that may
+break later; that goes on the list.
 
 Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
 having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives
@@ -939,8 +946,11 @@ for a build parked by its level (`reason TEXT` where the mark gave no pointer). 
 groups held stages on the round's line, and `show` gives the same line under the round's
 stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
 `whose` (`stage`, `project` or `level`), `record`, `by`, `at`, `reason`, and for a level
-its `level` and the build's `kind`. The Rounds page shows the same words under the round
-and in the phone sheet. This mark is separate from a launcher's `job held` and a merge
+its `level` and the build's `kind`. The Rounds page says these stages are parked, with
+the same words, one line for each thing that parks them (`B1, B3 parked (project's mark,
+record PTR)`), under the round and in the phone sheet; its history says `park marked` for
+each mark, a `hold.marked` from an older log included. The page's feed keeps the field
+name `on_hold`. This mark is separate from a launcher's `job held` and a merge
 queue member that is held; those keep their own words.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
@@ -1680,7 +1690,16 @@ operator, one that switches a timer, is the operator's whatever `needs` says, an
 verdict, as its waiting items are: a row whose id is a switch's restates it, a row with
 a new id whose key an open switch names restates that one, and any other row is a new
 switch of the report's stage. A row with `needs = "none"` records that the setting is
-not a switch, with `what` saying why.
+not a switch, with `what` saying why. A row's `how` becomes the switch's `how`. When it
+differs from the one on record by more than white space, `moxi rounds verdict` records
+the verdict and names the switch, with the old and the new text and the
+`moxi rounds switch ROUND N<n> --how TEXT` that puts the old one back, quoted for the
+platform's shell. While that switch is open, `show` gives one line under it, `how
+before: TEXT   replaced by: REPORT`, and `--json` gives the same under `how_replaced`
+(`before`, `now`, `report`, and `n`, the line of the report's verdict), until
+`moxi rounds switch ROUND N<n> --how TEXT` states it again. After several reports, the
+earlier text is the one `moxi rounds switch` gave last, or the first on record when
+none was, and the report is the last that changed it.
 
 The operator answers a switch with `rule ROUND N1=on|off --record PTR`, at any time,
 before the build or after it lands. `on` approves turning it on; `off` keeps it off and
@@ -2808,7 +2827,10 @@ otherwise exits once nothing keeps it (no member
 waits, no batch runs, no message is still being tried, no head it pushed for a full run
 still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
-took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
+took the lock. A full run it did not push (a nightly one, or one pushed by hand) keeps it
+once it has read that run going: it reads the run to its end and records it, also after
+the target moved, unless its read then says no run is there or a newer full run of the
+target is read first. A red batch waiting on a
 given-up base is a running batch, so the lander stays until a run there is read or the
 target moves; the director was told when the base was given up, so a lander that does
 not exit then is waiting on that, not stuck.
@@ -3199,8 +3221,8 @@ once per finish record, under the teller key `landed`, the round, the stage and 
 finished tip, so a finish run again or a lander pass that dies after the send sends no
 second. A lander pass that dies after recording a member landed and before its Landed
 line sends it when the batch's landing is resumed, to the names the recorded notice of
-that landing did not go to. The notice timer retries one comms couldn't take. With
-`landed_to` empty (as shipped) nothing is sent.
+that landing did not go to. The notice timer retries one comms couldn't take, and with
+`notices.timer` off each lander pass does. With `landed_to` empty (as shipped) nothing is sent.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
@@ -3237,6 +3259,8 @@ each repo's queue file and what comms keeps of its notices, and retries only whe
 something is owed: a send comms still has to try or finish, a result the newest queue row
 lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
 notice is owed only when it reached someone. Whether a lander runs makes no difference.
+A repo whose retry fails is left to the next pass, and the pass names it and the error on
+its error output, once.
 With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
@@ -4376,7 +4400,12 @@ the rules of `bookkeeping.paths` and matched as its globs are; `commands`, comma
 order in the merge's checkout, each split as a check's command is and run with no shell,
 its first word found on `PATH` (so `npm` finds `npm.cmd` on Windows); and `timeout_s`,
 the seconds all of them together may run, 300 by default. It has no `defaults` entry,
-and with none every merge behaves as it would without it. The config check refuses any
+and with none every merge behaves as it would without it. The lander's own check
+worktrees (the carry's and the local check's) also run the first of `commands` there
+before a check, whenever the lockfiles at the checked commit (each tracked file named
+`uv.lock`, `package-lock.json` or another lockfile rounds knows) are not the ones it
+last ran with there; one that fails is said, and the check starts at a later pass with
+the batch and its run kept. The config check refuses any
 other key, `paths` that is not a non-empty list of such globs, and `commands` that is
 not a non-empty list of command lines:
 
@@ -6327,10 +6356,25 @@ started inside a launch get nothing. The lines, at most `start_lines.max` (8):
 
 The queue is read once for every round, from 30 days back or from the handoff where that
 is older, so a round's `next` line names a job that failed before the handoff as
-`moxi rounds next` does. `next` runs no trial merge, and the rounds are
-read until half of turns' `listen.wait_ms` has passed; the ones left are counted in a
-last line, `rounds: K not read in time`. Without the launcher, comms or a readable log,
-each line that needs it is left out or says so; a session's start never fails for them.
+`moxi rounds next` does. `next` runs no trial merge. The whole ask ends at 70% of turns'
+`listen.wait_ms` (1.4 s of its 2.0 s), counted from its arrival, with what has been read
+by then; a read still running is not waited for. So each round shown keeps a line: its
+`next` line where that was read, else a short one from the index, which says only what
+the index knows. A step whose state git decides (every open build's), a `commission`
+step, and one held by a question parked until a round that has closed give the stage
+alone, `B3 not read in time (moxi rounds next ROUND)`; any other gives its state, `next:
+docket ready (from the index)`. The failed jobs come from the one queue read, so they are
+named even where the landings are late, and a part not read in time says so on the
+`since` line (`landings not read in time`). The index is read from the moment the key is
+known, beside the launcher's reads, and at a glance: each of the key's open rounds in
+full, every other round from its index row while its log keeps the row's length. Once the
+key is known, a part not read in time is named: a skip read or an index read still
+running gives the one line `rounds: not read in time (moxi rounds list --lead KEY)` (so a
+launch that shows a seat nothing may get that line on a very slow start), and a tender
+whose handoff or queue read is late gets `queue: not read in time`; where whether the key
+is the tender isn't read in time, no queue line is given. Without the launcher, comms or
+a readable log, each line that needs it is left out or says so; a session's start never
+fails for them.
 
 ## Install
 

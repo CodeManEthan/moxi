@@ -50,23 +50,25 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
         {"job_id": "waiting", "state": "waiting", "work_dir": "/work/waiting",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
          "level": None,
-         "reason": None, "requeues": 0},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
         {"job_id": "held", "state": "held", "work_dir": "/work/held", "round": None,
          "stage": None, "step": None, "ended_at": None, "level": None,
-         "reason": None, "requeues": 0},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
         {"job_id": "running", "state": "running", "work_dir": "/work/running",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
          "level": None,
-         "reason": None, "requeues": 0},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
         {"job_id": "recent", "state": "failed", "work_dir": "/work/recent",
          "round": "moxi/example", "stage": "B3", "step": "build",
          "ended_at": AFTER, "level": None,
-         "reason": None, "requeues": 0},
+         "reason": None, "requeues": 0, "requeued": False, "requeue_at": None},
     )
     assert all(type(row) is dict for row in rows)
     assert all(value is None or isinstance(value, str)
-               for row in rows for key, value in row.items() if key != "requeues")
+               for row in rows for key, value in row.items()
+               if key not in ("requeues", "requeued"))
     assert all(type(row["requeues"]) is int for row in rows)
+    assert all(row["requeued"] is False for row in rows)
 
 
 def test_stage_jobs_compares_cutoffs_as_instants():

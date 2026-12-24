@@ -213,14 +213,36 @@ def test_question_mode_declines_groks_question_locally(hosted):
     assert '"outcome": "cancelled"' in ended.answer
 
 
-def test_a_subagents_private_question_is_recorded_under_the_child(hosted):
-    _, endpoint = hosted()
+def page_answer(record, **answer):
+    """Answer a request as the Sessions page does, by the session the record names."""
+    return pagehandlers._take_answer(SimpleNamespace(body={  # noqa: SLF001 -- the page's route
+        "session": record["session_id"], "interaction": record["interaction"], **answer}))
+
+
+def test_a_subagents_private_question_names_the_host_and_is_answered_from_the_page(hosted):
+    host, endpoint = hosted()
     delivery = endpoint.deliver("ask-grok-child-question")
     [record] = wait_for(endpoint.interactions)
-    assert record["session_id"] == record["agent_id"] == "child-9"
-    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+    assert record["session_id"] == host.session_id
+    assert record["agent_id"] == "child-9"
+    assert page_answer(record, action="accept", content='{"Pick?": "B"}') == {"taken": True}
     ended = endpoint.wait(delivery.id, "ended", 5)
-    assert '"outcome": "cancelled"' in ended.answer
+    assert '"answers": {"Pick?": "B"}' in ended.answer
+
+
+def test_a_question_of_a_session_a_clear_replaced_is_not_answered_into_the_new_one(hosted):
+    host, endpoint = hosted()
+    old = host.session_id
+    host.command(CommandRequest("c1", "clear"))
+    assert host.session_id != old
+    grok.ask_user_question(host, {
+        "sessionId": old, "_meta": {"x.ai/requestingSessionId": old}, "toolCallId": "q-old",
+        "questions": [{"question": "Pick?"}]})
+    [record] = wait_for(endpoint.interactions)
+    assert record["session_id"] == old and record["agent_id"] is None
+    with pytest.raises(pagehandlers.lb.Refused, match="no longer live"):
+        page_answer(record, action="decline")
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
 
 
 def hook(host, **more):
@@ -264,6 +286,43 @@ def test_a_hook_call_left_from_before_clear_and_a_subagents_call_are_judged(host
     assert hook(host, sessionId="child-7")["decision"] == "deny"
     assert hook(host, sessionId=host.session_id,
                 _meta={"x.ai/requestingSessionId": "child-8"})["decision"] == "deny"
+
+
+def after(host, **more):
+    return hook(host, hookCallbackId="moxi-post", hookEventName="post_tool_use",
+                toolResult="ok", **more)
+
+
+def test_text_a_guard_adds_to_an_allowed_call_is_given_once_after_the_call(
+        hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {})
+    assert hook(host) == {}
+    assert hook(host, toolUseId="call-2") == {}
+    assert after(host) == {"additionalContext": "wrap up soon"}
+    assert after(host, toolUseId="call-2") == {}
+
+
+def test_a_subagents_added_text_waits_for_its_own_call_and_joins_the_listeners(
+        hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {"context": "a listener's"})
+    assert hook(host, sessionId="child-7") == {}
+    assert after(host) == {"additionalContext": "a listener's"}
+    assert after(host, sessionId="child-7") == {
+        "additionalContext": "wrap up soon\na listener's"}
+
+
+def test_added_text_outlasts_a_refused_call(hosted, monkeypatch):
+    host, _ = hosted()
+    monkeypatch.setattr(host, "post_tool", lambda _frame: {})
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"context": "wrap up soon"})
+    assert hook(host) == {}
+    monkeypatch.setattr(host, "pre_tool", lambda _frame: {"deny": "no"})
+    assert hook(host, toolUseId="call-2") == {"decision": "deny", "reason": "no"}
+    assert after(host) == {"additionalContext": "wrap up soon"}
 
 
 #: turns' own guards by name, as they ship.
@@ -1025,11 +1084,12 @@ def test_grok_resolving_an_mcp_question_or_a_plan_withdraws_it(hosted, text, cal
 
 
 @pytest.mark.parametrize("text", ["ask-mcp-child", "ask-plan-child"])
-def test_a_subagents_mcp_question_or_plan_is_recorded_under_the_child(hosted, text):
-    _, endpoint = hosted()
+def test_a_subagents_mcp_question_or_plan_names_the_host_and_the_child(hosted, text):
+    host, endpoint = hosted()
     delivery = endpoint.deliver(text)
     [record] = wait_for(endpoint.interactions)
-    assert record["session_id"] == record["agent_id"] == "child-9"
+    assert record["session_id"] == host.session_id
+    assert record["agent_id"] == "child-9"
     assert endpoint.answer_interaction(record["interaction"], {"action": "cancel"})
     endpoint.wait(delivery.id, "ended", 5)
 

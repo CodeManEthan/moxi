@@ -255,7 +255,8 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                                           21})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -302,7 +303,7 @@ def test_the_shells_component_check_places_every_component_sessions_declares():
         "sessions", module.COMPONENTS, has_page=True, assets=LB.export(page.PAGE)["assets"])
     assert refused == []
     seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", "session")
+    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
 
 
 def test_the_export_carries_the_measured_budget():

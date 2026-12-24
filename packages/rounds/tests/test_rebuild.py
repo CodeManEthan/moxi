@@ -348,6 +348,62 @@ def test_with_no_tag_file_there_is_nothing_to_end(git_repo):
     assert rebuilding.end_leftovers(git_repo.root) == []
 
 
+# -- the install in a check's worktree ---------------------------------------------------
+
+INSTALL = ("import pathlib, sys; "
+           "open(sys.argv[1], 'a', encoding='utf-8').write(pathlib.Path.cwd().name + '\\n')")
+
+
+def installs(tmp_path, code: str = INSTALL) -> tuple[dict, object]:
+    """A `generated_files` table whose first command runs `code`, which logs to a file
+    outside the repo, and whose second would fail; and the log."""
+    import shlex
+
+    log = tmp_path / "install.log"
+    first = shlex.join([sys.executable, "-c", code, str(log)])
+    return {"paths": ["out/*"], "commands": [first, kit.command("fail")],
+            "timeout_s": 60}, log
+
+
+def ran(log) -> int:
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+def test_the_install_runs_the_first_command_alone_and_again_only_for_new_lockfiles(
+        git_repo, tmp_path):
+    generated, log = installs(tmp_path)
+    (git_repo.root / "web").mkdir()
+    git_repo.commit("web/yarn.lock", "one")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 1
+    marker = rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE
+    assert marker.read_text(encoding="utf-8") == rebuilding.lockfiles(git_repo.root)
+    assert rebuilding.lockfiles(git_repo.root).endswith(" web/yarn.lock\n")
+
+    git_repo.commit("notes.txt", "not a lockfile")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 1
+
+    git_repo.commit("web/yarn.lock", "two")
+    assert rebuilding.install(git_repo.root, generated) == (None, "")
+    assert ran(log) == 2
+
+
+def test_a_failed_install_keeps_no_mark_and_runs_again(git_repo, tmp_path):
+    generated, log = installs(tmp_path, INSTALL + "; sys.exit(5)")
+    why, _output = rebuilding.install(git_repo.root, generated)
+    assert why is not None and "exited 5" in why
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE).exists()
+    rebuilding.install(git_repo.root, generated)
+    assert ran(log) == 2
+
+
+def test_with_no_command_the_install_runs_nothing(git_repo):
+    assert rebuilding.install(git_repo.root, {"paths": [], "commands": [],
+                                              "timeout_s": 60}) == (None, "")
+    assert not (rebuilding.git_dir(git_repo.root) / rebuilding.INSTALLED_FILE).exists()
+
+
 def test_the_way_to_merge_the_target_names_merge_target_only_with_generated_files():
     assert rebuilding.merge_way("main", has_generated_files=True) == (
         "moxi rounds merge-target in the build's worktree")

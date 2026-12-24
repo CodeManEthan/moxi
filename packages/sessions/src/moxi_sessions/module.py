@@ -1,6 +1,6 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 19, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 21, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
@@ -24,7 +24,11 @@ entries check out now; interface 18 is 17 plus the cloud sessions' list, `cloud_
 `cloud_sessions` and `cloud_pull`; interface 19 is 18 plus `ended_tasks` and `ended_subagent`,
 a Claude Code subagent's end as a hook reads it, `Subagent.plugin_steered`, whether a
 plugin started a subagent, `cut_list_holds`, whether a cut list holds a session, and
-`copy_cut_session`, a cut session copied for its harness to resume), the verb
+`copy_cut_session`, a cut session copied for its harness to resume; interface 20 is 19
+plus a prompt typed while the agent worked read as the person's message, and
+`Message.sent`; interface 21 is 20 plus Grok Build's and Muse Code's helpers listed under
+their session, `ToolCall.context_tokens`, and `last_context` and `first_context`, the
+newest and first size a source gives), the verb
 `moxi sessions`, whose `upload` reads export files into
 sessions' own upload store, a setup that prints how long each harness keeps its
 transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
@@ -43,7 +47,7 @@ With the `comms` extra, comms' queue owner is told when a pull couldn't be shown
 used no model, which stops every pull.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "

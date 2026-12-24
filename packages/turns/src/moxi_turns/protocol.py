@@ -35,12 +35,17 @@ VERSIONS = (2, 2)
 #: The name of version 2's root under turns' runtime directory. A version 1 library
 #: reads `<runtime>/v2/hello.json`, which never exists, so it never looks inside.
 V2_ROOT = "v2"
+#: The directory, in the local application data folder, of Windows' short `mod.sock`
+#: paths (`endpoint_socket`).
+SHORT_DIR = "moxi-s"
 
 #: The endpoint directory's files. The caller's socket is not among them: it lives at
 #: the endpoint's address, beside the directory's root.
 HELLO = "hello.json"
 #: A Claude endpoint's internal socket, its runner's leg; no caller uses it.
 MOD_SOCK = "mod.sock"
+#: What a refusal of `mod.sock`'s path calls it.
+CLAUDE_SOCKET = "the Claude session socket"
 #: A Codex endpoint's internal sockets: its app-server's, and its hooks' (on Linux and
 #: macOS; on Windows its hooks are answered at a pipe, `codex_hooks.answers_over_ipc`).
 CODEX_APP_SOCK = "codex-app.sock"
@@ -147,14 +152,61 @@ def endpoint_socket(endpoint_dir: Path | str, filename: str) -> str:
     """Where an endpoint's internal socket `filename` lives: in its directory, or, when
     that path is too long for a socket address (a long `MOXI_HOME` or runtime directory),
     `moxi.paths.socket_path`'s path for the name `<endpoint name>-<stem>`, which falls
-    back to a short hashed path as the endpoint's own address does."""
+    back to a short hashed path as the endpoint's own address does.
+
+    On Windows, where the core has no socket paths, only `mod.sock` moves: past 107 bytes
+    to `<local app data>\\moxi-s\\<h>.sock`, `h` the first 16 hex digits of the long
+    path's SHA-256, its directory made by `private_real_dir`. When that is too long as
+    well, `OSError` says why. Codex's sockets stay in the directory there, and keep their
+    own refusal."""
     from moxi import paths
 
     endpoint_dir = Path(endpoint_dir)
     path = str(endpoint_dir / filename)
-    if len(os.fsencode(path)) < paths.SOCKET_MAX or sys.platform == "win32":
+    if sys.platform == "win32":
+        return _windows_socket(path, filename)
+    if len(os.fsencode(path)) < paths.SOCKET_MAX:
         return path
     return paths.socket_path("turns", f"{endpoint_dir.name}-{Path(filename).stem}")
+
+
+def _windows_socket(path: str, filename: str) -> str:
+    import hashlib
+
+    from moxi import paths
+
+    from . import unix_link
+
+    if filename != MOD_SOCK or unix_link.refusal(path) is None:
+        return path
+    short_dir = Path(paths.windows_dirs()[1]) / SHORT_DIR
+    short = str(short_dir / f"{hashlib.sha256(os.fsencode(path)).hexdigest()[:16]}.sock")
+    if unix_link.refusal(short) is not None:
+        raise OSError(errno.ENAMETOOLONG,
+                      f"{unix_link.refusal(path, CLAUDE_SOCKET)}; its short path '{short}' "
+                      f"is {len(os.fsencode(short))} bytes, too long as well")
+    private_real_dir(short_dir)
+    return short
+
+
+def private_real_dir(path: Path | str) -> Path:
+    """Make directory `path` with `moxi.files.private_dir`, refusing a symbolic link or a
+    junction at `path` before and after: on Windows `private_dir` follows one and reads
+    the link's own access list. `PermissionError` says which. Only `path` itself is
+    asked; a parent reached through a link or a junction is used as it is."""
+    from moxi import files
+
+    path = Path(path)
+    _refuse_link(path)
+    files.private_dir(path)
+    _refuse_link(path)
+    return path
+
+
+def _refuse_link(path: Path) -> None:
+    if os.path.islink(path) or os.path.isjunction(path):
+        raise PermissionError(f"{path} is a link or a junction; turns makes its sockets "
+                              "only in a real directory")
 
 
 def life_lock(endpoint_dir: Path | str) -> Path:
@@ -454,11 +506,11 @@ class LineConn:
         self.close()
 
 
-__all__ = ["VERSION", "VERSIONS", "V2_ROOT", "HELLO", "MOD_SOCK", "CODEX_APP_SOCK",
+__all__ = ["VERSION", "VERSIONS", "V2_ROOT", "SHORT_DIR", "HELLO", "MOD_SOCK", "CLAUDE_SOCKET", "CODEX_APP_SOCK",
            "CODEX_HOOKS_SOCK", "INTERNAL_SOCKS", "endpoint_socket", "remove_moved_sockets", "HELLO_TMP",
            "INSTRUCTIONS", "CLAUDE_SETTINGS", "ACP_AGENT", "ENDPOINT_FILES", "METHODS", "STOP_ASKED", "SOCK", "V1_HELLO",
            "MAX_LINE", "CONNECT_TIMEOUT", "LIVE", "STALE", "UNKNOWN", "SWEPT_LIVE",
            "SWEPT_REMOVED", "SWEPT_ABSENT", "endpoint_name", "address", "v2_root",
            "read_hello", "v2_endpoint_dirs", "v1_endpoint_dirs", "sweep", "remove_endpoint_dir",
-           "remove_lock", "remove_free_lock", "life_lock", "sweep_unopened",
+           "remove_lock", "remove_free_lock", "life_lock", "sweep_unopened", "private_real_dir",
            "v1_hello", "ProtocolError", "probe", "connect", "LineConn"]

@@ -1851,7 +1851,8 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
 
 
 #: Each name this module hands out for another module -> the module it comes from. This
-#: includes the package exports, the added-data reader, and supporting names from repo's
+#: includes the package exports, the added-data reader, the reader of what a push sends,
+#: and supporting names from repo's
 #: committer, git hooks, project resolver and commit-proof reader.
 REEXPORTS = {
     **_PACKAGE_EXPORTS,
@@ -1859,23 +1860,29 @@ REEXPORTS = {
     "CommitProof": "moxi_repo.proof_read",
     "FileChange": "moxi_repo.added",
     "NotARepo": "moxi_repo.gitconf",
+    "Outgoing": "moxi_repo.outgoing",
     "PATHSPEC_VARS": "moxi_repo.gitrun",
     "ProjectUnavailable": "moxi_repo.projects",
     "Proof": "moxi_repo.proof_read",
     "ReadError": "moxi_repo.added",
     "ScanError": "moxi_repo.added",
     "SpecError": "moxi_repo.committer",
+    "Unanswered": "moxi_repo.outgoing",
     "comment_prefix": "moxi_repo.commit_rules",
     "identity": "moxi_repo.added",
+    "in_parts": "moxi_repo.outgoing",
     "interpreter": "moxi_repo.gitconf",
     "last_commit_time": "moxi_repo.committer",
+    "outgoing": "moxi_repo.outgoing",
     "parse_patch": "moxi_repo.added",
     "quote_arg": "moxi_repo.run",
     "read_added": "moxi_repo.added",
     "reads_anonymously": "moxi_repo.anonymous",
+    "redacted": "moxi_repo.outgoing",
     "resolve_project": "moxi_repo.projects",
     "resolve_repo": "moxi_repo.gitconf",
     "saved_spec": "moxi_repo.committer",
+    "shown_url": "moxi_repo.outgoing",
 }
 
 

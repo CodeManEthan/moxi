@@ -558,9 +558,19 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 `acp`) rather than minting one, and turns finds the session by the host's process for
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
-only when the profile offers neither resume nor load. A model the harness's ACP mode
-doesn't take, flags passed on and a fork are refused on this target for now, never
-dropped. A resume of a launch with a comms name runs comms' ACP wrapper again with the
+only when the profile offers neither resume nor load. Every harness with an `acp` mode
+takes `model`, the harness's own id for it (`gpt-6-luna`, `provider/model`, `grok-4.7`,
+`muse-wonder-1.0`), typed, from a preset, or from `[defaults]` as on every other target:
+turns' ACP host sets it once the session is open and reads it back before any prompt. The
+row's `values` are only the form's suggestions; the list the harness gives as the session
+opens decides, and Moxi translates no name. A name the harness doesn't list, or doesn't
+take, fails the launch with the names it offers, the row ends `failed` with the reason in
+its run log, and the reason ends "type --model, or --leave-out model". Copilot is the one
+exception: it may not list a model your own provider serves, so it is sent all the same
+and the read-back decides. A resume and a relaunch set the row's model again; a resume of a
+launch with none sends none. OpenCode's `provider/model/variant` form isn't in its list,
+so it is refused. Effort is not carried this way. turns' README has the rest. Flags passed
+on and a fork are refused on this target for now, never dropped. A resume of a launch with a comms name runs comms' ACP wrapper again with the
 row's name, scope, directors and posture, and hands it `--resume`; a comms whose wrapper
 doesn't hand `--resume` on is refused (upgrade moxi-comms). So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
@@ -573,7 +583,7 @@ Antigravity's takes the model, effort, mode and extra folders. With no mode chos
 in agy's `default`, where commands ask; any other mode needs `--off-posture`. Its identity
 block, instructions and start posture go in the host's instructions file, which turns sends
 in the session's `_meta.antigravity.systemPrompt.append`, never in a prompt.
-Grok's `acp` mode takes the folder and `permission_mode`, and
+Grok's `acp` mode takes the folder, the model and `permission_mode`, and
 keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
 `bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:
 another value chosen is refused, and one from `[defaults]` alone is left out and recorded
@@ -588,11 +598,11 @@ file the harness reads would give it another permission mode, as a `defaultMode`
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
 when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch
 read those files again, and so does the host before the new session a clear opens.
-OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
+OpenCode's takes none of its rows but the directory and the model; with `compaction.enabled` off, it
 also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
 launch before anything starts when a call-step guard that is on covers one of OpenCode's own
 tools and turns' OpenCode plugin won't load in it; turns' README has the rule. The first
-launch after the plugin is placed can take a minute or more. Muse's takes `trust_cwd`,
+launch after the plugin is placed can take a minute or more. Muse's takes the model, `trust_cwd`,
 `disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
 before a tool runs; left at its default, Muse
 asks on request, or keeps a stricter mode you set in Muse yourself.
@@ -603,7 +613,7 @@ set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, 
 would turn the asking off unseen. While a guard covers a shell command or a file write, a
 launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
 visible settings, feature-flags variable or `acp.commands` words.
-Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
+Codex's takes the model and `access_mode`, a posture row with `agent` as its default; its adapter uses
 your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
 **Prompts off, unattended.** On this target the mode row (Codex's `access_mode`, Copilot's
@@ -1920,7 +1930,13 @@ the levels can't be read or rounds offers none. The levels are read once the lau
 is closed, one call per round, and a failure to read them fails nothing; a reader
 checks whether the key is there. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
-`launching`, `running` and `continuing`.
+`launching`, `running` and `continuing`. From interface 16 each item also holds `reason`,
+the job's reason or None, and `requeues`, how many times the queue re-queued it for a
+cause that counts. From interface 17 it holds `requeued`, True
+while the job waits because the queue re-queued it for any cause, a quota card included,
+and `requeue_at`, the earliest time such a job may run again: None for any other job,
+for a quota card's re-queue, which sets no time, and once `queue release` let it go.
+Both go once the job launches or ends.
 
 The read opens an existing launch log read-only and does not migrate it. With no launch
 log, or one from before the queue existed, it returns an empty tuple and creates no file

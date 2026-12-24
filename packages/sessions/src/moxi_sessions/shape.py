@@ -219,8 +219,12 @@ class Message(Record):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall(Record):
     """A tool call: `call_id`, `name`, `input` as written, `server` (the MCP server when
-    the harness names one, else None) and `summary`, the name and its identifying
-    argument on one line (`tool_summary`)."""
+    the harness names one, else None), `summary`, the name and its identifying
+    argument on one line (`tool_summary`), and `context_tokens`, the size of the model
+    call that made it where the harness writes one on the call's own line, else
+    `UNKNOWN`. Only Grok Build writes it: its `totalTokens`, the call's input, cached
+    tokens included, plus that call's output. It is a size, never a request: no token
+    count or cost reads it."""
 
     kind: ClassVar[str] = "tool_call"
 
@@ -229,6 +233,7 @@ class ToolCall(Record):
     input: Any = None
     server: str | None = None
     summary: str = ""
+    context_tokens: Any = UNKNOWN
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

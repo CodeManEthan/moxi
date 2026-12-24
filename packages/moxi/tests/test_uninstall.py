@@ -37,12 +37,12 @@ class Removing(Fake):
         self.teardown_code = 0
         self.teardown_signals: tuple = ()
 
-    def run(self, argv, env=None):
-        if argv[1:3] == ["pip", "uninstall"] or argv[2:4] == ["pip", "uninstall"]:
+    def run(self, argv, env=None, cwd=None):
+        if argv[1:3] == ["pip", "uninstall"] or argv[3:5] == ["pip", "uninstall"]:
             self.runs.append(argv)
             self._remove(argv[-1])
             return 0
-        code = super().run(argv, env)
+        code = super().run(argv, env, cwd)
         if code == 0 and self.kind == install.TOOL:
             kept = self._closure([_requirement(t) for t in self._texts(argv)])
             for name in sorted(self.installed - kept):
@@ -139,7 +139,7 @@ def test_plain_env_removes_with_uv_or_pip(monkeypatch):
         "/u/uv", "pip", "uninstall", "--python", sys.executable, "moxi-comms"]
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None)
     assert uninstall.uninstall_command("moxi-comms") == [
-        sys.executable, "-m", "pip", "uninstall", "-y", "moxi-comms"]
+        sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-comms"]
 
 
 # -- step 0 and step 1: refusals --------------------------------------------------------------
@@ -220,13 +220,90 @@ def test_uninstall_in_a_plain_env(site, tmp_path, monkeypatch, capsys):
     assert "nothing else requires it now; uninstall it with: moxi uninstall turns" in out
 
 
-def test_a_failed_package_step_exits_1(fake, capsys):
+def test_a_failed_package_step_exits_1_and_names_the_repair(fake, capsys):
     moxi_install(capsys, "turns", "--none")
     fake.fail_run = True
     code, out, err = moxi_uninstall(capsys, "turns")
     assert code == 1
     assert "removing moxi-turns failed (exit 1)" in err
-    assert "turns was not uninstalled" in err and "the package step failed" in err
+    assert ("turns was not uninstalled: its package is still installed, and what the steps "
+            "before it removed is gone. To set the module up again: moxi install turns"
+            ) in err
+    assert "the package step failed" in err
+
+
+# -- step 1: the package step's checks, before anything is removed ---------------------------
+
+def _no_uv(fake, monkeypatch):
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None if name == "uv"
+                        else real_which(name, *a, **k))
+
+
+def _old_uv(fake, monkeypatch):
+    from moxi import _sources
+
+    path = fake.prefix / "uv-receipt.toml"
+    links = 'find-links = ["file:///w"]'
+    path.write_text(path.read_text().replace(links,
+                                             f'{links}\nno-sources-package = ["moxi"]'))
+    monkeypatch.setattr(_sources, "uv_version", lambda uv: (0, 9, 25))
+
+
+def _unwritable_receipt(fake, monkeypatch):
+    path = fake.prefix / "uv-receipt.toml"
+    path.write_text(path.read_text().replace("[tool]\n", "[tool]\nlock = true\n", 1))
+
+
+@pytest.mark.parametrize("why, said", [
+    (_no_uv, "this is a uv tool environment, and uv is not on PATH. Put uv on PATH and run "
+             "moxi uninstall turns again."),
+    (_old_uv, "which uv has from 0.9.26 on; /fake/uv is 0.9.25. Update uv and run the "
+              "command again."),
+    (_unwritable_receipt, "the uv receipt holds lock, which the installer cannot write "
+                          "back; reinstall the tool by hand with uv. Once uv's record of "
+                          "the moxi tool can be written back, run moxi uninstall turns "
+                          "again."),
+], ids=["no uv", "uv too old", "receipt"])
+def test_a_package_step_that_cannot_run_stops_the_uninstall_before_the_teardown(
+        skilled, capsys, monkeypatch, tmp_path, why, said):
+    heard = tmp_path / "heard.jsonl"
+    monkeypatch.setenv("MOXITEST_HEARD", str(heard))
+    listener(skilled, "turns")
+    asked: list[str] = []
+    monkeypatch.setattr(units, "remove", lambda m, **k: asked.append("units") or [])
+    monkeypatch.setattr(skilled.place, "remove",
+                        lambda m, **k: asked.append("placements") or [])
+    why(skilled, monkeypatch)
+    code, out, err = moxi_uninstall(capsys, "turns")
+    assert code == 1
+    assert err.startswith("moxi uninstall: turns was not uninstalled, and nothing was "
+                          "changed: ")
+    assert said in err
+    assert skilled.teardowns == [] and asked == [] and skilled.runs == []
+    assert not heard.exists()
+    assert "moxi-turns" in skilled.installed
+    for name in ("turns-read", "turns-send"):
+        assert os.path.lexists(skilled.claude(name))
+    assert "uninstalled turns" not in out
+
+
+def test_a_plain_env_needs_no_uv_before_the_teardown(site, tmp_path, monkeypatch, capsys):
+    """A plain environment builds its command at step 6, where uv missing means pip."""
+    f = Removing(site, tmp_path, monkeypatch, kind=install.PLAIN)
+    monkeypatch.setattr(uninstall, "run_teardown", f.run_teardown)
+    monkeypatch.setitem(CATALOG, "moxi-turns",
+                        {**CATALOG["moxi-turns"], "TEARDOWN": "'moxi_turns.down:run'"})
+    root = tmp_path / "units"
+    root.mkdir()
+    with _backend.use(FakeBackend(root, runner=FakeSupervisor(root))):
+        moxi_install(capsys, "turns", "--none")
+        f.runs.clear()
+        _no_uv(f, monkeypatch)
+        code, out, err = moxi_uninstall(capsys, "turns")
+    assert code == 0, err
+    assert f.teardowns == ["turns"]
+    assert f.runs == [[sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-turns"]]
 
 
 # -- step 2: the teardown ---------------------------------------------------------------------

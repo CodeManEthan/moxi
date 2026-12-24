@@ -441,7 +441,8 @@ def installed() -> bool:
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, check=False,
-                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                          env=dict(os.environ))
 
 
 def _json_list(claude: str, *args: str) -> list:

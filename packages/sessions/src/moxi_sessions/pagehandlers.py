@@ -39,8 +39,9 @@ does, so the header over a transcript can say a time's day from that one answer.
 environment and sessions' config give it; the page server runs in the browser shell's
 environment, not the user's terminal's. A Codex thread can have several candidate files:
 the first one sessions can read is taken, and a compressed one only when there is no
-other, so its answer says why it cannot be read. A Claude Code subagent (`agent`) is the
-entry of its session's subagent listing with that id.
+other, so its answer says why it cannot be read. A Claude Code or Muse subagent (`agent`)
+is the entry of its session's subagent listing with that id; the other harnesses'
+subagents are sessions of their own, opened by their own id.
 
 **Refusals.** A session no root holds, a root that cannot be read, a subagent the listing
 does not hold, an `agent` for a harness whose subagents are sessions of their own, a
@@ -78,7 +79,7 @@ from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, HARNESSES, MUSE, OPENCODE, SHAPE
 from .shells import SHELLS_MAX
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
@@ -125,8 +126,12 @@ def _source(harness: str, session: str) -> Source:
     return hit.source
 
 
+# The harnesses whose subagent opens under its parent's session, by its agent id.
+_UNDER_PARENT = frozenset({CLAUDE, MUSE})
+
+
 def _subagent(source: Source, agent: str) -> Any:
-    """The Claude Code subagent `agent` of the session `source` reads."""
+    """The Claude Code or Muse subagent `agent` of the session `source` reads."""
     listing = finding.subagents(source)
     for entry in listing.entries:
         if entry.agent_id == agent:
@@ -165,7 +170,7 @@ def window(call: Any) -> dict[str, Any]:
     turns = query.get("turns", TURNS_DEFAULT)
     if turns < 1:
         raise lb.Refused("turns is a number of turns, 1 or more")
-    if agent is not None and harness != CLAUDE:
+    if agent is not None and harness not in _UNDER_PARENT:
         raise lb.Refused(f"a {harness} subagent is a session of its own: open it by its "
                          "own id, with no agent")
     before = _before(harness, query.get("before"))
@@ -212,10 +217,11 @@ def _route(harness: str, session: str, agent: str | None) -> str:
 
 
 def _entry(harness: str, session: str, entry: Any) -> dict[str, Any]:
-    if harness == CLAUDE:
+    if harness in _UNDER_PARENT:
         opens, agent = session, entry.agent_id
     else:
-        # An OpenCode child session and a Codex subagent thread are sessions of their own.
+        # An OpenCode or Grok child session and a Codex subagent thread are sessions of
+        # their own.
         opens, agent = entry.source.session_id or entry.agent_id, None
     row: dict[str, Any] = {"agent_id": entry.agent_id, "session": opens, "agent": agent,
                            "route": _route(harness, opens, agent),

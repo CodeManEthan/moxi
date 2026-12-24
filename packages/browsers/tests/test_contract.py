@@ -25,5 +25,5 @@ def test_the_announcement_names_the_schema_and_its_check():
 
     assert module.SETTINGS == "settings.toml"
     assert module.CONFIG_CHECK == "moxi_browsers.settings:check_text"
-    assert set(module.OPTIONAL) == {"comms", "turns"}
+    assert set(module.OPTIONAL) == {"comms", "launcher", "turns"}
     assert settings.schema() is settings.schema()

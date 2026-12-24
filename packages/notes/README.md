@@ -242,7 +242,8 @@ the pre-commit git hook at all, both after a conflict you resolved and at an `ed
 with changes staged, so a secret in that step reaches your local history; the push gate
 refuses it at push. Conclude such a step with `git commit` to have it judged then.
 
-The push gate is the backstop: it judges every commit the remote lacks, each new file and
+The push gate is the backstop: it judges every commit the remote lacks, as each push
+address lists them, each new file and
 each author and committer line, and refuses the push on any hit not kept by an allowlist.
 It also judges each pushed commit's message and the name of each file a commit adds, for
 credentials only: a private name there is not judged, since notes is your private repo.
@@ -257,6 +258,11 @@ and judges the objects git sends:
 a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
 or committer is judged as `git log` prints it, with no signature check in it when
 `log.showSignature` is on.
+Asking the push address what it has may ask you to sign in a second time (a passphrase, a
+touch key, a name and password), up to four times when it doesn't answer, with at most
+90 s in all. A long push is judged 200 commits at a time and says how far it is; if you
+end it while it checks, nothing has been sent. An address that doesn't answer refuses the
+push, unless every ref pushed moves on from a tip this repo holds.
 
 ### Redaction, and what it costs you
 

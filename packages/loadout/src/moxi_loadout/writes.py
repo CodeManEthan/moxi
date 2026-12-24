@@ -45,6 +45,8 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
+from moxi.exit import REFUSED
+
 from moxi_loadout.manifest import (EVERY, GLOBAL, KINDS, LISTS, MODES, PROJECT, USER,
                                    USER_ONLY, Id, Manifest, ManifestError, is_module_skill,
                                    is_path_name, name_problem, parse, parse_id)
@@ -65,13 +67,19 @@ def edit(change: Callable, *, loadout_dir: str | os.PathLike | None = None,
     `doc` is the tomlkit document to change, given plain Python values; `manifest` the
     `Manifest` as it stood. When `change` returns a false value nothing is written. The
     new text is checked before the write. The loadout folder is made (with the ordinary
-    mode) when it is missing; the lock's folder is made private.
+    mode) when it is missing; the lock's folder is made private. While the manifest isn't
+    there and loadout holds what it placed (`moxi_loadout.ledger.missing_manifest`), it
+    raises `ManifestError` with those lines (exit 3) and writes nothing, so no new manifest
+    stands in for the missing one.
     """
     from moxi.files import edit_toml
 
     from moxi_loadout import stores
 
     path = stores.manifest_path(loadout_dir)
+    gone = _missing_manifest(path)
+    if gone:
+        raise ManifestError(None, gone, exit_code=REFUSED)
     _make_loadout_dir(path.parent)
     lock = stores.manifest_lock()
     result = None
@@ -321,6 +329,12 @@ def adopt(skills: Mapping[str, Iterable[str]], *,
 
 
 # -- helpers -------------------------------------------------------------------------------
+
+def _missing_manifest(path: Path) -> list[str]:
+    from moxi_loadout import ledger
+
+    return ledger.missing_manifest(path)
+
 
 def _make_loadout_dir(loadout_dir: Path) -> None:
     """Make the loadout folder with the ordinary mode; `atomic_write` would make a

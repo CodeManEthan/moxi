@@ -1,9 +1,11 @@
-"""A blocking client socket for a filesystem Unix socket on every system.
+"""A filesystem Unix socket on every system: a blocking client (`connect`) and a
+listener (`listen`).
 
-Python exposes Unix sockets directly on POSIX. On Windows, Codex still listens on
-one, but Python doesn't expose ``AF_UNIX`` there, so this module opens the Winsock
-handle itself and then gives the connected handle to ``socket.socket``. The returned
-socket is blocking and owns its handle on every system.
+Python exposes Unix sockets directly on POSIX. On Windows, Codex listens on one and
+turns serves a Claude session's `mod.sock` on one, but Python doesn't expose ``AF_UNIX``
+there, so this module opens the Winsock handle itself and then gives the connected
+handle to ``socket.socket``. A returned socket is blocking and owns its handle, which no
+child process inherits, on every system.
 """
 
 from __future__ import annotations
@@ -23,14 +25,17 @@ _WSA_FLAG_OVERLAPPED = 0x01
 _WSA_FLAG_NO_HANDLE_INHERIT = 0x80
 _WSAEWOULDBLOCK = 10035
 _WSAECONNREFUSED = 10061
+_WSAEAFNOSUPPORT = 10047
 _SUN_PATH_BYTES = 108
 
 
-def refusal(path: str | os.PathLike) -> str | None:
-    """Why Windows cannot use `path` as Codex's Unix socket, or None.
+def refusal(path: str | os.PathLike,
+            what: str = "the Codex app-server socket") -> str | None:
+    """Why Windows cannot use `path` as Unix socket `what`, or None.
 
-    Codex accepts at most 107 UTF-8 bytes because the address has a 108-byte field
-    including its trailing null. Other systems keep their native socket's own check.
+    Codex and Claude Code accept at most 107 UTF-8 bytes because the address has a
+    108-byte field including its trailing null. Other systems keep their native socket's
+    own check. The reason names `what`, the path, its length and the cure.
     """
     if not _WINDOWS:
         return None
@@ -39,7 +44,7 @@ def refusal(path: str | os.PathLike) -> str | None:
     if byte_len < _SUN_PATH_BYTES:
         return None
     return (
-        f"the Codex app-server socket path {text!r} is {byte_len} UTF-8 bytes, "
+        f"{what} path '{text}' is {byte_len} UTF-8 bytes, "
         f"which reaches or exceeds the {_SUN_PATH_BYTES}-byte limit; set a shorter "
         "MOXI_HOME or MOXI_TURNS_RUNTIME_DIR"
     )
@@ -55,7 +60,8 @@ def _windows_error(code: int) -> OSError:
 
 
 class _Winsock:
-    """The four Winsock calls needed before Python can own the socket handle."""
+    """The Winsock calls needed before Python can own the socket handle: a client's
+    open, connect and close, and a listener's bind, listen and accept."""
 
     def __init__(self) -> None:
         import ctypes
@@ -83,6 +89,18 @@ class _Winsock:
         self._connect = self._dll.connect
         self._connect.argtypes = [handle_type, ctypes.c_void_p, ctypes.c_int]
         self._connect.restype = ctypes.c_int
+
+        self._bind = self._dll.bind
+        self._bind.argtypes = [handle_type, ctypes.c_void_p, ctypes.c_int]
+        self._bind.restype = ctypes.c_int
+
+        self._listen = self._dll.listen
+        self._listen.argtypes = [handle_type, ctypes.c_int]
+        self._listen.restype = ctypes.c_int
+
+        self._accept = self._dll.accept
+        self._accept.argtypes = [handle_type, ctypes.c_void_p, ctypes.c_void_p]
+        self._accept.restype = handle_type
 
         self._close = self._dll.closesocket
         self._close.argtypes = [handle_type]
@@ -118,7 +136,7 @@ class _Winsock:
     def set_blocking(self, handle: int) -> None:
         self._set_nonblocking_value(handle, 0)
 
-    def connect(self, handle: int, path: bytes) -> int:
+    def _address(self, path: bytes):
         ctypes = self._ctypes
 
         class SockaddrUn(ctypes.Structure):
@@ -130,9 +148,27 @@ class _Winsock:
         address = SockaddrUn()
         address.sun_family = _AF_UNIX
         address.sun_path = path
+        return address
+
+    def connect(self, handle: int, path: bytes) -> int:
+        address = self._address(path)
+        ctypes = self._ctypes
         if self._connect(handle, ctypes.byref(address), ctypes.sizeof(address)) == 0:
             return 0
         return self._last_error()
+
+    def bind_listen(self, handle: int, path: bytes, backlog: int) -> None:
+        address = self._address(path)
+        ctypes = self._ctypes
+        if (self._bind(handle, ctypes.byref(address), ctypes.sizeof(address))
+                or self._listen(handle, backlog)):
+            raise _windows_error(self._last_error())
+
+    def accept(self, handle: int) -> int:
+        accepted = self._accept(handle, None, None)
+        if accepted == self._invalid:
+            raise _windows_error(self._last_error())
+        return int(accepted)
 
     def close(self, handle: int) -> None:
         self._close(handle)
@@ -209,6 +245,88 @@ def connect(path: str | os.PathLike, timeout_s: float) -> socket.socket:
         raise
 
 
+def listen(path: str | os.PathLike, backlog: int = 16):
+    """A socket listening at filesystem Unix socket `path`, with `accept`, `fileno` and
+    `close`.
+
+    A file already at `path` is never removed: the listen fails (on Windows with error
+    10048, whether its server is alive or not). Neither the listener nor a socket it
+    accepts is inherited by a child. On POSIX this is Python's own socket. On Windows the
+    listener is a Winsock handle and `accept` goes through Winsock too, since Python's own
+    can't read the address of a Unix socket there; what it accepts is a blocking Python
+    socket.
+    """
+    if _WINDOWS:
+        return _WindowsListener(path, backlog)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(path))
+        listener.listen(backlog)
+    except BaseException:
+        listener.close()
+        raise
+    return listener
+
+
+class _WindowsListener:
+    """A Winsock Unix socket listener, opened as a client's handle is (overlapped, not
+    inherited)."""
+
+    def __init__(self, path: str | os.PathLike, backlog: int) -> None:
+        reason = refusal(path, "the Unix socket")
+        if reason is not None:
+            raise OSError(errno.ENAMETOOLONG, reason)
+        address = os.fsencode(os.fspath(path))
+        if b"\0" in address:
+            raise OSError(errno.EINVAL, "a filesystem Unix socket path cannot contain a null byte")
+        self._path = os.fsdecode(address)
+        self._api = _windows_api()
+        self._handle: int | None = self._api.open()
+        try:
+            self._api.bind_listen(self._handle, address, backlog)
+        except BaseException:
+            self.close()
+            raise
+
+    def accept(self) -> tuple[socket.socket, str]:
+        sock = _wrap_windows_socket(self._api.accept(self.fileno()))
+        try:
+            sock.set_inheritable(False)
+        except BaseException:
+            sock.close()
+            raise
+        return sock, self._path
+
+    def getsockname(self) -> str:
+        return self._path
+
+    def fileno(self) -> int:
+        if self._handle is None:
+            raise OSError(errno.EBADF, "the listener is closed")
+        return self._handle
+
+    def close(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            self._api.close(handle)
+
+
+def has_unix_sockets() -> bool:
+    """Whether Winsock here opens a Unix socket: one is opened and closed at once.
+
+    Only "address family not supported" (10047) answers no, as on a Windows 10 before
+    version 1803; any other error says nothing about the family and answers yes. Asked on
+    Windows alone: elsewhere there is no Winsock to ask, and this raises.
+    """
+    api = _windows_api()
+    try:
+        handle = api.open()
+    except OSError as exc:
+        return _WSAEAFNOSUPPORT not in (getattr(exc, "winerror", None), exc.errno)
+    api.close(handle)
+    return True
+
+
 def no_server(exc: OSError) -> bool:
     """Whether `exc`, a failed connect, reads as no server at the socket path.
 
@@ -220,4 +338,4 @@ def no_server(exc: OSError) -> bool:
     return _WSAECONNREFUSED in (getattr(exc, "winerror", None), exc.errno)
 
 
-__all__ = ["connect", "no_server", "refusal"]
+__all__ = ["connect", "has_unix_sockets", "listen", "no_server", "refusal"]

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
+  Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
+  which used to refuse every such launch. The host sets it on the open session and reads it
+  back before any prompt; a name the harness doesn't list or doesn't take fails the launch
+  with the names it offers, and the reason ends "type --model, or --leave-out model".
+  `moxi doctor` doesn't expect the host's `--model` in `opencode acp --help`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- On Windows, a queued command's bare name searches `PATH`, as documented; write
+  `.\name` for a program in the job's folder. A job already waiting with such a name is
+  refused at its turn, and the refusal gives the name to write.
+- The watch leaves a told queue stop open while the queue's run lines read `paused`,
+  rather than telling that the queue runs again, and a pause record the queue's ticks
+  can't read is named, with `moxi services resume launcher/queue` as the fix.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
@@ -33,6 +47,10 @@
   entry has a `fork_base` table. The page server started `git` sharing its own stdin,
   and there that `git` never came back. Every `git` the launcher starts now gets its
   stdin closed.
+- Interface 17 adds `requeued` and `requeue_at` to each `stage_jobs` row: whether the
+  job waits because the queue re-queued it, for any cause, a quota card included, and
+  the earliest time it may run again (None where it has none). Both go once the job
+  launches or ends.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `moxi memory export`, with the push on, reads each push address of the export
+  folder's `origin` before it writes. It refuses an address of the project's own repo.
+  An https form and an ssh form of one address match, and so do a trailing slash, a
+  trailing `.git` and another case of its letters. It refuses an address that reads with no credentials, which is a
+  public repo. The refusal names the address without its credentials. A local path is
+  pushed as before. A remote host that could not be asked is written and not pushed,
+  and the next export asks again. `--no-push` writes the files and asks nothing.
+  Without repo installed, nothing is pushed, and an address of the project's own repo
+  is still refused. The doctor's export row says the same. Its ask is repo's
+  `reads_anonymously`, which stops at that function's own time limit.
+- An index stored under secrets' redact version 3 asks for one `moxi memory reindex`.
+  secrets' version 4 carries a replacement through the end of a run of the rule's value
+  characters when a hit ends inside that run. The reindex redacts every stored row again.
+- The README ("In a chat") and the connector's `docs/security.md` say that a chat
+  recall's agent, though its brief points it at the notes folders and past sessions, may
+  read any file your account can, since its tool list names tools, not folders; and that
+  what holds is the tool list and the redaction on the way out. Chat recall stays off by
+  default.
 - A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
   written from the live file's values, so a comment beside a hand-test key no longer
   reaches a seat. Every other key keeps its value.

@@ -48,7 +48,10 @@ systemctl --user restart moxi-connector-server
 
 That keeps every sign-in. Don't use `moxi connector disable` and `enable` for it:
 `disable` revokes every grant, so every app is signed out and each needs a fresh code
-(or key) to come back.
+(or key) to come back. A stop revokes only when it reads the switch as off. A config file
+it can't read (a missing quote, an unknown key, a wrong type, a file it may not open)
+keeps every sign-in, and the log says why. The connector then refuses to start until the
+file reads again, and `moxi doctor connector` names the file and what is wrong with it.
 
 A stop first gives tool calls already in flight 5 seconds to finish. It then cuts the
 rest and gives each caller a `restarting` answer before the listener stops. A provider
@@ -183,9 +186,12 @@ no `.` or `..` segment and no query. `*` goes nowhere else. `moxi config set` re
 other entry, loopback (`http://localhost`) and custom schemes (`cursor://`) among them.
 
 A registration keeps the callbacks the lists allow, in the order sent, and drops the
-rest; it is refused only when it keeps none. Its `register` row in `moxi connector log`
-lists what it dropped, so an app with no list of its own shows its callback there. Add
-it with:
+rest; it is refused when it keeps none, or when what the connector keeps of it is past its
+caps (a text over 2,048 characters, more than 8 callbacks, or over 8 KiB in all as the
+grants file writes it, where a character outside ASCII takes 6 or 12 bytes). Of the
+rest of what an app sends, the connector keeps only the fields it reads again. Its
+`register` row in `moxi connector log` lists what it dropped, so an app with no list of
+its own shows its callback there. Add it with:
 
 ```sh
 moxi config set connector redirect_uris --add https://app.example/oauth/callback

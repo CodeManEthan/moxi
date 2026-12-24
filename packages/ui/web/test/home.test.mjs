@@ -16,9 +16,11 @@ test("a report: its parts in order, the heavy ones, the time, and what it leaves
   assert.deepEqual(readReport({ parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold" }, { text: 3 }, {}, null],
                                 time: "read 19:08" }),
                    { parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold", heavy: false }],
-                     time: "read 19:08", needs: 0, opens: false, open: false, bare: false, items: [], figures: [] });
+                     time: "read 19:08", needs: 0, opens: false, open: false, bare: false, items: [], figures: [],
+                     also: null, unread: false });
   assert.deepEqual(readReport({ parts: [] }),
-                   { parts: [], time: "", needs: 0, opens: false, open: false, bare: false, items: [], figures: [] });
+                   { parts: [], time: "", needs: 0, opens: false, open: false, bare: false, items: [], figures: [],
+                     also: null, unread: false });
 });
 
 test("needs counts only as a number above 0, and open only with opens", () => {
@@ -194,7 +196,7 @@ test("a facts report: each fact by key with its fields, and null for nothing to 
          { key: "s3", words: "busy" }]);
 });
 
-const source = (about, order, facts) => ({ about, order, facts });
+const source = (about, order, facts) => ({ about: [about], order, facts });
 
 test("facts are merged by key, the lower order winning each field, and only of the kind asked for", () => {
   const sources = [
@@ -232,4 +234,60 @@ test("the facts have no prototype, so a key that names an object's own field fin
   assert.equal(handed.toString.name, "t");
   assert.equal(handed.__proto__.name, "odd");
   assert.equal(handedFacts([], "session", []).constructor, undefined);
+});
+
+test("also needs a one-line text and a link, and unread counts only as true", () => {
+  const also = { text: "125 jobs and 66 switches also wait on the Rounds page", href: "/m/rounds/" };
+  assert.deepEqual(readReport({ parts: [], also }).also, also);
+  for (const wrong of [{ text: "x" }, { href: "/m/rounds/" }, { text: "two\nlines", href: "/" }, { text: "x", href: "javascript:alert(1)" }, "x"]) {
+    assert.equal(readReport({ parts: [], also: wrong }).also, null);
+  }
+  assert.equal(readReport({ parts: [], unread: true }).unread, true);
+  for (const unread of [1, "true", false]) assert.equal(readReport({ parts: [], unread }).unread, false);
+});
+
+test("a fact reads its figures, its work and its since, and leaves out what breaks their types", () => {
+  const [fact] = readFacts({ facts: [{ key: "s1", figures: [{ label: "context", value: 41, unit: "%", max: 100 }, { label: 3 }],
+                                       work: { text: "B3 build", href: "/m/rounds/" }, since: "2026-12-24T12:00:00Z" }] });
+  assert.deepEqual(fact, { key: "s1", figures: [{ label: "context", value: 41, unit: "%", max: 100, tick: null, harness: null,
+                                                  harness_label: null }],
+                           work: { text: "B3 build", href: "/m/rounds/" }, since: "2026-12-24T12:00:00Z" });
+  assert.deepEqual(readFacts({ facts: [{ key: "s1", work: { text: "x", href: "javascript:x" } }] })[0].work, { text: "x" });
+  assert.deepEqual(readFacts({ facts: [{ key: "s1", figures: [], work: { href: "/" }, since: "soon" }, { key: "s2", name: "n" }] }),
+                   [{ key: "s2", name: "n" }]);
+  const many = Array.from({ length: FIGURES_MAX + 2 }, (_, at) => ({ label: `f${at}`, value: at }));
+  assert.equal(readFacts({ facts: [{ key: "s1", figures: many }] })[0].figures.length, FIGURES_MAX);
+});
+
+test("a source about a list of kinds gives each kind its facts, and its fields merge as names do", () => {
+  const both = { about: ["session", "harness"], order: 1, facts: [{ key: "claude", work: { text: "w" }, since: "2026-12-24T12:00:00Z" },
+                                                                  { key: "claude/s1", figures: [{ label: "context", value: 9 }] }] };
+  const later = source("session", 9, [{ key: "claude/s1", figures: [{ label: "other", value: 1 }], since: "2026-12-24T13:00:00Z" }]);
+  const sources = [later, both].map((one) => ({ ...one, facts: readFacts({ facts: one.facts }) }));
+  const session = handedFacts(sources, "session", []);
+  assert.deepEqual(session["claude/s1"].figures.map((one) => one.label), ["context"]);
+  assert.equal(session["claude/s1"].since, "2026-12-24T13:00:00Z");
+  assert.deepEqual(handedFacts(sources, "harness", []).claude.work, { text: "w" });
+});
+
+test("a harness takes as notes the items at needs 40 or more that name it, and its source's figures stay its own", () => {
+  const reports = [
+    readReport({ parts: [], needs: 40, items: [{ key: "w", title: "Codex weekly", words: "runs out about 3:40 PM", harness: "codex" },
+                                               { key: "q", title: "x", words: "y", needs: 20, harness: "codex" },
+                                               { key: "n", title: "x", words: "no harness" }] }),
+    readReport({ parts: [], needs: 30, items: [{ key: "f", title: "x", words: "broken", harness: "codex" }],
+                 figures: [{ label: "Codex", value: 2, harness: "codex" }] }),
+  ];
+  const own = [{ label: "plan", value: 1 }];
+  const handed = handedFacts([source("harness", 1, [{ key: "codex", figures: own }])], "harness", reports);
+  assert.deepEqual(handed.codex.notes.map((one) => one.key), ["w"]);
+  assert.deepEqual(handed.codex.figures.map((one) => one.label), ["plan", "Codex"]);
+  assert.equal(own.length, 1);
+  assert.equal(handedFacts([], "session", reports).codex, undefined);
+});
+
+test("beside a side panel the desk's wider column takes its own half width", () => {
+  assert.equal(sideMargin(400, 560), "calc(50% - 760px)");
+  assert.equal(sideMargin(400), "calc(50% - 540px)");
+  assert.equal(sideMargin(0, 560), "");
 });
