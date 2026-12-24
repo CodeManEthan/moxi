@@ -26,7 +26,11 @@ AUTO_WORD = "auto"
 
 
 def project_key(cwd: str | Path | None = None, env=None) -> str:
-    """git-root basename of cwd; MOXI_COMMS_PROJECT wins; `global` when there is no repo."""
+    """git-root basename of cwd; MOXI_COMMS_PROJECT wins; `global` when there is no repo.
+
+    The `git` gets the null device for stdin: a caller's own stdin can be a pipe one of
+    its threads reads (the page server's lifeline), and on Windows a child that shares
+    it never comes back."""
     env = env if env is not None else os.environ
     if override := env.get(PROJECT_ENV):
         return override
@@ -34,7 +38,7 @@ def project_key(cwd: str | Path | None = None, env=None) -> str:
     try:
         out = subprocess.run(
             ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
         )
         if out.returncode == 0 and out.stdout.strip():
             return Path(out.stdout.strip()).name

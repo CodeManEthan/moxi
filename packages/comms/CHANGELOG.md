@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `moxi comms history NAME` and the session's `history` tool read a long record quickly
+  for a name with few messages or none: a message that can't be the name's is passed
+  over before it is parsed or its author looked up, and only the part of the record the
+  page spans is held in memory.
+- After a hand-in that failed before any turn took it (refused, lost or expired),
+  `moxi comms explain NAME` says that it isn't known whether the text went in and that
+  its mail waits to go in again, and shows the text as handed in, not as the text the
+  session was shown. Before, it said "injected through" the message and printed the text
+  as shown. A refusal and a loss read alike.
+- `moxi comms history NAME --limit N` and a session's `history` tool show the newest N
+  messages from or to that name, however many other messages the room had since; before,
+  they took the room's newest N and picked the name's from those, so they could say "no
+  history" for a name that wrote an hour ago. The tool's `skip` counts the name's
+  messages too. The record is read back in steps until the messages are found or it
+  ends, and a reply shows an audience it inherited from a referent the page spans.
+- On Windows the Comms page's send box sends again. Its check of a message (and the
+  send itself) asked `git` for the project with the page server's own stdin, and that
+  `git` never came back there, so after 30 s the page said the page server didn't answer
+  and Send stayed off. This was broken in 0.3.1, 0.3.2 and 0.3.3.
 - `moxi comms wake set NAME --webhook URL`, `wake list` and `wake remove` give a
   connector name a webhook to ring in place of `claude`, such as a Grok Bot routine's.
   The key is read from a prompt, kept in the credential chain with its URL's hash, and
