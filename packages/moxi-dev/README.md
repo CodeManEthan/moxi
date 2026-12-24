@@ -440,7 +440,8 @@ removed-scope keep form only when the function is truly gone.
 Pass the merged main commit as `--main REF`. If it is an ancestor of `HEAD`, the script
 checks rows absent from the branch against that tree and catches definitions the branch
 moved. Without `--main`, or when REF is not an ancestor, it prints that the comparison
-did not run. `--dry-run` performs every classification and leftover check without
+did not run. When git can't read REF or can't give one of its files, the command exits 2
+with git's words. `--dry-run` performs every classification and leftover check without
 writing files.
 
 The script reads every Python file under `packages/`: a file outside a `src/` (tests,

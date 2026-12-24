@@ -1346,38 +1346,38 @@ def _git_error(answer: git.Answer) -> RenameError:
     return RenameError(gitcalls.words(answer))
 
 
-def _answered(root: Path, *args: str) -> git.Answer:
-    """git's answer, a no included; RenameError when it gave none."""
-    answer = gitcalls.ask(root, *args)
-    if not answer.answered:
-        raise _git_error(answer)
-    return answer
-
-
 def _ref_project(root: Path, ref: str, rows: Sequence[Row]) -> Project:
-    listed = gitcalls.read(root, "ls-tree", "-r", "--name-only", ref, "--", "packages",
+    """`ref`'s tree. RenameError when git doesn't give a file it lists there: without one,
+    what main applied isn't known."""
+    listed = gitcalls.read(root, "ls-tree", "-r", "-z", ref, "--", "packages",
                            refusal=_git_error)
     texts = {}
-    for path in listed.text.splitlines():
+    for entry in listed.text.split("\0"):
+        about, _, path = entry.partition("\t")
         if not path.endswith(".py") or path.startswith(VENDORED):
             continue
-        shown = _answered(root, "show", f"{ref}:{path}")
-        if shown.ok:
-            # Read as the work tree's files are: UTF-8, any line end as LF, else left out.
-            with contextlib.suppress(UnicodeDecodeError):
-                texts[path] = io.TextIOWrapper(io.BytesIO(shown.out), encoding="utf-8").read()
+        if about.split()[1] == "commit":  # a submodule, whose files aren't this tree's
+            continue
+        shown = gitcalls.read(root, "show", f"{ref}:{path}", refusal=_git_error)
+        # Read as the work tree's files are: UTF-8, any line end as LF, else left out.
+        with contextlib.suppress(UnicodeDecodeError):
+            texts[path] = io.TextIOWrapper(io.BytesIO(shown.out), encoding="utf-8").read()
     return Project(root, texts, rows=rows)
 
 
 def applied_on_main(root: Path, rows: Sequence[Row],
                     ref: str | None) -> tuple[set[int] | None, str]:
     """The indices of the `name` and `kwonly` rows `ref`'s tree reads as applied, or None
-    with why the comparison with main did not run. `ref`'s reading of the tree is let go
-    before this returns."""
+    with why the comparison with main did not run. RenameError when git can't tell whether
+    `ref` is an ancestor of HEAD or can't give its files. `ref`'s reading of the tree is
+    let go before this returns."""
     if ref is None:
         return None, "comparison with main did not run; pass --main REF"
-    if not _answered(root, "merge-base", "--is-ancestor", ref, "HEAD").ok:
+    answer = gitcalls.ask(root, "merge-base", "--is-ancestor", ref, "HEAD")
+    if answer.code == 1:  # git's no; any other code says it couldn't tell
         return None, f"comparison with main did not run; {ref} is not an ancestor of HEAD"
+    if not answer.ok:
+        raise _git_error(answer)
     main = _ref_project(root, ref, rows)
     return {index for index, row in enumerate(rows)
             if row.kind in ("name", "kwonly") and state(main, row) == "applied"}, ""

@@ -10,6 +10,9 @@
   to ask.
 - `moxi-dev rename --main REF` reads main's files as UTF-8 on Windows too, and leaves out
   one that isn't UTF-8, as it does in the work tree, where it stopped with a traceback.
+  It also reads main's files whose names aren't ASCII, which it passed over. A file of
+  main's that git can't give, or a REF that git can't read, now ends it with exit 2 and
+  git's words, where the file was passed over and the REF was said not to be an ancestor.
 - The contract check counts `git` among the core modules another module may import, and
   the names check reads its surface.
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that

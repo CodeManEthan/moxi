@@ -320,8 +320,8 @@ def test_main_comparison_says_when_it_did_not_run(tmp_path, capsys):
     assert rename.run(root, renames, dry_run=True) == 0
     assert "comparison with main did not run" in capsys.readouterr().out
     git(root, "checkout", "--orphan", "other")
+    git(root, "commit", "-q", "-m", "apart")
     other = git(root, "rev-parse", "main").strip()
-    # The old main commit is not an ancestor of an unborn orphan branch.
     assert rename.run(root, renames, dry_run=True, main_ref=other) == 0
     assert "not an ancestor" in capsys.readouterr().out
 
@@ -339,6 +339,45 @@ def test_main_is_read_as_the_work_tree_is_whatever_its_line_ends_and_bytes(tmp_p
     assert set(main.sources) == {"packages/p/src/p/x.py", "packages/p/src/p/crlf.py"}
     assert {path: source.text for path, source in main.sources.items()} == {
         path: source.text for path, source in here.sources.items()}
+
+
+def test_main_is_read_with_its_names_outside_ascii_and_without_its_submodules(tmp_path):
+    root = repo(tmp_path, {"packages/p/src/p/x.py": "pass\n",
+                           "packages/p/src/p/caf\u00e9.py": "pass\n"})
+    here = rename.Project(root)
+    assert len(here.sources) == 2
+    head = git(root, "rev-parse", "HEAD").strip()
+    git(root, "update-index", "--add", "--cacheinfo",
+        f"160000,{head[::-1]},packages/p/src/p/sub.py")
+    git(root, "commit", "-q", "-m", "a submodule whose commit is not here")
+    assert set(rename._ref_project(root, "HEAD", ()).sources) == set(here.sources)
+
+
+def test_a_file_of_main_git_cannot_give_is_an_error(tmp_path, capsys):
+    path = "packages/p/src/p/x.py"
+    root = repo(tmp_path, {path: "def new():\n    pass\n"})
+    blob = git(root, "rev-parse", f"HEAD:{path}").strip()
+    (root / path).write_text("def old():\n    pass\n", encoding="utf-8")
+    git(root, "commit", "-q", "-a", "-m", "back to old")
+    renames = table(tmp_path, row(path, "-", "name", "old", "new"))
+    arguments = ["--table", str(renames), "--dry-run", "--main", "HEAD~1", str(root)]
+    assert rename.main(arguments) == 0
+    capsys.readouterr()
+    held = root / ".git/objects" / blob[:2] / blob[2:]
+    held.chmod(0o600)  # git keeps it read-only, and Windows removes no such file
+    held.unlink()
+    assert rename.main(arguments) == 2
+    said = capsys.readouterr()
+    assert path in said.err and "compared" not in said.out
+
+
+def test_a_main_ref_git_cannot_read_is_an_error_and_not_a_missing_ancestor(tmp_path, capsys):
+    root = repo(tmp_path, {"packages/p/src/p/x.py": "pass\n"})
+    renames = table(tmp_path)
+    assert rename.main(["--table", str(renames), "--dry-run", "--main", "no-such-ref",
+                        str(root)]) == 2
+    said = capsys.readouterr()
+    assert "no-such-ref" in said.err and "ancestor" not in said.out + said.err
 
 
 def test_the_command_tells_no_checkout_from_a_git_without_an_answer(
