@@ -12,10 +12,9 @@ import pytest
 
 from moxi_launcher import catalog, joiner
 
-pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
-
-from moxi_sessions.testing.grok import GrokSession  # noqa: E402
-from moxi_sessions.testing.muse import MuseSession  # noqa: E402
+sessions_api = pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
+GrokSession = pytest.importorskip("moxi_sessions.testing.grok").GrokSession
+MuseSession = pytest.importorskip("moxi_sessions.testing.muse").MuseSession
 
 GROK_SID = "0190d000-0000-7000-8000-00000000a10a"
 MUSE_SID = "0190e000-0000-7000-8000-00000000b20b"
@@ -92,8 +91,7 @@ def a_pass(sessions, join=None):
 
 @pytest.fixture
 def sessions():
-    from moxi_sessions import api
-    return api
+    return sessions_api
 
 
 @pytest.mark.parametrize("harness", sorted(TOOLS))
@@ -165,4 +163,3 @@ def test_a_terminal_launch_of_these_tools_gets_its_activity_read_alone(monkeypat
     made.clear()
     joiner.work(SimpleNamespace(), launch_of("grok", "s1", target="acp"))
     assert made == ["cache", "waits"]
-
