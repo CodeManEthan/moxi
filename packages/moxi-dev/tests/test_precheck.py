@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from moxi import proc
-from moxi_dev import cap, check, durations, passes, precheck, scope, testing
+from moxi_dev import cap, check, durations, gitcalls, passes, precheck, scope, testing
 from test_check import (  # noqa: F401 -- the repo fixture
     LOG, Runs, commit_file, git, program, released_since, repo, run_check)
 
@@ -354,6 +354,35 @@ def test_wait_refuses_a_part_that_wrote_nothing_or_whose_tip_moved(repo):
     precheck._write_json(precheck._result_path(repo, "static:tags"), {**body, "moved": True})
     with pytest.raises(precheck.PrecheckError, match="tip or worktree changed"):
         precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_a_detached_part_whose_tree_git_gave_no_answer_for_is_not_said_to_have_moved(
+        repo, monkeypatch):
+    start_detached(repo, "static:tags", "started", ended_holder())
+    write_result(repo, "static:tags", "started")
+    context = repo / "context.json"
+    precheck._write_json(context, {
+        "root": str(repo), "tip": identity(repo)[0], "base": identity(repo)[1], "run": "started",
+        "part": dataclasses.asdict(precheck.Part("static:tags", "static", "tags"))})
+    monkeypatch.setattr(precheck, "_run_capped", fake_part())
+    with monkeypatch.context() as patch:
+        patch.setattr(gitcalls, "TIMEOUT_S", 0)
+        precheck._detached(context)
+    context.unlink()
+    precheck._active_path(repo).unlink()
+    with pytest.raises(precheck.PrecheckError, match="isn't known .*gave no answer in 0 s"):
+        precheck._wait(repo, "main", [], bound_s=10, json_output=True)
+
+
+def test_show_json_tells_a_git_without_an_answer_from_a_wrong_place(repo, monkeypatch, capsys):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert precheck.main(["show", "--json"]) == 2
+    body = json.loads(capsys.readouterr().out)
+    assert "git gave no answer in 0 seconds" in body["why"]
+    assert "not in a git checkout" not in body["why"] and body["fix"] == precheck.FIX_AGAIN
+    with pytest.raises(check.GitError):
+        precheck._base(repo, "main")
 
 
 def test_a_hand_run_after_a_detached_part_ended_is_what_wait_prints(repo, monkeypatch,

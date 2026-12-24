@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_dev import rename
+from moxi import git as moxi_git
+from moxi_dev import gitcalls, rename
 
 
 def git(root, *args):
@@ -323,6 +324,56 @@ def test_main_comparison_says_when_it_did_not_run(tmp_path, capsys):
     # The old main commit is not an ancestor of an unborn orphan branch.
     assert rename.run(root, renames, dry_run=True, main_ref=other) == 0
     assert "not an ancestor" in capsys.readouterr().out
+
+
+def test_main_is_read_as_the_work_tree_is_whatever_its_line_ends_and_bytes(tmp_path):
+    root = repo(tmp_path, {"packages/p/src/p/x.py": "pass\n"})
+    git(root, "config", "core.autocrlf", "false")
+    source = root / "packages/p/src/p"
+    (source / "crlf.py").write_bytes('NAME = "é"\r\n\r\ndef one():\r\n    pass\r\n'.encode())
+    (source / "latin.py").write_bytes(b'NAME = "\xe9"\n')
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "more")
+    here = rename.Project(root)
+    main = rename._ref_project(root, "HEAD", ())
+    assert set(main.sources) == {"packages/p/src/p/x.py", "packages/p/src/p/crlf.py"}
+    assert {path: source.text for path, source in main.sources.items()} == {
+        path: source.text for path, source in here.sources.items()}
+
+
+def test_the_command_tells_no_checkout_from_a_git_without_an_answer(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    renames = table(tmp_path)
+
+    def said(root) -> str:
+        assert rename.main(["--table", str(renames), "--dry-run", str(root)]) == 2
+        return capsys.readouterr().err
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert said(plain) == f"moxi-dev rename: {plain} is not in a git checkout\n"
+    assert "not in a git checkout" not in said(tmp_path / "gone")
+    root = repo(tmp_path, {"packages/p/src/p/x.py": "pass\n"})
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert said(root) == "moxi-dev rename: git gave no answer in 0 seconds\n"
+
+
+@pytest.mark.parametrize("command", ["merge-base", "show"])
+def test_a_comparison_git_gave_no_answer_for_is_an_error(tmp_path, monkeypatch, command):
+    path = "packages/p/src/p/x.py"
+    root = repo(tmp_path, {path: "def old():\n    pass\n"})
+    rows = rename.read_table(table(tmp_path, row(path, "-", "name", "old", "new")))
+    ask = gitcalls.ask
+
+    def silent(root, *args, **options):
+        if args[0] == command:
+            return moxi_git.Answer(("git", *args), moxi_git.TIMED_OUT, None, b"", b"", 600.0)
+        return ask(root, *args, **options)
+
+    monkeypatch.setattr(gitcalls, "ask", silent)
+    with pytest.raises(rename.RenameError, match="git gave no answer in 600 seconds"):
+        rename.applied_on_main(root, rows, "main")
 
 
 def test_removed_scope_keep_form_is_already_applied(tmp_path):

@@ -67,11 +67,11 @@ pronoun step. A JSON file has no comments, so its lines take no mark.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass, field, replace
 from importlib.util import find_spec
 from pathlib import Path
 
+from . import gitcalls
 from .contract import CORE
 from .contract import VENDORED as _CORE_VENDORED
 from .marks import CODE_SPAN, marked_lines
@@ -253,12 +253,6 @@ def unreadable(exc: Exception) -> str:
             "run moxi config secrets check")
 
 
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard"], cwd=root, capture_output=True, check=True)
-    return sorted({p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
-
-
 def is_scanned(path: str) -> bool:
     """Whether the check reads the file at `path`, relative to the root with `/`."""
     parts = path.split("/")
@@ -403,7 +397,7 @@ def scan(root: Path | str) -> list[Hit]:
         raise SecretsMissing
     root = Path(root)
     hits = []
-    for path in _files(root):
+    for path in gitcalls.files(root):
         if not is_scanned(path) or not (root / path).is_file():
             continue
         try:

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi-dev check`, `contract`, `precheck` and `rename` run git through the core, with a
+  limit of ten minutes where a git that hung held them for good. A git that gave no answer
+  (out of time, ended, or not on PATH) is said as that, where it could read as "not in a
+  git checkout", "no merge base", a `--target` that names no commit, or a tree that moved
+  during a pre-check part. The contract check still walks the folder where there is no git
+  to ask.
+- `moxi-dev rename --main REF` reads main's files as UTF-8 on Windows too, and leaves out
+  one that isn't UTF-8, as it does in the work tree, where it stopped with a traceback.
 - The contract check counts `git` among the core modules another module may import, and
   the names check reads its surface.
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that

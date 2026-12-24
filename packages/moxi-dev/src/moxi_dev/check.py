@@ -347,12 +347,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
-from moxi import config, proc
+from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
-               ruff_check, scope, stamp, temp, times)
+from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, reads, refs,
+               rename, ruff_check, scope, stamp, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -707,12 +707,26 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
     return [package for package in packages if package.dist in picked]
 
 
-def _git(root: Path, *args: str) -> str:
-    # git writes paths in UTF-8 on every system; Windows's locale encoding is another.
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
-    if proc.returncode != 0:
-        raise CheckError(f"git {' '.join(args)}: {proc.stderr.strip()}")
-    return proc.stdout
+class GitError(CheckError):
+    """A git call that wasn't `ok`; `answer` says whether git said no, found no repository
+    or gave no answer."""
+
+    def __init__(self, message: str, answer: git.Answer) -> None:
+        super().__init__(message)
+        self.answer = answer
+
+
+def _git(root: Path, *args: str, tell_no_repo: bool = False) -> str:
+    def refusal(answer: git.Answer) -> GitError:
+        return GitError(f"git {' '.join(args)}: {gitcalls.words(answer)}", answer)
+
+    return gitcalls.read(root, *args, refusal=refusal, tell_no_repo=tell_no_repo).text
+
+
+def checkout_top(root: Path) -> Path:
+    """The top of the git checkout `root` is in. GitError when git names none, its
+    answer's state `NO_REPO` when `root` is in no repository."""
+    return Path(_git(root, "rev-parse", "--show-toplevel", tell_no_repo=True).strip())
 
 
 def _names(output: str) -> list[str]:
@@ -723,7 +737,9 @@ def fork_point(root: Path, base: str = "main") -> str:
     """The commit where HEAD left `base`."""
     try:
         return _git(root, "merge-base", base, "HEAD").strip()
-    except CheckError as exc:
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
 
@@ -732,7 +748,9 @@ def target_commit(root: Path, base: str = "main") -> str | None:
     """The commit at the tip of `base`, or None when it names no commit here."""
     try:
         return _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
-    except CheckError:
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
         return None
 
 
@@ -1645,7 +1663,7 @@ class _Steps:
 
         try:
             hits = tags.scan(self.root)
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the tag check could not list the files ({exc})") from exc
         for hit in hits:
             print(f"moxi-dev check: {hit}", flush=True)
@@ -1660,8 +1678,12 @@ class _Steps:
             tip = target_commit(self.root, self.target)
             left = None
             if tip is not None:
-                with contextlib.suppress(CheckError):
+                try:
                     left = fork_point(self.root, tip)
+                except GitError:                  # git gave no answer, so nothing is known
+                    raise
+                except CheckError:
+                    left = None
             if tip is None:
                 why = "names no commit here"
             elif left is None:
@@ -2109,9 +2131,10 @@ def main(argv: list[str]) -> int:
         if capped is not None:
             return capped
     try:
-        root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except CheckError as exc:
-        print(f"moxi-dev check: not in a git checkout ({exc})", file=sys.stderr)
+        root = checkout_top(Path.cwd())
+    except GitError as exc:
+        why = f"not in a git checkout ({exc})" if exc.answer.state == git.NO_REPO else exc
+        print(f"moxi-dev check: {why}", file=sys.stderr)
         result = Result(code=2)
         print(result.line(), flush=True)
         return result.code

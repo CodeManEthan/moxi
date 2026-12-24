@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+import contextlib
 import io
 import re
-import subprocess
 import sys
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Sequence
+
+from moxi import git
+
+from . import gitcalls
 
 KINDS = frozenset({"name", "kwonly", "use", "keep"})
 VENDORED = "packages/moxi/src/moxi/_vendor/"
@@ -224,15 +228,8 @@ class Project:
             if row.kind == "name":
                 self.chains.setdefault((row.path, row.scope, row.new), []).append(row.old)
         if texts is None:
-            done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                                   "--exclude-standard", "packages"],
-                                  cwd=root, capture_output=True, check=False)
-            if done.returncode != 0:
-                raise RenameError(done.stderr.decode(errors="replace").strip())
-            paths = [p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0")
-                     if p]
             texts = {}
-            for path in paths:
+            for path in gitcalls.files(root, "packages", refusal=_git_error):
                 if path.endswith(".py") and not path.startswith(VENDORED):
                     try:
                         texts[path] = (root / path).read_text(encoding="utf-8")
@@ -1345,22 +1342,30 @@ def leftovers(project: Project, rows: Sequence[Row]) -> list[Leftover]:
     return sorted(found)
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
-                          check=False)
+def _git_error(answer: git.Answer) -> RenameError:
+    return RenameError(gitcalls.words(answer))
+
+
+def _answered(root: Path, *args: str) -> git.Answer:
+    """git's answer, a no included; RenameError when it gave none."""
+    answer = gitcalls.ask(root, *args)
+    if not answer.answered:
+        raise _git_error(answer)
+    return answer
 
 
 def _ref_project(root: Path, ref: str, rows: Sequence[Row]) -> Project:
-    listed = _git(root, "ls-tree", "-r", "--name-only", ref, "--", "packages")
-    if listed.returncode:
-        raise RenameError(listed.stderr.strip())
+    listed = gitcalls.read(root, "ls-tree", "-r", "--name-only", ref, "--", "packages",
+                           refusal=_git_error)
     texts = {}
-    for path in listed.stdout.splitlines():
+    for path in listed.text.splitlines():
         if not path.endswith(".py") or path.startswith(VENDORED):
             continue
-        shown = _git(root, "show", f"{ref}:{path}")
-        if shown.returncode == 0:
-            texts[path] = shown.stdout
+        shown = _answered(root, "show", f"{ref}:{path}")
+        if shown.ok:
+            # Read as the work tree's files are: UTF-8, any line end as LF, else left out.
+            with contextlib.suppress(UnicodeDecodeError):
+                texts[path] = io.TextIOWrapper(io.BytesIO(shown.out), encoding="utf-8").read()
     return Project(root, texts, rows=rows)
 
 
@@ -1371,8 +1376,7 @@ def applied_on_main(root: Path, rows: Sequence[Row],
     before this returns."""
     if ref is None:
         return None, "comparison with main did not run; pass --main REF"
-    ancestor = _git(root, "merge-base", "--is-ancestor", ref, "HEAD")
-    if ancestor.returncode != 0:
+    if not _answered(root, "merge-base", "--is-ancestor", ref, "HEAD").ok:
         return None, f"comparison with main did not run; {ref} is not an ancestor of HEAD"
     main = _ref_project(root, ref, rows)
     return {index for index, row in enumerate(rows)
@@ -1555,8 +1559,7 @@ def run(root: Path, table: Path, *, dry_run: bool = False, main_ref: str | None 
                                                      "dead")}
     print("moxi-dev rename: " + ", ".join(f"{counts[word]} {word}" for word in counts))
     print(f"moxi-dev rename: {reading.comparison}")
-    listed = set(_git(root, "ls-files", "-z", "--cached", "--others",
-                      "--exclude-standard").stdout.split("\0"))
+    listed = set(gitcalls.files(root, refusal=_git_error))
     for row, status in zip(rows, states):
         if status == "dead":
             print(f"moxi-dev rename: dead: {table.name} row {row.line}: {row.path} "
@@ -1588,10 +1591,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        root = Path(_git(args.root, "rev-parse", "--show-toplevel").stdout.strip())
-        if not root.is_dir():
+        top = gitcalls.ask(args.root, "rev-parse", "--show-toplevel", tell_no_repo=True)
+        if top.state == git.NO_REPO:
             raise RenameError(f"{args.root} is not in a git checkout")
-        return run(root, args.table, dry_run=args.dry_run, main_ref=args.main_ref)
+        if not top.ok:
+            raise _git_error(top)
+        return run(Path(top.line), args.table, dry_run=args.dry_run, main_ref=args.main_ref)
     except RenameError as exc:
         print(f"moxi-dev rename: {exc}", file=sys.stderr)
         return 2
