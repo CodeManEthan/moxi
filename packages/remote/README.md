@@ -117,6 +117,11 @@ its time and one line per machine in remote's state directory. `moxi doctor remo
 warns when the switch has no target, the last pass is over two hours old, or a pass could
 not reach a machine. An unreachable machine does not fail the local timer run.
 
+With the timer off, a stale folder stays until a sweep meets it past
+`sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
+timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
+one hour.
+
 ### What runs leave in uv's cache
 
 A run whose command uses uv leaves entries in the far machine's uv cache: one editable
@@ -135,11 +140,6 @@ still be in use (a marker naming no process, or one that still runs) or while an
 holds the cache: the next sweep tries again. With no uv there (on `PATH`, or
 `~/.local/bin`), or a cache with no `sdists-v*/editable` folder, it does nothing and fails
 nothing. `--dry-run` says what it would remove and changes nothing.
-
-With the timer off, a stale folder stays until a sweep meets it past
-`sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
-timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
-one hour.
 
 ### Folders marked by hand
 

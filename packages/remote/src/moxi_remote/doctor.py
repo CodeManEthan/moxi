@@ -1,8 +1,9 @@
 """remote's doctor row: the hourly sweep switch and its last recorded pass.
 
-The row reads `sweep.prune_uv_cache` as it reads the switch, and each machine's line of the
-last pass says what that pass did with uv's cache there. The check reaches no machine. While the switch is on it reads the machine record and
-remote's roles to know whether a timed pass has a target, then reads `sweep.json`.
+The check reaches no machine. While the switch is on it reads the machine record and
+remote's roles to know whether a timed pass has a target, then reads `sweep.json`, where
+each machine's line says what the last pass did with uv's cache there. While the switch is
+off and `sweep.prune_uv_cache` is on, the row says that only a sweep by hand clears it.
 """
 
 from __future__ import annotations
