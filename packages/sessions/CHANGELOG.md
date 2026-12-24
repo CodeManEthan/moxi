@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A mapper for GitHub Copilot CLI's `events.jsonl` (`moxi_sessions.copilot`, checked on
+  1.0.129), tested on its own: Copilot isn't yet among sessions' harnesses. Every agent's
+  lines are in the one file, so a mapper gives the lines of the agent it was made for
+  only, the main agent's when it names none, and all of them with `helpers=True`, each
+  record naming its agent. Each `session.usage_record` is one request, its id
+  `accounting.usageId`; the sums in `session.shutdown` and `subagent.completed` are not
+  requests. A type Copilot's shipped schema names maps as its table says or is `other`;
+  one it doesn't name is `unmapped`. `source.copilot_header` reads `session.start` and
+  takes the title from `workspace.yaml`'s `name` when it is one plain line.
+  `testing.CopilotSession` writes such files for tests, and `testing.helper_run` one
+  with a helper and a helper's helper.
+
 - The transcript-read guard judges the Grok tools of the other tool sets Grok's agent type
   can pick: `Read` (its `path`), `hashline_read` (its `target_file`), `Grep`,
   `hashline_grep` and `grep_files` (their `path`) and `Glob` (its `target_directory`, its

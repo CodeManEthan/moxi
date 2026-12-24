@@ -41,7 +41,7 @@ from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
 from moxi.config import ConfigError
 
-from . import claude, codex, grok, pi
+from . import claude, codex, copilot, grok, pi
 from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
@@ -415,6 +415,42 @@ def grok_header(source: Source, handle: BinaryIO, end: int) -> Header:
                   cwd=info.get("cwd", UNKNOWN), title=title,
                   started=started if started is not None else UNKNOWN,
                   by_program=True if summary.get("session_kind") == "headless" else None,
+                  extra=extra)
+
+
+def copilot_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Copilot session's header from its `session.start` line, among the file's first
+    lines: the session id, cwd, start time and Copilot's version (the line's own format
+    version as "format_version" in `extra`), and the title `workspace.yaml` beside the
+    file names (`copilot.workspace_name`). A helper's header has the session as its
+    `parent`."""
+    found: dict[str, Any] = {}
+    for entry in _head_entries(handle, end):
+        data = entry.get("data")
+        if entry.get("type") != "session.start" or not isinstance(data, dict):
+            continue
+        context = data.get("context") if isinstance(data.get("context"), dict) else {}
+        for key, name in (("sessionId", "session_id"), ("copilotVersion", "version")):
+            if isinstance(data.get(key), str) and data[key]:
+                found[name] = data[key]
+        if isinstance(context.get("cwd"), str) and context["cwd"]:
+            found["cwd"] = context["cwd"]
+        started = claude.parse_timestamp(data.get("startTime"))
+        if started is not None:
+            found["started"] = started
+        if isinstance(data.get("version"), int) and not isinstance(data["version"], bool):
+            found["format_version"] = data["version"]
+        break
+    title = copilot.workspace_name(Path(source.path).parent)
+    session_id = found.get("session_id", source.session_id)
+    extra = ({"format_version": found["format_version"]}
+             if "format_version" in found else {})
+    return Header(harness=copilot.COPILOT, session_id=session_id,
+                  agent_id=source.agent_id, cwd=found.get("cwd", UNKNOWN),
+                  title=title if title is not None else UNKNOWN,
+                  version=found.get("version", UNKNOWN),
+                  started=found.get("started", UNKNOWN),
+                  parent=session_id if source.agent_id is not None else None,
                   extra=extra)
 
 
@@ -1273,6 +1309,7 @@ __all__ = [
     "codex_header",
     "codex_root",
     "configured_cut",
+    "copilot_header",
     "file_header",
     "grok_header",
     "grok_root",
