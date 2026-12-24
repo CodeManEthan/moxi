@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When the target moves while a batch's CI still runs, the lander asks the carry's path
+  rule at once: a batch whose change meets main's, or main's change holds a shared path,
+  ends there as `the target moved` and is built again without waiting for its run to go
+  green. A batch the rule would carry, one of a red batch's groups, or one the rule can't
+  be read for, waits for its run as before.
 - The lander's carry and local check worktrees run the first of a project's
   `generated_files.commands` before a check when the commit's lockfiles differ from the
   ones it last ran with there, so a batch that changes web files is no longer refused

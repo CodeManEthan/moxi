@@ -186,10 +186,16 @@ green one does, with `H` and `K` in place of `M` and `C`: the re-read requires t
 target still at `H` (moved again, the next pass carries onto the new head from the
 start), and the checkout is fast-forwarded to `K`. Each member's landing is its merge in
 `K`. A refused carry ends the batch `the target moved`, and the next pass builds it
-again. A red batch is never carried. A lander killed after the `carry` event lands that
-`K` on the next pass when the target is still at its `onto` and `K` is in git; one
-killed after the fast-forward resumes the member finishes, as it does when `C` is
-already on the target. A lander that ends while the check runs leaves its `carry
+again. The path rule (`carry_rule`) is also asked of a batch whose CI still reads
+pending, outside a critical hold, with no rerun of its red path and built of no red
+batch's group (a hunt's halves keep their run), as soon as its target moved off `M` to
+an `H` that `M` is an ancestor of (`refused_while_running`): a shared path or a path
+both change ends it there, its `carry` recorded with `reading` pending, so it is built
+again without waiting for its run. One the rule carries, or whose rule git cannot read,
+goes on as before. A red batch is never carried. A lander killed after the `carry`
+event lands that `K` on the next pass when the target is still at its `onto` and `K` is
+in git; one killed after the fast-forward resumes the member finishes, as it does when
+`C` is already on the target. A lander that ends while the check runs leaves its `carry
 check` with no end: under a systemd unit the unit's end ends the check, and started
 detached the check runs on, holding its place in the line. The next lander's first pass,
 with no check of its own, finds that start (`sweep_carry`), ends every process carrying
@@ -2808,6 +2814,8 @@ class _Pass:
                 batch.runs, rerun, read, commit=str(batch.candidate), batch=batch)):
             return
         if word == ci.PENDING:
+            if not held and rerun is None:
+                self.refused_while_running(batch, head)
             return
         if word == ci.ABSENT:
             pushed = next(one for one in batch.runs if one.get("kind") == PUSHED)
@@ -4472,21 +4480,11 @@ class _Pass:
         if left:
             self.say_leftovers(left, "carried")
             return None
-        change, rewritten = self.main_change(batch, head)
-        if change is None:
-            self.record_carry(batch, onto=head, base=batch.main, carried=False,
-                              why=rewritten)
+        common, why = self.carry_rule(batch, head)
+        if common is None:
+            self.record_carry(batch, onto=head, base=batch.main, carried=False, why=why)
             self.end_moved(batch)
             return None
-        batch_ignored = self.side_ignored(
-            QueueGit(self.root).changed_paths(batch.main, str(batch.candidate)),
-            batch.main, str(batch.candidate))
-        shared, meeting = self.overlap(batch, change["paths"], batch_ignored=batch_ignored,
-                                       main_ignored=change["ignored"])
-        common = {"onto": head, "base": batch.main, "paths": change["paths"],
-                  "shared": shared, "meeting": meeting,
-                  "ignored": {"batch": batch_ignored, "main": change["ignored"]}}
-        why = _disjoint_why(shared, meeting)
         if why is not None:
             self.record_carry(batch, carried=False, why=why, **common)
             self.end_moved(batch)
@@ -4505,6 +4503,53 @@ class _Pass:
             return self.settle_carry(batch, head, commit, common, *done)
         self.start_carry(batch, _Carrying(batch.id, head, commit, common, plan))
         return None
+
+    def carry_rule(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
+        """The carry's path rule for `batch` onto `head`: the fields each `carry` record
+        of it holds (`onto`, `base`, main's `paths`, the `shared` and `meeting` paths and
+        each side's `ignored`), and why the two changes may not be carried past each
+        other, None when they may. None and why when the target was rewritten and main's
+        change cannot be read."""
+        change, rewritten = self.main_change(batch, head)
+        if change is None:
+            return None, rewritten
+        batch_ignored = self.side_ignored(
+            QueueGit(self.root).changed_paths(batch.main, str(batch.candidate)),
+            batch.main, str(batch.candidate))
+        shared, meeting = self.overlap(batch, change["paths"], batch_ignored=batch_ignored,
+                                       main_ignored=change["ignored"])
+        common = {"onto": head, "base": batch.main, "paths": change["paths"],
+                  "shared": shared, "meeting": meeting,
+                  "ignored": {"batch": batch_ignored, "main": change["ignored"]}}
+        return common, _disjoint_why(shared, meeting)
+
+    def refused_while_running(self, batch: queue_file.Batch, head: str | None) -> bool:
+        """End a batch whose CI still runs as `the target moved` when its target moved
+        off its base to `head` and the carry's path rule (`carry_rule`) already refuses
+        it, so it is built again now and not when its run is green. Only a batch whose
+        base is an ancestor of `head` is asked, which leaves out one stacked on a batch
+        that has not landed or that landed carried, and only one built of no red batch's
+        group (no `source`), so a hunt's halves keep their run; one the rule carries, or
+        whose rule git cannot read, goes on. The refusal is recorded as a `carry` with
+        `reading` pending. Whether the batch ended."""
+        if (head is None or head == batch.main or self.declared is None or self.short
+                or batch.source or batch.id in self.carry_held):
+            return False
+        git = QueueGit(self.root)
+        try:
+            if not (git.present([batch.main]) and git.is_ancestor(batch.main, head)):
+                return False
+            common, why = self.carry_rule(batch, head)
+        except GitError:
+            return False
+        if common is None or why is None:
+            return False
+        self.record_carry(batch, carried=False, why=why, reading=ci.PENDING, **common)
+        self.say(f"lander of {self.repo}: batch {batch.id}: the target moved to "
+                 f"{head[:12]} and its change can't be carried past the batch's ({why}); "
+                 "building it again without waiting for its run")
+        self.end_moved(batch)
+        return True
 
     def settle_carry(self, batch: queue_file.Batch, head: str, commit: str, common: dict,
                      check: dict, check_why: str | None, machine: str | None) -> str | None:

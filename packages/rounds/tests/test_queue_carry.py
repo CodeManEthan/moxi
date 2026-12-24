@@ -401,6 +401,90 @@ def test_paths_both_changes_hold_end_the_carry_before_a_merge_and_the_rebuild_ej
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["reason"].startswith("conflict")
 
 
+def test_a_running_batch_main_s_move_meets_ends_at_once_and_is_built_again(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    base, _candidate, _branch, head = moved(repo, ready, lander_pass, name="work.txt",
+                                            text="a different line")
+    pushed = len(fake.pushes)
+
+    said = lander_pass()
+
+    (carried,) = carry_events()
+    assert carried["carried"] is False and carried["reading"] == ci.PENDING
+    assert carried["why"] == "the batch and main both change work.txt"
+    assert carried["onto"] == head and carried["base"] == base
+    assert carried["meeting"] == ["work.txt"] and carried["shared"] == []
+    assert queue().batches[0].why == batching.MOVED_WHY
+    assert fake.checks == [] and fake.started == []
+    assert any("can't be carried past the batch's" in line for line in said)
+    lander_pass()
+    assert len(fake.pushes) == pushed
+    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
+
+
+def test_a_running_batch_main_s_move_holds_a_shared_path_ends_at_once(
+        repo, ready, fake, configure, lander_pass):
+    configure_with(configure, extra='bookkeeping = { paths = ["docs/*"] }')
+    fake.word = ci.PENDING
+    moved(repo, ready, lander_pass, name="uv.lock", text="main changes uv.lock")
+
+    lander_pass()
+
+    (carried,) = carry_events()
+    assert carried["why"] == "main's change holds a shared path: uv.lock"
+    assert carried["reading"] == ci.PENDING
+    assert queue().batches[0].why == batching.MOVED_WHY
+
+
+def test_a_running_batch_main_s_move_can_be_carried_past_waits_and_is_carried(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+
+    lander_pass()
+    lander_pass()
+
+    assert carry_events() == []
+    assert queue().batches[0].ended is False
+    fake.word = ci.GREEN
+    through(fake, lander_pass)
+    (carried,) = carry_events()
+    assert carried["carried"] is True and "reading" not in carried
+    assert carried["onto"] == head
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_running_batch_on_a_rewritten_target_waits_for_its_run(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    repo.git("checkout", "--quiet", "main")
+    repo.git("commit", "--amend", "--allow-empty", "--quiet", "-m", "rewritten")
+
+    lander_pass()
+
+    assert carry_events() == [] and queue().batches[0].ended is False
+    fake.word = ci.GREEN
+    through(fake, lander_pass)
+    assert carry_events()[-1]["why"].startswith("the target was rewritten under ")
+
+
+def test_a_running_batch_the_rule_cannot_read_goes_on(
+        repo, ready, fake, lander_pass, monkeypatch):
+    fake.word = ci.PENDING
+    moved(repo, ready, lander_pass, name="work.txt", text="a different line")
+
+    def unreadable(*_args, **_kwargs):
+        raise batching.GitError(["git", "diff"], "exited 128")
+
+    monkeypatch.setattr(batching._Pass, "carry_rule", unreadable)
+    lander_pass()
+
+    assert carry_events() == [] and queue().batches[0].ended is False
+
+
 def test_a_bookkeeping_path_both_sides_change_meets_on_nothing_and_merges_by_union(
         repo, ready, fake, configure, lander_pass):
     (repo.root / ".gitattributes").write_text("CHANGELOG.md merge=union\n",
