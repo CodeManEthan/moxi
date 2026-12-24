@@ -58,7 +58,7 @@ row's).
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
 live state (`check`), compose it (`compose.build`, the call `preview` makes), run a
-Claude or Codex command found as npm's Windows cmd-shim as the shim's node and script
+Claude or Codex command found as npm's Windows cmd-shim as the program the shim runs
 (`targets.runnable`, as `preview` shows it), find the command its target runs, copy
 the cut session a seat's `memory_snapshot_session` names into the home its harness
 starts with and compose the resume of the copy, write its row to
@@ -1056,7 +1056,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Its argv is the one `launch` records and runs: a Claude or Codex command the
-    child's `PATH` finds as npm's Windows cmd-shim is the shim's node and script
+    child's `PATH` finds as npm's Windows cmd-shim is what the shim itself runs
     (`targets.runnable`). Starts nothing and writes nothing of the launcher's. Its
     `warnings` are the ones `launch` gives, the resolver's then the composer's, and then,
     when the children it turns on set `parent_instructions`, the start context's: those

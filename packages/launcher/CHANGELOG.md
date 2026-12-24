@@ -7,10 +7,10 @@
   with long names beside it, which passed the 260-character path limit first. The temp
   name is now `.<8 hex>.tmp`.
 - On Windows, a Claude or Codex launch whose `claude` or `codex` is npm's `.cmd` shim
-  runs the shim's own `node` and script. Through `cmd.exe` a `codex exec` launch got
+  runs what the shim runs: its `node` and script, or its `.exe`. Through `cmd.exe` a `codex exec` launch got
   only the first line of its brief, and lost its model, folder and `--sandbox` with the
   rest of the line, while it said exit 0; a window's opening prompt was cut the same
-  way. The launch's record and `moxi launcher preview` show the `node` command. Another
+  way. The launch's record and `moxi launcher preview` show that command. Another
   `.cmd` or `.bat` Claude or Codex is refused (`batch-prompt`) when its command line
   would carry the first turn or a line break.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick

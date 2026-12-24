@@ -1,6 +1,6 @@
 """The general composer: a plain harness's launch from its catalog file alone, the
 environment names it takes out, its first-turn run file, the modes it takes, the
-batch-file refusal, and npm's shim run as its node and script for Claude and Codex."""
+batch-file refusal, and what npm's shim runs run in its place for Claude and Codex."""
 
 from __future__ import annotations
 
@@ -454,6 +454,11 @@ OLD_NPM_SHIM = (
     '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\{script}" %*\r\n'
     ') ELSE (\r\n  @SETLOCAL\r\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n'
     '  node  "%~dp0\\{script}" %*\r\n)\r\n')
+#: npm's cmd-shim for a package whose command is a Windows program, as Claude Code's is.
+NATIVE_NPM_SHIM = (
+    '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
+    'SETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\{script}"   %*\r\n')
+NATIVE_CLAUDE = "node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
 SCRIPTS = {"claude": "node_modules\\@anthropic-ai\\claude-code\\cli.js",
            "codex": "node_modules\\@openai\\codex\\bin\\codex.js"}
 CUT = "Brief from launcher.\nThe second line, which cmd.exe cuts."
@@ -500,6 +505,23 @@ def test_claude_or_codex_found_as_npm_s_shim_runs_its_node_and_script(tmp_path,
     assert targets.command_of(ran, {"PATH": ""}) == made.node
     # Asked before the argv is made what runs, the shim is not refused either.
     assert targets.command_of(comp, {"PATH": ""}) == made.shim
+
+
+@pytest.mark.parametrize("text", [NATIVE_NPM_SHIM, '@"%~dp0\\{script}"   %*\r\n'])
+def test_an_npm_shim_for_a_windows_program_runs_the_program(tmp_path, monkeypatch, text):
+    npm_dir = tmp_path / "npm"
+    program = npm_dir.joinpath(*NATIVE_CLAUDE.split("\\"))
+    executable(program)
+    shim = npm_dir / "claude.cmd"
+    shim.write_text(text.format(script=NATIVE_CLAUDE), encoding="utf-8")
+    found_as(monkeypatch, "claude", str(shim))
+    comp = Composition("claude", "interactive", "terminal",
+                       ("claude", CUT, "--model", "m"), {}, {}, prompt=CUT)
+    ran = targets.runnable(comp, {"PATH": ""})
+    assert ran.argv == (str(program), CUT, "--model", "m")
+    assert targets.command_of(ran, {"PATH": ""}) == str(program)
+    program.unlink()
+    assert targets.npm_shim(str(shim), {"PATH": ""}) is None
 
 
 def test_an_older_npm_shim_runs_the_node_on_path(tmp_path, monkeypatch):
