@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi comms history NAME --limit N` and a session's `history` tool show the newest N
+  messages from or to that name, however many other messages the room had since; before,
+  they took the room's newest N and picked the name's from those, so they could say "no
+  history" for a name that wrote an hour ago. The tool's `skip` counts the name's
+  messages too. The record is read back in steps until the messages are found or it
+  ends, and a reply shows an audience it inherited from a referent the page spans.
 - On Windows the Comms page's send box sends again. Its check of a message (and the
   send itself) asked `git` for the project with the page server's own stdin, and that
   `git` never came back there, so after 30 s the page said the page server didn't answer

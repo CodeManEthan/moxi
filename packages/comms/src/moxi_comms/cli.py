@@ -173,7 +173,7 @@ import time
 from moxi import exit as moxi_exit, times
 
 from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
-               directory, glossary, machine_line, policy, sending)
+               directory, glossary, history_page, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
 from .store import books
@@ -364,27 +364,13 @@ def cmd_history(args, ctx: Context) -> int:
             return moxi_exit.OK
     with ctx.db() as db:
         room = directory.room_by_name(db, NAMES)
-        # An older comms' record (`[archive] record`) reads as the start of this one.
-        msgs, from_archive = archive.timeline(ctx.record, room["room_id"], args.limit)
-        rows = []
-        # The effective audience of every message IN THIS PAGE, oldest first (the seam's
-        # `history` is ascending), so a hand-typed reply can show the audience it
-        # inherited. A referent outside the page is not fetched:
-        # history reads the record it holds, not the daemon's index.
-        effective: dict[str, str | None] = {}
-        for m in msgs:
-            ml = machine_line.parse(m.content)
-            if ml is None:
-                continue
-            effective[m.id] = ml.audience or (effective.get(ml.reply_to)
-                                              if ml.reply_to else None)
-            author = attribution.from_record(db, m)
-            if window is not None and not _in_window(m, window):
-                continue
-            addressed = any(_tag_matches(t, identity) for t in ml.recipients)
-            if author.qualified != identity and not addressed:
-                continue
-            rows.append((m, ml, author, "from" if author.qualified == identity else "to"))
+        # The newest messages from or to the name; an older comms' record
+        # (`[archive] record`) reads as the start of this one. A reply shows the
+        # audience it inherited from a referent the page spans; a referent older than
+        # the page is not fetched.
+        page = history_page.read(db, ctx.record, room["room_id"] if room else None,
+                                 identity, args.limit, window=window)
+        rows, effective, from_archive = page.rows, page.effective, page.from_archive
         # The store's drop rows are comms.db's; an archive message has none.
         dropped = _history_dropped(db, [m.id for m, *_ in rows if not from_archive(m)])
     if not rows:
@@ -1495,13 +1481,6 @@ def _digest_lines(digest: str, max_lines: int = 14, max_chars: int = 900) -> lis
         lines.append(f"    | [{len(digest) - shown} more characters, cut here. The "
                      "record has all of it: moxi comms history <name>]")
     return lines
-
-
-def _in_window(msg, window) -> bool:
-    from .daemon import _epoch
-    start, end = window
-    ts = _epoch(msg.timestamp)
-    return ts >= start - 1 and (end is None or ts <= end + 1)
 
 
 # --------------------------------------------------------------------------- parser
