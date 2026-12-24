@@ -486,6 +486,30 @@ def on_for(env) -> bool:
     return bool(env.get(STOP_AT_ENV))
 
 
+def load_first(call) -> None:
+    """Import what `judge` imports as it judges `call`, for a process that judges one call
+    and ends (turns' `LOADS_FIRST`). It reads no record, setting or price; a session with
+    no stop mark loads nothing."""
+    env = getattr(call, "env", None)
+    if not env or not env.get(STOP_AT_ENV):
+        return
+    from moxi import files, modules, paths, place, writes  # noqa: F401 -- loaded early
+    from moxi_sessions import api as sessions
+
+    from . import (allowlist, ceiling, context, estimates, models,  # noqa: F401 -- loaded early
+                   settings, thresholds)
+
+    # sessions' API imports each reader at the first use of its name.
+    for name in ("Source", "find", "records_since", getattr(call, "harness", None)):
+        getattr(sessions, name or "Source", None)
+    modules.load("turns")
+    if getattr(call, "harness", None) == OPENCODE:
+        import sqlite3  # noqa: F401 -- loaded early
+    if has_commit_switch(env):
+        import psutil  # noqa: F401 -- loaded early
+        from moxi import git, proc  # noqa: F401 -- loaded early
+
+
 def judge(call):
     """turns' judge for `usage.stop`: None, or turns' `Deny(reason)`. Raises what `decide`
     raises, logged once per kind."""

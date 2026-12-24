@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
+  there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
+  the distributions with an entry in the group only.
 - A timer's gate, `moxi run`, skips its runs while the timer's pause record (in the
   core's state directory, `pauses/<module>-<name>.json`) holds an entry that is kept or
   whose end is ahead: one run line with the new result `paused`, exit 0 (a skip under

@@ -82,6 +82,13 @@ the table ends with the plain-shell check's entry, after the stand-ins, unless e
 guard was read and none that is on covers shell commands: it refuses a call that opens a
 plain shell, and a break of it lets the call run with its line.
 
+**A process that judges one call and ends** (the guards-only ping) makes its runner with
+`warms` false, so no thread imports judges beside the call's own, and asks for the judges
+the call needs with `load_judges` before their time starts: each judge's module, and what
+its guard's file names in `LOADS_FIRST`. It may give `reload` the call: a guard that can't
+cover it then has neither its switch nor its `sessions` function read (`Loaded.skipped`)
+and no row, and every decision on that call is the whole table's (`_needs`).
+
 Threads here are daemon threads, so a hung judge never holds the endpoint's exit.
 """
 
@@ -100,7 +107,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, TOOL_NAMES, Allow, Deny, Found, Loaded,
-               Prompt, ToolCall, compile_match, is_log_only, judge_of)
+               On, Prompt, ToolCall, compile_match, is_log_only, judge_of, loads_first)
 from .question import GUARD_ID as QUESTION_MODE_ID
 from .seen import FACTS
 
@@ -471,16 +478,20 @@ class GuardRunner:
     whether someone attends the session: false gives the three guards' entries
     `on_error = "deny"` and leaves question mode out. `in_endpoint` is whether this runner
     lives as long as the session: false leaves the `ENDPOINT_BOUND` guards out and loads
-    the custom files `from_source`. `seen_path` is the record of the last table
-    (`guards.seen`), None for its default path."""
+    the custom files `from_source`. `warms` is whether each load imports the judges on a
+    thread of its own; false leaves that to `load_judges`. `seen_path` is the record of
+    the last table (`guards.seen`), None for its default path."""
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
                  load: Callable[[list[str]], Loaded] | None = None,
                  settings: Settings | None = None, record: Record | None = None,
                  clear: Clear | None = None, clock: Callable[[], float] = time.monotonic,
                  watched: bool = True, seen_path=None, reads_name: bool = False,
-                 acp_match: bool = False, in_endpoint: bool = True):
+                 acp_match: bool = False, in_endpoint: bool = True, warms: bool = True):
         self.harness = harness
+        self.warms = warms
+        #: The call `reload` was given, as `(tool, agent id, input)`, while it loads.
+        self._for_call: tuple[str, str | None, Mapping[str, Any]] | None = None
         self.in_endpoint = in_endpoint
         #: The entries left out of the table on purpose, as of the last `reload`.
         self.left_out: tuple[Entry, ...] = ()
@@ -544,11 +555,14 @@ class GuardRunner:
         """The table in the leg's form."""
         return [e.to_leg() for e in self.entries]
 
-    def reload(self) -> list[dict[str, Any]]:
+    def reload(self, call: tuple[str, str | None, Mapping[str, Any]] | None = None
+               ) -> list[dict[str, Any]]:
         """Read `guards.run`, the switches and `guards.max_wait_ms` again, load what they
         name, and make the table; each `sessions` function keeps its first answer.
-        Returns the table in the leg's form, and sets `config_ok` to whether the config
-        read. Never raises."""
+        `call`, one call's `(tool, agent id, input)`, leaves the guards that can't cover it
+        unread and out of the table (`_needs`). Returns the table in the leg's form, and
+        sets `config_ok` to whether the config read. Never raises."""
+        self._for_call = call
         try:
             on, max_wait = self._settings()
             self.config_ok = True
@@ -631,7 +645,8 @@ class GuardRunner:
             self._run_limit_missing = run_limit_missing
             for e in entries:
                 self._lanes.setdefault(e.id, _Lane(e.id))
-        self._warm_judges([e for e in entries if e.judge and e.found is not None])
+        if self.warms:
+            self._warm_judges([e for e in entries if e.judge and e.found is not None])
         return [e.to_leg() for e in entries]
 
     def _tool_list_stand_in(self, entries: list[Entry]) -> list[Entry]:
@@ -756,17 +771,82 @@ class GuardRunner:
 
         def warm() -> None:
             for e in entries:
-                try:
-                    judge_of(e.found)
-                except Exception as exc:  # noqa: BLE001 - any import failure is the guard's
-                    why = f"its module did not load: {type(exc).__name__}: {exc}"
-                    with self._cond:
-                        if self._by_id.get(e.id) is e:
-                            self._dead[e.id] = why
-                    self._note(e.id, why, refused=of_the_three(e))
+                self._import_judge(e)
 
         self._warm = threading.Thread(target=warm, name="turns-guard-import", daemon=True)
         self._warm.start()
+
+    def _import_judge(self, e: Entry) -> bool:
+        """Import `e`'s judge; False when it does not import, and then every call it covers
+        breaks until the next table."""
+        try:
+            judge_of(e.found)
+        except Exception as exc:  # noqa: BLE001 - any import failure is the guard's
+            why = f"its module did not load: {type(exc).__name__}: {exc}"
+            with self._cond:
+                if self._by_id.get(e.id) is e:
+                    self._dead[e.id] = why
+            self._note(e.id, why, refused=of_the_three(e))
+            return False
+        return True
+
+    def load_judges(self, call: ToolCall, ids: Iterable[str]) -> None:
+        """Import, on this thread and with no bound of its own, the judges of the guards
+        `ids` names and what each imports for `call` (`LOADS_FIRST`), so `ask`'s deadlines
+        cover the judging. A `LOADS_FIRST` function that fails is logged, and the judge
+        meets the fault itself. Never raises."""
+        wanted = set(ids)
+        for e in self.entries:
+            if e.id not in wanted or not e.judge or e.found is None:
+                continue
+            try:
+                if self._import_judge(e):
+                    first = loads_first(e.found)
+                    if first is not None:
+                        first(call)
+            except BaseException as exc:  # noqa: BLE001 - the judge meets it, in its own time
+                log.info("guards: %s's modules did not load first: %s: %s", e.id,
+                         type(exc).__name__, exc)
+
+    def _needs(self) -> Callable[[Found], bool] | None:
+        """For the loader: whether a guard could change what is decided about the call
+        `reload` was given, or None when every guard could. The guards a missing row of
+        which refuses calls (the record's facts, the tool list, the run limit), every
+        ask-step guard, and one whose cover can't be worked out are always needed. On
+        Codex a command the plain-shell check would cover needs every guard, since the
+        check has a row only where some guard covers shell commands."""
+        call = self._for_call
+        if call is None:
+            return None
+        tool, agent_id, given = call
+        from .. import run_limit, tool_list
+        from . import plain_shell, seen
+
+        if self.harness == "codex" and tool == "Bash" and plain_shell.stamped(
+                self.env if self.env is not None else os.environ):
+            command = given.get("command")
+            if not isinstance(command, str) or re.search(
+                    plain_shell.MATCH, command, re.ASCII | re.IGNORECASE):
+                return None
+        always = {*seen.FACT_IDS.values(), run_limit.GUARD_ID, tool_list.GUARD_ID}
+
+        def needs(found: Found) -> bool:
+            g = found.guard
+            if found.id in always or g.step != "call":
+                return True
+            try:
+                names = with_other_names(self.harness, g.patterns(self.harness))
+                if not any(glob_regex(p).fullmatch(tool) for p in names) \
+                        or g.who == ("main" if agent_id else "agents"):
+                    return False
+                if not g.match:
+                    return True
+                e = entry_for(On(found, ()), self.harness, MAX_WAIT_MS)
+                return e is None or e.covers(tool, agent_id, given)
+            except Exception:  # noqa: BLE001 - the loader says what is wrong with it
+                return True
+
+        return needs
 
     def set_fork_list(self, agent_id: str, stamp_value: str) -> None:
         """Key one fork agent's tool-list stamp to its id; blank means no private list."""
@@ -1041,7 +1121,7 @@ class GuardRunner:
         from . import load
 
         return load(on, sessions=self.sessions_answer, env=self.env,
-                    from_source=not self.in_endpoint)
+                    from_source=not self.in_endpoint, needs=self._needs())
 
     def sessions_answer(self, target: str) -> tuple[bool, str | None]:
         """The `sessions` function `target`'s answer for this runner's session: asked the

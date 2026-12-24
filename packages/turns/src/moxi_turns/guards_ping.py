@@ -45,6 +45,10 @@ error covers it (the table's, or the stand-ins by the record when no table loade
 when the payload didn't read; else it passes the call. A Codex hook that exits with no
 output lets the call run, so every refusal is printed here.
 
+The judges' time. The ping loads only the guards that could cover its call, and imports
+the judges the call needs, with what they import as they judge, before it asks them
+(`GuardRunner.load_judges`): a judge's bound covers its judging, and the wall the rest.
+
 It writes the record of the last table when turns' config read and the facts differ from
 the record's (`guards.seen`).
 
@@ -102,6 +106,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .codex_env import HOST_ENV as CODEX_HOST_ENV
+from .codex_env import IPC_HOST_ENV as CODEX_IPC_HOST_ENV
 from .run_limit import RUN_LIMIT_ENV
 from .tool_list import REFUSE_ENV, TOOLS_ENV
 
@@ -237,7 +243,8 @@ class Ping:
             from .guards.run import GuardRunner
 
             self.guards = GuardRunner(self.harness, env=self.env, settings=self._settings,
-                                      watched=False, seen_path=self.seen_path)
+                                      watched=False, seen_path=self.seen_path,
+                                      warms=False)
         return self.guards
 
     def read(self, stream) -> dict:
@@ -261,12 +268,12 @@ class Ping:
         tool = _text(data.get("tool_name"))
         if tool is None:
             return render(self.harness, deny=CANNOT_CHECK)
-        runner = self._runner()
-        runner.reload()
-        self.entries = runner.entries
         agent_id = _text(data.get("agent_id"))
         given = data.get("tool_input")
         given = dict(given) if isinstance(given, Mapping) else {}
+        runner = self._runner()
+        runner.reload((tool, agent_id, given))
+        self.entries = runner.entries
         decision = decide(self.entries, tool, agent_id, given)
         if decision.deny is not None:
             from . import run_limit
@@ -282,6 +289,7 @@ class Ping:
         call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
                         _text(data.get("tool_use_id")), given, cwd,
                         _text(data.get("transcript_path")), self.env)
+        runner.load_judges(call, decision.ask)
         answer = runner.ask(call, decision.ask)
         if answer.deny is not None:
             return render(self.harness, deny=answer.deny)
@@ -289,15 +297,24 @@ class Ping:
 
     def record(self, last: Mapping[str, Any] | None) -> bool:
         """Write the record when turns' config read and its facts differ from `last`'s
-        (the record before the load). Returns whether it wrote."""
+        (the record before the load). A table loaded for one call says less than the whole
+        one, so facts that differ are read again from the whole table first. Returns
+        whether it wrote."""
         from .guards.seen import FACTS
 
         runner = self.guards
         if runner is None or not runner.config_ok:
             return False
-        if isinstance(last, Mapping) and all(last.get(f) == runner.facts.get(f)
-                                             for f in FACTS):
+        def same() -> bool:
+            return isinstance(last, Mapping) and all(last.get(f) == runner.facts.get(f)
+                                                     for f in FACTS)
+
+        if same():
             return False
+        if runner.loaded is not None and runner.loaded.skipped:
+            runner.reload()
+            if same():
+                return False
         return runner.record_facts()
 
     def work(self, stream) -> None:
@@ -333,7 +350,9 @@ class Ping:
 
     def _hosted(self, data: Mapping[str, Any]) -> bool:
         """Whether a Codex host answers for this call (`codex_hooks.host_answers`), asked
-        through the socket the call's environment names."""
+        through the socket the call's environment names; no when it names none."""
+        if not self.env.get(CODEX_HOST_ENV) and not self.env.get(CODEX_IPC_HOST_ENV):
+            return False
         from .codex_hooks import host_answers
 
         return host_answers(dict(data), self.env)
@@ -457,12 +476,12 @@ class GrokPing(Ping):
         if tool is None:
             self.code = NO_ANSWER
             return None
-        runner = self._runner()
-        runner.reload()
-        self.entries = runner.entries
         agent_id = _text(data.get("agent_id"))
         given = data.get("tool_input")
         given = dict(given) if isinstance(given, Mapping) else {}
+        runner = self._runner()
+        runner.reload((tool, agent_id, given))
+        self.entries = runner.entries
         entries = self.entries
         if self.marked:
             entries = tuple(e for e in entries if not e.id.startswith(STAND_IN_PREFIX))
@@ -480,6 +499,7 @@ class GrokPing(Ping):
         call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
                         _text(data.get("tool_use_id")), given, cwd,
                         _text(data.get("transcript_path")), self.env)
+        runner.load_judges(call, decision.ask)
         if not self.marked:
             answer = runner.ask(call, decision.ask)
             if answer.deny is None:
@@ -597,7 +617,7 @@ class ClaudePing(Ping):
                     return kept
             self.guards = GuardRunner("claude", env=self.env, settings=settings,
                                       watched=False, seen_path=self.seen_path,
-                                      in_endpoint=False)
+                                      in_endpoint=False, warms=False)
         return self.guards
 
     def read(self, stream) -> dict:
@@ -655,6 +675,7 @@ class ClaudePing(Ping):
                             _text(data.get("tool_use_id")), given, data["cwd"],
                             _text(data.get("transcript_path")), self.env,
                             permission_mode=mode)
+            runner.load_judges(call, decision.ask)
             left_s = self.deadline - JUDGE_MARGIN_S - time.monotonic()
             answer = runner.ask(call, decision.ask, self._step,
                                 cap_ms=max(1, int(left_s * 1000)),

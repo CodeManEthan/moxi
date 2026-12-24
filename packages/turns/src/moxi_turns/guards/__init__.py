@@ -39,7 +39,10 @@ the dotted names of the module's settings that can move its verdict. The loader 
 reads it; `setting_keys` does, for the cloud setup script and its seal. It may also hold
 `LOG_ONLY_BREAKS`, a tuple of its guards' names: a failed check of a guard named there
 goes to the log and the doctor alone, and no agent reads a line about it. `is_log_only`
-reads it. Both are names of their own and no field of `Guard`, since a loader refuses a
+reads it. And it may hold `LOADS_FIRST`, a dict from a guard's name to a function,
+`"package.module:function"`, that takes the `ToolCall` and imports what the guard's judge
+imports as it judges: a process that judges one call and ends runs it before the judge's
+time starts (`loads_first`, `run.GuardRunner.load_judges`). All are names of their own and no field of `Guard`, since a loader refuses a
 guard that sets a field it doesn't know, and ignores a name.
 
 A guard runs only when its id or its file is on `guards.run`, or its `switch` passes the
@@ -714,6 +717,8 @@ class Loaded:
     problems: tuple[Problem, ...] = ()
     #: How long each offering module's guards took to import, in milliseconds.
     import_ms: Mapping[str, float] = field(default_factory=dict)
+    #: The guards the caller had no need of: whether they run was not read.
+    skipped: tuple[Found, ...] = ()
 
     def get(self, guard_id: str) -> On | None:
         for o in self.on:
@@ -738,7 +743,8 @@ def is_file_entry(entry: str) -> bool:
 
 def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
          switches: SwitchReader | None = None, sessions: SessionsReader | None = None,
-         env: Mapping[str, str] | None = None, from_source: bool = False) -> Loaded:
+         env: Mapping[str, str] | None = None, from_source: bool = False,
+         needs: Callable[[Found], bool] | None = None) -> Loaded:
     """Read every module's guards and the custom files on the list, and say which run.
 
     `on` is `guards.run`, read from turns' config when None. `entries`, each with `.name`
@@ -748,7 +754,9 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
     With `from_source` a custom file is read once and run from those bytes, which each of
     its guards keeps (`Found.raw`), and Python's bytecode cache is neither read nor
     written for it; a module's guards, and what a file imports, come through Python's own
-    import either way. Never raises."""
+    import either way. `needs` says whether the caller wants to know if a guard runs: one
+    it answers False for has neither its switch nor its `sessions` function read, and is in
+    `Loaded.skipped`. Never raises."""
     if on is None:
         on = _list_setting(env)
     listed = list(dict.fromkeys(e for e in on if isinstance(e, str)))
@@ -757,8 +765,16 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
 
         entries = modules.extensions(GROUP)
     if switches is None:
+        schemas: dict[str, object] = {}
+
         def switches(module: str, key: str) -> tuple[bool, str | None]:
-            return read_switch(module, key, env=env)
+            if module not in schemas:
+                try:
+                    schemas[module] = _schema_of(module)
+                except Exception:  # noqa: BLE001 - `read_switch` reads it and says why
+                    return read_switch(module, key, env=env)
+            # None is a module with no settings, which `read_switch` reads for itself.
+            return read_switch(module, key, env=env, schema=schemas[module])
     if sessions is None:
         def sessions(target: str) -> tuple[bool, str | None]:
             return read_sessions(target, env=env)
@@ -808,7 +824,7 @@ def load(on: Iterable[str] | None = None, *, entries: Iterable | None = None,
         elif entry not in known and not any(p.id == entry for p in problems):
             problems.append(Problem(entry, "load", f"guards.run names {entry}, but module "
                                     f"{module} declares no such guard", on=True))
-    return _select(found, listed, switches, sessions, problems, import_ms)
+    return _select(found, listed, switches, sessions, problems, import_ms, needs)
 
 
 def _list_setting(env) -> list[str]:
@@ -920,6 +936,17 @@ def is_log_only(found: Found) -> bool:
     return found.guard.name in names
 
 
+def loads_first(found: Found) -> Callable[[ToolCall], object] | None:
+    """The function module guard `found` names in its file's `LOADS_FIRST`, or None when
+    the file names none. Raises when the name does not import."""
+    names = getattr(found.space, "LOADS_FIRST", None) if found.source == "module" else None
+    target = names.get(found.guard.name) if isinstance(names, Mapping) else None
+    if not isinstance(target, str) or not _TARGET.fullmatch(target):
+        return None
+    module_name, _, attr = target.partition(":")
+    return getattr(importlib.import_module(module_name), attr)
+
+
 def _toml_guards(data: Mapping) -> list[Guard]:
     tables = data.get("guard")
     extra = sorted(set(data) - {"guard"})
@@ -969,12 +996,18 @@ def _exec_file(path: Path, raw: bytes | None = None) -> object:
 
 def _select(found: list[tuple[Found, list[str]]], listed: list[str],
             switches: SwitchReader, sessions: SessionsReader, problems: list[Problem],
-            import_ms: dict[str, float]) -> Loaded:
+            import_ms: dict[str, float],
+            needs: Callable[[Found], bool] | None = None) -> Loaded:
     on: list[On] = []
     off: list[Found] = []
+    skipped: list[Found] = []
     seen: dict[str, str] = {}
     listed_set = set(listed)
     for f, before in found:
+        if needs is not None and not needs(f):
+            seen.setdefault(f.id, f.path or f.module or f.id)
+            skipped.append(f)
+            continue
         g = f.guard
         by: list[str] = []
         if f.id in listed_set or (f.path is not None and f.path in listed_set):
@@ -1012,7 +1045,7 @@ def _select(found: list[tuple[Found, list[str]]], listed: list[str],
             on.append(On(f, tuple(by)))
         else:
             off.append(f)
-    return Loaded(tuple(on), tuple(off), tuple(problems), dict(import_ms))
+    return Loaded(tuple(on), tuple(off), tuple(problems), dict(import_ms), tuple(skipped))
 
 
 def read_switch(module: str, key: str, *, env: Mapping[str, str] | None = None,
@@ -1022,14 +1055,13 @@ def read_switch(module: str, key: str, *, env: Mapping[str, str] | None = None,
     default false; or a switch table's entry) or the module's config does not load.
     `schema` stands in for the module's own (tests)."""
     from moxi import config as moxi_config
-    from moxi.units import switch_problem
 
     try:
         if schema is None:
             schema = _schema_of(module)
     except Exception as exc:  # noqa: BLE001 - a module that can't be read reads off
         return False, f"its settings do not read: {exc}"
-    problem = switch_problem(schema, key)
+    problem = moxi_config.switch_problem(schema, key)
     if problem is not None:
         return False, problem
     try:
@@ -1225,5 +1257,6 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "setting_keys", "is_log_only", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "judge_of", "setting_keys", "is_log_only", "loads_first",
+           "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

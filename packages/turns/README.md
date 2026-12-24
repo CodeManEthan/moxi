@@ -898,6 +898,11 @@ find themselves (a trip to the endpoint that fails or runs late, a `match` that 
 compile in the harness's own engine) never reach turns' endpoint, so for such a guard
 their reason goes to the harness's own log: Claude Code's debug log, Pi's standard error.
 
+A module's guard file may also hold `LOADS_FIRST`, a dict from a guard's name to a
+function, `"package.module:function"`, that takes the call and imports what the judge
+imports as it judges. The check that runs in a process of its own for each call runs it
+before the judge's time starts.
+
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi-turns-ping --guards-only` starts faster: it reads whether a guard runs only for the
+  guards that could cover the call, and loads a Codex host's code only when its environment
+  names a host. It imports the judges the call needs before their time starts. A module's
+  guard file may name, in `LOADS_FIRST` beside `GUARDS`, a function that imports what a
+  guard's judge imports as it judges.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
