@@ -54,7 +54,10 @@ LAST_LOOK_PAUSE_S = 0.25
 #: The least seconds between two scans of a file the scan held, while its text is the same.
 HELD_RETRY_S = 60.0
 STOP_PASS_TIMEOUT_S = 30.0
-PUSH_WARN_S = 300.0
+#: The doctor's row warns when the last pass ended this long ago, and of a note or a look
+#: that has waited this long.
+PASS_WARN_S = 60.0
+WAIT_WARN_S = 120.0
 #: The least seconds between two tries of a branch's push, kept by repo's committer.
 PUSH_RETRY_S = 60
 #: A commit interval no clone has waited out: a pass with it only pushes.
@@ -334,21 +337,26 @@ def _owned_by_watcher(path: str) -> bool:
 
 @dataclass(frozen=True)
 class _Item:
-    """A clone to watch: its folder and its export's name."""
+    """A clone to watch: its folder, its export's name, and whether the session's newest
+    catalogue lists that export."""
 
     path: str
     name: str
+    listed: bool = False
 
 
 def _discovery(env=None, cwd=None, known: dict[str, dict] | None = None) -> tuple[list, dict]:
     """The clones to watch, each once: those whose files hold an export's marker, those of
     `known`, the state's clones by path, that still stand, and every linked work tree of
     either but the watcher's own. The second value is the clones skipped, by path, with
-    why."""
+    why, and `unsaved` where the session may write notes that nothing saves."""
     found = []
     skipped = {}
     record = session.read(env)
-    for item in notessession.find_present(cwd, env):
+    present = notessession.find_present(cwd, env)
+    listed = {row.get("name") for row in
+              notessession.catalogue([item.marker for item in present], env)[0]}
+    for item in present:
         if record.project:
             # never the session's project clone: present clones have markers,
             # project clones don't, but guard by path repo
@@ -375,10 +383,10 @@ def _discovery(env=None, cwd=None, known: dict[str, dict] | None = None) -> tupl
             if key in out or key in skipped or os.path.dirname(key) == own:
                 continue
             if not _owned_by_watcher(path):
-                skipped[key] = {"path": path, "name": item.name,
+                skipped[key] = {"path": path, "name": item.name, "unsaved": True,
                                 "reason": "clone owned by another user"}
                 continue
-            out[key] = _Item(path, item.name)
+            out[key] = _Item(path, item.name, listed=item.name in listed)
     return list(out.values()), skipped
 
 
@@ -386,7 +394,8 @@ def _work_trees(path: str) -> list[str]:
     """The work trees git lists for the clone at `path` that still stand."""
     ran = git.run(["worktree", "list", "--porcelain"], cwd=path)
     return [found for line in ran.out.splitlines() if line.startswith("worktree ")
-            and notestree.mark_of(found := line.removeprefix("worktree ")) is not None]
+            and notestree.mark_of(
+                found := os.path.normpath(line.removeprefix("worktree "))) is not None]
 
 
 # -- one clone ----------------------------------------------------------------------------
@@ -403,6 +412,8 @@ def _work_trees(path: str) -> list[str]:
 #   waiting             the notes whose text isn't pushed: since when, and the pushed text
 #   looked_at, look_why the last look that counted, and why the latest one didn't
 #   unmerged, not_carried, left_lock, no_log   what the last look that counted met
+#   changing            the notes written while they were read, at every look since when
+#   listed              a catalogue the session had listed the clone's export
 #   push_error, push_error_since, pushed_tip, default_asked, reason
 #   lost                a retired row's tree went with its clone
 
@@ -486,6 +497,8 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
             deletions.pop(path, None)
     elif tree is None:
         info["waiting"] = {}
+    changing = info.get("changing") or {}
+    info["changing"] = {note: changing.get(note, time.time()) for note in look.changing}
     info.update(memory=dict(memory.__dict__), looked_at=time.time(),
                 unmerged=list(look.unmerged), not_carried=list(look.not_carried),
                 left_lock=look.left_lock, no_log=not look.has_log)
@@ -627,6 +640,7 @@ def _retire(env, state: dict, key: str) -> None:
     if not info.get("id"):
         return
     info.pop("memory", None)
+    info.pop("changing", None)
     tree = notestree.find(_tree_path(env, info))
     if tree is None:
         _keep_lost(env, state, info)
@@ -723,6 +737,7 @@ def _pass_clone(env, state: dict, key: str, item: _Item, *, look: bool, wait_s: 
         except notesedits.OtherClone:
             _retire(env, state, key)
             info = state["clones"][key] = _new_row(item)
+            info["listed"] = item.listed
         except notesedits.NotCounted as exc:
             info["look_why"] = str(exc)
             if time.monotonic() >= until:
@@ -779,6 +794,8 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     for key, item in items.items():
         if key not in state["clones"]:
             state["clones"][key] = _new_row(item)
+        if item.listed:
+            state["clones"][key]["listed"] = True
     _adopt_trees(env, state)
     state["watching"] = len(present)
     for info in (*state["clones"].values(), *state["retired"].values()):
@@ -806,6 +823,8 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
             except (notesedits.NotCounted, notestree.TreeError, OSError) as exc:
                 state[kind].get(key, info)["reason"] = str(exc)
             _write_state(env, state)
+    state["passed_at"] = time.time()
+    _write_state(env, state)
     return state
 
 
@@ -952,54 +971,154 @@ def stop_watcher(env=None, timeout_s: float = 30) -> bool:
     return not watcher_running(env)
 
 
+# -- what the doctor and setup say ---------------------------------------------------------
+
+@dataclass(frozen=True)
+class Said:
+    """One line of the watcher's report; `warns` when a note may not come home for it."""
+
+    text: str
+    warns: bool = False
+
+
 def _moment(value) -> str:
     from moxi import times
     return times.moment(value) if value else "unknown"
 
 
-def doctor_lines(env=None) -> list[str]:
+def _seconds(stamp) -> float:
+    """A stamp of `_now_stamp` as seconds; 0 for one that can't be read."""
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def _is_past(since: float, wait_s: float) -> bool:
+    """Whether `since` is at least `wait_s` ago. A time still to come counts as long ago:
+    the clock was set back, so nothing says how long."""
+    return not 0 <= time.time() - since < wait_s
+
+
+def _names(paths) -> str:
+    """Up to three of the paths, and how many more there are."""
+    paths = sorted(paths)
+    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+    return ", ".join(paths[:3]) + more
+
+
+def report(env=None) -> list[Said]:
+    """What the watcher's state says, line by line: whether it runs, what stands in the way
+    of each clone's notes, and the session-start hook."""
     state = read_state(env)
-    hook = read_hook(env)
-    lines = []
-    if state.get("off_reason"):
-        lines.append(f"notes watcher: off ({state['off_reason']}); what you write under a notes clone stays in this session until a shell command, moxi cloud setup, moxi cloud notes or the next session start or resume where the hook fires starts it")
-    elif watcher_running(env):
-        # Each clone is named by its path.
-        clones = {**state.get("skipped", {}), **state.get("clones", {}),
-                  **{info["path"]: info for info in state.get("retired", {}).values()}}
-        not_pushed = sum(len(info.get("waiting") or ()) for info in clones.values())
-        lines.append(f"notes watcher: running since {_moment(state.get('since'))} (started by {state.get('started_by','unknown')}), watching {state.get('watching',0)} clones, {not_pushed} paths not pushed")
-        if clones:
-            for name, info in clones.items():
-                for held in info.get("held") or []:
-                    lines.append(f"{name}: {held.get('path')} held ({held.get('rule')})")
-                if info.get("push_error"):
-                    since = info.get("push_error_since")
-                    stale = False
-                    if since:
-                        try:
-                            at = datetime.datetime.fromisoformat(since.replace("Z", "+00:00"))
-                            stale = ((datetime.datetime.now(datetime.UTC) - at).total_seconds()
-                                     >= PUSH_WARN_S)
-                        except (TypeError, ValueError):
-                            pass
-                    if stale:
-                        lines.append(f"{name}: push refused for more than five minutes: "
-                                     f"{info['push_error']}")
-                    else:
-                        lines.append(f"{name}: push refused: {info['push_error']}")
-                if info.get("reason"):
-                    lines.append(f"{name}: {info['reason']}")
+    _read_rows(state)
+    why = state.get("off_reason") or (None if watcher_running(env) else "not running")
+    if why:
+        out = [Said(f"notes watcher: off ({why}); what you write under a notes clone stays "
+                    "in this session until a shell command, moxi cloud setup, moxi cloud "
+                    "notes or the next session start or resume where the hook fires starts "
+                    "it", warns=True)]
     else:
-        lines.append("notes watcher: off (not running); what you write under a notes clone stays in this session until a shell command, moxi cloud setup, moxi cloud notes or the next session start or resume where the hook fires starts it")
-    if hook.get("on"):
-        if hook.get("last"):
-            lines.append(f"session-start hook: on (last fired {_moment(hook['last'])}, {hook.get('source','')})")
-        else:
-            lines.append("session-start hook: on (never fired in this VM)")
-    else:
-        lines.append(f"session-start hook: off ({hook.get('reason','turns not installed')})")
-    return lines
+        out = _running(state)
+        for info in (state.get("skipped") or {}).values():
+            out.append(Said(f"{info['path']}: {info['reason']}",
+                            warns=bool(info.get("unsaved"))))
+        for info in state["clones"].values():
+            out += _of_row(info) + _of_clone(info)
+        for info in state["retired"].values():
+            out += _of_retired(info) + _of_row(info)
+    return [*out, _of_hook(read_hook(env))]
+
+
+def _running(state: dict) -> list[Said]:
+    rows = [*state["clones"].values(), *state["retired"].values()]
+    not_pushed = sum(len(info.get("waiting") or ()) for info in rows)
+    out = [Said(f"notes watcher: running since {_moment(state.get('since'))} (started by "
+                f"{state.get('started_by', 'unknown')}), watching {state.get('watching', 0)} "
+                f"clones, {not_pushed} paths not pushed")]
+    began, passed = _seconds(state.get("since")), state.get("passed_at") or 0
+    if passed < began or not passed:
+        out.append(Said("no pass has ended since it started",
+                        warns=_is_past(began, PASS_WARN_S)))
+    elif _is_past(passed, PASS_WARN_S):
+        out.append(Said(f"the last pass ended {_moment(passed)}, which is more than a minute "
+                        "ago", warns=True))
+    if state.get("last_error"):
+        out.append(Said(f"the last pass failed: {state['last_error']}", warns=True))
+    return out
+
+
+def _of_row(info: dict) -> list[Said]:
+    """What keeps the notes of a clone or of a gone one's tree from being saved."""
+    path, held = info["path"], info.get("held") or []
+    out = [Said(f"{path}: {row['path']} is held, not saved ({row['rule']})", warns=True)
+           for row in held]
+    if info.get("push_error"):
+        out.append(Said(f"{path}: push refused since {_moment(info.get('push_error_since'))}: "
+                        f"{info['push_error']}", warns=True))
+    if info.get("reason"):
+        out.append(Said(f"{path}: {info['reason']}", warns=True))
+    since = {**(info.get("changing") or {}),
+             **{note: row["since"] for note, row in (info.get("waiting") or {}).items()}}
+    late = {note: at for note, at in since.items()
+            if note not in {row["path"] for row in held} and _is_past(at, WAIT_WARN_S)}
+    if late and not info.get("lost"):
+        out.append(Said(f"{path}: not saved for more than two minutes, since "
+                        f"{_moment(min(late.values()))}: {_names(late)}", warns=True))
+    return out
+
+
+def _of_clone(info: dict) -> list[Said]:
+    """What the looks at a clone that stands met."""
+    path, out = info["path"], []
+    looked = info.get("looked_at") or info.get("seen_at") or 0
+    if _is_past(looked, WAIT_WARN_S):
+        why = f": {info['look_why']}" if info.get("look_why") else ""
+        out.append(Said(f"{path}: not read since {_moment(looked)}{why}", warns=True))
+    if info.get("left_lock"):
+        out.append(Said(f"{path}: git's index.lock was left there; until it is removed, a note "
+                        "you delete stays in what is saved", warns=True))
+    if info.get("no_log"):
+        out.append(Said(f"{path}: git keeps no log of HEAD there, so a note you delete stays "
+                        "in what is saved", warns=True))
+    if info.get("unmerged"):
+        out.append(Said(f"{path}: waiting until git's conflict markers are gone: "
+                        f"{_names(info['unmerged'])}", warns=True))
+    if info.get("not_carried"):
+        out.append(Said(f"{path}: never saved, as only plain files are: "
+                        f"{_names(info['not_carried'])}", warns=True))
+    out += [Said(f"{path}: {copy} is a second copy of {notesedits.copied_from(copy)}, made "
+                 "from another text of it")
+            for copy in (info.get("memory") or {}).get("made") or ()]
+    if not info.get("listed"):
+        out.append(Said(f"{info['name']}: pulled by its repo; it comes home only where a "
+                        "machine has an export row for it"))
+    return out
+
+
+def _of_retired(info: dict) -> list[Said]:
+    """What a clone that is gone left behind; its held files have lines of their own."""
+    waiting = info.get("waiting") or {}
+    if info.get("lost"):
+        return [Said(f"{info['path']}: the clone is gone, and with it what was not pushed: "
+                     f"{_names(waiting)}", warns=True)]
+    waiting = waiting.keys() - {row["path"] for row in info.get("held") or ()}
+    return [Said(f"{info['path']}: the clone is gone, and not pushed yet: "
+                 f"{_names(waiting)}", warns=True)] if waiting else []
+
+
+def _of_hook(hook: dict) -> Said:
+    if not hook.get("on"):
+        return Said(f"session-start hook: off ({hook.get('reason', 'turns not installed')})")
+    if hook.get("last"):
+        return Said(f"session-start hook: on (last fired {_moment(hook['last'])}, "
+                    f"{hook.get('source', '')})")
+    return Said("session-start hook: on (never fired in this VM)")
+
+
+def doctor_lines(env=None) -> list[str]:
+    """The report's texts, as `moxi cloud setup` prints them."""
+    return [line.text for line in report(env)]
 
 
 def read_hook(env=None) -> dict:
@@ -1041,6 +1160,6 @@ def record_hook(env=None, source: str = "") -> None:
 
 
 __all__ = ["BRANCH_PREFIX", "HOOK_FILE", "LOCK_FILE", "PID_FILE", "SPEC_PREFIX",
-           "STATE_FILE", "doctor_lines", "one_pass", "prepare", "read_hook",
-           "read_state", "record_hook", "run_loop", "run_once", "start_background",
+           "STATE_FILE", "Said", "doctor_lines", "one_pass", "prepare", "read_hook",
+           "read_state", "record_hook", "report", "run_loop", "run_once", "start_background",
            "state_path", "stop_watcher", "wait_for_watcher", "watcher_running"]

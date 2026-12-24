@@ -304,21 +304,25 @@ def test_a_staging_run_holds_its_dir_and_cleanup_leaves_it(monkeypatch):
 
 
 def test_discover_skips_another_users_clone_and_the_session_project(monkeypatch):
-    item = notessession.Present("api", "/work/api", types.SimpleNamespace(),
+    item = notessession.Present("api", "/work/api", marker.Marker("api", "2026-01-01"),
                                "acme/api", "https://github.com/acme/api.git")
     monkeypatch.setattr(notessession, "find_present", lambda *a, **k: [item])
     monkeypatch.setattr(watch, "_is_data_repo", lambda *a, **k: False)
     monkeypatch.setattr(session, "read", lambda env=None: session.Record(project=""))
     monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: False)
     found, skipped = watch._discovery()
-    assert found == [] and skipped[os.path.realpath("/work/api")]["reason"] == "clone owned by another user"
+    skip = skipped[os.path.realpath("/work/api")]
+    assert found == [] and skip["reason"] == "clone owned by another user"
+    assert skip["unsaved"] is True
 
     monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: True)
     monkeypatch.setattr(session, "read",
                         lambda env=None: session.Record(project="acme/api"))
     found, skipped = watch._discovery()
     assert found == []
-    assert skipped[os.path.realpath("/work/api")]["reason"] == "the session project clone is never watched"
+    skip = skipped[os.path.realpath("/work/api")]
+    assert skip["reason"] == "the session project clone is never watched"
+    assert "unsaved" not in skip
 
 
 def test_settling_waits_for_stillness_or_the_first_seen_bound(monkeypatch):
@@ -512,17 +516,18 @@ def test_hook_check_uses_turns_interface_two_and_preserves_the_source(monkeypatc
     assert watch.read_hook()["source"] == "startup"
 
 
-def test_doctor_warns_after_a_push_has_been_refused_for_five_minutes(monkeypatch):
+def test_the_watchers_lines_say_since_when_a_push_is_refused(monkeypatch):
     old = "2026-01-01T00:00:00Z"
     monkeypatch.setattr(watch, "read_state", lambda env=None: {
         "since": old, "started_by": "setup", "watching": 1,
-        "clones": {"/work/api": {"path": "/work/api", "held": [],
+        "clones": {"/work/api": {"path": "/work/api", "name": "api", "mark": "", "held": [],
                             "push_error": "denied", "push_error_since": old}}})
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     monkeypatch.setattr(watch, "read_hook", lambda env=None: {
         "on": True, "last": old, "source": "startup"})
     lines = watch.doctor_lines()
-    assert any("push refused for more than five minutes: denied" in line for line in lines)
+    assert any(line.startswith("/work/api: push refused since ") and line.endswith(": denied")
+               for line in lines)
     assert lines[-1].endswith(", startup)")
 
 

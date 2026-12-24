@@ -18,9 +18,9 @@ import time
 import types
 
 import pytest
-from moxi import files
+from moxi import files, modules
 
-from moxi_cloud import cli, marker, notesedits, notestree, session, watch
+from moxi_cloud import cli, doctor, marker, notesedits, notestree, session, watch
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 posix_stop = pytest.mark.skipif(
@@ -261,8 +261,7 @@ def test_a_failed_push_is_tried_again_once_the_minute_is_over(tmp_path, clock, m
     for seconds in (5, 65, 130, 200, 265, 330):
         again, first = at(seconds)
         assert again and first == since
-    assert any("push refused for more than five minutes" in line
-               for line in watch.doctor_lines())
+    assert any("push refused since " in line for line in watch.doctor_lines())
     assert any("1 paths not pushed" in line for line in watch.doctor_lines())
     back(bare)
     assert at(335) == (error, since)
@@ -633,6 +632,294 @@ def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
         assert watch.run_once() is False
 
 
+# -- the doctor's row ---------------------------------------------------------------------
+
+@pytest.fixture
+def said(clock, monkeypatch):
+    """What the doctor's row says while a watcher runs: `said()` is its state and lines."""
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+
+    def read():
+        found = doctor.notes_watcher_row()
+        return found.state, [line.text for line in watch.report()]
+
+    return read
+
+
+def lists(name):
+    """Have the session's catalogue list an export."""
+    path = marker.catalogue_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"made": "2026-01-01T00:00:00Z",
+                                "catalogue": [{"name": name}]}))
+
+
+def test_the_row_is_ok_while_notes_come_home(tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    lists("api")
+    write(clone, "one.md")
+    passes(clone)
+    state, lines = said()
+    assert state == "ok" and len(lines) == 2
+    assert "watching 1 clones, 0 paths not pushed" in lines[0]
+    # A note on its way shows in the count alone.
+    write(clone, "two.md")
+    passes(clone, settle=True)
+    state, lines = said()
+    assert state == "ok" and len(lines) == 2 and "1 paths not pushed" in lines[0]
+
+
+def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
+    _, clone = export(tmp_path)
+    passes(clone)
+    assert doctor.notes_watcher_row().state == "warn"
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    assert doctor.notes_watcher_row().state == "ok"
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name != "secrets" and available(name))
+    passes(clone)
+    found = doctor.notes_watcher_row()
+    assert found.state == "warn" and "off (secrets is not installed)" in found.detail
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_the_row_warns_of_a_last_pass_a_minute_ago(tmp_path, clock, said, monkeypatch,
+                                                   written):
+    _, clone = export(tmp_path)
+    passes(clone)
+    if not written:
+        def full(path, *args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(files, "atomic_write", full)
+    clock.at += 59
+    assert said()[0] == "ok"
+    if not written:
+        passes(clone)
+    clock.at += 1
+    state, lines = said()
+    assert state == "warn" and any("the last pass ended" in line for line in lines)
+    if written:
+        passes(clone)
+        assert said()[0] == "ok"
+
+
+def test_the_row_warns_when_no_pass_ends_after_a_start(tmp_path, clock, said):
+    _, clone = export(tmp_path)
+    watch._write_state(None, {"since": watch._now_stamp(), "passed_at": clock.at - 5})
+    clock.at += 59
+    assert said()[0] == "ok" and "no pass has ended since it started" in said()[1]
+    clock.at += 1
+    assert said()[0] == "warn"
+    passes(clone)
+    assert said()[0] == "ok"
+
+
+def test_the_row_warns_of_a_pass_that_failed(tmp_path, clock, loop, said, monkeypatch):
+    _, clone = export(tmp_path)
+    passes(clone)
+
+    def fails(*args, **how):
+        raise RuntimeError("no luck")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watch, "one_pass", fails)
+        loop(clone, {}, stop_s=1)
+        state, lines = said()
+    assert state == "warn" and "the last pass failed: RuntimeError: no luck" in lines
+    loop(clone, {}, stop_s=1)
+    assert said()[0] == "ok"
+
+
+def test_the_row_warns_of_a_note_that_waits_two_minutes(tmp_path, clock, said, monkeypatch):
+    _, clone = export(tmp_path)
+    write(clone, "one.md")
+    monkeypatch.setattr(watch, "_save", lambda *args, **how: None)
+    passes(clone)
+    for wait_s, state in ((119, "ok"), (1, "warn")):
+        clock.at += wait_s
+        passes(clone)
+        assert said()[0] == state
+    assert said()[1][1].startswith(f"{clone}: not saved for more than two minutes, since ")
+    assert said()[1][1].endswith(": notes/one.md")
+
+
+def test_the_row_warns_of_a_note_written_at_every_look(tmp_path, clock, said, monkeypatch):
+    _, clone = export(tmp_path)
+    write(clone, "one.md")
+    with monkeypatch.context() as patch:
+        patch.setattr(notesedits, "_same_file", lambda path, before: False)
+        passes(clone)
+        for wait_s, state in ((119, "ok"), (1, "warn")):
+            clock.at += wait_s
+            passes(clone)
+            assert said()[0] == state
+    assert said()[1][1].startswith(f"{clone}: not saved for more than two minutes, since ")
+    passes(clone)
+    assert said()[0] == "ok"
+
+
+def test_the_row_warns_of_a_clone_not_read_for_two_minutes(tmp_path, clock, said):
+    _, clone = export(tmp_path)
+    passes(clone)
+    lock = clone / ".git" / "index.lock"
+    for wait_s, state in ((119, "ok"), (1, "warn")):
+        lock.touch()
+        clock.at += wait_s
+        passes(clone, settle=True)
+        assert said()[0] == state
+    line = said()[1][1]
+    assert line.startswith(f"{clone}: not read since ")
+    assert line.endswith(": a git command is running")
+    lock.unlink()
+    passes(clone)
+    assert said()[0] == "ok"
+
+
+def refused_push(tmp_path, bare, clone):
+    away(bare)
+    write(clone, "one.md")
+    passes(clone)
+    return f"{clone}: push refused since "
+
+
+def held_file(tmp_path, bare, clone):
+    write(clone, "held.md", f"token = {token()}\n")
+    passes(clone)
+    return f"{clone}: notes/held.md is held, not saved (dropped: credentials/github-pat)"
+
+
+def nested_repository(tmp_path, bare, clone):
+    git("init", "-q", str(clone / "notes" / "inner"), cwd=clone)
+    git("commit", "-q", "--allow-empty", "-m", "inner", cwd=clone / "notes" / "inner")
+    passes(clone)
+    return f"{clone}: never saved, as only plain files are: notes/inner"
+
+
+def conflict(tmp_path, bare, clone):
+    git("checkout", "-q", "-b", "claude/x", cwd=clone)
+    write(clone, "a.md", "mine\n")
+    commit(clone)
+    git("checkout", "-q", "main", cwd=clone)
+    write(clone, "a.md", "main's\n")
+    commit(clone)
+    subprocess.run(["git", *IDENTITY, "merge", "-q", "claude/x"], cwd=clone,
+                   capture_output=True)
+    passes(clone)
+    return f"{clone}: waiting until git's conflict markers are gone: notes/a.md"
+
+
+def unknown_default(tmp_path, bare, clone):
+    headless(clone)
+    other_branch(tmp_path, clone, bare)
+    git("symbolic-ref", "HEAD", "refs/heads/gone", cwd=bare)
+    passes(clone)
+    return f"{clone}: nothing is saved here: origin doesn't say which"
+
+
+def no_log(tmp_path, bare, clone):
+    git("config", "core.logAllRefUpdates", "false", cwd=clone)
+    (clone / ".git" / "logs" / "HEAD").unlink()
+    passes(clone)
+    return f"{clone}: git keeps no log of HEAD there"
+
+
+def left_lock(tmp_path, bare, clone):
+    lock = clone / ".git" / "index.lock"
+    lock.touch()
+    os.utime(lock, (1_700_000_000, 1_700_000_000))
+    passes(clone)
+    return f"{clone}: git's index.lock was left there"
+
+
+def no_tree(tmp_path, bare, clone):
+    notestree.trees_dir().parent.mkdir(parents=True, exist_ok=True)
+    notestree.trees_dir().write_text("in the way")
+    write(clone, "one.md")
+    passes(clone)
+    return f"{clone}: "
+
+
+def gone_with_its_tree(tmp_path, bare, clone):
+    away(bare)
+    write(clone, "one.md")
+    passes(clone)
+    remove_clone(clone)
+    watch.one_pass(cwd=str(tmp_path))
+    return f"{clone}: the clone is gone, and with it what was not pushed: notes/one.md"
+
+
+def gone_before_the_push(tmp_path, bare, clone):
+    helper = linked(clone)
+    away(bare)
+    write(helper, "one.md")
+    passes(clone)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    passes(clone)
+    return f"{helper}: the clone is gone, and not pushed yet: notes/one.md"
+
+
+def another_users(tmp_path, bare, clone):
+    owned = watch._owned_by_watcher
+    try:
+        watch._owned_by_watcher = lambda path: False
+        passes(clone)
+    finally:
+        watch._owned_by_watcher = owned
+    return f"{clone}: clone owned by another user"
+
+
+@pytest.mark.parametrize("arrange", [
+    refused_push, held_file, nested_repository, conflict, unknown_default, no_log, left_lock,
+    no_tree, gone_with_its_tree, gone_before_the_push, another_users],
+    ids=lambda arrange: arrange.__name__)
+def test_the_row_warns_at_once(tmp_path, clock, said, arrange):
+    bare, clone = export(tmp_path)
+    expected = arrange(tmp_path, bare, clone)
+    lines = watch.report()
+    assert any(line.warns and line.text.startswith(expected) for line in lines), lines
+    assert said()[0] == "warn" and not any("two minutes" in line.text for line in lines)
+
+
+def test_a_held_file_has_no_line_of_a_wait(tmp_path, clock, said):
+    _, clone = export(tmp_path)
+    held_file(tmp_path, None, clone)
+    clock.at += 200
+    passes(clone)
+    state, lines = said()
+    assert state == "warn" and not any("two minutes" in line for line in lines)
+    assert "1 paths not pushed" in lines[0]
+
+
+def test_a_second_copy_has_a_line_and_does_not_warn(tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    git("branch", "older", cwd=clone)
+    write(clone, "a.md", "newer\n")
+    commit(clone)
+    passes(clone)
+    git("checkout", "-q", "older", cwd=clone)
+    write(clone, "a.md", "mine\n")
+    passes(clone)
+    state, lines = said()
+    assert state == "ok" and any("notes/a.copy-2.md is a second copy of notes/a.md" in line
+                                 for line in lines)
+
+
+def test_a_clone_no_catalogue_lists_has_a_line_and_does_not_warn(tmp_path, clock, said):
+    _, clone = export(tmp_path)
+    line = ("api: pulled by its repo; it comes home only where a machine has an export row "
+            "for it")
+    passes(clone)
+    assert said()[0] == "ok" and line in said()[1]
+    lists("web")
+    passes(clone)
+    assert line in said()[1]
+    lists("api")
+    passes(clone)
+    assert line not in said()[1]
+
+
 # -- the watcher's own work tree ----------------------------------------------------------
 
 def rows(state):
@@ -990,6 +1277,21 @@ def test_a_lost_state_puts_no_older_text_over_a_newer_one(tmp_path, monkeypatch,
     passes(clone)
     assert held_texts(bare) == {branches(bare)[0]: {
         "a.md": "hello", "one.md": "second", "one.copy-2.md": "first"}}
+
+
+def test_trees_removed_with_the_state_leave_a_clone_that_is_saved(tmp_path):
+    """The environment script's last step removes the trees and leaves git's entries."""
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    first = row(passes(clone), clone)["id"]
+    lose_state("missing")
+    shutil.rmtree(notestree.trees_dir())
+    assert first in git("worktree", "list", cwd=clone)
+    write(clone, "two.md")
+    info = row(passes(clone), clone)
+    assert info["id"] != first and "reason" not in info and info["waiting"] == {}
+    assert held_texts(bare)[watch.BRANCH_PREFIX + info["id"]] == {
+        "a.md": "hello", "one.md": "written", "two.md": "written"}
 
 
 def test_a_tree_lost_before_its_commit_is_filled_again(tmp_path, clock):
