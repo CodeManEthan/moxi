@@ -148,6 +148,32 @@ def test_a_cut_shard_that_cannot_split_and_an_unsplittable_cut_run_detached(repo
     assert planned.owed[0] == precheck.Part("static:tags", "static", detached=True)
 
 
+@pytest.mark.parametrize("entry", [{"ok": True}, {"ok": False},
+                                   {"ok": False, "cut": True}])
+def test_a_recorded_part_for_a_step_the_check_has_not_still_reads_and_is_not_owed(
+        repo, capsys, entry):
+    assert "renames" not in check.STATIC_STEPS
+    given = handed(repo)
+    given.append(part(repo, "static:renames", {"kind": "static", "step": "renames", **entry}))
+    assert precheck.plan(repo, "main", given).owed == ()
+    assert precheck.show(repo, "main", given, json_output=True) == 0
+    assert json.loads(capsys.readouterr().out)["passed"] is True
+    owing = [one for one in given if one["part"] != "static:tags"]
+    with pytest.raises(precheck.PrecheckError, match="does not owe"):
+        precheck.run(repo, "main", owing, "static:renames", bound_s=None,
+                     json_output=False)
+
+
+def test_a_plan_with_a_step_the_record_has_no_part_for_owes_that_step(repo, monkeypatch):
+    """A record made by this plan, read by a plan whose step list holds one more step:
+    that step is owed, and the record's own parts still read as passed."""
+    given = handed(repo)
+    monkeypatch.setattr(check, "STATIC_STEPS", (*check.STATIC_STEPS[:4], "renames",
+                                                *check.STATIC_STEPS[4:]))
+    assert precheck.plan(repo, "main", given).owed == (
+        precheck.Part("static:renames", "static"),)
+
+
 # --- show ------------------------------------------------------------------------------
 
 
