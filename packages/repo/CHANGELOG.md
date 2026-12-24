@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows, a program named without a folder is looked up on `PATH` by the git hook
+  runner, as on Linux and macOS. Programs start with the environment the command was
+  given: a git hook piece's `ctx.git` gives git a copy of it.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
   with the same arguments, results and exceptions. A git in the current folder is never
   started on Windows, and a background process opens no console window for each one there.

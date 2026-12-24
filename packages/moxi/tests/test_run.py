@@ -191,6 +191,33 @@ def test_moxi_run_is_the_gate(demo, capsys):
     assert cli.main(["run"]) == 2
 
 
+def test_the_command_starts_with_a_copy_of_the_gate_s_environment(demo, monkeypatch):
+    seen = []
+    real = subprocess.Popen
+
+    def popen(argv, *args, **options):
+        seen.append(options.get("env"))
+        return real(argv, *args, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setenv("MOXI_GATE_NOTE", "from-the-gate")
+    assert run.main(["--record", "demo/snapshot", "--", PY, "-c", "pass"]) == 0
+    assert seen[0] == dict(os.environ) and seen[0] is not os.environ
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the variable is put on Windows only")
+def test_the_gate_s_command_doesn_t_hold_what_the_gate_put_for_itself(demo):
+    holds = ("import os, sys; sys.exit(3 if 'NoDefaultCurrentDirectoryInExePath' in "
+             "os.environ else 0)")
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    done = subprocess.run([PY, "-P", "-m", "moxi", "run", "--record", "demo/snapshot", "--",
+                           PY, "-I", "-c", holds], capture_output=True, text=True,
+                          timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
+    assert [r["exit"] for r in lines()] == [0]
+
+
 # -- the switch, against moxi.config in every state --------------------------------------
 
 def settings():

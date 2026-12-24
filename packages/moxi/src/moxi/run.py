@@ -528,7 +528,7 @@ def _once(args: Args, stopper: _Stopper) -> tuple[int, float]:
 
     start, mono = time.time(), time.monotonic()
     log = _Log(Path(args.log)) if args.log else None
-    options: dict = {}
+    options: dict = {"env": dict(os.environ)}
     if log is not None:
         options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if _WINDOWS:
