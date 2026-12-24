@@ -37,13 +37,11 @@ def _log(state: Path) -> list[str]:
         return []
 
 
-#: The mark of a reach that asks `claude`: it runs the plugin list only where it can kill
-#: the command's whole process group at the bound, so on Windows the reach reads None.
+#: A reach that kills a shell stand-in's process group. Windows ends the job instead,
+#: in test_the_reach_is_none_past_its_bound_and_ends_a_hanging_claude_and_its_child.
 ASKS_CLAUDE = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows: no POSIX process groups (os.killpg), so the reach never runs claude "
-           "there and reads None, which test_the_reach_is_none_without_posix_process_groups "
-           "covers")
+    os.name != "posix",
+    reason="the stand-in is a shell script and the child is read from /proc")
 
 @pytest.fixture
 def placed(turns_env, claude_root):
@@ -834,7 +832,6 @@ def _name_in_endpoint_file(placed: Path, command: str) -> None:
     (placed / "moxi-turns" / "endpoint.json").write_text(json.dumps({"command": command}))
 
 
-@ASKS_CLAUDE
 def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, fake_claude):
     _runner_listed(fake_claude, enabled=True)
     claude_setup.write_endpoint_file()
@@ -845,7 +842,6 @@ def test_the_reach_is_start_with_the_runner_and_a_current_endpoint_json(placed, 
     assert claude_setup.reach() == "start"
 
 
-@ASKS_CLAUDE
 def test_the_reach_is_setup_when_the_install_would_fix_it(placed, fake_claude):
     claude_setup.write_endpoint_file()
     _runner_listed(fake_claude, scope="project")
@@ -901,7 +897,27 @@ def test_the_reach_is_none_past_its_bound_and_kills_a_child_holding_the_pipes(
     assert not _alive(child)
 
 
+HELD_CLAUDE_WINDOWS = """\
+import os, subprocess, sys
+state = os.environ["FAKE_CLAUDE_DIR"]
+subprocess.Popen(
+    [sys.executable, "-c",
+     "import os, time; p = os.path.join(os.environ['FAKE_CLAUDE_DIR'], 'child');"
+     "open(p, 'w', encoding='utf-8').write(str(os.getpid())); time.sleep(60)"],
+    close_fds=False)
+with open(os.path.join(state, "self"), "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+"""
+
+
 def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        import psutil
+
+        try:
+            return psutil.Process(pid).is_running()
+        except psutil.Error:
+            return False
     try:
         stat_line = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
@@ -930,12 +946,50 @@ def test_the_reach_is_none_when_endpoint_json_names_another_executable(placed, f
     assert claude_setup.reach() is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows asks claude through the core's run")
 def test_the_reach_is_none_without_posix_process_groups(placed, fake_claude, monkeypatch):
     _runner_listed(fake_claude)
     claude_setup.write_endpoint_file()
-    monkeypatch.delattr(os, "killpg", raising=False)            # none on Windows
+    monkeypatch.delattr(os, "killpg", raising=False)
     assert claude_setup.reach() is None
     assert "plugin list --json" not in _log(fake_claude)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the job that ends a hanging claude is Windows")
+def test_the_reach_is_none_past_its_bound_and_ends_a_hanging_claude_and_its_child(
+        placed, fake_claude):
+    """A `claude` that sleeps, and a child of it that keeps the output open, are both
+    gone once the bound passes, and the reach has an answer."""
+    import time
+
+    from moxi_dev.testing import console_script
+
+    exe = Path(shutil.which("claude"))
+    console_script(exe.parent, "claude", HELD_CLAUDE_WINDOWS)
+    claude_setup.write_endpoint_file()
+    began = time.monotonic()
+    assert claude_setup.reach(timeout_s=3.0) is None
+    elapsed = time.monotonic() - began
+    assert 2.5 <= elapsed < 12.0
+    self_pid = int((fake_claude / "self").read_text())
+    child = int((fake_claude / "child").read_text())
+    deadline = time.monotonic() + PROC_WAIT_S
+    while (_alive(self_pid) or _alive(child)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(self_pid)
+    assert not _alive(child)
+
+
+def test_the_reach_is_none_when_the_named_claude_is_not_there(placed, monkeypatch, tmp_path):
+    """A `claude` the reach was told about, which is not on disk, answers at once."""
+    import time
+
+    missing = tmp_path / ("claude.exe" if os.name == "nt" else "claude")
+    monkeypatch.setattr(claude_setup, "_claude", lambda: str(missing))
+    claude_setup.write_endpoint_file()
+    began = time.monotonic()
+    assert claude_setup.reach(timeout_s=5.0) is None
+    assert time.monotonic() - began < 2.0
 
 
 def _tree(*roots: Path) -> dict:
@@ -947,7 +1001,6 @@ def _tree(*roots: Path) -> dict:
     return out
 
 
-@ASKS_CLAUDE
 def test_the_reach_writes_nothing(turns_env, placed, fake_claude, claude_root):
     from moxi.paths import Layout
 
