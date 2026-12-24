@@ -104,7 +104,7 @@ def test_a_page_keeps_the_modules_that_take_it_out_of_the_band_and_a_wrong_value
     assert _one(_ok(home=True, band_unless=["sessions"]))["band_unless"] is None
 
 
-@pytest.mark.parametrize("home_as", ["main", "row"])
+@pytest.mark.parametrize("home_as", ["main", "row", "agents", "projects", "tools", "log"])
 def test_a_home_block_keeps_its_home_as_and_order(home_as):
     kept = _one(_ok(home=True, home_as=home_as, order=10))
     assert (kept["home_as"], kept["order"], kept["group"]) == (home_as, 10, None)
@@ -132,12 +132,32 @@ def test_a_home_as_that_does_not_fit_refuses_the_component(decl, reason):
 
 
 @pytest.mark.parametrize("about", ["session", "harness"])
-def test_a_facts_component_and_a_row_keep_what_they_are_about(about):
+def test_a_facts_component_and_a_row_keep_what_they_are_about_as_a_list(about):
     facts = _one(_ok(home=True, home_as="facts", about=about, order=40))
-    assert (facts["home_as"], facts["about"], facts["order"]) == ("facts", about, 40)
+    assert (facts["home_as"], facts["about"], facts["order"]) == ("facts", [about], 40)
     assert _one(_ok(home=True, home_as="facts", about=about))["order"] == 500
     row = _one(_ok(home=True, home_as="row", about=about))
-    assert (row["home_as"], row["about"]) == ("row", about)
+    assert (row["home_as"], row["about"]) == ("row", [about])
+
+
+@pytest.mark.parametrize("home_as", ["facts", "row", "agents", "projects", "tools", "log"])
+def test_about_may_list_both_kinds_in_the_order_given(home_as):
+    kept = _one(_ok(home=True, home_as=home_as, about=["session", "harness"]))
+    assert kept["about"] == ["session", "harness"]
+    assert _one(_ok(home=True, home_as=home_as, about=["harness"]))["about"] == ["harness"]
+
+
+def test_a_refused_component_carries_its_title_and_the_home_as_it_declared():
+    _, refused = check_components("usage", {"today": _ok(home=True, home_as="tools", about="project"),
+                                            "later": _ok(title="two\nlines", home=True, home_as="row"),
+                                            "odd": _ok(home=True, home_as="side", place="inline")},
+                                  has_page=True, assets=ASSETS)
+    by_name = {item["name"]: item for item in refused}
+    assert (by_name["today"]["title"], by_name["today"]["home_as"]) == ("Today", "tools")
+    assert (by_name["later"]["title"], by_name["later"]["home_as"]) == (None, "row")
+    assert (by_name["odd"]["title"], by_name["odd"]["home_as"]) == ("Today", None)
+    _, refused = check_components("usage", {"today": _ok()}, has_page=False, assets=ASSETS)
+    assert (refused[0]["title"], refused[0]["home_as"]) == ("Today", None)
 
 
 def test_a_component_with_no_about_carries_none():
@@ -151,10 +171,13 @@ def test_a_component_with_no_about_carries_none():
     (_ok(home=True, home_as="facts", about=None), "reports facts on Home but has no about"),
     (_ok(home=True, home_as="facts", about="project"), "its about is 'project', not one of harness, session"),
     (_ok(home=True, home_as="row", about="Session"), "its about is 'Session'"),
-    (_ok(home=True, home_as="row", about=["session"]), "its about is"),
-    (_ok(home=True, home_as="main", about="session"), "not a facts or row component on Home"),
-    (_ok(home=True, about="session"), "not a facts or row component on Home"),
-    (_ok(about="harness"), "not a facts or row component on Home"),
+    (_ok(home=True, home_as="row", about=[]), "its about is []"),
+    (_ok(home=True, home_as="row", about=["session", "project"]), "its about is"),
+    (_ok(home=True, home_as="row", about=["session", "session"]), "names a kind twice"),
+    (_ok(home=True, home_as="row", about={"session": True}), "its about is"),
+    (_ok(home=True, home_as="main", about="session"), "not a facts, row or section component on Home"),
+    (_ok(home=True, about="session"), "not a facts, row or section component on Home"),
+    (_ok(about="harness"), "not a facts, row or section component on Home"),
     (_ok(home_as="facts", about="session"), "not a block placed at home"),
     (_ok(home=True, home_as="facts", about="session", place="inline"), "not a block placed at home"),
 ])

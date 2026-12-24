@@ -25,6 +25,8 @@ COMPONENTS = {
   name sorts first).
 - `home_as: "facts"` draws nothing. It reports facts about things another module's row
   draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
+- `home_as` `"agents"`, `"projects"`, `"tools"` or `"log"` is a component in one of the
+  desk's sections; see [The desk layout](#the-desk-layout).
 - Without `home_as`, a block with `home: True` is shown on the Modules page, under its
   module's Components, at `/m/ui/modules/<module>/components`.
 
@@ -33,11 +35,14 @@ word, the component is refused and the Modules page says why. `order` is a whole
 from 0 to 999; a missing or wrong one reads as 500.
 
 `about` says what kind of key facts are joined by: `session` (a session's claim,
-`<harness>/<session id>`) or `harness` (a harness's name). A `facts` component must
-carry one, to say what its facts are about. A `row` component may, to say it draws
-things of that kind and takes facts about them.
-Another word, an `about` on any other component, or a `facts` component without one is
-refused, and the Modules page says why.
+`<harness>/<session id>`) or `harness` (a harness's name), or a list of both,
+`["session", "harness"]`. A `facts` component must carry one, to say what its facts are
+about. A `row` or section component may, to say it draws things of those kinds and takes
+facts about them. The modules list sends it as a list, a single word as a list of one.
+Another word, an empty list, a list that names a kind twice, an `about` on any other
+component, or a `facts` component without one is refused, and the Modules page says why.
+A refused component's entry in the modules list carries its `title` and the `home_as` it
+declared, each null where it doesn't hold, so Home can say it couldn't read it.
 
 The `order` scale for a main piece: under 100 for a piece that is the reason most people
 open Moxi. A row's `order` is only its place among the rows; the shell's own Health row is
@@ -107,6 +112,8 @@ this.dispatchEvent(new CustomEvent("moxi-home-row", {
 | `opens` | Optional. `true`: a click on the row opens the component in place. |
 | `open` | Optional, with `opens`: the row is shown opened with no click. |
 | `bare` | Optional, with `open`: Home draws no line, and the component draws its own heading. |
+| `also` | Optional. `{text, href}`: one plain line, with a link, about what the component holds that is not counted, such as `125 jobs and 66 switches also wait on the Rounds page`. |
+| `unread` | Optional. `true`: the component could not read what it reports from. |
 
 What Home does with it:
 
@@ -197,20 +204,6 @@ without a one-line `label` or a number for `value`, as it leaves out a part with
 text. An optional field of the wrong type reads as absent, the rest of the item or figure
 is kept. Figures never take a state colour: say what is wrong in an item's words.
 
-### `needs-drawn`
-
-`needs-drawn` is the boolean attribute Home sets on a row component whose items it draws,
-each once, in a group of what needs the user. While it is set the component leaves out of
-its own drawing every thing it sent as an item, by key, and draws the rest as before.
-Declare it among the component's `attributes`, as `open` is:
-
-```python
-"attributes": {"open": {"type": "bool"}, "needs-drawn": {"type": "bool"}},
-```
-
-This Home draws no such group and sets the attribute on no component, so a component
-that declares it draws as it does without it.
-
 ### The `needs` scale
 
 | `needs` | when |
@@ -222,6 +215,14 @@ that declares it draws as it does without it.
 
 Use the number that fits and no other; a row that reports `needs` for something that can
 wait pushes down the rows that cannot.
+
+On the desk layout each value has one place:
+
+| `needs` | where it goes on the desk |
+|---|---|
+| above 0 and under 30 | counted: each item is one in the count line's number and one in its list; a report with no items is one item made from its line |
+| 30 to 39 | the count line's failing words: the report's heavy parts, or its line when none is heavy |
+| 40 or more | an item that names a harness goes to that harness's facts, as a note; the rest show on the module's page and on the phone only |
 
 ### On the phone
 
@@ -263,6 +264,9 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |
+| `figures` | Optional. At most 6, each in a row figure's shape: a session's context. |
+| `work` | Optional. `{text, href?}`: the one line of what the thing works on, and where it links. |
+| `since` | Optional. An ISO time: when the thing's current state began. |
 
 Each report replaces the component's last; `null`, or no event yet, is nothing to report.
 A fact without a key, a second fact for a key, and a fact left with no field are left out.
@@ -275,15 +279,52 @@ What Home does with them:
   first.
 - **Handed as data.** Home sets the result as the `facts` property of every row component
   whose `about` is the same kind: an object by key, each value
-  `{name?, mark?, words?, figures?}`, with no prototype. It sets it once the component is
+  `{name?, mark?, words?, figures?, work?, since?, notes?}`, with no prototype. A component
+  whose `about` lists both kinds gets one object with the keys of both, which never meet. It sets it once the component is
   placed, `{}` while there are no facts, and again each time the facts change; a report
   that changes nothing sets nothing.
-- **A harness's figures.** For `about: "harness"`, each key also gets `figures`: every
-  figure of every row report that names that harness, in the rows' order.
+- **A harness's figures.** For `about: "harness"`, each key also gets `figures`: after any
+  a facts component gave, every figure of every row report that names that harness, in the
+  rows' order; and `notes`: every item at `needs` 40 or more that names it.
 
 The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
 Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
 name. With no fact for a thing it draws what it would without facts.
+
+## The desk layout
+
+On the desk, while an installed component declares `home_as: "tools"`, Home is the desk
+layout. Without one, and always on the phone, Home is the main spot and the rows as above.
+From the top, at most 1120 px wide:
+
+- **The title and the count line**: `12 running · 6 need you · 2 jobs running, 110 waiting ·
+  3 checks failing`.
+  - *N running* is the sum of the `tools` components' count figures that name a harness.
+  - *N need you* shows only above 0. It is a button: it opens the counted items in place,
+    under the line, and a second click closes them. The list is closed when the page opens.
+  - *Jobs* are the `tools` components' count figures that name no harness, as
+    `value label`, leaving out those at 0.
+  - *Failing words* come from a report at `needs` 30 to 39. When the component opens, a
+    click shows it under the line; else they link to its module's page.
+  - *couldn't read X* names each row or section component the shell refused, whose script
+    did not load, or whose last report says `unread`, with a link to the Modules page. A
+    component that has sent nothing is not named: no report means nothing to report.
+  - With nothing at all: `Nothing running · Nothing needs you`.
+- **The main spot.**
+- **The sections**, in this order: `agents`, `projects`, `tools`, `log`, each component in
+  it by `order`, shown at the column's full width with nothing drawn around it: it draws
+  its own heading. A section with no component is left out. A section component reports
+  with `moxi-home-row` as a row does, and Home reads its report for the count line only.
+
+Rows draw no line on the desk. They are placed and kept hidden, and reach the page only
+through the count line: their counted items, their failing words, and their figures and
+items that name a harness.
+
+**The list** holds exactly the items the number counts, grouped by component in `order`,
+each group with its title and its count. Each item has the amber diamond, its title,
+its words, its `detail` and, with an `href`, Open. A group of more than 10 shows the first
+10 and `Show N more`. The list ends with each report's `also` line, apart from the groups
+and never counted; with nothing counted there is no button and no list.
 
 ## The Health row
 
