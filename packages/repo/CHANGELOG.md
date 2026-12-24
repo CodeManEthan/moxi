@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `outgoing`, in interface 4, lists the commits a push sends, from the branches and tags
+  its address lists; `in_parts` hands them out 200 at a time and says how far it is;
+  `read_added` takes `url=`.
+- A git hook piece's `ctx.git` ends the whole process tree at its time limit on Windows.
+- The record of a push that ran out of 32 minutes gives the command to push once by
+  hand.
 - The committer no longer stops on a tracked folder replaced by a link, or on a pass with
   tens of thousands of new files. Tracked paths under a folder that is now a link (or a
   junction) leave the pass's index, with nothing on disk touched or followed, so the

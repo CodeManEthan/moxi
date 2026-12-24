@@ -813,6 +813,11 @@ urgent messages first in their answers. Each says why it came first, how old it 
 whether it may repeat because an earlier answer was cut before the connector wrote it.
 `agents` takes no mail, but says how many late replies and urgent messages wait.
 
+In the text of an answer, each message is a heading line (`From planner@proj-a, 5
+minutes ago, msg 412:`), its text indented two spaces line by line, and one closing
+line, `End of msg 412.`, back at the left margin. Only lines at the margin are comms'
+own. The structured value keeps each message's text as it was written.
+
 `check_messages` reads the remaining unread mail newest first by default. Set `order` to
 `oldest` for the earlier order. Its answer gives each message's age, the page's age
 range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`

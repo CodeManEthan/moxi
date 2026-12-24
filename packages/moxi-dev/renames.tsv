@@ -8185,6 +8185,8 @@ rounds	packages/rounds/src/moxi_rounds/settings.py	if any(part in (".", "..") fo
 rounds	packages/rounds/src/moxi_rounds/settings.py	at = part.find("[")	keep	find	find
 rounds	packages/rounds/src/moxi_rounds/settings.py	end = part.find("]", end)	keep	find	find
 rounds	packages/rounds/src/moxi_rounds/settings.py	at = part.find("[", end + 1)	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/start_lines.py	self._indexed.set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/start_lines.py	self.done.set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	_named: set[tuple] = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	_said: set[str] = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/watching.py	return any(matched(pattern[1:], parts[n:]) for n in range(len(parts) + 1))	keep	any	any
@@ -9433,6 +9435,7 @@ rounds	packages/rounds/tests/test_step_launch.py	marks = {f"req-{step}": {"round
 rounds	packages/rounds/tests/test_step_launch.py	marks["req-claimed"] = {"round": ROUND, "stage": None, "step": "build"}	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	assert found["req-verify-build"] == {"round": ROUND, "step": "verify-build",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "step": "verify-build", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	mark = {"round": ROUND, "stage": "B1", "step": "verify-build"}	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	marks = {f"req-{step}": {"round": ROUND, "stage": "B1", "step": step}	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	assert found[f"req-{REVIEW}"] == {"round": ROUND, "step": REVIEW, "stage": "B1",	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
@@ -9643,3 +9646,4 @@ moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup
 moxi	packages/moxi/tests/test_config_fence.py	code, _, err = run(capsys, "config", "set", "demo", "rows.backup", "locked")	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	got, out, err = run(capsys, "config", "set", "demo", "rows.backup", "tar")	keep	set	set
 moxi	packages/moxi/tests/test_config_fence.py	config.judged("demo", "rows.backup", "set", "tar")	keep	set	set
+moxi	packages/moxi/tests/test_config_fence.py	config.change_table("demo", "rows.backup", "set", "tar", by="cli")	keep	set	set

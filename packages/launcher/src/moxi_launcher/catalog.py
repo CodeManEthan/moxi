@@ -3956,9 +3956,10 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
                     memo[(i, first_position_seen)] = memo[(i + 2, first_position_seen)]
                     continue
                 # The next word has two readings: this flag's value, or a flag of its
-                # own. Keep the answer for each start so later branches reuse it.
-                memo[(i, first_position_seen)] = (
-                    *memo[(i + 2, first_position_seen)], *next_issues)
+                # own. Keep the answer for each start so later branches reuse it, each
+                # issue once: both readings share most of their issues.
+                memo[(i, first_position_seen)] = tuple(dict.fromkeys((
+                    *memo[(i + 2, first_position_seen)], *next_issues)))
                 continue
             if class_ in {"optional", "several"} and attached is not None:
                 memo[(i, first_position_seen)] = next_issues
@@ -4188,7 +4189,8 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
                 known.update(row_.aliases)
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
-            if mode == "acp" and spelling.flag == "--mode" and "--mode" not in help_.others:
+            if mode == "acp" and spelling.flag in ("--mode", "--model") \
+                    and spelling.flag not in help_.others:
                 continue  # turns' ACP host's own flag, not the harness's
             expected.add(spelling.flag)
     shapes = help_flag_shapes(text)

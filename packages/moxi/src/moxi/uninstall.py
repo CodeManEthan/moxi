@@ -468,7 +468,7 @@ def uninstall_command(dist: str) -> list[str]:
     uv = shutil.which("uv")
     if uv is not None:
         return [uv, "pip", "uninstall", "--python", sys.executable, dist]
-    return [sys.executable, "-m", "pip", "uninstall", "-y", dist]
+    return [sys.executable, "-P", "-m", "pip", "uninstall", "-y", dist]
 
 
 def without(reqs: list, module: str) -> list:

@@ -1038,28 +1038,30 @@ def _table_items(found) -> tuple[list[dict], bool]:
     key's shape, named `<table>.<row>`, with `table_title`, `table_line`, `table_file`
     and `applies` from the hook, and the row's `warning` and `refused` (null when it
     gives none), `clear_only` (false when it gives none) and `install` (null: a row is
-    no install question). A table whose hook can't run or whose file can't be read is
-    one item named by the table, holding `table_title`, `table_line`, `table_file`,
-    `table_error` and `table_fix` in place of its rows; the bool is true when some table
-    is."""
+    no install question). A table whose hook can't run, can't name its file (`_table_file`)
+    or whose file can't be read is one item named by the table, holding `table_title`,
+    `table_line`, `table_file`, `table_error` and `table_fix` in place of its rows; the
+    bool is true when some table is."""
     from . import config
 
     env = os.environ
     try:
         hooks = config.table_hooks(found)
     except config.ConfigError as exc:
-        return [_table_error(table, None, exc, env) for table in found.config_tables], True
+        return [_table_error(table, None, exc) for table in found.config_tables], True
     out: list[dict] = []
     failed = False
     for table, hook in hooks.items():
+        named = None
         try:
+            named = _table_file(hook, table, env)
             rows = list(hook.keys(env))
         except config.ConfigError as exc:
-            out.append(_table_error(table, hook, exc, env))
+            out.append(_table_error(table, hook, exc, named))
             failed = True
             continue
         head = {"table_title": hook.title, "table_line": hook.line,
-                "table_file": str(hook.file(env)), "applies": hook.applies}
+                "table_file": named, "applies": hook.applies}
         for row in rows:
             item = {"name": f"{table}.{row['name']}"}
             item.update({field: _plain_json(row.get(field, default))
@@ -1073,13 +1075,26 @@ def _table_items(found) -> tuple[list[dict], bool]:
     return out, failed
 
 
-def _table_error(table: str, hook, exc, env) -> dict:
+def _table_file(hook, table: str, env) -> str:
+    """The file table `table`'s hook `hook` names. A held lock or a `ValueError` from its
+    `file` is raised as the `ConfigError` a change of a row would give
+    (`moxi.config.change_table`); a `ConfigError` passes through."""
+    from . import config, files
+
+    try:
+        return str(hook.file(env))
+    except (files.LockTimeout, ValueError) as exc:
+        raise config._edit_refused(exc, None, table) from None
+
+
+def _table_error(table: str, hook, exc, named: str | None = None) -> dict:
     """The one item that stands for table `table` when its hook can't run (`hook`
-    None) or its file can't be read."""
+    None), can't name its file or its file can't be read: its file is `named`, the file
+    the hook named, else the one the refusal `exc` names."""
     return {"name": table,
             "table_title": table if hook is None else hook.title,
             "table_line": None if hook is None else hook.line,
-            "table_file": exc.file if hook is None else str(hook.file(env)),
+            "table_file": exc.file if named is None else named,
             "table_error": exc.problem, "table_fix": exc.fix}
 
 

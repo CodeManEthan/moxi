@@ -29,15 +29,13 @@ write. It works the change out once from the file as it is (`moxi.config.judged`
 
 Without the launcher, with one too old, with words longer than the launcher takes
 (`words_limit()`) or a value that begins with `-`, nothing is asked: the refusal gives the
-operator's own command, quoted for this system's shell (`shown`).
+operator's own command, as one line for this system's shell
+(`moxi.terminal.pasted_line`).
 
 These checks guide agents that follow their rules; they are not a security boundary.
 """
 
 from __future__ import annotations
-
-import re
-import sys
 
 #: The module the core asks through, the interface it needs, and the name the core's own
 #: requests are kept under.
@@ -94,8 +92,8 @@ def gate(module: str, key: str, op: str, value, *, argv: list[str],
         text = (f"{module}'s settings keep some changes for the operator, and Moxi can't "
                 f"say whether this is one: {exc.problem}. So nothing has changed, and "
                 "nothing was asked. Ask them to run, at their own terminal:\n"
-                + shown(argv))
-        return Gate(go=False, code=codes.REFUSED, text=text, fix=shown(argv))
+                + terminal.pasted_line(argv))
+        return Gate(go=False, code=codes.REFUSED, text=text, fix=terminal.pasted_line(argv))
     except config.ConfigError as exc:
         # A value or a file the change itself refuses: left to the change. A file held
         # locked can't be judged now, so anyone else's change isn't written now either.
@@ -197,6 +195,7 @@ def _value(value, *, is_set: bool) -> str:
 def _asked(api, what: str, argv: list[str], approval) -> Gate:
     """The text of a request that was made (exit 75), or of one no door took (exit 3)."""
     from . import exit as codes
+    from .terminal import pasted_line
 
     outcome = getattr(approval, "outcome", None)
     lines = [str(line) for line in getattr(approval, "lines", ()) or ()]
@@ -213,18 +212,19 @@ def _asked(api, what: str, argv: list[str], approval) -> Gate:
     if _typed_yes_works(api):
         text.append(f"They can say yes to you here. Then run: moxi launcher answer {rid} "
                     'yes --said "THEIR WORDS"')
-    text.append(_lines("Or they run it at their own terminal: ", argv))
-    text.append(_lines("After a yes, run: ", after))
-    return Gate(go=False, code=codes.TEMPFAIL, text="\n".join(text), fix=shown(after))
+    text.append("Or they run it at their own terminal: " + pasted_line(argv))
+    text.append("After a yes, run: " + pasted_line(after))
+    return Gate(go=False, code=codes.TEMPFAIL, text="\n".join(text), fix=pasted_line(after))
 
 
 def _not_asked(what: str, argv: list[str], reason: str) -> Gate:
     """The refusal where nothing can ask the operator (exit 3)."""
     from . import exit as codes
+    from .terminal import pasted_line
 
     text = (f"{what} is for the operator, and nothing can ask them from here ({reason}). "
-            "Ask them to run, at their own terminal:\n" + shown(argv))
-    return Gate(go=False, code=codes.REFUSED, text=text, fix=shown(argv))
+            "Ask them to run, at their own terminal:\n" + pasted_line(argv))
+    return Gate(go=False, code=codes.REFUSED, text=text, fix=pasted_line(argv))
 
 
 def _use(api, module: str, key: str, request: str, digest: str, judged) -> Gate:
@@ -285,79 +285,3 @@ def _line(exc: BaseException) -> str:
     text = str(exc).strip().splitlines()
     return text[0] if text else type(exc).__name__
 
-
-# -- a command shown to the person ----------------------------------------------------------
-
-_PS_BARE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-/\\]*")
-#: The quotes PowerShell ends a single-quoted string at: the straight one and the curly
-#: and low ones.
-_PS_SINGLE = "'\u2018\u2019\u201a\u201b"
-
-
-def shown(argv: list[str], *, windows: bool | None = None) -> str:
-    """`argv` quoted for this system's shell: POSIX sh, or PowerShell on Windows. Windows
-    PowerShell 5.1 passes some words to a program otherwise than PowerShell 7 does; where
-    `argv` holds one, the line for 5.1 follows on a line of its own."""
-    lines = shown_lines(argv, windows=windows)
-    return "\n".join(lines)
-
-
-def shown_lines(argv: list[str], *, windows: bool | None = None) -> list[str]:
-    """`shown`'s lines: one, or on Windows with a word 5.1 would change
-    (`_changed_by_5_1`), the line for PowerShell 7 and the line for Windows PowerShell
-    5.1, each named."""
-    import shlex
-
-    windows = sys.platform == "win32" if windows is None else windows
-    if not windows:
-        return [shlex.join(argv)]
-    seven = _powershell(argv, legacy=False)
-    if not any(_changed_by_5_1(word) for word in argv):
-        return [seven]
-    return [f"in PowerShell 7: {seven}",
-            f"in Windows PowerShell 5.1: {_powershell(argv, legacy=True)}"]
-
-
-def _lines(lead: str, argv: list[str]) -> str:
-    lines = shown_lines(argv)
-    if len(lines) == 1:
-        return lead + lines[0]
-    return lead.rstrip() + "\n" + "\n".join(lines)
-
-
-def _powershell(argv: list[str], *, legacy: bool) -> str:
-    """`argv` as a PowerShell line. `legacy` writes a word Windows PowerShell 5.1 would
-    change (`_changed_by_5_1`) as it has to stand on the program's command line, where 5.1
-    puts it as it is (`_crt_quoted`)."""
-    words = []
-    for position, word in enumerate(argv):
-        if position == 0 and _PS_BARE.fullmatch(word):
-            words.append(word)
-            continue
-        if position and _PS_BARE.fullmatch(word) and not word.startswith("-"):
-            words.append(word)
-            continue
-        if legacy and _changed_by_5_1(word):
-            word = _crt_quoted(word)
-        quoted = "".join(ch * 2 if ch in _PS_SINGLE else ch for ch in word)
-        words.append(("& " if position == 0 else "") + f"'{quoted}'")
-    return " ".join(words)
-
-
-def _changed_by_5_1(word: str) -> bool:
-    """Whether Windows PowerShell 5.1 passes `word` to a program as something else: it
-    drops an empty word, escapes no double quote, and puts a word with whitespace in double
-    quotes without doubling the backslashes that end it."""
-    return (not word or '"' in word
-            or (word.endswith("\\") and any(ch.isspace() for ch in word)))
-
-
-def _crt_quoted(word: str) -> str:
-    """`word` in double quotes, as a program's C runtime reads it back: each quote in it
-    written as two, and the backslashes before a quote or at the end doubled.
-
-    5.1 puts its own quotes around a word that holds whitespace after an even number of
-    double quotes, escaped ones counted. Here every character of the word comes after an
-    odd number, so 5.1 never does; with a quote written as `\\"` it would for some words."""
-    return '"' + re.sub(r'(\\*)("|\Z)', lambda found: found[1] * 2 + found[2] * 2,
-                        word) + '"'

@@ -861,8 +861,8 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 known: workers.Workers | None = None,
                 reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, and its stages `on_hold`, each with the
-    words the list says it in (`said`), its group, phrase, lines and folds, where its
+    `counts` as the rounds listing gives them, and its parked stages `on_hold`, each with
+    what parks it in the words the list says it in (`said`), its group, phrase, lines and folds, where its
     newest build was started (`started_in`), when it opened (`opened_at`) and its frozen
     versions, each `{n, at}`, oldest first. `known` is as `staffed` takes it, and
     `reader` as `stage_facts` does."""
@@ -942,7 +942,7 @@ ACT_WORDS: dict[str, str] = {
     "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
-    "hold.marked": "hold marked",
+    "hold.marked": "park marked",
     "stage.parked": "park marked",
     "fix.added": "small fix added",
     "fix.back": "small fix sent back",
@@ -964,6 +964,7 @@ ACT_WORDS: dict[str, str] = {
     "precheck.started": "pre-check part started",
     "render.ran": "render command ran",
     "systems.read": "target systems read",
+    "done_when.answered": "done-when answered",
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
@@ -1109,7 +1110,8 @@ EVENT_STEPS: dict[str, str | None] = {
     "build.level": steps.COMMISSION,
     "drive.did": None, "drive.ended": None,
     "act.agent": None,
-    "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
+    "ci.read": steps.CHECK, "done_when.answered": steps.FINISH,
+    "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
     "check.sending": steps.CHECK,
     "check.sent": steps.CHECK,

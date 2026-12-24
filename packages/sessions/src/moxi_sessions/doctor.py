@@ -39,8 +39,10 @@ The `archives` row names each archive folder sessions' config gives (`claude.arc
 * `warn`: one or more doesn't, each named with why; or the config file cannot be read.
 
 The `retention` row (`retention.retention()`) is `ok` with each harness's setting in its
-detail, and `warn` when a harness's settings file can't be read, Codex's compression
-switch is on, or a setting holds a value that isn't one. It never changes a setting.
+detail, one for each config folder of a harness with several accounts, each naming its
+folder, and `warn` when any answer warns: a settings file can't be read, a configured
+account's folder doesn't exist or can't be read, Codex's compression switch is on, or a
+setting holds a value that isn't one. It never changes a setting.
 
 The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
 otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
@@ -318,7 +320,8 @@ def archives_row() -> Row:
 
 
 def retention_row() -> Row:
-    """Each harness's transcript retention as set, in one row."""
+    """Each harness's transcript retention as set, one answer per config folder sessions
+    reads, in one row that warns when any answer does."""
     from .retention import retention
 
     said = retention()

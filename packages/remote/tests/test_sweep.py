@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import time
@@ -296,3 +297,24 @@ def test_a_seen_line_cut_short_is_dropped_and_its_run_dir_seen_again(tmp_path, c
     assert capsys.readouterr().out.strip() == "box: first seen now unread"
     assert (work / "unread").is_dir()
     assert seen.read_text(encoding="utf-8").endswith("\n")
+
+
+def test_a_sweep_is_given_a_copy_of_this_env(tmp_path, monkeypatch):
+    """One machine's sweep gets a copy of this process's env."""
+    work = configure_box(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        calls.append(kwargs.get("env", None))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("MOXI_START_MARK", "from-this-process")
+    assert cli.main(["sweep", "box"]) == 0
+    assert len(calls) == 1
+    env = calls[0]
+    assert isinstance(env, dict) and env is not os.environ
+    assert env == dict(os.environ)
+    assert env["MOXI_START_MARK"] == "from-this-process"
+    assert not work.exists()

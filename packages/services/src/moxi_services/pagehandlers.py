@@ -120,7 +120,7 @@ from typing import Any
 import moxi.paths
 from moxi import modules, times
 
-from . import acts, approvals, jobs, rows, state, store, verdict
+from . import acts, approvals, jobs, rows, slotsuse, state, store, verdict
 from .cli import split_command
 from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
@@ -174,14 +174,11 @@ STORE_UNREADABLE = ("services' store can't be read; fix: `moxi services list` on
                     "machine names the file and how to fix it")
 STORE_TOO_NEW = ("services' store was written by a newer moxi-services; fix: upgrade it "
                  "with `moxi install services`")
-#: The one row whose stop and restart end what runs in the slots: slots' server, by its
-#: id. No other module declares what its daemon's stop ends.
-SLOTS_SERVER = "slots/server"
-#: What a Stop or Restart of slots' server is told when more runs in its slots than the
-#: person was shown.
-SLOTS_IN_USE = "Something is running in its slots now."
-#: What a plain stop or restart of slots' server is told when its slots couldn't be read.
-SLOTS_UNREAD = "Moxi can't read the slots, so stopping it may end sessions in them."
+#: slots' server, and what its Stop or Restart is told when more runs in its slots than
+#: the person was shown, or when its slots couldn't be read (`moxi_services.slotsuse`).
+SLOTS_SERVER = slotsuse.SLOTS_SERVER
+SLOTS_IN_USE = slotsuse.SLOTS_IN_USE
+SLOTS_UNREAD = slotsuse.SLOTS_UNREAD
 #: What `/api/ends` is told of any row but slots' server.
 ENDS_SLOTS_ONLY = "only slots' server ends what runs in the slots"
 #: What an act is told when its `ends` is below 0.
@@ -312,9 +309,8 @@ def _timing(row) -> dict[str, Any] | None:
     return {"every": row.every, "at": _list(row.at), "days": _list(row.days)}
 
 
-def ends_slots(row) -> bool:
-    """True for slots' server, whose stop and restart end what runs in the slots."""
-    return isinstance(row, ModuleRow) and row.id == SLOTS_SERVER and row.kind == "daemon"
+#: True for slots' server, whose stop and restart end what runs in the slots.
+ends_slots = slotsuse.ends_slots
 
 
 def with_settings(found: list) -> frozenset[str]:
@@ -677,84 +673,35 @@ _KIND_WORDS = {"daemon": "service", "timer": "timer", "triggered": "triggered se
 
 # -- what a stop of slots' server ends -------------------------------------------------
 
-def _unread(why: str) -> dict[str, Any]:
-    """A read that didn't answer: its counts are null, never 0, since what is in use is
-    not known."""
-    return {"read": False, "why": why, "sessions": None, "open": None, "jobs": None}
-
-
-def _count_ends(api: Any) -> dict[str, Any]:
-    listing = api.list_slots()
-    if not listing.ok:
-        return _unread(f"slots couldn't be read: {listing.why}")
-    try:
-        running = sum(1 for found in api.jobs() if found.running)
-    except Exception as exc:  # noqa: BLE001 - an unread count is said, never raised
-        return _unread(f"slots' jobs couldn't be read ({type(exc).__name__})")
-    sessions, open_slots = [], 0
-    for found in (*listing.slots, *listing.unregistered):
-        if found.state == "missing":
-            continue
-        if found.state == "occupied":
-            sessions.append({"slot": found.number, "label": found.label or None})
-        elif not found.idle:
-            open_slots += 1
-    return {"read": True, "why": None, "sessions": sessions, "open": open_slots,
-            "jobs": running}
+#: A read of the slots that didn't answer, its counts null; and how many things a read
+#: found in use, None when it didn't answer (`moxi_services.slotsuse`).
+_unread = slotsuse.unread
+in_use = slotsuse.in_use
 
 
 def read_ends() -> dict[str, Any]:
-    """What a stop of slots' server would end now, from slots' own API, counted as slots'
-    uninstall check counts it: each occupied slot a session, with its number and label;
-    each other slot not missing and not idle an open slot; each running job. `read` is
-    False, with `why` and null counts, when slots' API does not load, its listing could
-    not be read, its jobs could not be read, or it did not answer within
+    """What a stop of slots' server would end now (`slotsuse.read_ends`), read within
     `STATUS_SECONDS`."""
-    found = modules.load("slots", interface=1)
-    if not found.ok:
-        return _unread(f"slots' API couldn't be loaded: {found.reason}")
-    try:
-        done, value = verdict.within(lambda: _count_ends(found.api), STATUS_SECONDS)
-    except Exception as exc:  # noqa: BLE001 - an unread count is said, never raised
-        _log_once(exc, "reading slots' listing failed")
-        return _unread(f"slots couldn't be read ({type(exc).__name__})")
-    if not done:
-        return _unread(f"slots did not answer within {STATUS_SECONDS:g} s")
-    return value
-
-
-def in_use(read: Mapping[str, Any]) -> int | None:
-    """How many things `read_ends` found in use: sessions, open slots and jobs; None when
-    it couldn't read them, which may be any number."""
-    if not read["read"]:
-        return None
-    return len(read["sessions"]) + read["open"] + read["jobs"]
+    return slotsuse.read_ends(timeout_s=STATUS_SECONDS)
 
 
 def guard_slots(found, ends: int | None, *, ends_unread: bool = False) -> None:
     """Refuse a stop or restart of slots' server unless what it ends now is no more than
-    the person was shown. `ends` is the count the warning showed, None for none;
-    `ends_unread` True when the warning said the slots couldn't be read. A plain press
-    sends neither, and `ends` 0 means nothing was in use as read. A read that didn't
-    answer counts as "may end sessions", never as a number: only `ends_unread` goes past
-    it. A plain press, or one confirmed against a count, is told the slots couldn't be
-    read, so the page asks again with that warning. It goes ahead when the read finds
-    nothing in use, or finds at most `ends`, or did not answer and `ends_unread` is
-    True. Any other row passes."""
+    the person was shown (`slotsuse.refusal`). `ends` is the count the warning showed,
+    None for none; `ends_unread` True when the warning said the slots couldn't be read. A
+    plain press sends neither, and `ends` 0 means nothing was in use as read. A read that
+    didn't answer counts as "may end sessions", never as a number: only `ends_unread`
+    goes past it. A plain press, or one confirmed against a count, is told the slots
+    couldn't be read, so the page asks again with that warning. Any other row passes."""
     if not ends_slots(found):
         return
     if ends is not None and ends < 0:
         raise lb.Refused(ENDS_NEGATIVE)
     if ends is not None and ends_unread:
         raise lb.Refused(ENDS_ONE_CONFIRM)
-    count = in_use(read_ends())
-    if count is None:
-        if not ends_unread:
-            raise lb.Refused(SLOTS_UNREAD)
-        return
-    if count == 0 or (ends is not None and count <= ends):
-        return
-    raise lb.Refused(SLOTS_IN_USE)
+    why = slotsuse.refusal(in_use(read_ends()), ends=ends, ends_unread=ends_unread)
+    if why is not None:
+        raise lb.Refused(why)
 
 
 def ends(call: Any) -> dict[str, Any]:

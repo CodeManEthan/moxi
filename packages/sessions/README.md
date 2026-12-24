@@ -57,9 +57,14 @@ the session, nested ones included. A Codex listing, like OpenCode's and Antigrav
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
 child's entry. An Antigravity child whose transcript isn't there, and an entry in the
 tracking folder that names no child, is named among the parts that could not be read. A
-spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
-subagents are reported as unsupported until a stored child has been read and its mapping
-tested.
+spawned Codex thread's header names its parent thread, its depth and its task. A Grok
+Build session's listing holds the child sessions its `subagents/<id>/meta.json` files
+name, labelled from them; Grok ties a helper's own helper in the top session's folder, so
+a top session's listing holds its whole tree, as Claude Code's does. A Muse Code
+session's listing holds the helpers its file binds (`child_session_bound`), each with the
+bound `subagent_id` as its agent id; Muse's own reminder observers are not helpers and
+are not listed, and a `subagent/` folder no line binds is named among the parts that
+could not be read. Pi's subagents are reported as unsupported.
 A Claude Code entry's `plugin_steered` is True when its sidecar says a plugin started the
 subagent (`"pluginSteered": true`) and False when it says `false`. It is None where the
 sidecar says nothing, and on every other harness's entry: an entry without it is one the
@@ -562,11 +567,23 @@ harness's own cleanup. `retention()`
 - Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
   unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
   many days.
+- Pi: no setting deletes sessions by age; Pi deletes a session only when you delete it in
+  its session picker.
+- Antigravity: sessions reads no retention setting for it.
+
+Claude Code and Codex can have several accounts in the core `accounts` list, and
+sessions reads each one's transcripts, so each config folder gets its own answer: your
+environment's first, then each configured account's, each naming its folder, and a folder
+listed twice once. An account folder that doesn't exist or can't be read says so, which
+is not the same as a folder with no settings file (the default days). With one account
+the answer reads as it always has.
 
 sessions' setup prints these lines at install, and `moxi doctor sessions` shows them in its
-`retention` row, which warns when Codex compresses rollouts, a settings file can't be
-read, or `cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting: to keep Claude Code's transcripts longer, raise
-`cleanupPeriodDays` yourself.
+`retention` row, which warns when any answer does: Codex compresses rollouts, a settings
+file can't be read, a configured account's folder doesn't exist or can't be read, or
+`cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting:
+to keep Claude Code's transcripts longer, raise `cleanupPeriodDays` yourself, in each
+account's folder.
 
 When `/api/shells` first reads an ended Claude Code shell, it copies the last 4,096 bytes
 of the shell's output file into sessions' private `shell-tails.jsonl`. The file rolls at
@@ -1470,11 +1487,12 @@ reason, and says how many Codex sessions are left out because their files are co
 On a machine with no session the page says so in place of the list.
 
 **One session.** A session's address is `<harness>/<session id>`, or
-`claude/<session id>/<agent id>` for a Claude Code subagent, which opens its parent
-session's page with the subagent in the reading pane. An OpenCode child session and a Codex
-subagent thread each open at their own id; on its page the head names its parent session
-as a link to the parent's page, and the header's `Parent session` is a link there too. A
-session the list holds opens its own page, one thread of what happened in it and around it.
+`<harness>/<session id>/<agent id>` for a Claude Code or Muse Code subagent, which opens its
+parent session's page with the subagent in the reading pane. An OpenCode or Grok Build child
+session and a Codex subagent thread each open at their own id; on its page the head names its
+parent session as a link to the parent's page, and the header's `Parent session` is a link
+there too. A session the list holds opens its own page, one thread of what happened in it and
+around it.
 
 **Live chat and requests.** With turns installed, `Waiting on you` stands above the list
 and each session page. It shows every open permission request and question from turns.
@@ -1627,13 +1645,13 @@ stands alone. Without turns (today every Windows and macOS system) no shell read
 
 The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
 beside it, and the whole screen at 720 px and under, with a back link named for the session.
-A Claude Code subagent opens there: from its chip in the dock, from `Open its transcript`
-on its Background card and from the subagents under the thread. Opening it writes the
-subagent's address, so a reload or a link opens it again; closing it, with `Close`, the
+A Claude Code or Muse Code subagent opens there: from its chip in the dock, from `Open its
+transcript` on its Background card and from the subagents under the thread. Opening it writes
+the subagent's address, so a reload or a link opens it again; closing it, with `Close`, the
 back link or Escape, writes the session's address back. The Back button of the browser
-doesn't close it, since opening replaces the address. A Codex or OpenCode subagent opens
-its own page from its card and the subagents list; from the dock it opens in the pane with
-`Open its page`. While the pane is open the `Running` column gives way to the `Session`
+doesn't close it, since opening replaces the address. A Codex, OpenCode or Grok Build subagent
+opens its own page from its card and the subagents list; from the dock it opens in the pane
+with `Open its page`. While the pane is open the `Running` column gives way to the `Session`
 picker.
 
 A background shell opens in the pane too, from its chip in the dock or `Show its output`
@@ -1690,7 +1708,7 @@ environment and sessions' settings name, which can differ from your terminal's.
 
 Other modules' pages can place the one-session view with the shell's `place()`, as the
 `window` block, with the attributes `harness` (`claude`, `codex` or `opencode`), `session`
-and, for a Claude Code subagent, `agent`. It links to the page at the session's address. A
+and, for a Claude Code or Muse Code subagent, `agent`. It links to the page at the session's address. A
 subagent chosen in the block opens in the block, with Back to return.
 
 **On the Projects page.** With the `projects` extra too, and projects' page in the shell,
@@ -2065,6 +2083,21 @@ resume](#a-copy-to-resume)). A module that calls them loads sessions with
 Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
 person's message, and `Message.sent`, when a user message was sent (see [The
 records](#the-records)). A module that reads either loads sessions with `interface=20`.
+
+Interface 21 is interface 20 plus Grok Build's and Muse Code's helpers. `subagents()`
+lists them: a Grok session's from its `subagents/<id>/meta.json` files, a Muse
+session's from the `child_session_bound` lines of its file, each read from
+`subagent/<child>/session.jsonl`. `sources()` gives each as a `subagent` with its
+parent (`Listed.parent_id`), so the list shows it under its session. A Grok child stays
+a main session when the session that ties it has no transcript of its own in the walk;
+a parent that is only older than asked, or held by an earlier root, still makes it a
+subagent. A Grok helper was a main session of its own before.
+`ToolCall.context_tokens` is the size Grok writes on each tool call's line, its input
+plus that call's output; it is never a request, so no
+token count or cost moves. `last_context(source)` and `first_context(source)` give the
+newest and the first size a source's own chain gives (`ContextSize`): a Grok tool
+call's `context_tokens`, else a request's input count. A module that reads any of these
+loads sessions with `interface=21`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

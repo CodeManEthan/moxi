@@ -11,6 +11,10 @@ nothing of the launcher otherwise. What it gives says which of three things it f
   its store is busy or too new, or the read raised; `detail` says which;
 - `READ`: the read worked, and `jobs` holds what it gave, in the queue's order.
 
+A launcher from interface 16 adds `reason` and `requeues` to each row, and from 17
+`requeued` and `requeue_at`; rounds still loads it at interface 7 and reads these where a
+row has them (`entry`), never from `reason`'s words.
+
 `tied(job, ...)` says whether a job is of a round's work: by the round and stage the
 job records, or, where it records neither, by its folder being the work's place (a
 build's worktree; for a round's own step, the round's folder). Folders are the same
@@ -158,9 +162,26 @@ def ended_after(job, since: str | None) -> bool:
 
 
 def entry(job) -> dict:
-    """A job as `next` gives it: `{"job", "state", "step", "ended"}`."""
+    """A job as `next` gives it: `{"job", "state", "step", "ended", "requeued"}`.
+    `requeued` is None unless the row says the job waits because the queue re-queued it
+    (`requeued`, launcher interface 17); then `{"count", "at"}`, its counted re-queues
+    (`requeues`, 0 where the row has none) and the earliest time it may run again
+    (`requeue_at`), None where its wait has no time."""
+    requeued = None
+    if field(job, "requeued") is True:
+        count, at = field(job, "requeues"), field(job, "requeue_at")
+        requeued = {"count": count if type(count) is int else 0,
+                    "at": at if isinstance(at, str) and at else None}
     return {"job": str(field(job, "job_id") or ""), "state": str(field(job, "state") or ""),
-            "step": field(job, "step"), "ended": field(job, "ended_at")}
+            "step": field(job, "step"), "ended": field(job, "ended_at"),
+            "requeued": requeued}
+
+
+def due(text, now: datetime) -> bool:
+    """Whether a stored time `text` is at or before `now`, a moment with its zone; a
+    time that can't be read is not due."""
+    then = _instant(text)
+    return then is not None and then <= now
 
 
 __all__ = [
@@ -172,6 +193,7 @@ __all__ = [
     "READ",
     "Read",
     "UNREADABLE",
+    "due",
     "ended_after",
     "entry",
     "field",

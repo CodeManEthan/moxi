@@ -321,7 +321,7 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
     try:
         try:
             adapter = moxi_proc.spawn(
-                [sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                [sys.executable, "-P", "-c", ADAPTER_CODE, json.dumps(spec)],
                 lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
         except OSError as exc:
             print(f"{prog}: the adapter could not be started: {exc}",

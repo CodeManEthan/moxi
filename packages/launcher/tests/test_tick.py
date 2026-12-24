@@ -3386,7 +3386,18 @@ def test_a_stall_is_told_once_per_cause_whatever_usage_says(usage, brief, tmp_pa
     usage.why[HARNESS_A] = "5h at 97%"
     run_tick(usage, comms=comms, at=start + timedelta(minutes=62))
     assert [t for _, _, t in comms.sent] == [
-        "queue: j: 1 job(s) wait on a1: 5h at 95% (room expected 14:20)."]
+        "queue: j: 1 job(s) wait on a1: 5h at 95% (room expected 14:20), and the queue "
+        "starts the job by itself then."]
+
+
+def test_a_stall_on_busy_run_slots_says_so_and_not_full():
+    """`full` is the lane's run slots, never an account: the notice says which, and a
+    no-room answer with no time promises no start."""
+    assert tick._stall_words("full a1") == "a1: all of a1's run slots are busy"
+    assert tick._stall_words("no-room a1: 5h at 95%") == "a1: 5h at 95%"
+    assert tick._stall_words("no-room a1: 5h at 95% (room expected 14:20)") == (
+        "a1: 5h at 95% (room expected 14:20), and the queue starts the job by itself then")
+    assert tick._stall_words("row-refused a1: model") == "a1: row-refused: model"
 
 
 def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, brief,
@@ -5247,6 +5258,43 @@ def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
     assert tick._merge_head(str(repo_dir)) == []
     assert tick._git(str(repo_dir), "rev-parse", "HEAD") == head
     assert (repo_dir / "same.txt").read_text() == "main\n"
+
+
+def test_the_queue_s_git_starts_are_given_this_process_s_env(tmp_path, monkeypatch):
+    """The status read, the merge and its abort each start git with a copy of this
+    process's environment, so the repo's own drivers and hooks see what git alone
+    gives them."""
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    seen: list[tuple[list[str], object]] = []
+    real = subprocess.Popen
+
+    def popen(argv, *args, **kwargs):
+        if list(argv)[:1] == ["git"]:
+            seen.append((list(argv), kwargs.get("env")))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert tick.uncommitted(str(repo_dir)) is not None
+    started = [argv for argv, _ in seen]
+    assert any("status" in argv for argv in started)
+    assert any(argv[3:5] == ["merge", "--no-ff"] for argv in started)
+    assert any(argv[3:5] == ["merge", "--abort"] for argv in started)
+    assert all(env == dict(os.environ) for _, env in seen), seen
+
+
+def test_a_merge_driver_of_the_repo_runs_in_the_queue_s_merge(tmp_path, monkeypatch):
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    seen = tmp_path / "driver-saw.txt"
+    monkeypatch.setenv("QUEUE_MERGE_NOTE", "from-the-job")
+    record = (f'"{Path(sys.executable).as_posix()}" -c "import os, pathlib; '
+              f"pathlib.Path(r'{seen.as_posix()}').write_text(os.environ['QUEUE_MERGE_NOTE'])\"")
+    git(repo_dir, "config", "merge.record.driver", record)
+    (repo_dir / ".git" / "info" / "attributes").write_text("* merge=record\n")
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert seen.read_text() == "from-the-job"
+    assert tick._merge_head(str(repo_dir)) == [tick._git(str(repo_dir), "rev-parse", "topic")]
 
 # -- two launches from one name sequence in one tick -----------------------------------------
 

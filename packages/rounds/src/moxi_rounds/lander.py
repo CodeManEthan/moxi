@@ -29,11 +29,12 @@ from the user manager's environment and not the caller's. Its output goes to `la
 in the repo's queue folder.
 
 **When it exits** (`run`): when `settled` says nothing keeps it: no member waits, no
-batch runs, no message comms could not take is still being tried, and no head the
-lander pushed for a full run is still owed a read (`batching.owed_heads`). Each owed
-head is read or given up within one full run, or two `batching.ABSENT_S` windows after
-its pushes. A full run at the target's head the lander did not push keeps it for
-nothing: it is read while the lander runs. A red batch waiting on a given-up `M` is a
+batch runs, no message comms could not take is still being tried, and no head is still
+owed a read (`batching.owed_heads`): one the lander pushed for a full run, or one whose
+full run it read going, such as a nightly run at the target's head. A pushed head is
+read or given up within one full run, or two `batching.ABSENT_S` windows after its
+pushes; one read going is read until its run ends, also after the target moved, until
+its read says no run is there, or until a newer full run is read first. A red batch waiting on a given-up `M` is a
 running batch, so the lander stays until a run there is read (pushed by hand) or the
 target moves; the director was told when `M` was given up. To exit it
 releases the lock, then reads the queue again: if a member waits and the lock is free,
@@ -187,7 +188,7 @@ def _drop_missing_temp(env=None) -> tuple[str, ...]:
 
 def argv(repo: str) -> list[str]:
     """What runs the lander for `repo`, under the interpreter running now."""
-    return [sys.executable, "-m", "moxi", "rounds", "land", "--repo", repo]
+    return [sys.executable, "-P", "-m", "moxi", "rounds", "land", "--repo", repo]
 
 
 @dataclass(frozen=True)

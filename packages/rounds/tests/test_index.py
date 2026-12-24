@@ -336,6 +336,45 @@ def test_a_stale_row_still_gives_a_right_read_and_nothing_on_disk_changes(
     assert files(home.rounds_dir, paths.data_dir(), paths.state_dir()) == before
 
 
+def test_a_glance_takes_a_row_whose_log_keeps_its_length_and_reads_the_rounds_asked_whole(
+        home, done_items):
+    glanced = open_round(home, "a-round")
+    asked = open_round(home, "b-round")
+    finish(asked)
+    rewrite_first_line(glanced.round_log)
+    before = files(home.rounds_dir, paths.data_dir(), paths.state_dir())
+
+    seen = index.glance("proj-a", home.rounds_dir,
+                        whole=lambda summary: summary.slug == "b-round")
+
+    # The first is given from its row, unread: no items, and its rewrite unseen.
+    assert [(one.name, one.status) for one in seen] == [("proj-a/a-round", "open"),
+                                                        ("proj-a/b-round", "open")]
+    assert seen[0].items == () and seen[0].changed_since is None
+    assert seen[1] == index.read("proj-a", home.rounds_dir, "b-round")
+    assert seen[1].of("done")
+    assert files(home.rounds_dir, paths.data_dir(), paths.state_dir()) == before
+
+
+def test_a_glance_reads_a_log_whose_length_is_not_its_rows(home, done_items):
+    at = open_round(home)
+    log.append(at.round_log, "finish.done", {"stage": "B1", "tip": "1" * 40}, by="pilot")
+
+    [seen] = index.glance("proj-a", home.rounds_dir, whole=lambda summary: False)
+
+    assert seen == index.read("proj-a", home.rounds_dir, "a-round")
+    assert seen.items == (index.Item("done", "B1", {"tip": "1" * 40, "n": 2}),)
+
+
+def test_a_glance_with_no_index_answers_from_the_logs(home):
+    open_round(home)
+    paths.index_file().unlink()
+
+    [seen] = index.glance("proj-a", home.rounds_dir, whole=lambda summary: False)
+
+    assert seen.status == "open" and not paths.index_file().exists()
+
+
 def test_a_read_with_no_index_answers_from_the_log_and_makes_none(home):
     at = open_round(home)
     paths.index_file().unlink()
