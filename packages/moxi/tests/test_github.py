@@ -171,9 +171,22 @@ def test_a_real_process_named_ssh_on_path_is_what_is_asked(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh on this machine")
-def test_the_systems_own_ssh_is_read_as_it_answers():
+def test_the_systems_own_ssh_is_read_as_it_answers(tmp_path, monkeypatch):
     # `ssh -G` of a name with no Host entry gives that name as its hostname, on every
-    # system's OpenSSH, Windows' own included.
+    # system's OpenSSH, Windows' own included. An empty config file (`-F`) stands in for
+    # the person's own, which could name another host for any of these.
+    empty = tmp_path / "ssh_config"
+    empty.write_text("")
+    real = proc.run
+    asked = []
+
+    def run(argv, **kw):
+        asked.append(list(argv))
+        return real([argv[0], "-F", str(empty), *argv[1:]], **kw)
+
+    monkeypatch.setattr(proc, "run", run)
     assert github._alias_is_github("ssh.github.com") is True
     assert github._alias_is_github("github.com") is True
     assert github._alias_is_github("no-such-alias.example.invalid") is False
+    assert asked == [["ssh", "-G", host] for host in (
+        "ssh.github.com", "github.com", "no-such-alias.example.invalid")]
