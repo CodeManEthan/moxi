@@ -8,9 +8,10 @@
   the level its work goes in at and the ruling that agreed to it). The kind's guards
   that need no build run first. A kind whose level asks puts its level question for the
   round in the same append. Words of the new `defaults.hurry_words` setting in the
-  operator's words or the sentence, beside a kind at the plain level or lower, put a
-  hurry question (`kind:decision`) offering the levels above with what each costs; its
-  answer sets the round's level, and choosing a level that asks is a yes to it.
+  ruling's words (`--said`, the ask included) or its sentence, beside a kind at the plain
+  level or lower, put a hurry question (`kind:decision`) offering the levels above with
+  what each costs; its answer sets the round's level, and choosing a level that asks is
+  a yes to it.
   Refused on a project, with `--standing`, an act, a decision, a switch, an answer to a
   level or hurry question, and on an ended round.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through

@@ -26,10 +26,11 @@ newest standing word since says otherwise (a no to the level question about that
 gives the level option b names, a yes gives it back, and an answer to a hurry question
 gives the level its option names), and the ruling that agreed to it. A ruling that gives
 the round its kind puts what that kind asks (`round_asks`): the level question, when its
-level asks and no yes to it is on record, with no stage named; and when the operator's
-words hold one of the hurry words and the kind's level is the plain one or a lower one,
-the hurry question (`HURRY`), which offers to keep the level or take one of up to three
-levels above it, and recommends the highest of those that is batched and doesn't ask.
+level asks and no yes to it is on record, with no stage named; and when the ruling's
+words (its `said`, the ask included, or its sentence) hold one of the hurry words and the
+kind's level is the plain one or a lower one, the hurry question (`HURRY`), which offers
+to keep the level or take one of up to three levels above it, and recommends the highest
+of those that is batched and doesn't ask.
 Its `about` names the level each key gives, so the answer is read from the question's
 own record and never from the config as it is later. Choosing a level that asks is the
 operator's yes to it (`agreed`). One hurry question for a round while it is open.
@@ -184,8 +185,9 @@ def hurry_entry(state: states.State, *, name: str, kind: str, level: levels.Leve
                 configured: tuple[levels.Level, ...], words: tuple[str, ...],
                 origin: str, by: str, at: str | None,
                 qid: str | None = None) -> write.Entry | None:
-    """The hurry question for the round whose kind `kind` gives `level` and whose
-    operator's words hold `words`; None when no level stands above it."""
+    """The hurry question for the round whose kind `kind` gives `level`, put by the
+    ruling whose words (`said`, the ask included, or its sentence) hold `words`; None
+    when no level stands above it."""
     offered = above(configured, level)
     if not offered:
         return None
@@ -198,13 +200,13 @@ def hurry_entry(state: states.State, *, name: str, kind: str, level: levels.Leve
     # plain level the nearest one above may still be slow.
     best = next((key for key, one in reversed(keys.items()) if one is not level
                  and one.runs == queue_file.BATCHED and not one.asks), None)
-    recommended = (f"recommended: {best}, {keys[best].name}: your words ask for haste, and "
+    recommended = (f"recommended: {best}, {keys[best].name}: its words ask for haste, and "
                    f"{keys[best].name} puts the work ahead without holding anyone's CI"
                    if best is not None else
                    f"no recommendation: each level above {level.name} holds every other "
                    "batch's CI or asks you first, and only you can weigh that")
-    text = (f"The operator's words say {widening.listed(words)}; kind {kind} gives "
-            f"{level.name}. Should {name}'s work go first? ({recommended}.)")
+    text = (f"The ruling that starts this work says {widening.listed(words)}; kind {kind} "
+            f"gives {level.name}. Should {name}'s work go first? ({recommended}.)")
     fields = {"id": qid or questions.next_id("Q", state), "text": text, "from": origin,
               "blocks": questions.NONE, "state": questions.OPEN, "asked_by": by,
               "asked_at": at or log.stamp(), "options": options,
@@ -272,8 +274,8 @@ class RoundKind:
     """The round's kind as its rulings give it: the `kind`'s name and the `ruling` that
     gave it; the `level` its work goes in at, None when the kind or its level is no
     longer configured; the ruling that `agreed` to that level (the operator's answer
-    that set it, or his yes to a level that asks), None when none did; and `asked`, the
-    open question his answer to which would set it, None when none is open."""
+    that set it, or the operator's yes to a level that asks), None when none did; and
+    `asked`, the open question whose answer would set it, None when none is open."""
 
     kind: str
     ruling: str

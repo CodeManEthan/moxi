@@ -68,14 +68,14 @@ question, may give the kind the round's work goes in at (`build_kind`), which go
 its event beside its `kind`. The kind's guards that read no stage run first
 (`kind_guards.refusals`), and what the kind asks goes in the same append
 (`level_asks.round_asks`): the level question when its level asks and no yes is on
-record, and the hurry question when the operator's words hold a hurry word
-(`hurry_words`) and the kind's level is the plain one or a lower one. It is refused,
-with nothing written, on a project, beside `standing`, on an act on the process, a
-decision or a switch, on an answer to a level or hurry question (whose answer sets the
-level itself), and on a round that has ended, a replacement included. The returned
-ruling says what the round's kind is once it is written (`level_asks.round_kind`),
-whenever the ruling gives a kind, replaces or takes back one that gave one, or answers a
-level or hurry question.
+record, and the hurry question when the ruling's words (`said`, the ask included, or
+its sentence) hold a hurry word (`hurry_words`) and the kind's level is the plain one or
+a lower one. It is refused, with nothing written, on a project, beside `standing`, on
+an act on the process, a decision or a switch, on an answer to a level or hurry question
+(whose answer sets the level itself), and on a round that has ended, a replacement
+included. The returned ruling says what the round's kind is once it is written
+(`level_asks.round_kind`), whenever the ruling gives a kind, replaces or takes back one
+that gave one, or answers a level or hurry question.
 
 **Corrections.** A ruling may replace an earlier one, or take one back; `corrections`
 has the rules. To replace, the same thing is ruled again with `supersedes`, the id of

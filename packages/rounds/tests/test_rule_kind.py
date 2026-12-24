@@ -1,8 +1,8 @@
 """`rule ROUND ... --build-kind KIND`: a round's ruling gives the kind its work goes in at.
 The newest one that stands is the round's kind; the kind's guards that read no stage run
-first; a kind whose level asks puts the level question for the round, and the
-operator's words that ask for haste, beside a kind at the plain level or lower, put the
-hurry question; and the operator's answers set the level the round's work goes in at.
+first; a kind whose level asks puts the level question for the round, and words that
+ask for haste in the ruling (`said`, the ask included, or its sentence), beside a kind at
+the plain level or lower, put the hurry question; and the operator's answers set the level the round's work goes in at.
 Every quote and name is invented."""
 
 from __future__ import annotations
@@ -216,8 +216,8 @@ def test_hurry_words_in_the_text_put_the_decision_with_its_costs_and_recommendat
     assert question["about"] == "hurry:a=normal,b=priority,c=critical"
     assert not question["about"].startswith(level_asks.ABOUT)
     assert question["text"].startswith(
-        f'The operator\'s words say "asap"; kind work gives normal. Should {ROUND}\'s '
-        "work go first? (recommended: b, priority")
+        f'The ruling that starts this work says "asap"; kind work gives normal. Should '
+        f"{ROUND}'s work go first? (recommended: b, priority: its words ask for haste")
     assert question["options"] == {
         "a": "Keep it normal: the back of the line",
         "b": "Run it priority: first in the builder queue, the check line and the "
@@ -229,12 +229,39 @@ def test_hurry_words_in_the_text_put_the_decision_with_its_costs_and_recommendat
 def test_hurry_words_are_read_in_said_typed_and_copied_from_the_message(
         round_log, real_heard):
     rule("work", said='Asked: "Should it go in?" Said: "Yes, right away."')
-    assert asked(round_log)[0]["text"].startswith('The operator\'s words say "right away"')
+    assert asked(round_log)[0]["text"].startswith(
+        'The ruling that starts this work says "right away"')
     ruling.rule(ROUND, item="Q1", chose="a", record=PTR, by="operator")
     real_heard.answers[77] = operator_words(77, ("Do it immediately.",))
     done = rule("work", record="comms:77", said=None)
     assert rulings(round_log)[-1]["said_from"] == "message"
     assert done.kind_put == ("Q2",) and "immediately" in asked(round_log)[-1]["text"]
+
+
+def test_a_hurry_word_in_the_ask_alone_puts_the_question_and_claims_no_one_said_it(
+        round_log):
+    done = rule("work", text="Build the export.",
+                said='Asked: "Should the export go in asap?" Said: "Sure."')
+    assert done.kind_put == ("Q1",)
+    assert asked(round_log)[0]["text"] == (
+        f'The ruling that starts this work says "asap"; kind work gives normal. Should '
+        f"{ROUND}'s work go first? (recommended: b, priority: its words ask for haste, "
+        "and priority puts the work ahead without holding anyone's CI.)")
+
+
+def test_no_question_says_whose_words_hold_the_hurry_word(round_log, write_config):
+    rule("lander")
+    rule("work", text="Do it asap.")
+    ruling.rule(ROUND, item="Q2", chose="a", record=PTR, by="operator")
+    write_config('[levels.critical]\norder = 1\nruns = "alone"\nasks = true\n'
+                 '[levels.normal]\norder = 2\nruns = "batched"\nplain = true\n'
+                 '[levels.parked]\norder = 3\nruns = "never"\n'
+                 '[kinds.work]\nlevel = "normal"\n')
+    rule("work", text="Hurry with it.")
+    texts = [one["text"] for one in asked(round_log)]
+    assert len(texts) == 3 and "no recommendation" in texts[-1]
+    for text in texts:
+        assert "operator's words" not in text and "your words" not in text
 
 
 @pytest.mark.parametrize("text", ["The urgently-needed export.", "Rush it.",
