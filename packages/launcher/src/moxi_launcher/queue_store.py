@@ -639,14 +639,20 @@ def events_log(conn: sqlite3.Connection, *, limit: int | None = None,
     return [_event(v) for v in conn.execute(sql, params)]
 
 
+#: The test that leaves out a notice held for the drive (`HELD`).
+_NOT_HELD = "json_extract(detail_json, '$.held') IS NOT 'drive'"
+
+
 def untold(conn: sqlite3.Connection, seq: int | None = None) -> list[QueueEvent]:
-    """Notices not yet told, oldest first; only job `seq`'s when given."""
+    """Notices not yet told, oldest first, but for those held for the drive; only job
+    `seq`'s when given."""
     if seq is None:
         return [_event(v) for v in conn.execute(
-            _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL ORDER BY at, id")]
+            _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND " + _NOT_HELD
+            + " ORDER BY at, id")]
     return [_event(v) for v in conn.execute(
-        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND job_seq = ? "
-        "ORDER BY at, id", (seq,))]
+        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND " + _NOT_HELD
+        + " AND job_seq = ? ORDER BY at, id", (seq,))]
 
 
 def trying(conn: sqlite3.Connection) -> list[QueueEvent]:
@@ -869,11 +875,12 @@ def displace(conn: sqlite3.Connection, base: Base, job: Job, *, why: str,
     `removed` (reason `displaced`), so it holds no lane or place from now, `events` added
     to it, and the base asked for again for the build's cause. None, with nothing
     changed, when the build is no longer `building` or its job no longer `launching` or
-    `running`."""
+    `running`, or when it carries a round step, whose end only `update` writes."""
     when = at or store.now()
     with store._writing(conn):
         found = get(conn, job.seq)
-        if found is None or found.state not in ("launching", "running"):
+        if found is None or found.state not in ("launching", "running") \
+                or _round_job(found):
             return None
         cursor = conn.execute(
             "UPDATE queue_bases SET state = 'displaced', why = ?, ended_at = ? "
@@ -894,11 +901,12 @@ def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why
     """In one transaction: base job `job`, which no entry accepts, `removed` with reason
     `why` and `events` added, and its build `base` (when given and still `building`)
     `displaced` with `why`, so it is no failed build and asks for nothing. None, with
-    nothing changed, when the job is no longer `waiting` or `launching`."""
+    nothing changed, when the job is no longer `waiting` or `launching`, or when it carries
+    a round step, whose end only `update` writes."""
     when = at or store.now()
     with store._writing(conn):
         found = get(conn, job.seq)
-        if found is None or found.state not in ("waiting", "launching"):
+        if found is None or found.state not in ("waiting", "launching") or _round_job(found):
             return None
         if base is not None:
             conn.execute("UPDATE queue_bases SET state = 'displaced', why = ?, "
@@ -910,6 +918,13 @@ def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why
         for event in events:
             _add_event(conn, new, event, when)
         return new
+
+
+def _round_job(job: Job) -> bool:
+    """Whether `job` carries a round step, so only `update` may end it."""
+    from . import round_step
+
+    return isinstance(job.settings.get(round_step.ROUND_STEP), Mapping)
 
 
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
@@ -933,7 +948,14 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
     job is read, returns them for a command job's first write (or raises, writing
-    nothing), and `counting` gives them; a None value removes one."""
+    nothing), and `counting` gives them; a None value removes one.
+
+    The drive's mark is the same: a settings change never sets or removes
+    `DRIVE_OWED` or its tries, and keeps `CHECK_OWED` and its tries from the row read
+    when it doesn't name `CHECK_OWED`, so a write from an older copy of the job drops neither.
+    A write that ends a job carrying a round step (`_drive_mark`) sets `DRIVE_OWED` in
+    the same write, and every notice in `events` is written held for the drive
+    (`HELD`), which `untold` leaves out until `release_drive` releases it."""
     when = at or store.now()
     with store._writing(conn):
         job = get(conn, seq)
@@ -944,13 +966,23 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
             counted.update(admit(conn, job))
         if counted and "settings" not in changes:
             changes["settings"] = job.settings
+        mark = _drive_mark(conn, job, changes, when)
+        if mark is not None and "settings" not in changes:
+            changes["settings"] = job.settings
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
                 if name == "settings":
-                    given = value(job.settings) if callable(value) else value
-                    settings = {k: v for k, v in dict(given).items() if k not in KEPT}
-                    settings.update({k: job.settings[k] for k in KEPT if k in job.settings})
+                    given = dict(value(job.settings) if callable(value) else value)
+                    settings = {k: v for k, v in given.items()
+                                if k not in KEPT and k not in DRIVE_OWED_KEYS}
+                    settings.update({k: job.settings[k] for k in (*KEPT, *DRIVE_OWED_KEYS)
+                                     if k in job.settings})
+                    if CHECK_OWED not in given:
+                        settings.update({k: job.settings[k] for k in CHECK_OWED_KEYS
+                                         if k in job.settings})
+                    if mark is not None:
+                        settings[DRIVE_OWED] = mark
                     for key in COUNT_KEYS:
                         if key in counted:
                             settings.pop(key, None)
@@ -969,8 +1001,50 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         conn.execute(f"UPDATE queue_jobs SET {sets} WHERE seq = ?", (*cols.values(), seq))
         new = get(conn, seq)
         for event in events:
+            if mark is not None and event.kind == "notice":
+                event = _held(event, mark["state"])
             _add_event(conn, new, event, when)
         return new
+
+
+def _drive_mark(conn: sqlite3.Connection, job: Job, changes: Mapping[str, Any],
+                when: str) -> dict[str, Any] | None:
+    """The `DRIVE_OWED` mark a write of `changes` to `job`, as read in its transaction,
+    sets: None unless the job carries a round step and the write ends it (an end state
+    from an open one, or `continuing` from a run in hand). The mark says what ended: the
+    state, the run (the next number for an end that had no run of its own, such as a
+    removal of a job that waits after a run), that run's launch request and its start
+    (None for a run that never started, or for no run)."""
+    from . import round_step
+
+    state = changes.get("state")
+    in_hand = job.state in ("launching", "running")
+    ends = ((state in ENDED and job.state not in ENDED)
+            or (state == "continuing" and in_hand))
+    if not ends or not isinstance(job.settings.get(round_step.ROUND_STEP), Mapping):
+        return None
+    runs = list(changes.get("runs") or job.runs)
+    if not in_hand or not runs:
+        return {"state": state, "run": len(runs) + 1, "launch": None, "started": None,
+                "at": when}
+    run = runs[-1]
+    launch = run.get("request_id") or changes.get("request_id") or job.request_id
+    started = None
+    if job.state == "running" or run.get("end") is not None:
+        row = store.get(conn, str(launch)) if launch else None
+        started = (run.get("started_at") or (row.created_at if row is not None else None)
+                   or job.updated_at)
+    return {"state": state, "run": len(runs), "launch": launch, "started": started,
+            "at": when}
+
+
+def _held(event: NewEvent, state: str) -> NewEvent:
+    """`event`, a notice an end write makes, held for the drive: the run's end notice
+    marked with its end state, one that keeps its site's class (`KEEPS_CLASS`) not."""
+    detail = {**dict(event.detail), HELD: HELD_DRIVE}
+    if not detail.get(KEEPS_CLASS):
+        detail[DRIVE_END] = state
+    return NewEvent(event.kind, detail, event.once_key, event.step_key)
 
 
 def _as_checked(job: Job) -> tuple[Any, ...]:
@@ -1236,6 +1310,88 @@ def _check_decision(conn: sqlite3.Connection, seq: int, decide, when: str):
         return job, added
 
 
+#: The settings key a job carrying a round step holds from the write that ends it until
+#: the tick records the drive of its round (`release_drive`): what ended (`_drive_mark`).
+#: Only `update` sets it, from the row it reads; only `release_drive` drops it.
+DRIVE_OWED = "drive_owed"
+#: The put-back tries counted so far, and when the last was counted.
+DRIVE_OWED_TRIES = "drive_owed_tries"
+DRIVE_OWED_TRIED_AT = "drive_owed_tried_at"
+DRIVE_OWED_KEYS = (DRIVE_OWED, DRIVE_OWED_TRIES, DRIVE_OWED_TRIED_AT)
+#: A notice's detail key, and its value, for a notice held until the drive is recorded.
+HELD = "held"
+HELD_DRIVE = "drive"
+#: A held notice's detail key: the end state of the run's end notice it is.
+DRIVE_END = "drive_end"
+#: A notice's detail key: true for a notice of an end that keeps its site's class at its
+#: release, so it is not the run's end notice (`commits:`, `uncommitted:`).
+KEEPS_CLASS = "keeps_class"
+
+
+def owed_drives(conn: sqlite3.Connection) -> list[Job]:
+    """The jobs, in any state, that still carry `DRIVE_OWED`, in the order added."""
+    return [job for job in (_job(v) for v in conn.execute(
+        _SELECT + " WHERE json_extract(settings_json, '$." + DRIVE_OWED
+        + "') IS NOT NULL ORDER BY seq")) if job is not None]
+
+
+def held_notices(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
+    """Job `seq`'s notices held for the drive, oldest first."""
+    return [_event(v) for v in conn.execute(
+        _EVENT_SELECT + " WHERE kind = 'notice' AND job_seq = ? AND "
+        "json_extract(detail_json, '$.held') = 'drive' ORDER BY at, id", (seq,))]
+
+
+def release_drive(conn: sqlite3.Connection, seq: int, mark: Mapping[str, Any],
+                  classify: Callable[[Job, QueueEvent], Mapping[str, Any]], *,
+                  at: str | None = None) -> Job | None:
+    """Record the drive of job `seq`'s end `mark`, in one transaction: the job read in
+    it, `DRIVE_OWED` and its tries dropped from its settings and nothing else, and each
+    notice held for the drive released: `held` taken out of its detail, laid over with
+    what `classify` gives for it (its `needs`, its text). None, changing nothing, when
+    the job is gone or its mark is no longer `mark` (another end, or a release, came
+    first)."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.settings.get(DRIVE_OWED) != dict(mark):
+            return None
+        settings = {k: v for k, v in job.settings.items() if k not in DRIVE_OWED_KEYS}
+        conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(settings), when, seq))
+        job = get(conn, seq)
+        assert job is not None
+        for event in held_notices(conn, seq):
+            detail = {k: v for k, v in event.detail.items() if k != HELD}
+            detail.update(classify(job, event))
+            conn.execute("UPDATE queue_events SET detail_json = ? WHERE id = ?",
+                         (_encode(detail), event.id))
+        return job
+
+
+def drive_put_back(conn: sqlite3.Connection, seq: int, mark: Mapping[str, Any], *,
+                   counts: bool, every_s: float, at: str | None = None) -> int | None:
+    """Keep job `seq`'s end `mark` and its held notices for a later tick; with `counts`,
+    count one try, no sooner than `every_s` after the last counted. Gives the tries
+    counted, or None, changing nothing, when the job is gone or its mark is no longer
+    `mark`."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.settings.get(DRIVE_OWED) != dict(mark):
+            return None
+        tries = int(job.settings.get(DRIVE_OWED_TRIES) or 0)
+        last = job.settings.get(DRIVE_OWED_TRIED_AT)
+        if not counts or (last and (store.parse_time(when) - store.parse_time(str(last))
+                                    ).total_seconds() < every_s):
+            return tries
+        tries += 1
+        settings = {**job.settings, DRIVE_OWED_TRIES: tries, DRIVE_OWED_TRIED_AT: when}
+        conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(settings), when, seq))
+        return tries
+
+
 def pull_refused(conn: sqlite3.Connection, step_key: Sequence[str | None],
                  detail: Mapping[str, Any], to: Sequence[str], text: str, *,
                  at: str | None = None) -> bool:
@@ -1291,14 +1447,15 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
     """Delete ended jobs, and their events, that ended more than `keep_days` ago, events
     of no job older than that, and base builds that ended before then and whose
     generation is not latched; say how many of each went (`queue_bases` only when one
-    did). A job waiting on a swept
+    did). A job that still owes its drive (`DRIVE_OWED`) stays. A job waiting on a swept
     one through `after` keeps the swept job's end on its binding."""
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
     with store._writing(conn):
         candidates = conn.execute(
             "SELECT seq, state FROM queue_jobs WHERE state IN ('done','failed','removed') "
-            "AND ended_at < ? ORDER BY ended_at", (cutoff,)).fetchall()
+            "AND ended_at < ? AND json_extract(settings_json, '$." + DRIVE_OWED
+            + "') IS NULL ORDER BY ended_at", (cutoff,)).fetchall()
         old = []
         for seq, state in candidates:
             notices = [_event(values) for values in conn.execute(
@@ -1383,7 +1540,9 @@ def event_line(event: QueueEvent) -> str:
 def notice_resolved(event: QueueEvent) -> bool:
     """Whether a notice reached the configured owner, or, when it had none, at least
     one intended named recipient; a notice that needs nobody (`NEEDS_NOTHING`) is
-    resolved once written. Older `sent` records predate the explicit flag."""
+    resolved once written, and one still held for the drive is not. Older `sent` records predate the explicit flag."""
+    if event.detail.get(HELD) == HELD_DRIVE:
+        return False
     if NEEDS in event.detail and event.detail[NEEDS] is NEEDS_NOTHING:
         return True
     told = event.told or {}
@@ -1406,13 +1565,21 @@ __all__ = [
     "COUNT_APART",
     "COUNT_KEYS",
     "COUNT_WAIT",
+    "DRIVE_END",
+    "DRIVE_OWED",
+    "DRIVE_OWED_KEYS",
+    "DRIVE_OWED_TRIED_AT",
+    "DRIVE_OWED_TRIES",
     "Demand",
     "ENDED",
     "FIRST_RANK",
     "FirstRefused",
+    "HELD",
+    "HELD_DRIVE",
     "HOLDING",
     "IdInUse",
     "Job",
+    "KEEPS_CLASS",
     "KEPT",
     "LATCH_FAILURES",
     "NEEDS",
@@ -1438,6 +1605,7 @@ __all__ = [
     "demand",
     "demands",
     "displace",
+    "drive_put_back",
     "drop_demand",
     "end_base",
     "end_unaccepted",
@@ -1452,6 +1620,7 @@ __all__ = [
     "get_base",
     "get_event",
     "has_once",
+    "held_notices",
     "ids_like",
     "jobs",
     "last_event",
@@ -1464,8 +1633,10 @@ __all__ = [
     "notices_since",
     "of_request",
     "owed_checks",
+    "owed_drives",
     "positions",
     "pull_refused",
+    "release_drive",
     "replace",
     "set_told",
     "shared_order",

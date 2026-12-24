@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A job carrying a round step hands its end to rounds before its notices are told. The
+  write that ends it marks it `drive_owed` and holds that write's notices; each tick
+  hands rounds every marked end through `drive_due` (interface 14), with no ends too,
+  and after the pull releases each driven end, its run's end notice classed again by
+  `next_line`. A put-back for a lock or an error counts a try, at most one a minute, and
+  the tenth sends the notices to the lead with the reason; without rounds or
+  `drive_due` they go to the lead at once. A marked job is never swept. **With rounds'
+  drive switches off, a round job's notice now waits for the next tick, and its round
+  gets a `drive.ended` record;** a job with no round step is told at once, as before.
+- The tick's pull adds a command job for a round row with a `command` and no brief,
+  matched by its tip too, in the step's worktree with the round's lead. While a job of
+  the same round, stage and step is launching, running or continuing, it adds no second
+  one. A waiting job with runs is removed only when the list holds another row for its
+  round, stage and step, and a replaced job is removed before its replacement is added.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same
