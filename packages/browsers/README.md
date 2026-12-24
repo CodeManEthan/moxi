@@ -8,8 +8,30 @@ session above the process that asks, keeps each profile's state (its mutex and o
 record, its holds and the audit), has the gate a person act will go through, and makes
 the separate display an agent's browser runs on. Its command, `moxi browsers`,
 registers, lists, shows, retires and clears profiles, opens and closes them, and reads and
-repairs the audit. The person can open a profile on their own screen now; an agent's open
-is refused in this version, naming what it still waits for (see Opening a profile).
+repairs the audit, records the networks agents may use, watches an agent's pages and
+writes the command shims. The person can open a profile on their own screen, and an
+agent can open one once the person has set it up (see Letting agents open a profile).
+
+## Letting agents open a profile
+
+Nothing ships on: an agent's open is refused until you take these steps, in this order,
+each at your own terminal (over SSH too).
+
+1. `moxi browsers add NAME --dir DIR --engine chrome --site HOST...` registers a store
+   as a profile and records this computer in its `machines`.
+2. `moxi browsers open NAME URL --person` opens it on your own screen, where you sign in
+   by hand; or leave it signed out.
+3. `moxi browsers record-network NAME --label LABEL` on each network agents may use it
+   on (see Networks). A profile whose sites are all on this computer needs none.
+4. `moxi config set browsers guard.profile_open true` turns the profile-open guard on;
+   it needs turns. A Claude Code session started or cleared after that is covered (see
+   The profile-open guard).
+5. A separate display: on Linux install Xvfb from your system's packages; Windows needs
+   nothing more; macOS has none in this version (see Displays).
+6. Optionally, `moxi browsers shim` and the PATH line it prints (see The PATH shims).
+
+`moxi doctor browsers` shows, in its open and network rows, what is still missing and
+the command for each.
 
 ## Commands
 
@@ -19,7 +41,7 @@ is refused in this version, naming what it still waits for (see Opening a profil
 | `list` | anyone | The profiles: engine, brand, sites, hold, open and last open. |
 | `show NAME [--machine-id]` | anyone | One profile, with the accounts read live from its store and its copy checks. `--machine-id` prints this computer's id alone. |
 | `retire NAME` | the person | Stops the profile's use; its store is left as it is. |
-| `open NAME URL` | an agent session | Opens the profile's browser for the session, on a display of its own, and prints its DevTools endpoint. Refused in this version, naming what it waits for. |
+| `open NAME URL` | an agent session | Opens the profile's browser for the session, on a display of its own, with its pages watched, and prints its DevTools endpoint. Refused, naming each missing piece, until the person has set it up (see Letting agents open a profile). |
 | `open NAME URL --person` | the person | Opens the profile's browser on your own screen, to sign in by hand. |
 | `close NAME` | the open's own session, or the person | Ends the profile's browser and releases it. |
 | `clear NAME [--signed-in-by-hand]` | the person | Lifts the profile's holds; with the flag, also accepts the accounts the copy check found in your own stores, as ones you signed in to by hand. |
@@ -83,6 +105,10 @@ with a turns too old to ask, when the lookup fails, or when no session answers (
 detached from its session's processes among them), the caller is unplaced, and it counts
 as an agent with no session. No session found is not proof that a person asked.
 
+An agent's open record and its audit lines carry its comms name, which comms proves for
+the session that holds it. Without comms, or with no answer within 3 seconds, the name
+is `unknown`.
+
 ## Person acts
 
 Some acts are the person's alone: adding, retiring or clearing a profile, recording a
@@ -122,21 +148,37 @@ waits for no gap.
 
 An agent's open also needs this computer on one of the profile's networks (see
 Networks), the profile-open guard on and covering its session (see The profile-open
-guard), and, in this version still missing, the watch of the agent's pages, and a
-separate display (none on macOS). Its refusal names each, and the command you run to open
-the profile yourself.
+guard), and a separate display (none on macOS). Its refusal names each that is missing,
+and the command you run to open the profile yourself.
+
+An agent's first open of a profile whose store is signed in pins the store's accounts.
+Each later agent open, and turns' `stop` of a session with the profile open, compares
+the store's accounts with the pins: an account they don't name, added or put in place of
+one, holds the profile, and closes a browser it has open. An account signed out holds
+nothing. `stop` gives up the check after half a second when the profile's mutex is busy
+and leaves it for the next open; it never closes a healthy browser for anything else.
+A clear of that hold first shows the accounts signed in to the store and pins those, the
+ones your yes covers. A store folder that is missing or empty shows "no account", and
+the clear pins none, so any account signed in later holds the profile again. A store
+that can't be read refuses the clear before it asks for your yes, with exit 3, naming
+the file: run the clear again once it can be read. A held profile opens for no one, you
+included, so a store that stays unreadable is retired (`moxi browsers retire NAME`) and
+a new profile added. When, by the time of your yes, the store holds other accounts, or
+can't be read, the clear is refused with exit 3, saying what differs, and nothing is
+cleared or pinned. Pins that can't be read refuse an agent's open.
 
 The browser is started as the binary itself, never through a driver, with browsers' own
 switches only: the store and its one `Default` profile folder, no first-run or
 default-browser prompt, the automation feature off (`--enable-automation` is never
 passed), the profile's `password_store` on Linux, its `extra_args` and the URL. An
 agent's open adds a debugging port the browser picks, which is its endpoint; yours
-passes none. A `--password-store` in `extra_args` is refused when it differs from the
-profile's `password_store`, or is `basic` for a signed-in store whose `password_store`
-isn't. The browser gets no proxy variable, and an agent's browser no display variable of
-whoever ran the command. An agent's browser also starts with `--no-proxy-server`, so it
-uses no proxy, the one your system's settings name included (see Networks); yours keeps
-your system's proxy.
+passes none. An agent's browser starts on a blank page and loads the URL only once the
+watch of its pages is on (see The watch of an agent's pages). A `--password-store` in
+`extra_args` is refused when it differs from the profile's `password_store`, or is
+`basic` for a signed-in store whose `password_store` isn't. The browser gets no proxy
+variable, and an agent's browser no display variable of whoever ran the command. An
+agent's browser also starts with `--no-proxy-server`, so it uses no proxy, the one your
+system's settings name included (see Networks); yours keeps your system's proxy.
 
 Each open has a small process of its own that starts the browser and stays with it, so
 the browser outlives the command. It closes the browser, and releases the profile with
@@ -154,7 +196,10 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
 `moxi config browsers check` reads the file as browsers does. Every key is read at each use.
 
 - `guard.profile_open` (off): the switch of the profile-open guard, which turns enforces.
-- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing.
+- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing. Once a
+  hold is written, browsers sends one notice through comms under its own name,
+  `browsers`, naming the reason and the clear command. Without comms nothing is sent,
+  and a send that fails changes nothing.
 - `deny.urls` and `challenge.urls`: URL patterns added to the built-in lists of pages
   agents may not open and of challenge pages. Config adds to those lists; it can't
   shorten them.
@@ -184,6 +229,32 @@ another profile or inside another's, and an `extra_args` entry browsers never pa
 - one that opens a page: `--app`, and any entry that isn't a switch, such as an address
 
 A switch is refused in any spelling the browser reads.
+
+## The watch of an agent's pages
+
+Before an agent's browser is answered ready, browsers attaches to its DevTools endpoint
+and holds every page the browser asks for until it is judged: the first page and every
+later one, in every tab, popup, browser context and frame, a tab a driver opens
+included, and a driver's own interception doesn't get ahead of it. Only documents are
+judged, never scripts or images. The deny and challenge lists count for the page and
+every frame in it; the profile's sites count for the page only, since ordinary pages
+embed other sites. Each step of a redirect is judged, and the steps count as one
+navigation.
+
+- A challenge page fails, holds the profile and closes the browser.
+- A denied page, or a page outside the profile's sites, fails with a refused `navigate`
+  line in the audit; the browser stays.
+- A page past the profile's `navigations_max` in this open is refused.
+- A page inside the profile's least gap waits for it, up to 60 seconds, on the same clock
+  `open` uses; a longer wait is refused.
+- Every allowed page gets a `navigate` line.
+
+An address that changes with no request, such as a history change in the page or a page
+shown again from the back/forward cache, is judged when the browser reports it: a denied
+one sends its tab to a blank page, after it was drawn for a moment. A watch that loses
+the browser, or a browser that refuses it, closes the browser. The watch can't tell
+which DevTools client asked for a page, nor see a challenge drawn in a page with no
+address of its own. Your own open is not watched.
 
 ## Networks
 
@@ -248,7 +319,7 @@ record that doesn't hold to its shape is refused, never taken as a good one.
 ## State
 
 browsers' state folder holds the audit, the accounts you accepted as signed in by hand,
-each profile's hold file, mutex and open record,
+each profile's pinned accounts, each profile's hold file, mutex and open record,
 the damaged files a repair kept, the record of a repair owed or unfinished, and a private
 folder for each separate display. Every change
 to a profile's state happens under that profile's mutex, and the audit's mutex is taken
@@ -449,7 +520,8 @@ signed-in stores beside your own or in `doctor.scan_dirs` that no profile regist
 holds waiting for the person, live and stale opens,
 whether the audit reads whole and in line with the holds, naming the command to run, and
 whether a separate display can be made here, with each one in use, whether an agent's
-open may go ahead or what it waits for (the profile-open guard off among them), whether
+open may go ahead or what this computer still lacks for it, with the command for each
+(the profile-open guard off among them), whether
 this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
 computer, a shut profile stays shut until you can.
 

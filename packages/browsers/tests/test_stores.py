@@ -94,3 +94,69 @@ def test_accepted_accounts_are_kept_and_a_damaged_file_is_never_none(account_pla
     stores.accounts_path(account_places, "work").write_text("[]", encoding="utf-8")
     with pytest.raises(stores.StoreUnreadable):
         stores.accepted(account_places, "work")
+
+
+def test_pins_are_none_until_written_and_a_damaged_file_is_never_none(account_places):
+    assert stores.pinned(account_places, "work") is None
+    pinned = stores.pin(account_places, "work", [stores.Account("1", "a@example.test"),
+                                                stores.Account("1"), stores.Account("2")])
+    assert [one.gaia for one in pinned] == ["1", "2"]
+    assert [one.gaia for one in stores.pinned(account_places, "work")] == ["1", "2"]
+    stores.pin(account_places, "work", [stores.Account("3")])
+    assert [one.gaia for one in stores.pinned(account_places, "work")] == ["3"]
+    assert stores.pinned(account_places, "other") is None
+    for damaged in ("{", "[]", json.dumps({"v": 2, "pinned": []}),
+                    json.dumps({"v": 1, "pinned": [{"email": "x"}]})):
+        stores.pins_path(account_places, "work").write_text(damaged, encoding="utf-8")
+        with pytest.raises(stores.StoreUnreadable):
+            stores.pinned(account_places, "work")
+
+
+def test_pins_are_apart_from_accepted_accounts(account_places):
+    stores.pin(account_places, "work", [stores.Account("1")])
+    assert stores.accepted(account_places, "work") == ()
+    stores.accept(account_places, "work", [stores.Account("2")])
+    assert [one.gaia for one in stores.pinned(account_places, "work")] == ["1"]
+
+
+def test_the_first_signed_in_store_is_pinned_and_a_signed_out_one_is_not(
+        account_places, store_root, make_store):
+    store = make_store(store_root / "work", {"Default": []})
+    assert stores.account_change(account_places, "work", store) == ""
+    assert stores.pinned(account_places, "work") is None
+    make_store(store, {"Default": ["111"]})
+    assert stores.account_change(account_places, "work", store) == ""
+    assert [one.gaia for one in stores.pinned(account_places, "work")] == ["111"]
+    assert stores.account_change(account_places, "work", store) == ""
+
+
+def test_an_added_or_replaced_account_is_a_change_and_a_sign_out_is_not(
+        account_places, store_root, make_store):
+    store = make_store(store_root / "work", {"Default": ["111"]})
+    stores.account_change(account_places, "work", store)
+    make_store(store, {"Default": ["111", "222"]})
+    added = stores.account_change(account_places, "work", store)
+    assert added.startswith(stores.ACCOUNT_REASON)
+    assert "222@example.test" in added and "111@example.test" in added
+    make_store(store, {"Default": ["333"]})
+    assert "333@example.test" in stores.account_change(account_places, "work", store)
+    make_store(store, {"Default": []})
+    assert stores.account_change(account_places, "work", store) == ""
+    assert [one.gaia for one in stores.pinned(account_places, "work")] == ["111"]
+
+
+def test_an_unreadable_store_changes_nothing_and_unreadable_pins_raise(
+        account_places, store_root, make_store):
+    store = make_store(store_root / "work", {"Default": ["111"]})
+    (store / "Default" / "Preferences").write_text("[", encoding="utf-8")
+    assert stores.account_change(account_places, "work", store) == ""
+    assert stores.pinned(account_places, "work") is None
+    make_store(store, {"Default": ["111"]})
+    stores.pin(account_places, "work", [])
+    stores.pins_path(account_places, "work").write_text("{", encoding="utf-8")
+    with pytest.raises(stores.StoreUnreadable):
+        stores.account_change(account_places, "work", store)
+
+
+def test_the_names_stores_offers_are_in_sorted_order():
+    assert stores.__all__ == sorted(stores.__all__)

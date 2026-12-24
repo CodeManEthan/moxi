@@ -10,7 +10,8 @@ is dropped when the file is next settled (`settle`).
 `hold` sets one: under the profile's mutex, then the audit's, it appends the `hold` line,
 flushed, then writes the hold file. When the line can't be appended it still writes the
 file, records that the audit needs a repair (`audit.mark_needed`) and raises
-`NotLogged`; the caller closes the browser either way.
+`NotLogged`; the caller closes the browser either way. Once the hold is written, `notify`
+sends one notice of it through comms, under browsers' reserved name, to `notify.to`.
 
 `clear` is the person act that lifts them. Its caller names the holds that stood when the
 person approved; when those are not exactly the holds that stand now it raises `Changed`
@@ -44,6 +45,8 @@ from .records import AuditLine, stamp
 
 HOLDS_DIR = "holds"
 CLEAR_COMMAND = "moxi browsers clear {name}"
+#: The send-only name a hold's notice goes under, which browsers reserves in comms.
+NOTICE_NAME = "browsers"
 #: The reason of the hold that stands in for a damaged hold file's own.
 DAMAGED_REASON = ("its hold file was damaged and may have listed other holds; review the "
                   "profile before agents use it again")
@@ -184,9 +187,44 @@ def refusal(places: Places, name: str) -> str:
 
 
 def hold(places: Places, name: str, reason: str, who: audit.Who, *, url: str = "") -> Hold:
-    """Set a hold on profile `name` for `reason`, by the steps above. Raises
+    """Set a hold on profile `name` for `reason`, by the steps above, under the profile's
+    mutex (taken here unless this thread holds it), then send its notice. Raises
     `NotLogged` when its audit line couldn't be written."""
-    with lock.profile_mutex(places, name), lock.audit_mutex(places):
+    try:
+        new = _hold(places, name, reason, who, url=url)
+    except NotLogged as exc:
+        notify(places, name, exc.hold)
+        raise
+    notify(places, name, new)
+    return new
+
+
+def notify(places: Places, name: str, held: Hold) -> str:
+    """Send the one notice of `held` through comms' teller under browsers' reserved name,
+    to `notify.to`; returns what came of it, "" when nothing was sent. Without comms or a
+    target nothing is sent; a send that fails changes nothing."""
+    from . import caller, settings
+
+    try:
+        target = settings.read_at(places).notify_to
+    except Exception:  # noqa: BLE001 - a config that can't be read names no target
+        return ""
+    api = caller.comms_api() if target else None
+    if api is None or not callable(getattr(api, "tell", None)):
+        return ""
+    text = (f"Browser profile {name} is held: {held.reason}. Nothing retries it. Deal with "
+            f"it, then lift the hold with: {CLEAR_COMMAND.format(name=name)}")
+    try:
+        told = api.tell(NOTICE_NAME, NOTICE_NAME, key=("hold", name, held.hold),
+                        to=(target,), text=text)
+    except Exception as exc:  # noqa: BLE001 - the hold stands whatever the send did
+        return f"raised: {exc}"
+    return str(getattr(told, "state", ""))
+
+
+def _hold(places: Places, name: str, reason: str, who: audit.Who, *, url: str) -> Hold:
+    mine = contextlib.nullcontext() if lock.holding(name) else lock.profile_mutex(places, name)
+    with mine, lock.audit_mutex(places):
         new = Hold(hold=uuid.uuid4().hex, profile=name, at=stamp(time.time()),  # noqa: MX7 -- a stored stamp
                    reason=reason)
         failed = None
@@ -212,7 +250,9 @@ def clear(places: Places, name: str, named: Iterable[str], who: audit.Who) -> tu
     if who.approval is None:
         raise ValueError("a clear is a person act and keeps its approval")
     named = set(named)
-    with lock.profile_mutex(places, name), lock.audit_mutex(places):
+    mutex = lock.profile_mutex(places, name) if not lock.holding(name) \
+        else contextlib.nullcontext()
+    with mutex, lock.audit_mutex(places):
         history = audit.read_history(places)
         found = audit.problem(places, name, history)
         if found:
@@ -301,12 +341,14 @@ __all__ = [
     "HOLDS_DIR",
     "Hold",
     "HoldFileDamaged",
+    "NOTICE_NAME",
     "NotLogged",
     "Untrusted",
     "clear",
     "damage",
     "hold",
     "holds_path",
+    "notify",
     "read_file",
     "refusal",
     "repair_file",

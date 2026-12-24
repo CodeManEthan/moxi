@@ -38,11 +38,14 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   session Moxi's launcher didn't start, or on Grok, whose session's toolset and route
   can't be read yet, can't open a profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
-  person's open is available and an agent's is refused, naming the profile-open guard
-  when it is off or not run (what `guard.guard_state` and `guard.profile_open` say,
-  without a session), each piece it still waits for in this version
-  (`launch.NOT_BUILT`) and a separate display it can't have (on macOS,
-  `display_mac.REASON`). Starts nothing and asks no session.
+  person's open is available and an agent's is refused, naming each piece this computer
+  lacks for any agent's open, with the command for each: the profile-open guard when it
+  is off or not run (what `guard.guard_state` and `guard.profile_open` say, without a
+  session), a module this install lacks (`launch.NOT_BUILT`), a reading of networks or
+  a watch of pages this install can't make (each `ready` of `launch.READINESS` past the
+  guard's, asked with no session) and a separate display it can't have (on macOS,
+  `display_mac.REASON`); each profile's machines and networks are the network row's.
+  Starts nothing and asks no session.
 - network: for each registered profile that isn't retired, whether this computer is
   among its `machines`, the networks it records and whether this computer is on one of
   them now (`network.read` of the neighbour table as it is: the doctor sends nothing,
@@ -236,36 +239,43 @@ def check_display(places: Places, policy) -> Row:
     return Row(MODULE, "display", "ok", detail)
 
 
-def _guard_refusal(policy) -> str:
-    """Why the profile-open guard refuses every agent's open, read without a session, or
-    "" when it is on and turns runs it."""
+def _guard_refusal(policy) -> tuple[str, str]:
+    """Why the profile-open guard refuses every agent's open, read without a session,
+    and what the person runs for it; ("", "") when it is on and turns runs it."""
     from moxi import modules
 
     turns = modules.available("turns")
     found, problem = guard.guard_state() if turns else (None, None)
     if not policy.guard_profile_open and not (found is not None and "list" in found.by):
-        return "the profile-open guard is off"
+        return ("the profile-open guard is off",
+                f"moxi config set browsers {guard.SWITCH} true: {PERSON_RUNS}")
     if not turns:
-        return "the profile-open guard is on but turns is not installed"
+        return "the profile-open guard is on but turns is not installed", "moxi install turns"
     if problem is not None:
-        return f"the profile-open guard is on but turns' guard loader reports: {problem}"
+        return (f"the profile-open guard is on but turns' guard loader reports: {problem}",
+                "the guard row names the problem")
     if found is None:
-        return "the profile-open guard is on but turns doesn't run it"
-    return ""
+        return ("the profile-open guard is on but turns doesn't run it",
+                "moxi install turns writes turns' hooks again")
+    return "", ""
 
 
 def check_open(places: Places, policy) -> Row:
-    missing = launch.not_built()
-    refused = _guard_refusal(policy)
+    missing, fixes = [], []
+    refused, fix = _guard_refusal(policy)
     if refused:
-        missing.insert(0, refused)
+        missing.append(refused)
+        fixes.append(fix)
+    missing += launch.install_missing(places)
     found = display.status(places)
     if not found.available:
         missing.append(found.detail)
+        if found.fix:
+            fixes.append(found.fix)
     if not missing:
         return Row(MODULE, "open", "ok", "a person's open and an agent's are available")
     return Row(MODULE, "open", "off", "a person's open is available; an agent's is "
-               "refused: " + "; ".join(missing))
+               "refused: " + "; ".join(missing), "; ".join(fixes))
 
 
 def check_network(places: Places, policy) -> Row:

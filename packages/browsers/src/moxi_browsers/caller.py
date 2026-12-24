@@ -21,16 +21,27 @@ that a person ran the command: nothing here tells who did. A command an agent ru
 its session's environment, so turns looks where that session's endpoint is, under the
 same runtime folder whether or not `XDG_RUNTIME_DIR` is set. The test fence's own error
 (`moxi.paths.UnfencedTest`) is raised on, never read as no session.
+
+`comms_name()` is the comms name this process's own session holds, which comms proves by
+its claim (`caller_identity`), reached at `COMMS_INTERFACE` within `COMMS_S`; "" without
+comms, outside a session that holds one, or with no answer in time. An agent's open
+record and audit lines carry it, and `unknown` stands for "". `comms_api()` is comms'
+API at that interface, or None.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 
 from moxi import modules
 from moxi.paths import UnfencedTest
 
+#: The comms interface browsers loads: the lowest with `caller_identity` and the teller.
+COMMS_INTERFACE = 4
+#: Seconds the read of the caller's comms name gets.
+COMMS_S = 3.0
 #: The turns interface `find` loads: the lowest that offers `find(pid=)`.
 TURNS_INTERFACE = 2
 #: turns is not installed.
@@ -102,6 +113,38 @@ def find() -> AgentSession | Unplaced:
     return AgentSession(session=session, harness=harness, pid=pid)
 
 
+def comms_api():
+    """comms' API at `COMMS_INTERFACE`, or None without comms or without that
+    interface."""
+    try:
+        found = modules.load("comms", interface=COMMS_INTERFACE)
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 - a comms that won't load is no comms
+        return None
+    return found.api if found.ok else None
+
+
+def comms_name() -> str:
+    """The comms name this process's own session holds, or "" (module doc)."""
+    api = comms_api()
+    ask = getattr(api, "caller_identity", None)
+    if not callable(ask):
+        return ""
+    answer: list = []
+
+    def read() -> None:
+        try:
+            answer.append(ask())
+        except Exception:  # noqa: BLE001, S110 - a read that fails names no one
+            pass
+    reader = threading.Thread(target=read, name="browsers-comms-name", daemon=True)
+    reader.start()
+    reader.join(COMMS_S)
+    name = answer[0] if answer else None
+    return name if isinstance(name, str) else ""
+
+
 def _close(session_obj) -> None:
     """Closes turns' session object; a close that fails changes no answer."""
     try:
@@ -118,6 +161,8 @@ def _describe(exc: BaseException) -> str:
 
 
 __all__ = [
+    "COMMS_INTERFACE",
+    "COMMS_S",
     "LOOKUP_FAILED",
     "NO_SESSION",
     "NO_TURNS",
@@ -126,5 +171,7 @@ __all__ = [
     "UNPLACED_REASONS",
     "AgentSession",
     "Unplaced",
+    "comms_api",
+    "comms_name",
     "find",
 ]
