@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import moxi.cli as cli
-from moxi import source, times
+from moxi import proc, source, times
 from moxi._settle import setup_path
 from moxi.doctor import _run
 
@@ -572,4 +572,14 @@ def test_a_git_without_an_answer_is_a_git_error_that_says_which(repos, tmp_path,
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
     with pytest.raises(source.GitError, match=r"^git can't start: \w"):
+        source.behind_of(held)
+
+
+def test_a_git_ended_from_outside_is_a_git_error_with_its_code(repos, monkeypatch):
+    _, tree = repos
+    code = 0xC000013A if sys.platform == "win32" else -15
+    monkeypatch.setattr(proc, "run", lambda argv, **options: subprocess.CompletedProcess(
+        argv, code, b"", b""))
+    held = {"repo": str(tree), "paths": [], "commit": "HEAD", "branch": "main"}
+    with pytest.raises(source.GitError, match=rf"^git log exited {code}$"):
         source.behind_of(held)

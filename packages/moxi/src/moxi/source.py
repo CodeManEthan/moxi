@@ -160,7 +160,7 @@ def _git(cwd: str | os.PathLike, *args: str) -> git.Answer:
     answer = git.run(cwd, *args, timeout_s=GIT_TIMEOUT_S)
     if answer.state == git.TIMED_OUT:
         raise GitError(f"git {args[0]} ran past {GIT_TIMEOUT_S:g} s")
-    if not answer.answered:
+    if answer.state == git.NOT_RUN:
         exc = answer.error
         raise GitError(f"git can't start: {exc.strerror or exc}") from exc
     return answer

@@ -11,7 +11,10 @@
 - `TIMED_OUT`: the time limit passed, and git and everything it started was ended.
 - `NOT_RUN`: no git is on `PATH`, or the system couldn't start it.
 
-In the last two git gave no answer, so what was asked is not known.
+In the last two git gave no answer, so what was asked is not known. Nor is it for a
+`FAILED` git that was ended before it finished: by a signal on Linux and macOS (a negative
+`code`), by a crash or a closed console on Windows (a `code` of 0xC0000000 or above).
+`answered` is false for all three.
 
 **The environment.** git always gets an environment built here, in this order: `env`, or
 this process's when none is given; less git's own variables (`LOCAL_VARS` and
@@ -24,7 +27,13 @@ are kept unless `keep_config=False`: a host may hold its proxy or its sign-in th
 **Questions.** git asks none unless `asks=True`. The terminal prompt is off, and before a
 command that reaches a remote ssh runs in batch mode, unless the user set their own ssh:
 `GIT_SSH_COMMAND` or `GIT_SSH` in the environment, a `-c core.sshCommand=...`, or the
-repository's `core.sshCommand`, read with one `git config` call first.
+repository's `core.sshCommand`, read with one `git config` call first. `BATCH_SSH` itself,
+in `env` or `extra_env`, is never taken for the user's: before such a command it gives way
+to a `core.sshCommand` or a `GIT_SSH`.
+
+A command that fetches by itself, such as a checkout in a partial clone, isn't seen as
+reaching a remote. On Windows a question from the user's own ssh would wait there unseen
+until the time limit, so a caller where that can happen passes `asks=True`.
 
 **Finding git.** `find` looks on the `PATH` of the environment git will get, and gives a
 full path. When it finds none, nothing is started: the bare name is never tried, which on
@@ -32,7 +41,7 @@ Windows would run a git in the current folder.
 
 **On Windows** git opens no console window, except where a question would then wait
 unseen: with `asks`, before a command that reaches a remote with the user's own ssh, and
-before one that can make a commit or a tag, which may start a signing program.
+before one that can make a commit or a tag, or push, which may start a signing program.
 
 git's words are translated, so they are for showing (`Answer.said`), never for deciding.
 
@@ -92,14 +101,18 @@ TIMED_OUT, NOT_RUN = "timed-out", "not-run"
 _NAME = "git.exe" if _WINDOWS else "git"
 #: The exit code git dies with, outside a repository and for many other faults.
 _DIED = 128
+#: The lowest of the statuses Windows gives a program that crashed or was ended with its
+#: console.
+_ENDED_STATUS = 0xC0000000
 
-#: The commands that can reach a remote (`remote` only with one of `_REMOTE_VERBS`).
+#: The commands that can reach a remote (`remote` only with one of `_REMOTE_VERBS`, or an
+#: `add` that fetches).
 _REMOTE_COMMANDS = frozenset({"archive", "clone", "fetch", "ls-remote", "pull", "push",
                               "remote", "submodule"})
 _REMOTE_VERBS = frozenset({"prune", "set-head", "show", "update"})
-#: The commands that can make a commit or a tag, so start a signing program.
+#: The commands that can sign a commit, a tag or a push, so start a signing program.
 _SIGNING_COMMANDS = frozenset({"am", "cherry-pick", "commit", "commit-tree", "merge",
-                               "pull", "rebase", "revert", "tag"})
+                               "pull", "push", "rebase", "revert", "tag"})
 #: The commands that do their work outside a repository too, where an exit 128 says
 #: nothing about the folder.
 _NO_REPO_NEEDED = frozenset({
@@ -118,10 +131,11 @@ _VALUED = frozenset({"--attr-source", "--config-env", "--git-dir", "--namespace"
 class Answer:
     """What came of one git call.
 
-    `argv` is the command as it was started, `state` one of `OK`, `FAILED`, `NO_REPO`,
-    `TIMED_OUT` and `NOT_RUN`, `code` git's exit code (None when git gave no answer),
-    `out` and `err` the bytes it wrote, and `timeout_s` the call's time limit. `error` is
-    the `OSError` behind a `NOT_RUN`, else None."""
+    `argv` is the command as it was started, `state` one of `OK`, `FAILED` (a git that was
+    ended before it finished included), `NO_REPO`, `TIMED_OUT` and `NOT_RUN`, `code` the
+    exit code the system gave (None for a `TIMED_OUT` or a `NOT_RUN`), `out` and `err` the
+    bytes it wrote, and `timeout_s` the call's time limit. `error` is the `OSError` behind
+    a `NOT_RUN`, else None."""
 
     argv: tuple[str, ...]
     state: str
@@ -138,8 +152,9 @@ class Answer:
 
     @property
     def answered(self) -> bool:
-        """Whether git ran to its end, whatever it said."""
-        return self.state in (OK, FAILED, NO_REPO)
+        """Whether git ran to its end, whatever it said. False for a `TIMED_OUT`, a
+        `NOT_RUN`, and a `FAILED` git that a signal, a crash or a closed console ended."""
+        return self.state in (OK, FAILED, NO_REPO) and not _was_ended(self.code)
 
     @property
     def text(self) -> str:
@@ -164,8 +179,9 @@ class Answer:
     @property
     def said(self) -> str:
         """One line for a person, of at most `SAID_CHARS` characters: all git wrote to
-        stderr, or why there is no answer. Empty for a git that exited 0 and wrote
-        nothing there."""
+        stderr, or why there is no answer; for a git that was ended before it finished,
+        that and then its words. Empty for a git that exited 0 and wrote nothing
+        there."""
         if self.state == TIMED_OUT:
             unit = "second" if self.timeout_s == 1 else "seconds"
             return f"git gave no answer in {self.timeout_s:g} {unit}"
@@ -175,6 +191,9 @@ class Answer:
             why = "" if self.error is None else self.error.strerror or str(self.error)
             return _one_line(f"git could not run: {why or 'the system gave no reason'}")
         words = _one_line(self.err.decode("utf-8", "replace"))
+        if _was_ended(self.code):
+            how = f"git was ended {_ended_by(self.code)}"
+            return _one_line(f"{how}: {words}" if words else how)
         return words or ("" if self.ok else f"git exited {self.code}")
 
     def completed(self, *, binary: bool = False):
@@ -191,6 +210,26 @@ class Answer:
         return subprocess.CompletedProcess(
             list(self.argv), self.code, self.out if binary else self.text,
             self.err.decode("utf-8", "surrogateescape"))
+
+
+def _was_ended(code: int | None) -> bool:
+    """Whether `code` is the system's for a program that was ended before it finished: a
+    signal's negative number, or on Windows a status of 0xC0000000 or above."""
+    if code is None:
+        return False
+    return code >= _ENDED_STATUS if _WINDOWS else code < 0
+
+
+def _ended_by(code: int) -> str:
+    """What ended a program with this `code`: "by SIGKILL", "with code 0xC000013A"."""
+    if _WINDOWS:
+        return f"with code 0x{code:08X}"
+    import signal
+
+    try:
+        return f"by {signal.Signals(-code).name}"
+    except ValueError:
+        return f"by signal {-code}"
 
 
 def _one_line(text: str) -> str:
@@ -267,13 +306,15 @@ def _split(args: list[str]) -> tuple[list[str], str | None, list[str]]:
 def _reaches_remote(command: str | None, rest: list[str]) -> bool:
     if command == "remote":
         verb = next((arg for arg in rest if not arg.startswith("-")), None)
-        return verb in _REMOTE_VERBS
+        # `-f` may have another option joined to it: `-ft main`.
+        return verb in _REMOTE_VERBS or (verb == "add" and any(
+            arg == "--fetch" or arg.startswith("-f") for arg in rest))
     return command in _REMOTE_COMMANDS
 
 
 def _names_ssh(lead: list[str], env: Mapping[str, str]) -> bool:
     """Whether the environment or a `-c core.sshCommand=...` in git's own options sets an
-    ssh."""
+    ssh. The caller has taken `BATCH_SSH` out of `env`."""
     if env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH"):
         return True
     return any(option == "-c" and value.partition("=")[0].lower() == "core.sshcommand"
@@ -288,7 +329,9 @@ def run(root: str | os.PathLike | None, *args: str | os.PathLike,
         program: str | os.PathLike | None = None) -> Answer:
     """Run `git -C <root> <args>` to its end and return its `Answer`; with `root` None,
     git gets no `-C`. The module's text says how the environment is built (`env`,
-    `extra_env`, `clean_env`, `keep_config`) and what `asks` changes.
+    `extra_env`, `clean_env`, `keep_config`) and what `asks` changes. Pass `asks=True` when
+    a person may answer git's questions, and on Windows also for a command that fetches by
+    itself, such as a checkout in a partial clone, where the user's own ssh may ask one.
 
     stdin is closed, or fed `stdin_data` (a str as UTF-8). `timeout_s` bounds the whole
     call, any `git config` read or look at the folder included; with none of it left,
@@ -351,16 +394,18 @@ def run(root: str | os.PathLike | None, *args: str | os.PathLike,
     left_s = timeout_s
     users_ssh = False
     if remote and not asks:
+        if built.get("GIT_SSH_COMMAND") == BATCH_SSH:
+            del built["GIT_SSH_COMMAND"]
         users_ssh = _names_ssh(lead, built)
         if not users_ssh:
             held = call([*lead, "config", "--get", "core.sshCommand"], left_s, built)
             if not held.answered:
-                return Answer((found, *at_root, *given), held.state, None, b"", held.err,
+                return Answer((found, *at_root, *given), held.state, held.code, b"", held.err,
                               timeout_s, held.error)
             users_ssh = held.ok and bool(held.out.strip())
             left_s = deadline - time.monotonic()
-        if not users_ssh and "GIT_SSH_COMMAND" not in _copy(extra_env or {}):
-            built["GIT_SSH_COMMAND"] = BATCH_SSH
+        if not users_ssh:  # an empty one in `extra_env` stays
+            built["GIT_SSH_COMMAND"] = _copy(extra_env or {}).get("GIT_SSH_COMMAND", BATCH_SSH)
     data = (stdin_data.encode("utf-8", "surrogateescape") if isinstance(stdin_data, str)
             else stdin_data)
     answer = call(given, left_s, built, data=data,

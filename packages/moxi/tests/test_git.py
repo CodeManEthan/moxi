@@ -112,6 +112,24 @@ def test_a_place_outside_git_is_no_repo_only_when_asked_for(tmp_path):
     assert answer.argv[-2:] == ("rev-parse", "HEAD")
 
 
+def test_a_git_ended_before_it_finished_gave_no_answer(tmp_path):
+    program = console_script(tmp_path, "git", """
+import os, signal, sys
+print("half", file=sys.stderr, flush=True)
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(0xC000013A))
+os.kill(os.getpid(), signal.SIGTERM)
+""")
+    answer = git.run(tmp_path, "status", program=program)
+    code, how = ((0xC000013A, "with code 0xC000013A") if sys.platform == "win32"
+                 else (-15, "by SIGTERM"))
+    assert (answer.state, answer.code, answer.ok, answer.answered) == (
+        git.FAILED, code, False, False)
+    assert answer.said == f"git was ended {how}: half"
+    assert answer.completed().returncode == code
+
+
 def test_at_the_limit_git_and_what_it_started_are_gone(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -373,16 +391,21 @@ def test_a_program_given_by_its_bare_name_is_looked_up(tmp_path, monkeypatch, ca
 
 @pytest.mark.parametrize(("args", "options", "batch", "hidden"), [
     (("status",), {}, False, True),
-    (("push",), {}, True, True),
+    (("fetch",), {}, True, True),
     (("-c", "a.b=c", "fetch"), {}, True, True),
     (("remote", "-v", "update"), {}, True, True),
     (("remote", "get-url", "origin"), {}, False, True),
+    (("remote", "add", "x", "url"), {}, False, True),
+    (("remote", "add", "-f", "x", "url"), {}, True, True),
+    (("remote", "-v", "add", "x", "url", "--fetch"), {}, True, True),
+    (("remote", "add", "-ft", "main", "x", "url"), {}, True, True),
+    (("push",), {}, True, False),
     (("pull",), {}, True, False),
     (("commit",), {}, False, False),
     (("tag", "v1"), {}, False, False),
     (("status",), {"asks": True}, False, False),
-    (("push",), {"asks": True}, False, False),
-    (("-c", "Core.SSHCommand=mine", "push"), {}, False, False),
+    (("fetch",), {"asks": True}, False, False),
+    (("-c", "Core.SSHCommand=mine", "fetch"), {}, False, False),
 ])
 def test_what_git_may_ask_and_whether_its_window_is_hidden(calls, tmp_path, args, options,
                                                            batch, hidden):
@@ -417,10 +440,44 @@ def test_the_users_own_ssh_is_kept_and_its_window_shown(repo, monkeypatch, how):
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(proc, "run", run)
-    git.run(repo, "push", **options)
+    git.run(repo, "fetch", **options)
     (call,) = seen
     assert call["env"].get("GIT_SSH_COMMAND") == ("mine" if "env" in how else None)
     assert call["no_window"] is False
+
+
+@pytest.mark.parametrize("where", ["env", "extra_env"])
+@pytest.mark.parametrize("users", [None, "config", "option", "GIT_SSH"])
+def test_the_batch_command_is_never_taken_for_the_users_own_ssh(repo, monkeypatch, where,
+                                                                users):
+    lead = ["-c", "core.sshCommand=mine"] if users == "option" else []
+    if users == "config":
+        must(repo, "config", "core.sshCommand", "mine")
+    elif users == "GIT_SSH":
+        monkeypatch.setenv("GIT_SSH", "mine")
+    batch = {"GIT_SSH_COMMAND": git.BATCH_SSH}
+    options = {"extra_env": batch} if where == "extra_env" else {
+        "env": {**os.environ, **batch}}
+    real, seen = proc.run, []
+
+    def run(argv, **given):
+        if "--get" in argv:
+            return real(argv, **given)
+        seen.append(given)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(proc, "run", run)
+    git.run(repo, *lead, "fetch", **options)
+    (call,) = seen
+    assert call["env"].get("GIT_SSH_COMMAND") == (None if users else git.BATCH_SSH)
+    assert call["no_window"] is (users is None)
+
+
+def test_an_empty_ssh_command_in_extra_env_stays(calls, tmp_path):
+    calls.ends[:] = [(1, b"")]  # no core.sshCommand
+    git.run(tmp_path, "fetch", extra_env={"GIT_SSH_COMMAND": ""})
+    assert len(calls) == 2
+    assert calls[-1]["env"]["GIT_SSH_COMMAND"] == ""
 
 
 @POSIX
@@ -442,6 +499,30 @@ def test_a_read_of_the_users_ssh_without_an_answer_starts_no_push(calls, tmp_pat
     answer = git.run(tmp_path, "push", timeout_s=5)
     assert (answer.state, answer.timeout_s, answer.argv[-1]) == (state, 5, "push")
     assert len(calls) == 1
+
+
+def test_a_read_of_the_users_ssh_that_was_ended_starts_no_push(calls, tmp_path):
+    code = 0xC000013A if sys.platform == "win32" else -15
+    calls.ends[:] = [(code, b"")]
+    answer = git.run(tmp_path, "push")
+    assert (answer.state, answer.code, answer.answered) == (git.FAILED, code, False)
+    assert answer.argv[-1] == "push"
+    assert len(calls) == 1
+
+
+def test_a_push_gets_the_time_the_read_of_the_users_ssh_left(calls, tmp_path, monkeypatch):
+    first = proc.run
+
+    def slow(argv, **options):
+        time.sleep(0.05)
+        return first(argv, **options)
+
+    monkeypatch.setattr(proc, "run", slow)
+    calls.ends[:] = [(1, b"")]  # no core.sshCommand
+    git.run(tmp_path, "push", timeout_s=9)
+    read, push = calls
+    assert read["timeout_s"] == 9
+    assert 0 < push["timeout_s"] <= 9 - 0.04
 
 
 # -- the call itself -----------------------------------------------------------------------
@@ -491,6 +572,25 @@ def test_said_is_one_line_and_the_raw_words_stay():
     broken = OSError(8, "Exec format\nerror")
     assert (said(state=git.NOT_RUN, code=None, error=broken).said
             == "git could not run: Exec format error")
+
+
+@pytest.mark.parametrize(("windows", "code", "how"), [
+    (False, -15, "by SIGTERM"), (False, -99, "by signal 99"),
+    (True, 0xC0000005, "with code 0xC0000005"), (True, 0xC0000000, "with code 0xC0000000")])
+def test_said_tells_what_ended_git_and_then_its_words(monkeypatch, windows, code, how):
+    monkeypatch.setattr(git, "_WINDOWS", windows)
+    assert not said(code=code).answered
+    assert said(code=code).said == f"git was ended {how}"
+    assert said(b"one\n two", code=code).said == f"git was ended {how}: one two"
+    assert len(said(b"word " * 100, code=code).said) == git.SAID_CHARS
+
+
+@pytest.mark.parametrize(("windows", "code"), [
+    (False, 1), (False, 255), (True, 1), (True, 0xBFFFFFFF)])
+def test_any_other_code_is_an_answer(monkeypatch, windows, code):
+    monkeypatch.setattr(git, "_WINDOWS", windows)
+    assert said(code=code).answered
+    assert said(code=code).said == f"git exited {code}"
 
 
 def test_odd_bytes_are_kept_in_text_and_can_be_stored_as_shown():
