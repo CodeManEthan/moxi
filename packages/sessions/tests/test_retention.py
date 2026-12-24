@@ -369,7 +369,7 @@ def test_the_archive_dirs_are_named_once_per_harness(listing, own_config):
     from conftest import write_config
 
     arch = str(listing / "arch" / "claude-1")
-    write_config(own_config, f'[claude]\narchives = ["{arch}"]\n')
+    write_config(own_config, f'[claude]\narchives = [{json.dumps(arch)}]\n')
     work = listing / "claude-work"
     work.mkdir()
     configure(account("own", "default", default=True), account("work", work))
