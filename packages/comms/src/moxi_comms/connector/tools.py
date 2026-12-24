@@ -1148,9 +1148,8 @@ class Tools:
     def _read_refused(self, e: Exception):
         if isinstance(e, DaemonOffline):
             return self.on_refused("offline", OFFLINE_TEXT)
-        reason = (getattr(e, "data", None) or {}).get("reason") or str(e)
-        return self.on_refused("refused",
-                               f"comms refused the read: {envelope.one_line(str(reason))}")
+        reason = envelope.one_line(str((getattr(e, "data", None) or {}).get("reason") or e))
+        return self.on_refused("refused", f"comms refused the read: {reason}")
 
 
 _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",
