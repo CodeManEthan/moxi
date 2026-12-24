@@ -156,6 +156,8 @@ INSTRUCTIONS_NAME = "instructions.md"
 BRIEF_NAME = "brief.md"
 
 log = logging.getLogger("comms.codex.wrapper")
+#: The logger of what the wrappers share, which names no harness.
+_shared_log = logging.getLogger("comms.wrapper")
 
 
 class Refused(Exception):
@@ -883,7 +885,7 @@ def serve(adapter, handle, *, say=None) -> int:
             log.warning("%s", exc)
             return moxi_exit.TEMPFAIL
         except Exception as exc:                              # noqa: BLE001
-            return _startup_failure(adapter, exc, say)
+            return _startup_failure(adapter, exc, say, harness="Codex")
         log.info("adapter for codex host pid %s is up (pid %d)", adapter.harness_pid,
                  os.getpid())
         wait_for_exit(handle, stopping)
@@ -895,10 +897,12 @@ def serve(adapter, handle, *, say=None) -> int:
         adapter.stop()
 
 
-def _startup_failure(adapter, exc: BaseException, say) -> int:
-    """Log an adapter startup failure with its cause and give that cause to the wrapper."""
-    log.warning("the Codex adapter for %s failed during startup: %s",
-                adapter.agent.qualified, exc)
+def _startup_failure(adapter, exc: BaseException, say, *, harness: str) -> int:
+    """Log an adapter startup failure with its cause and give that cause to the wrapper.
+    `harness` is the name a person knows the adapter's harness by; the wrappers share
+    this, so it logs under a logger that names none."""
+    _shared_log.warning("the %s adapter for %s failed during startup: %s", harness,
+                        adapter.agent.qualified, exc)
     word = word_for(exc)
     say(word, str(exc))
     return exit_of(word)
