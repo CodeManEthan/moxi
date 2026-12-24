@@ -9,6 +9,9 @@
   and a quoted ask's first line, stay on one line. The structured value is unchanged.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Programs start with the environment the command was given.
+- When an ACP or Pi session's adapter fails to start, its adapter log names that harness
+  ("the Antigravity adapter for NAME failed during startup"); before, every wrapper's
+  line said Codex. The line now logs as `comms.wrapper`, not `comms.codex.wrapper`.
 - `moxi comms history NAME` and the session's `history` tool read a long record quickly
   for a name with few messages or none: a message that can't be the name's is passed
   over before it is parsed or its author looked up, and only the part of the record the

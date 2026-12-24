@@ -93,15 +93,12 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi import proc
-
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               folders, freezing, gitreads, index, kind_guards, level_asks, levels, on_hold,
+               folders, freezing, index, kind_guards, level_asks, levels, on_hold,
                open_builds, paths, places, pointers, private_files, sizing, skips,
                small_fixes, stages, stepping, steps, tracing, versions, write)
 from . import settings as own
@@ -973,16 +970,7 @@ def _add_worktree(found: _Look, *, existing: bool) -> None:
     `existing`, add the worktree on the branch that is there."""
     found.worktree.parent.mkdir(parents=True, exist_ok=True)
     tail = [found.branch] if existing else ["-b", found.branch, found.base]
-    argv = ["git", "-C", str(found.root), "worktree", "add", "--quiet",
-            str(found.worktree), *tail]
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S,
-                        env=gitreads.git_env(), stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    if done.returncode != 0:
-        said = " ".join((done.stderr or "").split())[:200]
-        raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
+    Git(found.root)._run("worktree", "add", "--quiet", str(found.worktree), *tail)
 
 
 def _mark(path: Path, marker: places.Marker, again: str) -> None:

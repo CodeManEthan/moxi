@@ -27,6 +27,12 @@ one succeeds. While the wait is under 60 s the refresh runs again when it falls 
 no request needed, so a page that drew a failed first view and sends nothing more still
 gets the modules; a wait of 60 s is run on the first look after it.
 
+Until a listing has come back without an error, each `moxi modules --json` has
+`FIRST_MODULES_TIMEOUT_S` rather than `MODULES_TIMEOUT`: the first one after a cold start
+pays for the interpreter and every module's first import, which on a loaded Windows
+machine was measured at up to 20.5 s. Once one has, every later one has
+`MODULES_TIMEOUT`. `ModuleSnapshot.listed` says whether one has.
+
 A module's components (`COMPONENTS`) are checked here, every rule of the contract. A bad
 one is not placed; the Modules page lists it with the reason. A module whose export
 fails is listed with the reason and gets no mount.
@@ -58,6 +64,7 @@ from .starter import Exports, export_tables
 __all__ = [
     "CONTRACTS",
     "EVERY",
+    "FIRST_MODULES_TIMEOUT_S",
     "FIRST_WAIT",
     "MODULES_TIMEOUT",
     "OWN_MODULE",
@@ -84,6 +91,8 @@ EVERY = 2.0
 RETRY_MAX = 60.0
 #: Seconds `moxi modules --json`, and `moxi modules --available --json`, may run.
 MODULES_TIMEOUT = 10.0
+#: Seconds `moxi modules --json` may run while no listing has come back without an error.
+FIRST_MODULES_TIMEOUT_S = 30.0
 #: Seconds a request that needs the snapshot waits for the first one after the start.
 FIRST_WAIT = 15.0
 #: The shell's own module, whose page is served in process.
@@ -96,8 +105,21 @@ _ATTRIBUTE_TYPES = ("string", "int", "bool", "enum")
 #: The band's groups of pages; a page that names neither is in the last.
 _GROUPS = ("daily", "setup")
 #: What a home component may be on Home: a component that reports facts about things
-#: another one draws, its one main piece, or a row.
-_HOME_AS = ("facts", "main", "row")
+#: another one draws, its one main piece, a row, or one of the desk's sections.
+_HOME_AS = (
+    # keep-sorted start
+    "agents",
+    "facts",
+    "log",
+    "main",
+    "projects",
+    "row",
+    "tools",
+    # keep-sorted end
+)
+#: The words of `_HOME_AS` that are sections of the desk's Home, each drawn at the column's
+#: full width by its own component.
+_SECTIONS = ("agents", "log", "projects", "tools")
 #: The kinds of key a facts component reports about and a row component takes facts
 #: about: a harness name, or a session's claim (`<harness>/<session id>`).
 _ABOUT = ("harness", "session")
@@ -207,12 +229,12 @@ def _component(module: str, name: object, decl: object,
             return None, f"its home_as is {home_as!r}, not one of {', '.join(_HOME_AS)}"
         if not home or place != "block":
             return None, "it has home_as but is not a block placed at home"
-    about = decl.get("about")
+    about, reason = _about(decl.get("about"))
+    if reason is not None:
+        return None, reason
     if about is not None:
-        if about not in _ABOUT:
-            return None, f"its about is {about!r}, not one of {', '.join(_ABOUT)}"
-        if home_as not in ("facts", "row"):
-            return None, "it has about but is not a facts or row component on Home"
+        if home_as not in ("facts", "row", *_SECTIONS):
+            return None, "it has about but is not a facts, row or section component on Home"
     elif home_as == "facts":
         return None, "it reports facts on Home but has no about to say what they are about"
     group = decl.get("group")
@@ -235,30 +257,60 @@ def _component(module: str, name: object, decl: object,
     }, None
 
 
+def _about(value: object) -> tuple[list[str] | None, str | None]:
+    """A declared `about` as `(words, reason)`: None for none, else the list of its kinds,
+    a single word read as a list of one. A word not in `_ABOUT`, an empty list and a list
+    that names a kind twice give the reason the component is refused."""
+    if value is None:
+        return None, None
+    words = [value] if isinstance(value, str) else value
+    if not isinstance(words, list) or not words:
+        return None, f"its about is {value!r}, not one of {', '.join(_ABOUT)} or a list of them"
+    for word in words:
+        if word not in _ABOUT:
+            return None, f"its about is {value!r}, not one of {', '.join(_ABOUT)} or a list of them"
+    if len(set(words)) != len(words):
+        return None, f"its about is {value!r}, which names a kind twice"
+    return list(words), None
+
+
+def _refused(name: object, decl: object, reason: str) -> dict[str, str | None]:
+    """A refused component's entry: its name and the reason, with its `title` while that is
+    one line and the `home_as` it declared while that is one of `_HOME_AS`, else None, so
+    Home can name a row or a section it could not place."""
+    fields = decl if isinstance(decl, Mapping) else {}
+    title, home_as = fields.get("title"), fields.get("home_as")
+    return {"name": str(name)[:64], "reason": reason,
+            "title": title if _one_line(title) else None,
+            "home_as": home_as if isinstance(home_as, str) and home_as in _HOME_AS else None}
+
+
 def check_components(module: str, components: object, *, has_page: bool,
                      assets: Sequence[str] | None
-                     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, str | None]]]:
     """Module `module`'s `COMPONENTS` checked: `(placed, refused)`.
 
     `has_page` says whether the module declares `PAGE`; `assets` are its page's asset names
     from its export, or None when it has no export. Each placed component carries its
-    element name and its script's URL; each refused one, `{"name", "reason"}`. A field
-    this shell doesn't know is ignored, since a newer contract 1 may add optional ones.
+    element name and its script's URL; each refused one, `{"name", "reason", "title",
+    "home_as"}`. A field this shell doesn't know is ignored, since a newer
+    contract 1 may add optional ones.
 
     A page carries its `group` in the band and its `order` there; a wrong or absent one
     reads as `setup` and 500, so the page keeps its place in the band. A page may carry
     `band_unless`, the modules whose presence takes its entry out of the band (its address
     still opens it); a value that is not a list of module names reads as none, so the page
-    keeps its entry. A home block may carry `home_as`, `main`, `row` or `facts`, and then
-    an `order` read the same way; any other `home_as`, or one on a component that is not a
-    home block, refuses the component. A `facts` or `row` component may carry `about`,
-    `session` or `harness`, and a `facts` one must; any other `about`, one on another
-    component, or a `facts` component without one refuses the component. A component the
-    fields do not apply to carries them as None. Lower `order` comes first. Home shows the one `main` piece with the lowest
+    keeps its entry. A home block may carry `home_as`, one of `_HOME_AS`, and then an
+    `order` read the same way; any other `home_as`, or one on a component that is not a
+    home block, refuses the component. A `facts`, `row` or section component may carry
+    `about`, `session` or `harness` or a list of both, which it carries as a list, and a
+    `facts` one must; any other `about`, one on another component, or a `facts` component
+    without one refuses the component. A component the fields do not apply to carries them
+    as None. Lower `order` comes first. Home shows the one `main` piece with the lowest
     `order`: under 100 is for a piece that is the reason most people open Moxi.
     """
     placed: list[dict[str, Any]] = []
-    refused: list[dict[str, str]] = []
+    refused: list[dict[str, str | None]] = []
     if not isinstance(components, Mapping):
         return placed, refused
     for name, decl in sorted(components.items(), key=lambda item: str(item[0])):
@@ -267,7 +319,7 @@ def check_components(module: str, components: object, *, has_page: bool,
         else:
             item, reason = _component(module, name, decl, assets)
         if reason is not None:
-            refused.append({"name": str(name)[:64], "reason": reason})
+            refused.append(_refused(name, decl, reason))
         else:
             placed.append(item)
     return placed, refused
@@ -536,8 +588,9 @@ class ModuleSnapshot:
     catalogue join: a left-out module is out of the listing and of each module's
     `requires`, and reads `absent` in the catalogue; an extra named in the set, or named
     for a left-out module, reads not installed in its module's `optional`.
-    `on_view(view)` runs on the loop after each refresh. `dirs`, `every`, `clock`
-    and `run` are seams for tests.
+    `on_view(view)` runs on the loop after each refresh. `listed` is whether a refresh
+    has read a listing without an error. `dirs`, `every`, `clock` and `run` are seams
+    for tests.
 
     Everything but the commands runs on the shell's loop; the commands run on a worker
     thread.
@@ -562,6 +615,7 @@ class ModuleSnapshot:
         self._dirs = list(dirs) if dirs is not None else None
         self.current: View | None = None
         self.refreshes = 0
+        self.listed = False
         self._marks: tuple[float | None, ...] | None = None
         self._looked: float | None = None
         self._retry_at: float | None = None
@@ -654,6 +708,8 @@ class ModuleSnapshot:
             if view is not None and not self._closed:
                 self.current = view
                 self.refreshes += 1
+                if view.error is None:
+                    self.listed = True
                 if self.on_view is not None:
                     try:
                         self.on_view(view)
@@ -714,7 +770,9 @@ class ModuleSnapshot:
         env = self.env()
         self._marks = _mtimes(self.dirs())
         at = _now_text()
-        listing, core, error = read_modules(cwd=self.cwd, env=env, run=self.run)
+        timeout = MODULES_TIMEOUT if self.listed else FIRST_MODULES_TIMEOUT_S
+        listing, core, error = read_modules(cwd=self.cwd, env=env, timeout=timeout,
+                                            run=self.run)
         previous = self.current
         rows, catalogue_error = read_catalogue(cwd=self.cwd, env=env, run=self.run)
         if rows is None:
