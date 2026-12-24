@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- On Home's desk layout, comms' row sends one item for each name with mail that no
+  session runs, and one for each ask to the operator that waits and whose questions no
+  module keeps, so the count line names each; it says `unread` while it can't read
+  comms. A send whose questions rounds recorded, all or some of them, is marked in the
+  store as kept by it (schema step 13, `kept_asks`), and `/api/mail-state` gives that
+  ask `kept_by`, so it is counted once. A new `session-facts` component tells Home which
+  names wait on the operator's reply (`@<name>`, `waiting on you`). The rows layout and
+  the phone's Home are unchanged. Needs the moxi-ui released with it. comms.db moves to
+  schema step 13 at its next write; an older comms can't open it afterwards.
 - The chat tools' answers set out each message as the session's mail does: in the text
   of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
   text is indented two spaces on every line, whatever line breaks it holds, and ends

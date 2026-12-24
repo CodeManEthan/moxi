@@ -6,7 +6,8 @@ send-only names (reserved: the names modules reserve and the names programs regi
 the hashes of comms' per-session tool tokens (mcp_tokens), the session ids each binding
 served (spans), the granted senders (`grants`, and `grant_posts`, the invocation id of
 a message posted under a grant), the messages under a send-only name that take replies
-(`reply_marks`), and `meta`. `schema.py` has the tables.
+(`reply_marks`), the messages whose questions the module that keeps questions holds
+(`kept_asks`), and `meta`. `schema.py` has the tables.
 
 Who writes what:
 
@@ -19,6 +20,8 @@ Who writes what:
   * `grant_sender`, `claim` and `revoke_grant` write `grants`, and so does the
     reconcile of send-only names when it revokes a grant whose claim has ended; the
     daemon writes `grant_posts` with the message a granted sender posts;
+  * the process that posted a send writes `kept_asks`, once the module that keeps
+    questions answered that it recorded some of them (`kept_asks.py`);
   * the move of comms 0.2's files writes every table, once.
 
 Every writer opens the store through `open_write` and writes through

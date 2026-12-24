@@ -408,14 +408,28 @@ CREATE TABLE reply_marks (
 );
 """
 
+#: Version 13: `kept_asks`, one row per message whose questions the module that keeps
+#: questions (`asks.py`) answered as recorded or marked as put after the post
+#: (`kept_asks.py`): `kept_by` is that module's name, `kept_at` when comms was told. comms
+#: counts an ask to the operator only while its message has no row here. Older messages
+#: have none.
+V13 = """
+CREATE TABLE kept_asks (
+    message_id     INTEGER PRIMARY KEY,
+    kept_by        TEXT NOT NULL,
+    kept_at        TEXT NOT NULL
+);
+CREATE INDEX kept_asks_at ON kept_asks(kept_at);
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
           "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices",
-          "hands", "reply_marks")
+          "hands", "reply_marks", "kept_asks")
 
 __all__ = [
     # keep-sorted start
@@ -443,6 +457,7 @@ __all__ = [
     "V10",
     "V11",
     "V12",
+    "V13",
     "V2",
     "V3",
     "V4",
