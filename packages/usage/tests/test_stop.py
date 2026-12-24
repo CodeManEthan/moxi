@@ -2009,6 +2009,23 @@ def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git
     assert "past its stop mark" in asked(repo, run, "call_z").deny
 
 
+def test_the_records_reading_counts_towards_gits_limit(repo, monkeypatch):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    real, took, limits = sessions.records_since, 0.2, []
+
+    def slow(*args, **options):
+        time.sleep(took)
+        return real(*args, **options)
+
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    monkeypatch.setattr(sessions, "records_since", slow)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, limit: limits.append(limit))
+    assert judged(repo, run, "call_x") is None
+    [limit] = limits
+    assert limit <= HEAD_READ_S - took + 0.05             # Windows' clock moves in steps
+
+
 @pytest.mark.parametrize("alone_each", [False, True])
 @pytest.mark.parametrize("shown_late", [False, True])
 def test_a_head_not_known_between_two_known_ones_leaves_the_baseline(

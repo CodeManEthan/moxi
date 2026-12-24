@@ -485,6 +485,29 @@ def test_a_scope_whose_git_gives_no_answer_judges_within_its_time_and_keeps_its_
                       turns.Deny)
 
 
+def test_a_scopes_record_reading_counts_towards_gits_limit(
+        tmp_path, worktree, monkeypatch):
+    from moxi_usage import stop
+
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    call = scoped_call(a, "toolu_x", scope_at("1x"), worktree)
+    real, took, limits = sessions.records_since, 0.5, []
+
+    def slow(*args, **options):
+        time.sleep(took)
+        return real(*args, **options)
+
+    monkeypatch.setattr(ceiling, "HEAD_READ_S", HEAD_READ_S)
+    monkeypatch.setattr(sessions, "records_since", slow)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, limit: limits.append(limit))
+    assert not isinstance(ceiling.judge(call), turns.Deny)
+    [limit] = limits
+    assert limit <= HEAD_READ_S - took + 0.05             # Windows' clock moves in steps
+
+
 def test_a_scopes_commit_switch_holds_with_a_process_for_each_call(tmp_path, worktree):
     root = tmp_path / "round"
     root.mkdir()
