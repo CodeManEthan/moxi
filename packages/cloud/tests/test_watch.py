@@ -592,6 +592,13 @@ def held_texts(bare):
             for branch in branches(bare)}
 
 
+def remove_clone(clone):
+    """Remove a clone's folder. Windows removes no read-only file, as git's objects are."""
+    for path in (clone / ".git" / "objects").rglob("*"):
+        path.chmod(0o755)
+    shutil.rmtree(clone)
+
+
 def linked(clone):
     """A linked work tree an agent makes of the clone, in a folder nothing else is in."""
     path = clone.parent.parent / "elsewhere" / "helper"
@@ -685,7 +692,7 @@ def test_a_text_is_converted_once(tmp_path):
     (clone / ".gitattributes").write_text("*.md filter=mark\n")
     commit(clone)
     git("push", "-q", "origin", "main", cwd=clone)
-    shutil.rmtree(clone)
+    remove_clone(clone)
     git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
     git("config", "filter.mark.clean", "sed s/^/x/", cwd=clone)
     write(clone, "one.md")
@@ -767,7 +774,7 @@ def test_a_deletion_is_not_committed_while_the_clone_is_taken_away(tmp_path, mon
 
     def and_goes(env, state, info, default_ref):
         look(env, state, info, default_ref)
-        if info["path"] == os.path.realpath(helper):
+        if os.path.realpath(info["path"]) == os.path.realpath(helper):
             if gone == "the .git file":
                 (helper / ".git").unlink()
             else:
@@ -834,7 +841,7 @@ def test_a_tree_that_went_with_its_clone(tmp_path, clock, pushed):
         away(bare)
     write(clone, "one.md")
     branch_id = row(passes(clone), clone)["id"]
-    shutil.rmtree(clone)
+    remove_clone(clone)
     state = watch.one_pass(cwd=str(tmp_path))
     state = watch.one_pass(cwd=str(tmp_path))
     assert state["clones"] == {}
