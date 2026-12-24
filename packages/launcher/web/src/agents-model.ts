@@ -1,0 +1,312 @@
+// What Home's Agents row and its All agents view show, worked out with no DOM so the Node
+// tests can drive it. `/api/agents` gives one row per name; this file reads that answer,
+// orders it (running first, newest start first, then the rest by last start), works out
+// how many tiles fit the row, filters and searches All agents, and words each agent's
+// place, state and where its settings come from. Every string here goes into the page as
+// text.
+
+import { boxRoute } from "./address-model.ts";
+import { addressOf } from "./launch-address.ts";
+
+/** A project preset that starts the name, and its project (null: it names none). */
+export interface StartedBy {
+  name: string;
+  project: string | null;
+}
+
+/** One agent as `/api/agents` sends it. */
+export interface Agent {
+  name: string;
+  /** The source its settings come from: `seat`, `preset`, `log` or `agent`. */
+  settings: string;
+  sources: string[];
+  seat: string | null;
+  presets: StartedBy[];
+  project_key: string | null;
+  cwd: string | null;
+  /** `own` (its own agent project), `project`, `folder`, or null for no place set. */
+  works: string | null;
+  folder_missing: boolean;
+  harness: string | null;
+  running: number;
+  /** The newest live launch's request id. */
+  open: string | null;
+  /** That launch's claim, `<harness>/<session id>`, which Home's facts are keyed by. */
+  session: string | null;
+  last_started: string | null;
+  last_request: string | null;
+}
+
+/** `/api/agents`' answer once read. */
+export interface Agents {
+  agents: Agent[];
+  /** Every agent, the names `limit` left out included. */
+  total: number;
+  /** The names only the launch log knows that `limit` left out. */
+  more: number;
+  /** Whether projects was read. */
+  projects: boolean;
+  /** Which source could not be read, or "". */
+  unread: string;
+}
+
+/** A fact Home hands about a session, by its claim. */
+export interface Fact {
+  mark?: "working" | "idle";
+  words?: string;
+}
+
+type Fields = Record<string, unknown>;
+
+function isTable(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+const count = (value: unknown): number => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0);
+
+function parseAgent(row: unknown): Agent | null {
+  if (!isTable(row)) return null;
+  const name = text(row.name);
+  if (name === null) return null;
+  const presets = Array.isArray(row.presets)
+    ? row.presets.filter(isTable).flatMap((one) => {
+      const preset = text(one.name);
+      return preset === null ? [] : [{ name: preset, project: text(one.project) }];
+    })
+    : [];
+  return {
+    name,
+    settings: text(row.settings) ?? "log",
+    sources: Array.isArray(row.sources) ? row.sources.filter((one): one is string => typeof one === "string") : [],
+    seat: text(row.seat),
+    presets,
+    project_key: text(row.project_key),
+    cwd: text(row.cwd),
+    works: text(row.works),
+    folder_missing: row.folder_missing === true,
+    harness: text(row.harness),
+    running: count(row.running),
+    open: text(row.open),
+    session: text(row.session),
+    last_started: text(row.last_started),
+    last_request: text(row.last_request),
+  };
+}
+
+/** `/api/agents`' value, or null when it isn't one or says the read failed. */
+export function parseAgents(data: unknown): Agents | null {
+  if (!isTable(data) || data.state !== "up" || !Array.isArray(data.agents)) return null;
+  const agents = data.agents.map(parseAgent).filter((one): one is Agent => one !== null);
+  return { agents, total: Math.max(count(data.total), agents.length), more: count(data.more),
+           projects: data.projects === true, unread: text(data.unread) ?? "" };
+}
+
+function started(agent: Agent): number {
+  const at = agent.last_started === null ? NaN : Date.parse(agent.last_started);
+  return Number.isNaN(at) ? -Infinity : at;
+}
+
+/** The agents in the row's order: running first, newest start first, then the rest by
+ * last start, a name never started last. Ties keep the server's order. */
+export function ordered(agents: readonly Agent[]): Agent[] {
+  return agents.map((agent, at) => ({ agent, at })).sort((one, two) => {
+    const live = Number(two.agent.running > 0) - Number(one.agent.running > 0);
+    if (live !== 0) return live;
+    const newer = started(two.agent) - started(one.agent);
+    return Number.isNaN(newer) || newer === 0 ? one.at - two.at : newer;
+  }).map((one) => one.agent);
+}
+
+/** How many tiles of `tile` px, `gap` px apart, fit a row `width` px wide beside what
+ * else the row holds (`rest` px, its own gap included). Never fewer than none. */
+export function fitting(width: number, tile: number, gap: number, rest: number): number {
+  if (!(width > 0) || !(tile > 0)) return 0;
+  return Math.max(0, Math.floor((width - rest + gap) / (tile + gap)));
+}
+
+/** The link to All agents: `All 14 agents`. */
+export function allLabel(total: number): string {
+  return `All ${total} ${total === 1 ? "agent" : "agents"}`;
+}
+
+/** The last folder name of `path`, or the path when it has none. */
+export function folderName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter((part) => part !== "");
+  return parts.length ? parts[parts.length - 1] : path;
+}
+
+/** Where an agent works, in a few words: its own folder, its project's key, its folder's
+ * last name, or `no set place`. */
+export function placeWords(agent: Agent): string {
+  if (agent.works === "own") return "own folder";
+  if (agent.works === "project" && agent.project_key !== null) return agent.project_key;
+  if (agent.works === "folder" && agent.cwd !== null) return folderName(agent.cwd);
+  return "no set place";
+}
+
+/** The agent's state word: `folder missing`, the word its session's facts give while it
+ * runs (`waiting on you` included), `running`, `2 running`, or `not running`. */
+export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): string {
+  if (agent.folder_missing) return "folder missing";
+  if (agent.running === 0) return "not running";
+  const fact = agent.session === null ? undefined : facts[agent.session];
+  const words = fact?.words?.trim() || fact?.mark;
+  if (agent.running > 1) return `${agent.running} running${words ? `, newest ${words}` : ""}`;
+  return words || "running";
+}
+
+/** The mark Home's facts give the agent's newest session while it runs, or null. */
+export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | null {
+  if (agent.running === 0 || agent.session === null || agent.folder_missing) return null;
+  return facts[agent.session]?.mark ?? null;
+}
+
+/** Where a row's settings come from, in words: the seat preset, the project preset, its
+ * newest launch, or its agent project. */
+export function settingsWords(agent: Agent): string {
+  if (agent.settings === "seat") return `seat preset ${agent.seat ?? agent.name}`;
+  if (agent.settings === "preset") {
+    const first = agent.presets[0];
+    return first === undefined ? "a project preset"
+      : `project preset ${first.name}${first.project ? ` in ${first.project}` : ""}`;
+  }
+  if (agent.settings === "agent") return `agent project ${agent.project_key ?? agent.name}`;
+  return "its last launch";
+}
+
+/** The lines a row with a twin carries: where its settings come from, and each project
+ * preset that also starts the name when its settings are a seat's. Empty for a name only
+ * one source holds. */
+export function twinLines(agent: Agent): string[] {
+  if (agent.sources.length < 2) return [];
+  const lines = [`settings from ${settingsWords(agent)}`];
+  if (agent.settings !== "preset") {
+    for (const preset of agent.presets) {
+      lines.push(preset.project ? `also a project preset in ${preset.project}` : `also the project preset ${preset.name}`);
+    }
+  }
+  return lines;
+}
+
+/** What a press on an agent does: Open its newest launch on Home's Launches list, Start it
+ * through the box on its name (a seat's name opens the seat with its preset; any other name
+ * fills the box's comms name), or, with its folder gone, only Edit. */
+export type Act =
+  | { kind: "open"; hash: string }
+  | { kind: "start"; route: string }
+  | { kind: "edit"; route: string };
+
+/** The agent's main act. */
+export function actOf(agent: Agent): Act {
+  if (agent.running > 0 && agent.open !== null) return { kind: "open", hash: addressOf(agent.open) };
+  if (agent.folder_missing) return editOf(agent);
+  return { kind: "start", route: boxRoute("name", agent.name) };
+}
+
+/** Edit: the box on the agent's name, whose side sheet is one press away. */
+export function editOf(agent: Agent): Act {
+  return { kind: "edit", route: boxRoute("name", agent.name) };
+}
+
+/** Whether the agent offers Edit beside its main act: a seat's settings open in the box,
+ * whose side sheet is one press away. */
+export function editable(agent: Agent): boolean {
+  return agent.seat !== null;
+}
+
+/** All agents' filters. */
+export type Filter = "all" | "running" | "own" | "project";
+export const FILTERS: readonly { key: Filter; label: string }[] = [
+  { key: "all", label: "All" }, { key: "running", label: "Running" },
+  { key: "own", label: "Own folder" }, { key: "project", label: "In a project" },
+];
+
+function folded(...parts: (string | null)[]): string {
+  return parts.filter((part) => part !== null).join(" ").toLowerCase();
+}
+
+/** The agents `filter` keeps whose name, place or presets hold every word of `query`, case
+ * folded, in the order given. */
+export function filtered(agents: readonly Agent[], filter: Filter, query: string): Agent[] {
+  const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
+  return agents.filter((agent) => {
+    if (filter === "running" && agent.running === 0) return false;
+    if (filter === "own" && agent.works !== "own") return false;
+    if (filter === "project" && agent.works !== "project") return false;
+    if (!words.length) return true;
+    const hay = folded(agent.name, agent.project_key, agent.cwd, agent.seat,
+                       ...agent.presets.flatMap((preset) => [preset.name, preset.project]));
+    return words.every((word) => hay.includes(word));
+  });
+}
+
+/** What the row reports to Home: nothing while the read holds, or that it could not read
+ * the agents, which Home's count line names. */
+export function rowReport(read: "up" | "failed" | "pending", agents: Agents | null): Record<string, unknown> | null {
+  if (read === "failed") return { parts: [{ text: "couldn't read the agents", heavy: true }], unread: true };
+  if (agents !== null && agents.unread !== "") return { parts: [{ text: agents.unread }], unread: true };
+  return null;
+}
+
+// --- New agent ---------------------------------------------------------------------------
+
+/** One project New agent may put an agent in. */
+export interface ProjectChoice {
+  key: string;
+  root: string;
+}
+
+/** The projects of `/api/places`' `listed` that New agent offers: every row but agent and
+ * topic rows, by key. Null without projects. */
+export function projectChoices(data: unknown): ProjectChoice[] | null {
+  if (!isTable(data) || data.state !== "up" || !Array.isArray(data.listed)) return null;
+  return data.listed.filter(isTable).flatMap((row) => {
+    const key = text(row.key);
+    const root = text(row.root);
+    if (key === null || root === null || row.kind === "agent" || row.kind === "topic") return [];
+    return [{ key, root }];
+  }).sort((one, two) => one.key.localeCompare(two.key));
+}
+
+/** The plain words for where a new agent works. */
+export function whereWords(project: string | null): string {
+  return project === null
+    ? "It has no folder of its own: each launch starts where the box's place says."
+    : `It works in ${project}: each launch starts in that project's folder.`;
+}
+
+/** What New agent sends to `POST /api/preset`: a new seat preset under the name, with the
+ * name as its comms name and its project when one is picked. */
+export function newAgentBody(name: string, project: string | null): Record<string, unknown> {
+  const values: Record<string, string> = { identity: name };
+  if (project !== null) values.project = project;
+  return { kind: "seat", name, values };
+}
+
+/** Why New agent can't send yet, or null when it can. */
+export function nameProblem(name: string, agents: readonly Agent[]): string | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return "Give it a name.";
+  if (/\s/.test(trimmed)) return "A name has no spaces.";
+  const folded = trimmed.toLowerCase();
+  const taken = agents.find((agent) => agent.seat !== null
+    && (agent.name.toLowerCase() === folded || agent.seat.toLowerCase() === folded));
+  if (taken !== undefined) return `${taken.name} already has a seat preset.`;
+  return null;
+}
+
+/** A helper, a child preset, at All agents' foot. */
+export interface Helper {
+  name: string;
+  attachments: number;
+}
+
+/** The helpers `/api/presets` lists, by name; empty when there are none or it failed. */
+export function helpersOf(data: unknown): Helper[] {
+  if (!isTable(data) || !Array.isArray(data.children)) return [];
+  return data.children.filter(isTable).flatMap((row) => {
+    const name = text(row.name);
+    return name === null ? [] : [{ name, attachments: count(row.attachments) }];
+  }).sort((one, two) => one.name.localeCompare(two.name));
+}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Home's desk has an Agents row, the `agents` component: running agents first, then the
+  last started, as many as fit, then `All N agents` and `New agent`. All agents opens in
+  place (`#agents`) with search and filters, and a name that a seat and a project preset
+  both hold shows once, saying where its settings come from. New agent saves a seat preset
+  under the name. `GET /api/agents` is the list, joined by name from seat presets, project
+  presets, the launch log and agent projects, writing nothing; the README gives its shape.
 - A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
   Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
   which used to refuse every such launch. The host sets it on the open session and reads it
