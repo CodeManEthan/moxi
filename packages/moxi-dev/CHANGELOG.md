@@ -6,6 +6,14 @@
   It runs with the static steps and alone as `--only starts`.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Programs start with the environment the command was given.
+- `moxi-dev check`, `contract` and `precheck` run git through the core, with a limit of
+  ten minutes where a git that hung held them for good. A git that gave no answer
+  (out of time, ended, or not on PATH) is said as that, where it could read as "not in a
+  git checkout", "no merge base", a `--target` that names no commit, or a tree that moved
+  during a pre-check part. The contract check still walks the folder where there is no git
+  to ask.
+- The core's `github` is one of the core modules another module may import
+  (`CORE_MODULES`).
 - The contract check counts `git` among the core modules another module may import, and
   the names check reads its surface.
 - The browser jobs' apt retry moves each later try to another of Ubuntu's own archive

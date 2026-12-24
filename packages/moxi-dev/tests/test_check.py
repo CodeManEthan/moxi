@@ -23,9 +23,11 @@ from pathlib import Path
 
 import pytest
 from moxi import exit as codes
+from moxi import git as moxi_git
 from moxi import proc
 
-from moxi_dev import check, release, stamp, tags, temp, testing
+from moxi_dev import (check, gitcalls, machine_text, naming, pronouns, reads, refs, release, stamp,
+                      tags, temp, testing)
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -1591,6 +1593,27 @@ def test_a_target_that_cant_be_read_is_said_and_the_base_is_used(
             f"--base {fork} instead") in capsys.readouterr().out
 
 
+def test_a_target_git_fails_to_compare_is_said_with_gits_words_and_the_base_is_used(
+        repo, released_since, monkeypatch, capsys):
+    # As where a commit between the two is missing from the repository.
+    fork, target = released_since
+    ask = gitcalls.ask
+
+    def failing(root, *args, **options):
+        if args == ("merge-base", target, "HEAD"):
+            return moxi_git.Answer(("git", *args), moxi_git.FAILED, 128, b"",
+                                   b"error: Could not read it\nfatal: no such commit\n", 600.0)
+        return ask(root, *args, **options)
+
+    monkeypatch.setattr(gitcalls, "ask", failing)
+    assert run_check(repo, Runs(), base=fork, target="main").release == "pass"
+    out = capsys.readouterr().out
+    assert ("moxi-dev check: --target main can't be compared with HEAD here (error: Could not "
+            "read it fatal: no such commit), so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in out
+    assert "shares no history" not in out
+
+
 def test_a_copy_of_the_target_older_than_the_base_is_said_and_not_used(
         repo, released_since, capsys):
     fork, _ = released_since
@@ -2736,6 +2759,113 @@ def test_main_outside_a_checkout_still_prints_a_line(tmp_path, monkeypatch, caps
     assert capsys.readouterr().out.strip().endswith("exit 2")
 
 
+# --- a git that gives no answer, and the caller's own index ---------------------------------
+
+SCANS = {"tags": tags.scan, "refs": refs.scan, "names": naming.scan,
+         "pronouns": pronouns.scan, "machine": machine_text.scan, "reads": reads.scan}
+
+
+@pytest.fixture
+def silent(monkeypatch):
+    """Make each git whose arguments start with the ones given run out of time."""
+    ask = gitcalls.ask
+
+    def silence(*start):
+        def asked(root, *args, **options):
+            if args[:len(start)] == start:
+                return moxi_git.Answer(("git", *args), moxi_git.TIMED_OUT, None, b"", b"",
+                                       600.0)
+            return ask(root, *args, **options)
+
+        monkeypatch.setattr(gitcalls, "ask", asked)
+
+    return silence
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_each_step_that_lists_files_reads_the_callers_index(repo, tmp_path, monkeypatch, step):
+    """A pre-commit hook's index holds a file the repository's own doesn't."""
+    bad = {
+        "tags": ("x.py", "# see " + "D" + "07\n"),
+        "refs": ("x.py", "# `no_such_name`\n"),
+        "names": ("src/moxi_cache/x.py", "def wait(environ):\n    pass\n"),
+        "pronouns": ("src/moxi_cache/x.py", '"""Tell ' + 'him."""\n'),
+        "machine": ("src/moxi_cache/x.py", 'HOME = "/home/' + 'sam/x"\n'),
+        "reads": ("tests/x.py", 'import importlib\nimportlib.import_module("moxi_comms")\n'),
+    }[step]
+    comms = repo / "packages/comms/src/moxi_comms/__init__.py"
+    comms.parent.mkdir(parents=True, exist_ok=True)
+    comms.write_text("")
+    path = repo / "packages/cache" / bad[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(bad[1])
+    (repo / ".git/info/exclude").write_text(path.name + "\n")
+
+    def found() -> list[str]:
+        hits = SCANS[step](repo)
+        return [str(hit) for hit in getattr(hits, "reads", hits)
+                if path.name in str(hit)]
+
+    assert found() == []
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "hook-index"))
+    git(repo, "add", "-f", ".")
+    assert found() != []
+
+
+@pytest.mark.parametrize("step", SCANS)
+def test_a_step_whose_listing_git_never_answers_cannot_run(repo, monkeypatch, capsys, silent,
+                                                           step):
+    silent("ls-files")
+    with pytest.raises(subprocess.TimeoutExpired):
+        SCANS[step](repo)
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result())
+    method = {"refs": "references"}.get(step, step)
+    with pytest.raises(check.CheckError, match="timed out after 600"):
+        getattr(steps, method)()
+
+
+def test_a_base_git_gives_no_answer_for_is_not_a_missing_one(repo, silent):
+    assert check.target_commit(repo, "no-such-rev") is None
+    with pytest.raises(check.CheckError, match="no merge base of no-such-rev"):
+        check.fork_point(repo, "no-such-rev")
+    silent("rev-parse", "--verify")
+    with pytest.raises(check.GitError, match="git gave no answer in 600 seconds"):
+        check.target_commit(repo)
+    silent("merge-base")
+    with pytest.raises(check.GitError, match="^git merge-base main HEAD: git gave no answer"):
+        check.fork_point(repo)
+
+
+def test_a_target_git_gives_no_answer_for_is_not_said_to_share_no_history(repo, silent):
+    commit_file(repo, "packages/cache/x.py")
+    steps = check._Steps(repo, check.load_workspace(repo), (), os.environ, Runs(),
+                         lambda *_args: [], check.Result(), target="main")
+    fork = check.fork_point(repo)
+    assert steps._landing(fork) == (fork, fork)
+    silent("merge-base")
+    with pytest.raises(check.GitError):
+        steps._landing(fork)
+
+
+def test_main_says_not_in_a_checkout_only_where_git_said_so(repo, tmp_path, monkeypatch,
+                                                            capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert check.main(["--pick"]) == 2
+    assert "not in a git checkout" in capsys.readouterr().err
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "git gave no answer in 0 seconds" in err and "not in a git checkout" not in err
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert check.main(["--pick"]) == 2
+    err = capsys.readouterr().err
+    assert "no git is on PATH" in err and "not in a git checkout" not in err
+
+
 # --- what the suites run: the kit's selection ----------------------------------------------
 
 def suite_envs(runs):
@@ -3487,9 +3617,9 @@ def test_git_starts_with_a_copy_of_this_process_s_env(monkeypatch, tmp_path):
 
     def run(command, **kwargs):
         calls.append(kwargs)
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(check.subprocess, "run", run)
+    monkeypatch.setattr(proc, "run", run)
     monkeypatch.setenv("MADE_UP_SETTING", "one")
     check._git(tmp_path, "status", "--porcelain", "-z")
     env = calls[0]["env"]

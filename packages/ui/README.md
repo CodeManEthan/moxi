@@ -27,7 +27,7 @@ offers the extra. The repository's README, at
 
 | `moxi ui` | what it does |
 |---|---|
-| `open [--print] [--no-browser]` | makes sure a shell of yours holds the port, then opens the browser on a one-use sign-in link, good for 30 seconds; `--print` prints the link instead, for an SSH forward or a browser elsewhere |
+| `open [--print] [--no-browser]` | makes sure a shell of yours holds the port, then opens the browser on a one-use sign-in link, good for 5 minutes; `--print` prints the link instead, for an SSH forward or a browser elsewhere |
 | `serve` | runs the shell in the foreground until stopped |
 | `status [--json]` | whether the shell runs, its listener, and each page server's state |
 | `stop` | stops the shell; under its socket unit the next connection starts it again |

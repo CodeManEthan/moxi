@@ -57,7 +57,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
-  git's index, as the next commit lands.
+  git's index, as the next commit lands, and in a git hook the index the hook was given.
 - `moxi-dev new <module>` starts a new package under `packages/`.
 - `moxi-dev stamp` checks that each web page's committed build matches its sources.
 - `moxi-dev timed` runs the timed tests on their own, each counted only when little other
