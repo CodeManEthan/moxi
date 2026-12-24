@@ -369,7 +369,7 @@ def test_the_clean_env_drops_gits_local_and_pathspec_variables(monkeypatch):
     assert env["SAMPLE_KEPT"] == "yes" and env["HOME"] == os.environ["HOME"]
 
 
-def test_the_clean_env_drops_the_settings_git_takes_from_the_environment(monkeypatch):
+def test_the_clean_env_drops_the_variables_that_carry_git_settings(monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.excludesFile'='/elsewhere'")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
     assert not {"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} & set(gitpiece.clean_env())

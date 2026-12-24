@@ -170,7 +170,7 @@ def test_every_call_gets_what_is_left_of_the_budget(stand_in, tmp_path):
     assert len(stand_in.calls) == 2
 
 
-def test_the_checks_git_takes_no_settings_from_the_environment(stand_in, tmp_path, monkeypatch):
+def test_the_checks_git_gets_no_variable_that_carries_settings(stand_in, tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.excludesFile'='/elsewhere'")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "0")
     ignores.check([str(tmp_path / "review")], ignores.Git())
