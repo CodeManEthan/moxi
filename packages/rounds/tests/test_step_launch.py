@@ -735,6 +735,41 @@ def test_launch_results_answers_a_mark_no_claim_names_by_its_step(full_round):
     assert found["req-claimed"]["claimed"] is not None
 
 
+
+def test_a_mark_no_claim_names_reads_the_verdict_stamped_with_its_own_id(full_round):
+    """A run that recorded its verdict and never claimed its step: the first verdict of
+    the mark's round, step and stage stamped with its own id is its result; `claimed`
+    stays None."""
+    mark = {"round": ROUND, "stage": "B1", "step": "verify-build"}
+    build = {"kind": "build", "stage": "B1", "verdict": "publishable"}
+    _verdict(full_round, None, **build)
+    _verdict(full_round, "req-other", **build)
+    _verdict(full_round, "req-mine", **{**build, "stage": "B2"})
+    _verdict(full_round, "req-mine")  # a design verdict: another step
+    first = _verdict(full_round, "req-mine", **build)
+    _verdict(full_round, "req-mine", **{**build, "verdict": "fold-first"})
+
+    found = api.launch_results(["req-mine"], steps={"req-mine": mark})
+
+    assert found == {"req-mine": {
+        "round": ROUND, "step": "verify-build", "stage": "B1", "claimed": None,
+        "result": {"kind": "build", "pass": "re-check", "verdict": "publishable",
+                   "report": "r.md", "n": first["n"], "at": first["at"]}}}
+
+
+@pytest.mark.parametrize("stamp, step, stage", [
+    (None, "verify-build", "B1"), ("req-other", "verify-build", "B1"),
+    ("req-mine", "verify-build", "B2"), ("req-mine", "verify-design", None)])
+def test_a_mark_no_claim_names_takes_no_verdict_of_another_run_step_or_stage(
+        full_round, stamp, step, stage):
+    kind = "build" if step == "verify-build" else "design"
+    _verdict(full_round, stamp, kind=kind, stage=stage, verdict="publishable")
+    mark = {"round": ROUND, "stage": "B1", "step": "verify-build"}
+
+    found = api.launch_results(["req-mine"], steps={"req-mine": mark})
+
+    assert found["req-mine"]["result"] is None and found["req-mine"]["claimed"] is None
+
 def test_launch_results_skips_an_unreadable_round_and_writes_nothing(
         full_round, tmp_path, project_env):
     from moxi_rounds import log

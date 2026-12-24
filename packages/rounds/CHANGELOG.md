@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued check that recorded its verdict and never claimed its step no longer ends
+  "no result" with what waits behind it held: `launch_results` answers its job's mark
+  with the first verdict of that round, step and stage stamped with the run's own id,
+  `claimed` still None.
 - A check that waits to be sent to a cloud session carries its build's urgency level and
   rank, so an urgent build no longer waits behind plain ones for the project's turn to
   send; its ticket moves when the level changes while it waits, and leaves the line while

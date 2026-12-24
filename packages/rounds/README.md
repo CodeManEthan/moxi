@@ -6026,8 +6026,11 @@ retro, or a report step of the round's flow), it gives the round, the step and s
 the claim's `n` and time, and the first verdict recorded from inside that launch for
 that step, or None while there is none. It reads every open round and every round that
 ended at or after `since`. `steps` maps a request id to the `round_step` mark its job
-was queued with, so a launch that never claimed is answered, with no claim and no
-result, when its mark's step records its own result. A builder's claim gets no answer.
+was queued with, so a launch that never claimed is answered, with no claim, when its
+mark's step records its own result; its result is the first verdict of the mark's round,
+step and stage stamped with that very request id, never one stamped with another or with
+none, so the queue ends a run that recorded its verdict without claiming its step as
+done. A builder's claim gets no answer.
 Unlike the other calls, it skips a round whose log can't be read.
 
 Interface 11 adds two reads for whoever orders work by urgency level. `levels()` gives
