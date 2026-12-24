@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`
+  names and when nobody reads its leg, settles a held report at `/report/session-end`, and
+  sweeps once after it starts. Endpoints there hold their life lock too, and a sweep
+  clears a dead one's directory, moved `mod.sock`, life lock file and pipe lock files.
+  Nothing starts the endpoint on Windows yet.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can

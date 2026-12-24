@@ -1447,8 +1447,10 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
     under `v2/`, and version 1's directly under the runtime directory, each with its
     version. A version 2 directory with no readable `hello.json` is an endpoint
     starting, or one that ended before it opened, which `protocol.sweep_unopened`
-    clears."""
+    clears. On Windows a life lock file left with no directory goes too
+    (`protocol.sweep_lone_locks`)."""
     root = runtime_dir()
+    protocol.sweep_lone_locks(root)
     found = []
     for endpoint_dir in protocol.v2_endpoint_dirs(root):
         hello = protocol.read_hello(endpoint_dir)
@@ -1472,7 +1474,7 @@ def _candidates() -> list[tuple[Path, dict[str, Any], int]]:
 def _probe(endpoint_dir: Path, hello: dict[str, Any]) -> Session | None:
     """The version 2 endpoint in `directory` as a `Session`, when a connection to its
     address passes the hello and `session`. When the connect fails, the directory is
-    cleared on `moxi.ipc.sweep`'s word. Raises `VersionError` when the endpoint refuses
+    cleared on the word of its life lock or of `moxi.ipc.sweep` (`protocol.sweep`). Raises `VersionError` when the endpoint refuses
     this library's versions."""
     address = hello.get("address")
     if not isinstance(address, str) or not address:

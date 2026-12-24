@@ -7,7 +7,8 @@ holds what a finder and an endpoint share around it:
 - the endpoint's name, its caller address and its directory under version 2's own root,
   `RUNTIME/turns/v2/<harness>-<nonce>/`, which no version 1 library ever looks into;
 - the reader of a directory's `hello.json`, and the sweep of a version 2 directory, which
-  removes it only on `moxi.ipc.sweep`'s word, never because a connect failed;
+  removes it only on the word of its life lock or of `moxi.ipc.sweep`, never because a
+  connect failed;
 - the reader of a version 1 directory: version 1's own hello line and its answer, so a
   finder can tell a live version 1 endpoint from a dead one without changing anything of
   version 1's;
@@ -87,6 +88,15 @@ _STALE_ERRNOS = (errno.ECONNREFUSED, errno.ENOENT)
 
 #: `sweep`'s verdicts, as `moxi.ipc.sweep` gives them.
 SWEPT_LIVE, SWEPT_REMOVED, SWEPT_ABSENT = "live", "removed", "absent"
+#: The reparse tag of a Unix socket's file on Windows, where `stat.S_ISSOCK` reads it as
+#: a regular file.
+_AF_UNIX_TAG = 0x80000023
+#: On Windows, how old a life lock file with no directory beside it must be before a
+#: finder removes it, so its short hold never meets an endpoint that is taking it.
+LONE_LOCK_AGE_S = 60.0
+#: On Windows, how long a removal of a lock file that another process has open is tried
+#: again.
+_UNLINK_RETRY_S = 0.5
 
 
 # -- names and places ---------------------------------------------------------------------
@@ -170,7 +180,7 @@ def endpoint_socket(endpoint_dir: Path | str, filename: str) -> str:
     return paths.socket_path("turns", f"{endpoint_dir.name}-{Path(filename).stem}")
 
 
-def _windows_socket(path: str, filename: str) -> str:
+def _windows_socket(path: str, filename: str, *, make: bool = True) -> str:
     import hashlib
 
     from moxi import paths
@@ -181,6 +191,8 @@ def _windows_socket(path: str, filename: str) -> str:
         return path
     short_dir = Path(paths.windows_dirs()[1]) / SHORT_DIR
     short = str(short_dir / f"{hashlib.sha256(os.fsencode(path)).hexdigest()[:16]}.sock")
+    if not make:
+        return short
     if unix_link.refusal(short) is not None:
         raise OSError(errno.ENAMETOOLONG,
                       f"{unix_link.refusal(path, CLAUDE_SOCKET)}; its short path '{short}' "
@@ -221,17 +233,21 @@ def life_lock(endpoint_dir: Path | str) -> Path:
 def sweep(endpoint_dir: Path | str, address: str) -> str:
     """Clear a version 2 endpoint's directory once its server is known to be gone.
 
-    Call it when a connect to `address` failed. It asks `moxi.ipc.sweep(address)`, which
-    decides by the server's lock and never by a probe. On `removed` or `absent` the
-    directory's files go, then the directory, then the address's lock file; on `live`
-    nothing is touched. The verdict is returned. Where `moxi.ipc.sweep` is not built (Windows,
-    where a pipe goes with its server) this reports `live` and touches nothing.
+    Call it when a connect to `address` failed. On Windows, where an endpoint holds its
+    life lock (`life_lock`), that lock decides, as `sweep_unopened` reads it. Elsewhere,
+    and for a Windows endpoint of a library that takes no life lock there, it asks
+    `moxi.ipc.sweep(address)`, which decides by the server's lock and never by a probe.
+    On `removed` or `absent` the directory's files go, then the directory, then the
+    address's lock file and the life lock's file; on `live` nothing is touched. The
+    verdict is returned.
 
     An internal socket that `endpoint_socket` moved out of the directory goes too: its
     path is worked out again from the directory's name, never read from a file.
     """
     from moxi import ipc
 
+    if sys.platform == "win32" and os.path.lexists(life_lock(endpoint_dir)):
+        return sweep_unopened(endpoint_dir)
     try:
         verdict = ipc.sweep(address)
     except NotImplementedError:
@@ -241,24 +257,27 @@ def sweep(endpoint_dir: Path | str, address: str) -> str:
     remove_moved_sockets(endpoint_dir)
     remove_endpoint_dir(endpoint_dir)
     remove_lock(address)
+    if sys.platform == "win32":
+        remove_lock(_hooks_address(endpoint_dir))
     if not os.path.lexists(endpoint_dir):
         remove_free_lock(str(life_lock(endpoint_dir)))
     return verdict
 
 
 def sweep_unopened(endpoint_dir: Path | str) -> str:
-    """Clear a version 2 directory with no readable `hello.json` once the endpoint that
-    made it is gone.
+    """Clear a version 2 directory once the endpoint that made it is gone, as its life
+    lock says; a directory with no readable `hello.json` is swept only so.
 
     The endpoint holds `life_lock(endpoint_dir)` from before it makes the directory until
     it has removed it. When that lock is free, the directory's files go, then the
-    directory, then the lock file, and this reports `removed`. A held lock, or no lock
-    file (an endpoint of a library that takes none, or a directory no endpoint made),
-    is an endpoint starting: nothing is touched and this reports `live`. So does Windows,
-    where no endpoint takes the lock.
+    directory, then the lock file, and this reports `removed`. On Windows the moved
+    socket, and the pipe lock files of the endpoint's address and of its `-hooks`
+    address, go before the directory, and the lock file goes last, once let go, since
+    Windows removes no file a process holds open; a directory that won't go keeps it. A
+    held lock, or no lock file (an endpoint of a library that takes none, or a directory
+    no endpoint made), is an endpoint starting: nothing is touched and this reports
+    `live`.
     """
-    if sys.platform == "win32":
-        return SWEPT_LIVE
     from moxi import files
 
     lock = life_lock(endpoint_dir)
@@ -267,27 +286,79 @@ def sweep_unopened(endpoint_dir: Path | str) -> str:
     try:
         with files.lock(lock, timeout_s=0):
             remove_moved_sockets(endpoint_dir)
+            if sys.platform == "win32":
+                remove_lock(address(Path(endpoint_dir).name))
+                remove_lock(_hooks_address(endpoint_dir))
             remove_endpoint_dir(endpoint_dir)
-            if not os.path.lexists(endpoint_dir):
+            gone = not os.path.lexists(endpoint_dir)
+            if gone and sys.platform != "win32":
                 os.unlink(lock)
     except (files.LockTimeout, RuntimeError, OSError):
         return SWEPT_LIVE
+    if gone and sys.platform == "win32":
+        _unlink_closed(str(lock))
     return SWEPT_REMOVED
+
+
+def sweep_lone_locks(runtime_dir: Path | str) -> None:
+    """On Windows, remove each life lock file under version 2's root that has no
+    directory beside it, is free and is older than `LONE_LOCK_AGE_S`: a kill just before
+    an endpoint made its directory, or just after it removed it, leaves one. Nothing
+    elsewhere."""
+    if sys.platform != "win32":
+        return
+    import time
+
+    try:
+        entries = list(os.scandir(v2_root(runtime_dir)))
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        if not entry.name.endswith(".lock") or _is_dir(entry):
+            continue
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime < LONE_LOCK_AGE_S:
+                continue
+        except OSError:
+            continue
+        if not os.path.lexists(entry.path[:-len(".lock")]):
+            remove_free_lock(entry.path)
+
+
+def _hooks_address(endpoint_dir: Path | str) -> str:
+    """The caller address of an endpoint's second pipe, on which some hosts answer their
+    harness's hooks (`codex_hooks.hooks_name`)."""
+    from .codex_hooks import HOOKS_SUFFIX
+
+    return address(Path(endpoint_dir).name + HOOKS_SUFFIX)
 
 
 def remove_moved_sockets(endpoint_dir: Path | str) -> None:
     """Remove a dead endpoint's internal sockets that sit outside its directory (the
     short path). Only a path `endpoint_socket` gives for the directory, only outside it,
-    and only a socket; anything else, or a path that cannot be worked out, stays."""
+    and only a socket (on Windows, a file with a Unix socket's reparse tag); anything
+    else, or a path that cannot be worked out, stays. On Windows the short path's
+    directory is never made here."""
     endpoint_dir = Path(endpoint_dir)
     for name in INTERNAL_SOCKS:
         try:
-            path = Path(endpoint_socket(endpoint_dir, name))
-            if path.parent == endpoint_dir or not stat.S_ISSOCK(os.lstat(path).st_mode):
+            if sys.platform == "win32":
+                path = Path(_windows_socket(str(endpoint_dir / name), name, make=False))
+            else:
+                path = Path(endpoint_socket(endpoint_dir, name))
+            if path.parent == endpoint_dir or not _is_socket(path):
                 continue
             os.unlink(path)
         except (OSError, ValueError, NotImplementedError):
             continue
+
+
+def _is_socket(path: Path) -> bool:
+    found = os.lstat(path)
+    if sys.platform == "win32":
+        return getattr(found, "st_reparse_tag", 0) == _AF_UNIX_TAG
+    return stat.S_ISSOCK(found.st_mode)
 
 
 def _live_acp_agent(endpoint_dir: Path) -> bool:
@@ -333,26 +404,55 @@ def remove_endpoint_dir(endpoint_dir: Path | str) -> None:
 
 
 def remove_lock(address: str) -> None:
-    """Remove the lock file `moxi.ipc` keeps beside a dead server's socket. An
+    """Remove the lock file `moxi.ipc` keeps for a dead server at `address`: beside its
+    socket, or on Windows in turns' runtime directory, through `moxi.ipc.sweep`. An
     endpoint's name is minted per launch, so no server will take it again; the lock is
     taken first, so a holder still alive keeps its file."""
-    remove_free_lock(address + ".lock")
+    if sys.platform != "win32":
+        remove_free_lock(address + ".lock")
+        return
+    from moxi import ipc
+
+    with contextlib.suppress(OSError, ValueError):
+        ipc.sweep(address)
 
 
 def remove_free_lock(path: str) -> None:
     """Remove the lock file `path` when no process holds it. The lock is taken first,
-    so a holder still alive keeps its file. Nothing on Windows."""
-    if sys.platform == "win32":
-        return
+    so a holder still alive keeps its file. On Windows it is let go before its file is
+    removed."""
     from moxi import files
 
     if not os.path.lexists(path):
         return
     try:
         with files.lock(path, timeout_s=0):
-            os.unlink(path)
+            if sys.platform != "win32":
+                os.unlink(path)
     except (files.LockTimeout, RuntimeError, OSError):
-        pass
+        return
+    if sys.platform == "win32":
+        _unlink_closed(path)
+
+
+def _unlink_closed(path: str) -> None:
+    """Remove `path`, trying again for `_UNLINK_RETRY_S` while another process has it
+    open (Windows refuses the removal then); a file that stays open stays."""
+    import time
+
+    deadline = time.monotonic() + _UNLINK_RETRY_S
+    while True:
+        try:
+            os.unlink(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        except OSError:
+            return
 
 
 # -- reading a version 1 directory --------------------------------------------------------
@@ -513,4 +613,5 @@ __all__ = ["VERSION", "VERSIONS", "V2_ROOT", "SHORT_DIR", "HELLO", "MOD_SOCK", "
            "SWEPT_REMOVED", "SWEPT_ABSENT", "endpoint_name", "address", "v2_root",
            "read_hello", "v2_endpoint_dirs", "v1_endpoint_dirs", "sweep", "remove_endpoint_dir",
            "remove_lock", "remove_free_lock", "life_lock", "sweep_unopened", "private_real_dir",
+           "sweep_lone_locks", "LONE_LOCK_AGE_S",
            "v1_hello", "ProtocolError", "probe", "connect", "LineConn"]
