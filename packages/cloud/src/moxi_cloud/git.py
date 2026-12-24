@@ -50,6 +50,31 @@ def present() -> bool:
 def run(args: list[str], *, cwd: str | os.PathLike | None = None,
         timeout_s: float = LOCAL_TIMEOUT_S) -> Ran:
     """Run `git <args>` in `cwd` (see the module's docs)."""
+    done = run_bytes(args, cwd=cwd, timeout_s=timeout_s)
+    return Ran(done.code, _text(done.out), done.err, done.why)
+
+
+@dataclass(frozen=True)
+class RanBytes:
+    """One git call like `Ran`, its standard output `out` the bytes git wrote."""
+
+    code: int | None
+    out: bytes = b""
+    err: str = ""
+    why: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+    def line(self) -> str:
+        return Ran(self.code, "", self.err, self.why).line()
+
+
+def run_bytes(args: list[str], *, cwd: str | os.PathLike | None = None,
+              stdin_data: bytes | None = None,
+              timeout_s: float = LOCAL_TIMEOUT_S) -> RanBytes:
+    """Run `git <args>` in `cwd` as `run` does, with `stdin_data` as its input."""
     from moxi import proc
 
     env = dict(os.environ)
@@ -58,12 +83,13 @@ def run(args: list[str], *, cwd: str | os.PathLike | None = None,
     # way of a git someone else runs, and a killed one leaves the lock behind.
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
-        done = proc.run(["git", *args], timeout_s=timeout_s, cwd=cwd, env=env)
+        done = proc.run(["git", *args], timeout_s=timeout_s, cwd=cwd, env=env,
+                        stdin_data=stdin_data)
     except subprocess.TimeoutExpired:
-        return Ran(None, why=f"git {args[0]} took longer than {timeout_s:g} s")
+        return RanBytes(None, why=f"git {args[0]} took longer than {timeout_s:g} s")
     except OSError as exc:
-        return Ran(None, why=f"git can't be run ({exc.strerror or exc})")
-    return Ran(done.returncode, _text(done.stdout), _text(done.stderr))
+        return RanBytes(None, why=f"git can't be run ({exc.strerror or exc})")
+    return RanBytes(done.returncode, done.stdout or b"", _text(done.stderr))
 
 
 def _text(raw: bytes | None) -> str:
@@ -95,5 +121,5 @@ def top(path: str | os.PathLike) -> str | None:
     return os.path.normpath(found.out) if found.ok and found.out else None
 
 
-__all__ = ["LOCAL_TIMEOUT_S", "REMOTE_TIMEOUT_S", "Ran", "origin", "present", "remotes",
-           "run", "top"]
+__all__ = ["LOCAL_TIMEOUT_S", "REMOTE_TIMEOUT_S", "Ran", "RanBytes", "origin", "present",
+           "remotes", "run", "run_bytes", "top"]
