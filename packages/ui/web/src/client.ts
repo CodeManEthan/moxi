@@ -94,14 +94,15 @@ export interface ComponentInfo {
   place: "page" | "block" | "inline";
   /** Whether the shell's own views may place it. */
   home: boolean;
-  /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
-   * place for a component that reports facts about things another row draws. Null for a
-   * block placed on the Modules page and for a component that is no home block. */
-  home_as: "main" | "row" | "facts" | null;
-  /** On a `facts` component, what its facts are about; on a `row` component, the kind of
-   * thing it draws and takes facts about: a session (by launch id) or a harness (by
-   * name). Null on any other component, and on a row that takes no facts. */
-  about: "session" | "harness" | null;
+  /** Where Home places a `home` block: its one main spot, a row under it, a hidden place
+   * for a component that reports facts about things another row draws, or one of the
+   * desk's sections. Null for a block placed on the Modules page and for a component that
+   * is no home block. */
+  home_as: "main" | "row" | "facts" | "agents" | "projects" | "tools" | "log" | null;
+  /** On a `facts` component, the kinds of thing its facts are about; on a `row` or section
+   * component, the kinds of thing it draws and takes facts about: a session (by claim)
+   * or a harness (by name). Null on any other component, and on one that takes no facts. */
+  about: Array<"session" | "harness"> | null;
   /** A page's group in the band of pages; null on a component that is no page. */
   group: "daily" | "setup" | null;
   /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -641,7 +642,8 @@ interface ModuleRow {
   /** The paths of its confirmed acts, from its page's export. */
   confirmed?: string[];
   components: ComponentInfo[];
-  refused: Array<{ name: string; reason: string }>;
+  /** Each with its `title` and the `home_as` it declared, or null where those don't hold. */
+  refused: Array<{ name: string; reason: string; title: string | null; home_as: string | null }>;
 }
 
 interface ModulesValue {

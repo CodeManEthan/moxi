@@ -27,6 +27,18 @@
   set has ended or an answer to another call names another model. A pick in the chat's Model
   control now outlives a clear on every harness, and after a clear or a load a model that
   is gone says so in the chat in one line and the session goes on.
+- A `chat` read of an ACP host carries at most what fits one socket line. When more
+  changed, it carries the oldest changes that fit, its `cursor` is the last one's, and the
+  new field `more` is true; the reader asks again from there. The page reader reads on
+  until `more` is false, so a long session's live chat opens whole on the Sessions page
+  where the read used to fail. An item that alone is over the bound comes shortened and
+  marked `cut: true`.
+- An ACP host's live chat keeps only the latest state of each item, so a long answer
+  that streams in small pieces no longer fills the host's memory with a copy of the
+  answer so far for every piece. A `chat` read gives each changed item once, at its
+  latest state, as the contract always said; it used to give every state in between, so a
+  first read of the Sessions page's live chat failed, and showed an empty chat, after an
+  answer of about 10,000 characters.
 - The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
   type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,

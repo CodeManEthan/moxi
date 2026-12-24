@@ -41,16 +41,14 @@ comparison, and the expected effects due or under way (`report`, `as_text`, `as_
 
 from __future__ import annotations
 
+import os
 import re
 import statistics
-import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-from moxi import proc
 
 from . import (batching, ci_times, design_block, folders, gitreads, log, queue_file,
                telling, versions, write)
@@ -566,20 +564,26 @@ def landings_on(records: Records, settings, lo: datetime, hi: datetime) -> tuple
         return None, [], "the queue names no target"
     try:
         where = place(settings, records.repo)
-        done = proc.run(["git", "log", "--first-parent", "--format=%H %cI %s",
-                         f"--since={lo.isoformat()}", str(target), "--"],
-                        timeout_s=GIT_TIMEOUT_S, env=gitreads.git_env(), cwd=where)
-    except (RoundsError, OSError, subprocess.TimeoutExpired) as exc:
+    except (RoundsError, OSError) as exc:
         return target, [], str(exc) or type(exc).__name__
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip().splitlines()
-        return target, [], f"git log exited {done.returncode}" + (f": {said[-1]}" if said else "")
+    answer = gitreads.Git(where).answer(
+        "log", "--first-parent", "--format=%H %cI %s", f"--since={lo.isoformat()}",
+        str(target), "--", timeout_s=GIT_TIMEOUT_S)
+    if not answer.answered:
+        return target, [], answer.said
+    if not answer.ok:
+        try:
+            os.scandir(where).close()
+        except OSError as exc:  # git could not enter the folder
+            return target, [], str(exc)
+        said = answer.err.decode("utf-8", "replace").strip().splitlines()
+        return target, [], f"git log exited {answer.code}" + (f": {said[-1]}" if said else "")
     named = {}
     for one in records.events:
         if one.get("event") == queue_file.LANDED and one.get("landing"):
             named[str(one["landing"])] = f"{one.get(write.ROUND)} {one.get('stage')}"
     found = []
-    for line in (done.stdout or b"").decode(errors="replace").splitlines():
+    for line in answer.shown.splitlines():
         commit, _space, rest = line.partition(" ")
         stamp, _space, subject = rest.partition(" ")
         try:

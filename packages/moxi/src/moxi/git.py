@@ -36,6 +36,12 @@ reaching a remote, so ssh isn't put in batch mode there and may ask. On Windows 
 question would wait unseen until the time limit, so a caller where that can happen passes
 `asks=True`.
 
+On Linux and macOS git runs in a session of its own, so that all it started can be ended
+at the time limit, and so it has no terminal. With `asks=True` a question reaches a person
+there only through a window or a helper (an askpass program, an ssh agent, a credential
+helper); one that would be typed at a terminal can't be asked, and git fails with its
+words. On Windows a git run with `asks=True` keeps the caller's console.
+
 **Finding git.** `find` looks on the `PATH` of the environment git will get, and gives a
 full path. When it finds none, nothing is started: the bare name is never tried, which on
 Windows would run a git in the current folder.
@@ -332,7 +338,9 @@ def run(root: str | os.PathLike | None, *args: str | os.PathLike,
     git gets no `-C`. The module's text says how the environment is built (`env`,
     `extra_env`, `clean_env`, `keep_config`) and what `asks` changes. Pass `asks=True` when
     a person may answer git's questions, and on Windows also for a command that fetches by
-    itself, such as a checkout in a partial clone, where ssh may ask one.
+    itself, such as a checkout in a partial clone, where ssh may ask one. On Linux and
+    macOS git has no terminal, so there a question reaches a person only through a window
+    or a helper, and one typed at a terminal fails with git's words.
 
     stdin is closed, or fed `stdin_data` (a str as UTF-8). `timeout_s` bounds the whole
     call, any `git config` read or look at the folder included; with none of it left,

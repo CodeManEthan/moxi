@@ -21,7 +21,22 @@
   module answers 404 once there is a listing. For module authors: `TestShell.start` (and
   so `ui_shell`) waits until the shell has listed its modules without an error, and
   raises `ShellError` with that error when it hasn't in its `start_timeout`.
+- For module authors: Home has a desk layout, drawn on the desk while an installed component
+  declares `home_as: "tools"`: the title and a count line (`12 running · 6 need you · 2 jobs
+  running, 110 waiting · 3 checks failing`), whose button opens the counted items in place,
+  grouped by sender; then the main piece and the sections `agents`, `projects`, `tools` and
+  `log`, each component drawing itself at the column's full width. Rows draw no line there
+  and reach the page only through the count line. Without a `tools` component, and on the
+  phone, Home is the rows as before. A row's report may carry `also` (`{text, href}`) and
+  `unread: true`; `about` may be a list (`["session", "harness"]`) and is sent as a list in
+  the modules list; a fact may carry `figures`, `work` and `since`, and a harness's facts
+  gain `notes`, its items at `needs` 40 or more. A refused component's entry carries its
+  `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
+  it. See docs/home.md.
 
+- The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
+  that starts cold, or a link from `--print` typed into another browser, gets there in
+  time. It still works once, and an unused one is still removed once its time is over.
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at
