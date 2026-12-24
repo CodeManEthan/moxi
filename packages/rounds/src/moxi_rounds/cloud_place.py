@@ -8,16 +8,18 @@
    While the remote can't be read a result may be there, so nothing is recorded.
 2. The check then asks its places (`checking._choose`). The cloud takes checks (`is_open`)
    unless the project's note says that it takes nothing now, or an earlier check of the
-   project waits for a place in it (`check_line.FOR_CLOUD`). While the cloud is full and
-   may still take this check, only the machines named ahead of it are polled, in the
-   machines' line, and the first place that is free takes the check. An earlier check
-   waiting for that full cloud is not a reason to ask a machine named after it. Where the
-   cloud has room, the check goes there and waits for the turn as before; a try that finds
-   the turn taken, or the cloud full after all, gives the turn back at once. A cloud that
-   cut the check once is not asked while another place may take it
-   (`check_places.Choice.cloud_waits`).
+   project waits for a place in it (`check_line.FOR_CLOUD`). While the cloud takes
+   checks, full or not, a check that may go there polls only the machines named ahead of
+   it, in the machines' line, and the first place that is free takes the check (`keeps`).
+   A full cloud, a place that goes to an earlier check waiting for it, and a turn another
+   check has are no reasons to ask a machine named after the cloud. The check goes to
+   the cloud only when no earlier check waits for it: where the cloud has room then, it
+   waits for the turn as before, and a try that finds the turn taken, or the cloud full
+   after all, gives the turn back at once. A cloud that cut the check once is not asked
+   while another place may take it (`check_places.Choice.cloud_waits`).
 3. Where the cloud takes nothing, `go` comes back and the check waits for its machines, its
-   ticket saying that it waits for the cloud too. Once the time to try again has come,
+   ticket saying that it waits for the cloud too. Once the time to try again has come, the
+   cloud takes checks again: the check goes back to the machines named ahead of it, and
    with no such ticket ahead of its own and nobody sending, it tries once more: its ticket
    takes no machine during the try, and what it took before after one more refusal. With
    no machine left it does the same with a ticket that takes none, until the cloud took
@@ -280,11 +282,13 @@ class CloudPlace:
         return not self.checked._at_limit(branch)
 
     def keeps(self, choice: check_places.Choice) -> bool:
-        """Whether a full cloud still takes this check, so only the machines named ahead
-        of it are asked. A cloud with room, one that takes nothing, one that is out, or
-        one that cut this check once does not: the machines named after it are asked."""
-        return (self.sends and choice.cloud and not self.has_room()
-                and not self.takes_nothing
+        """Whether the cloud still takes this check, full or not, so only the machines
+        named ahead of it are asked: also while it is full, while the place that frees
+        goes to an earlier check that waits for it, and while another check has the
+        project's turn. A cloud that takes nothing, one that is out, or one that cut this
+        check once does not keep it: the machines named after it are asked. A plain check
+        that only asks (`sends` false) is never kept."""
+        return (self.sends and choice.cloud and not self.takes_nothing
                 and not choice.cloud_waits(checking._monotonic()))
 
     def going(self) -> tuple[str, ...]:

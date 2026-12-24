@@ -2727,9 +2727,10 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     waiting in line (refused at once where `held.wait` is false). With `found.choice`, the
     places are its places in their order, this machine tried first only where it is named
     first, and not at all where it isn't named. With `found.cloud`, a `CloudPlace`, the
-    cloud is one of them: while it is full and may still take the check, only the machines
-    named ahead of it are polled, and it is tried when a place there is free. Where it has
-    room, or takes nothing, every machine it does not keep is polled. What `_run` gives,
+    cloud is one of them: while it takes checks and may take this one, full or not, only
+    the machines named ahead of it are polled (`CloudPlace.keeps`), and it is tried when
+    a place there is free and no earlier check waits for it. Where it takes nothing, is
+    out or cut the check once, every machine is polled. What `_run` gives,
     with an `_OnLane` in place of the place held for a run on a lane, or a `_LostRun` for
     one lost there in a project that names its places. Raises
     `quiet.Blocked` where an update of the install is pending or was made: before a place
@@ -2884,11 +2885,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     meanwhile gives up its lanes' polls and ownership and waits out of the line, and its
     ticket taken again starts the stall clock again. With `ahead`,
     the choice among the machines named before the cloud, those are asked once. The check
-    then goes to the cloud where it has room, waiting for the turn, and a full cloud is
-    waited for in this line instead. While the cloud is full and may still take the
-    check, only those machines are polled. Where it takes nothing, every machine is, and
-    the cloud is tried again once it may and no machine named before it can start the
-    check. A session that ends, or one that is counted, starts the stall clock again."""
+    then goes to the cloud where it has room and no earlier check waits for it, waiting
+    for the turn; else it waits in this line. While the cloud takes checks and may take
+    this one, full or not, only those machines are polled, and the cloud is tried once a
+    place is free, the turn is free and no earlier check waits for it. Where it takes
+    nothing, every machine is, and the cloud is tried again once it may and no machine
+    named before it can start the check. A session that ends, or one that is counted,
+    starts the stall clock again."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -2905,7 +2908,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 and not choice.cloud_waits(_monotonic()))
 
     def staying() -> bool:
-        """Whether only the machines named ahead of the cloud are asked at this poll."""
+        """Whether only the machines named ahead of the cloud are asked at this poll: the
+        cloud takes checks and may take this one (`CloudPlace.keeps`)."""
         return choice is not None and cloud is not None and cloud.keeps(choice)
 
     # The one item is the check's ticket in the line, replaced where a lane that ran
@@ -3014,9 +3018,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if ran is not None:
                     return ran
             _look_at_gate(held)
-            # A full cloud is waited for in the loop below, with the turn left free.
-            # Where the cloud has room, wait for the turn and send, as before.
-            if not cloud.sends or cloud.has_room():
+            # A full cloud, and a place an earlier check waits for, are waited for in
+            # the loop below, with the turn left free. Where the cloud has room and no
+            # earlier check waits for it, wait for the turn and send, as before.
+            if not cloud.sends or (cloud.has_room() and cloud.is_open(choice, mine[0])):
                 cloud.go(choice, mine[0], wait=True)
         if one_cycle:
             ran = _coordinated_once(found, fix, held=held, keep=keep, settings=settings,

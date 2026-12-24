@@ -5166,19 +5166,21 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
 - The cloud's limits are `cloud_check.packages_max` and `not_packages`. A build whose pick
   holds no package goes to a machine, since no result of the cloud could be green for it.
 - Each machine named ahead of the cloud is asked, and runs the check when it can start
-  it now. A cloud with `at_once` sessions going is waited for in that same line, not
-  passed over: while it is full, only those machines are polled, and the first free place
-  takes the check. A full cloud, and an earlier check waiting for that full cloud, are
-  not reasons to ask a machine named after the cloud. A booking nothing is going for
-  is given away at that wait, and at the wait inside the turn where the project names no
-  machines.
+  it now. While the cloud takes checks, full or not, only those machines are polled, in
+  that same line, and the first free place takes the check: a cloud with `at_once`
+  sessions going is waited for, not passed over. The check goes to the cloud only when
+  no earlier check waits for a place there. A full cloud, a place that goes to an earlier
+  check waiting for it, and another check being sent there are not reasons to ask a
+  machine named after the cloud. A booking nothing is going for is given away at that
+  wait, and at the wait inside the turn where the project names no machines.
 - A cloud that takes nothing is passed over: the service refuses for now or can't be
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.
   Meanwhile checks wait for the machines that fit. Then one check at a time tries the cloud,
   in the order they stand in the line, where no machine named ahead of the cloud can start
-  it, and the others follow once the cloud takes checks again. The doctor's `check lock` row
-  names each check that waits for that.
+  it, and the others wait with the machines named ahead of it and follow once the cloud
+  takes checks again; a try that is refused again opens every machine to them once more.
+  The doctor's `check lock` row names each check that waits for that.
 - A build only the cloud fits waits for it, and exits 75 when it took nothing for
   `cloud_check.wait_s`.
 - A check first goes by the newest request at its tip. It waits for a session that may be

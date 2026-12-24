@@ -272,6 +272,106 @@ def test_a_cloud_place_freeing_as_a_lane_offers_takes_the_check_alone(
     assert nothing_held()
 
 
+# -- a place in the cloud that frees while an earlier check waits for it -------------------
+
+
+def _after_the_cloud(place, monkeypatch, after: str, *, turn: bool, holder,
+                     at_once: int | None = None):
+    """Set `["cloud", after]`, `after` being this machine or the lane, and with `turn`
+    hold the project's turn in another process; the process holding it, or None."""
+    place.set(f'["cloud", "{after}"]', **({} if at_once is None else {"at_once": at_once}),
+              **({"lane": ""} if after == "first" else {}))
+    if after == "first":
+        _count_real_polls(place, monkeypatch)
+    return holder(cloud_send.turn_lock("proj-a")) if turn else None
+
+
+def _nothing_after_the_cloud(place, after: str) -> None:
+    """The check ran in the cloud, and the machine named after it ran nothing."""
+    assert the_run(place)["place"] == "cloud"
+    if after == "first":
+        assert place.first.relayed() == [] and place.first.tree_dirs() == []
+
+
+AFTER_CLOUD = pytest.mark.parametrize("after, turn", [
+    ("here", False), ("here", True), ("first", False)],
+    ids=["here", "turn-held", "lane"])
+
+
+@AFTER_CLOUD
+def test_a_place_that_frees_for_an_earlier_check_leaves_the_machines_after_the_cloud(
+        place, holder, monkeypatch, after, turn):
+    other = _after_the_cloud(place, monkeypatch, after, turn=turn, holder=holder,
+                             at_once=1)
+    counted = _fill(place)
+    earlier = another("proj-a/earlier")
+
+    def steps():
+        if place.polls == 3:
+            counted.remove("another")  # the place frees; the earlier check is next
+        if place.polls == 6:
+            # The earlier check has taken the place.
+            counted.add("earlier", wait_s=WAIT_S, at_once=1)
+            check_line.leave(checking.lock_file(), earlier)
+        if place.polls == 9 and other is not None:
+            other.communicate(timeout=30)
+        if place.polls == 12:
+            counted.remove("earlier")
+
+    place.on_poll = steps
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    _nothing_after_the_cloud(place, after)
+    assert len(place.cloud.fires) == 1 and place.polls >= 12 and nothing_held()
+
+
+@AFTER_CLOUD
+def test_a_check_that_comes_as_a_place_is_free_stays_behind_an_earlier_one_waiting(
+        place, holder, monkeypatch, after, turn):
+    other = _after_the_cloud(place, monkeypatch, after, turn=turn, holder=holder)
+    earlier = another("proj-a/earlier")  # it waits, and the free place is not taken yet
+
+    def steps():
+        if place.polls == 3:
+            assert not place.cloud.fires
+            check_line.leave(checking.lock_file(), earlier)
+        if place.polls == 5 and other is not None:
+            other.communicate(timeout=30)
+
+    place.on_poll = steps
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    _nothing_after_the_cloud(place, after)
+    assert len(place.cloud.fires) == 1 and place.polls >= 3 and nothing_held()
+
+
+def test_a_place_that_frees_as_the_check_takes_its_ticket_goes_to_the_earlier_one(
+        place, monkeypatch):
+    place.set(CLOUD_FIRST, at_once=1)
+    counted = _fill(place)
+    earlier = another("proj-a/earlier")
+    real, freed = check_line.take, []
+
+    def take(lock_path, fields):
+        taken = real(lock_path, fields)
+        if fields.get(write.ROUND) == ROUND and not freed:
+            # Between the check's choice and its first go to the cloud.
+            freed.append(counted.remove("another"))
+        return taken
+
+    def steps():
+        if place.polls == 3:
+            assert freed and not place.cloud.fires
+            check_line.leave(checking.lock_file(), earlier)
+
+    monkeypatch.setattr(check_line, "take", take)
+    place.on_poll = steps
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert the_run(place)["place"] == "cloud" and place.polls >= 3
+    assert len(place.cloud.fires) == 1 and nothing_held()
+
+
 def test_the_first_check_waiting_for_a_full_cloud_gets_the_place(place):
     place.set('["cloud"]', at_once=1)
     counted = _fill(place)
@@ -556,10 +656,41 @@ def test_a_remote_that_gives_no_answer_before_a_send_leaves_the_check_to_a_machi
 def test_a_later_check_stays_with_its_machines_while_an_earlier_one_waits_for_the_cloud(
         place):
     place.set(CLOUD_FIRST)
-    another()
+    earlier = another()
+
+    def leaves():
+        if place.polls == 3:
+            assert not place.cloud.fires and place.runs() == []
+            check_line.leave(checking.lock_file(), earlier)
+
+    place.on_poll = leaves
+    place.on_sleep = at_sleep(1, place.answer)
+    assert place.run().state == "green"
+    assert the_run(place)["place"] == "cloud" and len(place.cloud.fires) == 1
+    assert nothing_held()
+
+
+@pytest.mark.parametrize("noted_at", [0, 3], ids=["noted", "refused-again"])
+def test_a_cloud_that_takes_nothing_leaves_a_later_check_to_its_machines(place, noted_at):
+    """Where the cloud takes nothing, an earlier check waiting for it is no reason to keep
+    a later one from the machines named after it, also where the earlier one's try is
+    refused again while the later one waits."""
+    place.set(CLOUD_FIRST)
+    earlier = another()
+    counted = cloud_send.Sessions("proj-a")
+
+    def note():
+        counted.note_nothing_taken("away", after_s=300.0, wait_s=WAIT_S)
+
+    if noted_at == 0:
+        note()
+    place.on_poll = lambda: note() if place.polls == noted_at else None
     assert place.run().passed
     assert place.kinds() == ["check.ran"] and not place.cloud.fires
-    assert "an earlier check waits for it to take checks again" in over(the_run(place))["cloud"]
+    assert "it takes nothing now: away" in over(the_run(place))["cloud"]
+    assert place.polls >= noted_at
+    check_line.leave(checking.lock_file(), earlier)
+    assert nothing_held()
 
 
 def test_a_check_goes_back_to_the_cloud_once_each_earlier_one_has_gone(place):
@@ -991,14 +1122,26 @@ def test_a_build_parked_as_its_check_chooses_a_place_is_placed_by_its_level_once
                                                ("low", "after", False)])
 def test_a_check_goes_to_the_cloud_ahead_of_one_of_a_lower_level_that_waits_for_it(
         place, monkeypatch, level, side, goes):
-    """The level is the one on record as the check asks its places."""
+    """The level is the one on record as the check asks its places. One of a lower level
+    waits behind the earlier one, and asks no machine named after the cloud."""
     place.set(CLOUD_FIRST)
-    another()
+    earlier = another()
+    seen = []
+
+    def leaves():
+        if place.polls == 3:
+            seen.append(len(place.cloud.fires))
+            check_line.leave(checking.lock_file(), earlier)
+
+    place.on_poll = leaves
     place.on_sleep = at_sleep(1, place.answer)
     at_its_places(monkeypatch, lambda: set_level(place.path, level, side=side))
     done = place.run()
-    assert done.passed and the_run(place)["place"] == ("cloud" if goes else "here")
-    assert len(place.cloud.fires) == goes
+    assert done.passed and the_run(place)["place"] == "cloud"
+    assert len(place.cloud.fires) == 1 and seen == ([] if goes else [0])
+    if check_line.ticket_at(earlier) is not None:
+        check_line.leave(checking.lock_file(), earlier)
+    assert nothing_held()
 
 
 def test_a_ticket_back_from_a_lane_ahead_of_the_cloud_stands_at_its_builds_level_now(

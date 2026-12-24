@@ -74,9 +74,9 @@ is not first, opens no window, moves no run behind it and holds no gate open. A 
 line is the tickets that take that lane (`lane_names`). A ticket without the field takes
 this machine and each of its `lanes`.
 
-**Waiting for a place in the cloud.** While a project's cloud is full, or takes no check,
-one that may go there says so on its ticket (`FOR_CLOUD`), whatever machines it takes
-meanwhile, none included. Those of one project go back to the cloud in the line's order,
+**Waiting for a place in the cloud.** While a project's cloud is full, takes no check, or
+an earlier check waits for it, one that may go there says so on its ticket (`FOR_CLOUD`),
+whatever machines it takes meanwhile, none included. Those of one project go back to the cloud in the line's order,
 and a check with no such ticket ahead of it alone may go there (`ahead_for_cloud`).
 
 **The check lock is a counting lock** (`slot`): up to `check_lock.at_once` runs hold it

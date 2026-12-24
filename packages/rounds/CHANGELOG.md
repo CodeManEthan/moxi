@@ -10,10 +10,12 @@
 - A check whose cloud is full waits in the machines' line, beside the machines named
   ahead of the cloud, and the first free place takes it. A try gives the turn back at
   once when the turn is taken or the cloud is full, and records a request only when a
-  place looks free. A full cloud, and an earlier check waiting for that full cloud, are
-  not reasons to ask a machine named after the cloud. A session that ends, or a place
-  that is taken, starts the stall clock again. A project that names no machines still
-  waits inside the turn.
+  place looks free. While the cloud takes checks, full or not, only the machines named
+  ahead of it are asked, and a check goes to the cloud only when no earlier check waits
+  for a place there: a full cloud, a place that goes to an earlier check waiting for it,
+  and another check being sent are not reasons to ask a machine named after the cloud.
+  A session that ends, or a place that is taken, starts the stall clock again. A project
+  that names no machines still waits inside the turn.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
