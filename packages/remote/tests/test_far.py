@@ -1492,7 +1492,7 @@ def test_uv_clearing_names_a_cache_that_is_a_link_and_leaves_it(tmp_path):
 
 
 @needs_uv
-def test_uv_clearing_waits_while_a_run_folder_is_live(tmp_path):
+def test_uv_clearing_waits_while_a_run_dir_is_live(tmp_path):
     made = uv_cache(tmp_path)
     work = tmp_path / "moxi-work"
     # A marker that names no process may be a run between its prepare and its command.
@@ -1503,7 +1503,7 @@ def test_uv_clearing_waits_while_a_run_folder_is_live(tmp_path):
 
 
 @needs_uv
-def test_uv_clearing_goes_on_past_a_folder_whose_run_has_ended(tmp_path):
+def test_uv_clearing_goes_on_past_a_run_dir_whose_run_has_ended(tmp_path):
     made = uv_cache(tmp_path)
     work = tmp_path / "moxi-work"
     marker(work / "ended-0badf00d", made=stamp(0),
