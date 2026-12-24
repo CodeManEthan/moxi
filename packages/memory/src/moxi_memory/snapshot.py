@@ -21,8 +21,8 @@ in its manifest. The folder holds:
   only the sessions the trimmed index holds, the queues emptied, and the lines of the
   earlier recalls' log dated before the moment; each run of a seat copies it;
 - `config/`, copies of memory's, sessions' and notes' config files with the keys a
-  snapshot sets (`CONFIG_KEYS`) replaced and the lists that name the hand tests
-  (`CONFIG_LEFT_OUT`) taken out;
+  snapshot sets (`CONFIG_KEYS`) replaced, the lists that name the hand tests
+  (`CONFIG_LEFT_OUT`) taken out and no comments;
 - `notes/`, each notes folder as it stood at the moment, the notes root in `notes/root/`
   and each other folder named in `notes/<n>/` (`moxi_notes.api.tree_at`);
 - `repos/`, each repo named at the cut, cloned through git and cut to its last commit
@@ -843,7 +843,13 @@ def write_config_copies(config_dir: Path, *, final: Path,
     table they leave empty with them), sessions' `cut_list` set to the snapshot's cut list
     at its final place `final`, and notes' `root` set to `notes_root`, the frozen notes
     root (left as the operator had it when the snapshot holds none). A module with no
-    config file gets one holding only these keys."""
+    config file gets one holding only these keys.
+
+    Each copy is written from the live file's parsed values, so it holds every other key
+    with the value it had and none of the file's comments: a comment can name a hand test,
+    and a seat can read the copy."""
+    import tomllib
+
     from moxi import files
     from moxi.paths import Layout
 
@@ -860,8 +866,11 @@ def write_config_copies(config_dir: Path, *, final: Path,
             text = Layout(module).config_file(env).read_bytes()
         except (FileNotFoundError, NotADirectoryError):
             text = b""
-        files.atomic_write(dest, text, mode=0o600)
+        values = tomllib.loads(text.decode("utf-8"))
+        files.atomic_write(dest, b"", mode=0o600)
         with files.edit_toml(dest, lock=lock) as document:
+            for key, value in values.items():
+                document[key] = files.toml_item(value)
             for key in CONFIG_LEFT_OUT.get(module, ()):
                 _take_out(document, key)
             for key, value in keys.items():

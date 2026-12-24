@@ -1618,4 +1618,5 @@ def test_sessions_read_by_id_refuses_an_entry_that_changed_and_a_session_not_in_
     code, out, err = read_cli(capsys, SESSION_A)
     assert (code, out) == (1, "")
     assert f"session {SESSION_A} is listed in {cut_roots['list']} but can't be read" in err
-    assert "changed since the snapshot: the file's bytes before its cut differ" in err
+    assert "changed since it was listed: the file's bytes before its cut differ" in err
+    assert "snapshot" not in err.replace(str(cut_roots["list"]), "").replace(str(tmp_path), "")

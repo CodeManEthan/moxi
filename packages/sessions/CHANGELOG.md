@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
+  "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
+  of "since the snapshot", so a read in a seat no longer speaks of a snapshot.
 - `named_under` with `strict` reads Antigravity's `write_file` and `edit_file` by the
   file they write alone, as Muse's: a write in the working folder whose text starts with
   a root's path no longer reaches the root, and a write that names no file raises

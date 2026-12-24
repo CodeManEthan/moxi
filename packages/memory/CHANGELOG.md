@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
+  written from the live file's values, so a comment beside a hand-test key no longer
+  reaches a seat. Every other key keeps its value.
 - In a seat, the snapshot-read guard judges Antigravity's `write_file` and `edit_file` by
   the file they write alone: a write in the run's clone whose text starts with a live
   path passes, and one that names no file is refused, since it can't be judged. Before,

@@ -1031,7 +1031,7 @@ An entry is read only while it checks out, from its live file or else its archiv
 Before any file in an archive folder is opened, every archive folder the entries need is
 tested together, one wait of at most `archives.answer_wait_s`, so an archive that doesn't
 answer is a refusal naming it, never a hang. An entry that no longer checks out is refused
-as `changed since the snapshot` with why, never read whole: a listing names it among its
+as `changed since it was listed` with why, never read whole: a listing names it among its
 unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exits 1
 naming the list. A list that can't be read, or isn't a cut list, refuses every read
 rather than fall back to the live roots. `moxi sessions root` prints the list's folders.

@@ -185,13 +185,13 @@ def test_an_entry_whose_file_changed_is_refused_with_why_and_never_read_whole(ro
     listing = find.sources("claude")
     assert listing.ok and list(listing) == []
     assert [why for _, why in listing.unreadable] == [
-        "changed since the snapshot: the file's bytes before its cut differ"]
+        "changed since it was listed: the file's bytes before its cut differ"]
     found = find.find("claude", SESSION_A)
     assert not found.found and found.unknown
-    assert found.probes[0].outcome.startswith("unreadable: changed since the snapshot")
+    assert found.probes[0].outcome.startswith("unreadable: changed since it was listed")
     at = locate.locate("claude", SESSION_A)
-    assert at.source is None and at.refused[0][1].startswith("changed since the snapshot")
-    with pytest.raises(Unreadable, match="changed since the snapshot"):
+    assert at.source is None and at.refused[0][1].startswith("changed since it was listed")
+    with pytest.raises(Unreadable, match="changed since it was listed"):
         texts(source.Source("claude", str(path), SESSION_A))
 
 
@@ -211,7 +211,7 @@ def test_a_gone_live_file_is_read_from_its_archive_copy_up_to_its_byte(roots):
     copy.unlink()
     listing = find.sources("claude")
     assert [why for _, why in listing.unreadable] == [
-        "changed since the snapshot: the file is gone, and its archive copy is gone"]
+        "changed since it was listed: the file is gone, and its archive copy is gone"]
 
 
 def test_an_archive_that_doesnt_answer_is_refused_within_one_wait_never_opened(

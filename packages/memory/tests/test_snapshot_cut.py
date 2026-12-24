@@ -237,6 +237,64 @@ def test_the_memory_config_copy_names_no_hand_test_notes_repo_or_marker(
     assert read["guard.snapshot_read"] is True
 
 
+LIVE_WITH_COMMENTS = {
+    "memory": (
+        "# the top: hand test p5 is cut here\n"
+        'index.tail_chars = 500\n'
+        'redact.sets = ["credentials", "broad"]  # after a kept key: hand test p5\n'
+        "# after a kept key, on its own line: hand test p5\n"
+        "[recall]\nmax_points = 3\n"
+        '[export.dirs]\n"/srv/proj" = "/srv/export"\n'
+        "[snapshot]\n"
+        "# the prompts of hand test p5\n"
+        'exclude_notes = ["held-out/**"]\n'
+        "# the marker of hand test p5\n"
+        'marker_files = ["/srv/marker.md"]\n'
+        "# the notes of hand test p5\n"
+        'notes_dirs = ["/srv/n"]\n'
+        "# the repo of hand test p5\n"
+        'repo_dirs = ["/srv/r"]\n'
+        "near_hours = 5\n"),
+    "sessions": (
+        "# the top: hand test p5 is cut here\n"
+        "list.recent_s = 60  # after a kept key: hand test p5\n"
+        "# above a kept key: hand test p5\n"
+        '[cowork]\ndesktop_dirs = ["/srv/desktop"]\n'
+        '[claude]\nprojects = "/srv/projects"\n'),
+    "notes": (
+        "# the top: hand test p5 is cut here\n"
+        "snapshot.interval_minutes = 30\n"
+        "# above a kept key: hand test p5\n"
+        'exclude = ["/srv/private"]  # after a kept key: hand test p5\n'
+        '[export]\ninline_files = 4\n'),
+}
+
+
+def test_the_config_copies_hold_no_comment_and_every_kept_key_reads_as_live(tmp_path):
+    live = {}
+    for name, text in LIVE_WITH_COMMENTS.items():
+        write_config(name, text)
+        live[name] = tomllib.loads(text)
+    snapshot.write_config_copies(tmp_path / "config", final=tmp_path / "final", notes_root=None)
+
+    def read(name):
+        held = (tmp_path / "config" / name / "config.toml").read_text(encoding="utf-8")
+        assert "#" not in held and "hand test" not in held, held
+        return tomllib.loads(held)
+
+    memory = read("memory")
+    assert {key: memory[key] for key in ("index", "redact", "recall", "export")} == {
+        key: live["memory"][key] for key in ("index", "redact", "recall", "export")}
+    assert memory["snapshot"] == {"near_hours": 5}
+    sessions = read("sessions")
+    for key in ("list", "cowork"):
+        assert {k: v for k, v in sessions[key].items() if k != "enabled"} == live["sessions"][key]
+    assert sessions["claude"] == {**live["sessions"]["claude"], "archives": []}
+    notes = read("notes")
+    assert notes["exclude"] == ["/srv/private"] and notes["export"]["inline_files"] == 4
+    assert notes["snapshot"]["interval_minutes"] == 30
+
+
 # -- the notes ----------------------------------------------------------------------------
 
 def test_the_notes_root_and_a_named_notes_dir_are_frozen_with_exclusions(tmp_path):
