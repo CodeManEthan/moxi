@@ -240,13 +240,16 @@ def declared_files(state, stage: str) -> int | None:
     return None
 
 
-def hand_in(target: str, stage: str, file: str | Path, *, by: str,
+def hand_in(target: str, stage: str, file: str | Path | None, *, by: str,
             job: str | None = None, run: int | None = None, settings=None,
-            wait_s: float = write.WAIT_S, at: str | None = None) -> HandedIn:
+            wait_s: float = write.WAIT_S, at: str | None = None,
+            state: str | None = None) -> HandedIn:
     """Record the hand-in FILE holds for the open build of `stage` of the round
     `target`, with the count at the build's tip. A relative `file` not found from here
-    is read in the round folder. With `job`, a second hand-in for the same job and `run`
-    (1 when left out) writes nothing and gives the first.
+    is read in the round folder. With `state` and no `file`, the hand-in of a pass that
+    wrote no block: that state, nothing left or owed, and `block` `NONE`. With `job`, a
+    second hand-in for the same job and `run` (1 when left out) writes nothing and gives
+    the first.
 
     Raises `BadArgument` for a name, stage or run that can't be used, `NoRound` for a
     round that can't be found, and `Refused` (exit 3) for a stage with no open build
@@ -265,17 +268,22 @@ def hand_in(target: str, stage: str, file: str | Path, *, by: str,
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
-    path = Path(file)
-    if not path.is_absolute() and not path.exists():
-        in_round = Path(home.rounds_dir) / slug / path
-        if in_round.exists():
-            path = in_round
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        raise Refused([Unmet(f"{path} can't be read: {exc.strerror or exc}",
-                             "name the hand-off file or the build report")]) from None
-    block = parse(text)
+    path = Path(file) if file is not None else None
+    if path is None:
+        if not state:
+            raise BadArgument("no hand-off file and no state", "name the hand-off file")
+        block: Block | None = Block(state=state, where=NONE)
+    else:
+        if not path.is_absolute() and not path.exists():
+            in_round = Path(home.rounds_dir) / slug / path
+            if in_round.exists():
+                path = in_round
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise Refused([Unmet(f"{path} can't be read: {exc.strerror or exc}",
+                                 "name the hand-off file or the build report")]) from None
+        block = parse(text)
     if block is None:
         raise Refused([Unmet(
             f"{path} holds no hand-in block: its first line (or the first line of its "
@@ -304,7 +312,7 @@ def hand_in(target: str, stage: str, file: str | Path, *, by: str,
                   "owed": block.owed, "files": result["files"],
                   "files_typed": block.files_typed, "block": block.where,
                   "base": result["base"], "tip": result["tip"],
-                  "file": str(path.resolve())}
+                  "file": str(path.resolve()) if path is not None else None}
         if job is not None:
             fields.update(job=job, run=run_n)
         if result.get("uncounted") is not None:

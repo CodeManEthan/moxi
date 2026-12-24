@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
+  block; a hand-off with no `state:` line gives way to the build report, else to the
+  end's own state.
+- `drive_due` hands in each build or fix job that ran, also when its run left no
+  hand-off file: then from the build report, when it holds a `## Hand-in` section
+  written after the run started, else from the end's own state with nothing left or
+  owed (`block` `none`). `hand_in.hand_in` takes `state=` with no file for that. A
+  removed job hands in nothing. With every switch off and no job ended, `drive_due`
+  writes nothing; with only `start_when_ready` on, each tick's call may run the
+  self-start.
 - `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
   work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
   ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,

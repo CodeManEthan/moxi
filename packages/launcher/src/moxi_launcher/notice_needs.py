@@ -18,11 +18,21 @@ to, the first of these that matches:
 5. `done` with no round step: the tender with `--notify-on failed`, a lead when the
    submitter named itself, else nobody;
 6. `done` with a round step: rounds' `next_line` for the job's stage says (`round_done`).
+
+A round job's end notice is held from its end write until the tick records the drive of
+its round (`queue_store.DRIVE_OWED`). It is written with its site's class and no rounds
+read (`site`), and classed again at its release (`released`), once the job reads ended to
+rounds: a `done` end by `next_line` alone (`none` is nobody, anything else a lead); a
+`failed` end a lead's where its site's class is, where `next_line` needs a lead or the
+operator, or where it can't be read, else its site's class; any other end, and a notice
+that keeps its site's class (`queue_store.KEEPS_CLASS`), keeps it. The run's end notice
+gets `next_line`'s line. A release that can't wait for the drive (`given_up`) makes every
+held notice a lead's, with the reason.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -169,6 +179,77 @@ def round_failed(job: queue_store.Job, api: Any = ...) -> RoundDone:
     return RoundDone(queue_store.NEEDS_TENDER, line)
 
 
+def site(job: queue_store.Job, state: str, cause: str, *, rate_limited: bool = False,
+         outage: bool = False, status: int | None = None) -> RoundDone:
+    """The class a round job's end notice is written with as it settles to `state` for
+    `cause`, read from the job alone and held until its release (`released`): `failed`
+    by rules 1 and 4 without rounds, `done` a lead until the release says, any other end
+    nobody."""
+    if state == "failed":
+        return RoundDone(failed(job, cause, rate_limited=rate_limited, outage=outage,
+                                status=status))
+    if state == "done":
+        return RoundDone(queue_store.NEEDS_LEAD)
+    return RoundDone(queue_store.NEEDS_NOTHING)
+
+
+@dataclass(frozen=True)
+class Said:
+    """What rounds' `next_line` said for a round job's stage at its release: `needs` and
+    `line` (None: none), or why it could not be read (`why`)."""
+
+    needs: str | None = None
+    line: str | None = None
+    why: str | None = None
+
+
+def next_said(job: queue_store.Job, api: Any, why: str | None = None) -> Said:
+    """`next_line` for `job`'s stage from rounds' read API `api` (None: none, for `why`)."""
+    mark = step_of(job) or {}
+    if api is None:
+        return Said(why=why or "rounds is not installed")
+    try:
+        said = api.next_line(str(mark["round"]), mark.get("stage"))
+        return Said(said.get("needs"), str(said.get("line") or "") or None)
+    except Exception as exc:  # noqa: BLE001 -- unread, the lead hears of it
+        words = str(exc).strip() or type(exc).__name__
+        return Said(why=f"rounds' next_line failed: {words}")
+
+
+def released(event: Any, said: Said, behind: Sequence[str] = ()) -> dict[str, Any]:
+    """What a held notice `event` of a round job's end is laid over with at its release,
+    by `said` (`next_said`): the run's end notice (`queue_store.DRIVE_END`) classed again
+    with the line added; any other keeps its site's class. A failed end made a lead's
+    adds `behind`, the notify names of the chains held behind the job."""
+    end = event.detail.get(queue_store.DRIVE_END)
+    if end is None:
+        return {}
+    site_needs = event.detail.get(queue_store.NEEDS)
+    needs = site_needs
+    if end == "done":
+        needs = queue_store.NEEDS_NOTHING if said.needs == "none" else queue_store.NEEDS_LEAD
+    elif end == "failed" and (site_needs == queue_store.NEEDS_LEAD or said.why
+                              or said.needs in ("lead", "operator")):
+        needs = queue_store.NEEDS_LEAD
+    laid: dict[str, Any] = {queue_store.NEEDS: needs}
+    text = str(event.detail.get("text") or "")
+    if said.line:
+        laid["text"] = f"{text}\n{said.line}" if text else said.line
+    if said.why and needs == queue_store.NEEDS_LEAD:
+        laid[NEEDS_WHY] = said.why
+    if end == "failed" and needs == queue_store.NEEDS_LEAD \
+            and site_needs != queue_store.NEEDS_LEAD:
+        to = [str(name) for name in event.detail.get("to") or []]
+        laid["to"] = [*to, *(name for name in dict.fromkeys(behind) if name not in to)]
+    return laid
+
+
+def given_up(why: str) -> dict[str, Any]:
+    """What every held notice is laid over with at a release that can't wait for the
+    drive: a lead's, with `why`."""
+    return {queue_store.NEEDS: queue_store.NEEDS_LEAD, NEEDS_WHY: why}
+
+
 def rounds_api() -> tuple[Any | None, str | None]:
     """rounds' read API at `NEXT_LINE_INTERFACE`, or None with why: rounds not
     installed, or loading without that interface."""
@@ -189,13 +270,18 @@ __all__ = [
     "NEXT_LINE_INTERFACE",
     "NOT_THE_WORKS",
     "RoundDone",
+    "Said",
     "done",
     "ended",
     "failed",
+    "given_up",
     "named_itself",
+    "next_said",
     "refused",
+    "released",
     "round_done",
     "round_failed",
     "rounds_api",
+    "site",
     "step_of",
 ]
