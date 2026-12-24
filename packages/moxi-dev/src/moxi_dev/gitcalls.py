@@ -9,8 +9,9 @@ Three things are the same for every call:
 - git gets `TIMEOUT_S`, which only a git that hangs reaches.
 - git keeps the caller's own git variables unless `clean_env=True`: a pre-commit hook that
   runs a step gives it the commit's index, in `GIT_INDEX_FILE`, and the step reads that one.
-- git and ssh may ask what they ask a person elsewhere: in a partial clone a read may
-  have to fetch.
+- git and ssh may ask a person, since in a partial clone a read may have to fetch. On Linux
+  and macOS that takes a window or a helper (an askpass program, an ssh agent, a credential
+  helper): git has no terminal there, so a question typed at one fails with git's words.
 """
 
 from __future__ import annotations
