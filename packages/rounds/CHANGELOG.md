@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The merge queue's carry makes a batch's merge onto the moved target once and keeps
+  it (a `carry merge` record): after a machine's end of its check, a lander that ended,
+  a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
+  checks that same commit and merges nothing. The path rule is still asked at every
+  attempt, with that pass's settings. A `carry merge` between failed CI reads keeps
+  their count.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs

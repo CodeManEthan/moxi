@@ -722,9 +722,9 @@ def test_a_check_the_machine_ended_leaves_the_batch_and_the_third_refuses(
 
     (carried,) = carry_events()
     assert carried["carried"] is False
-    # Each pass merges again, so the third merge's hash differs from the first's once
-    # the passes cross a second of the clock.
-    commit = carried["commit"]
+    # The merge is made once and kept: each pass checks that same commit again.
+    assert carried["commit"] == commit
+    assert {one["values"]["tip"] for one in fake.checks} == {commit}
     assert carried["why"] == (f"the check at {commit[:12]} ended for the machine 3 times: "
                               f"the check at {commit[:12]} {reason}")
     assert queue().batch(batch.id).why == batching.MOVED_WHY
@@ -1837,7 +1837,9 @@ def test_a_process_an_ended_landers_check_left_that_cant_be_ended_holds_the_carr
     assert sum("the last process of the check at" in line and "has ended" in line
                for line in said) == 1
     assert [one.get("left") for one in ended_checks()] == [[4321], None]
-    assert merges == ["merge"] and len(carry_checks()) == 2
+    # The check starts again at the merge the first one was given, merged no second time.
+    assert merges == [] and len(carry_checks()) == 2
+    assert len({one["commit"] for one in carry_checks()}) == 1
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED

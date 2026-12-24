@@ -51,7 +51,12 @@ The kinds:
   `commit`, `tag` and `why` (the target moved, a member left, the batch ended, or the
   lander that started it ended), and `left`, the pids of an ended lander's check the
   next lander could not end, which hold the batch's carry until a record without them
-  follows. A `local check` records the start of a batch's local check, which runs in
+  follows. A `carry merge` is the batch's merge onto `onto`, made once and used again
+  while `onto` is where the batch goes: `onto`, `base`, `commit`, main's `paths`,
+  `shared`, `meeting`, `ignored` and `rebuilt`, as its `carry` holds them; the carry asks
+  its path rule again with the settings of the pass that uses it. A lander from before
+  the kind passes over it and merges again. A `local check` records the start of a
+  batch's local check, which runs in
   the background: `commit`, its `argv`, `place` (the local check's worktree), `tag`, and
   `head` for one at the batch's base; its `local` or `local wait` follows it, or a
   `local check ended`, which counts nothing: `commit`, `tag`, `why` (the batch ended, it

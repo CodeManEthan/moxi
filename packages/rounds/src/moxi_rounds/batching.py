@@ -139,6 +139,11 @@ by git's own merge and the finish's message. In a repo with `generated_files`, a
 whose every unmerged path is generated is rebuilt (`rebuilding.rebuild`), as the
 candidate's build rebuilds it. Any other conflict, a rebuild that fails (the worktree is
 cleaned after it with `git clean -fdq`), or a hook that refuses a merge ends the carry.
+The merge is made once and recorded (`carry merge`, before its check starts), and every
+later attempt onto the same `H` uses that commit while git has it (`kept_merge`): after a
+`carry wait`, a lander that ended, a check line that wasn't clear or a carry worktree that
+wasn't ready, `K` is the same commit. The path rule is asked again at each attempt, with
+the settings of that pass, and which check runs (`check_plan`) is decided anew.
 
 The check of the merge (`check_plan`) starts at the carry's own step (`start_carry`), and
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
@@ -174,7 +179,7 @@ filled for the batch at `K` and `{base}` filled with `M`, for at most the check'
 read green by CI (a candidate whose newest read is green, or a target head with a green
 full run) and no rebuild ran at the merge, `ci.local` runs in its place, under the same
 wait limit, and nothing runs where `ci.local` is not declared. Exit 0 carries the batch.
-A machine's end leaves the batch for the next pass, which merges again: no place in the
+A machine's end leaves the batch for the next pass, which carries it again: no place in the
 line within the wait or a stalled line, a run ended for memory, at its time limit, by a
 signal or unable to start, or exit `MACHINE_EXIT`. Each is recorded as a `carry wait`
 run; once a batch has `CARRY_WAITS_MAX` of them, the next machine's end refuses the
@@ -200,8 +205,8 @@ check` with no end: under a systemd unit the unit's end ends the check, and star
 detached the check runs on, holding its place in the line. The next lander's first pass,
 with no check of its own, finds that start (`sweep_carry`), ends every process carrying
 its tag and the tag file it left, says so once, records the killed run's end (`carry check
-ended`, `LANDER_ENDED_WHY`) and counts nothing; the batch's step starts over (a new merge,
-the carry worktree reset, a new check). A process it can't end holds the batch's carry,
+ended`, `LANDER_ENDED_WHY`) and counts nothing; the batch's step starts over (its kept
+merge, the carry worktree reset, a new check). A process it can't end holds the batch's carry,
 said once and named in that record (`left`): the batch waits, no check starts, and the
 pass is not short.
 
@@ -499,6 +504,9 @@ CARRY, CARRY_WAIT = "carry", "carry wait"
 #: A carry's check started in the background, and one ended with no result: by the
 #: lander that runs it, or by the next lander when the one that started it ended.
 CARRY_CHECK, CARRY_CHECK_ENDED = "carry check", "carry check ended"
+#: A batch's merge onto a commit, made once and kept while that commit is where the
+#: batch goes (`_Pass.kept_merge`).
+CARRY_MERGE = "carry merge"
 #: Why a `carry check ended` the next lander records ended.
 LANDER_ENDED_WHY = "the lander that started it ended"
 #: How long a carry's check waits for its place in the check line, in seconds, and how
@@ -569,11 +577,11 @@ def server_wait_s(served: int) -> float:
 
 def _failed_reads(runs: list[dict]) -> list[dict]:
     """The `read failed` events at the end of a batch's `runs`, oldest first; a local
-    record between them (`LOCAL_KINDS`), written as a local check ends, and the critical
-    hold's decision (`DECIDED`) are passed over."""
+    record between them (`LOCAL_KINDS`), written as a local check ends, the critical
+    hold's decision (`DECIDED`) and a merge made ahead (`CARRY_MERGE`) are passed over."""
     found: list[dict] = []
     for one in reversed(runs):
-        if one.get("kind") in LOCAL_KINDS or one.get("kind") == DECIDED:
+        if one.get("kind") in LOCAL_KINDS or one.get("kind") in (CARRY_MERGE, DECIDED):
             continue
         if one.get("kind") != READ_FAILED:
             break
@@ -4511,9 +4519,17 @@ class _Pass:
             self.record_carry(batch, carried=False, why=why, **common)
             self.end_moved(batch)
             return None
-        commit, merge_why, rebuilt = self.merge_onto(batch, head)
-        if commit is None and merge_why is None:
-            return None
+        kept = self.kept_merge(batch, head)
+        if kept is not None:
+            commit, merge_why = str(kept["commit"]), None
+            rebuilt = dict(kept.get("rebuilt") or {})
+        else:
+            commit, merge_why, rebuilt = self.merge_onto(batch, head)
+            if commit is None and merge_why is None:
+                return None
+            if merge_why is None:
+                self.run_event(batch, CARRY_MERGE, commit=commit,
+                               **({"rebuilt": rebuilt} if rebuilt else {}), **common)
         if rebuilt:
             common["rebuilt"] = rebuilt
         if merge_why is not None:
@@ -4525,6 +4541,18 @@ class _Pass:
             return self.settle_carry(batch, head, commit, common, *done)
         self.start_carry(batch, _Carrying(batch.id, head, commit, common, plan))
         return None
+
+    def kept_merge(self, batch: queue_file.Batch, onto: str) -> dict | None:
+        """The newest `carry merge` of `batch` onto `onto` whose commit git still has:
+        its merge, made once and used again while `onto` is where the batch goes, so the
+        merge is the same commit after a `carry wait`, a lander that ended, a check line
+        that wasn't clear or a carry worktree that wasn't ready. Only its commit and
+        `rebuilt` are used again; the path rule is asked anew. None when there is none."""
+        kept = _newest(batch.runs, CARRY_MERGE, onto=onto)
+        commit = None if kept is None else kept.get("commit")
+        if not isinstance(commit, str) or not QueueGit(self.root).present([commit]):
+            return None
+        return kept
 
     def carry_rule(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
         """The carry's path rule for `batch` onto `head`: the fields each `carry` record
