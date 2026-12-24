@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder. A Windows
+  task is written as `pythonw.exe -P -m moxi run ...`; one written before still reads as
+  Moxi's own, and a module's next `moxi install` writes the new form.
+- In a plain environment `moxi install` runs the same from every folder: it reads your
+  own uv settings, and a relative `--from` path still starts where you are. An index
+  named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
+  install`; name it in your own uv settings.
+
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once

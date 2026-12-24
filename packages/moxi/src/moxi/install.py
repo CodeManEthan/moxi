@@ -16,11 +16,13 @@
 2. Install the module with its required modules only. In a uv tool environment this
    re-runs `uv tool install` with everything the receipt holds plus the new requirement,
    since a re-run without an earlier requirement removes it; in a plain environment it
-   runs `uv pip install` (or `pip install`). When installed modules declare an extra named
-   by the module, the requirement is each such extra (`moxi-comms[cache]`), so every
-   depending module's version range applies. `--from` gives requirements with a direct
-   URL (`moxi-turns @ git+...`), for before PyPI holds the modules: give one for each Moxi
-   distribution the module needs that the environment lacks. A uv call ignores the uv
+   runs `uv pip install` (or `pip install`) in the core's state directory, with the
+   user's own uv settings. When installed modules declare an extra named by the module,
+   the requirement is each such extra (`moxi-comms[cache]`), so every depending module's
+   version range applies. `--from` gives requirements with a direct URL
+   (`moxi-turns @ git+...`), for before PyPI holds the modules: give one for each Moxi
+   distribution the module needs that the environment lacks. A relative path in it is
+   made a full `file:` URL against the current folder first. A uv call ignores the uv
    sources of a checkout for Moxi's distributions (`moxi._sources`), so a `--from` of a
    checkout never swaps the installed moxi for the checkout's; in a uv tool environment
    the names join the receipt's `no-sources-package` list. On Windows the executables
@@ -150,7 +152,9 @@ def union(base: list[Req], added: list[Req]) -> list[Req]:
 
 
 def parse_from(spec: str) -> Req:
-    """A `--from` value: one Moxi distribution's requirement with a direct URL."""
+    """A `--from` value: one Moxi distribution's requirement with a direct URL. A
+    relative path (`./x.whl`, `x.whl`, `file:x.whl`) is made a full `file:` URL against
+    the current folder, its `#subdirectory=` kept, since the installer starts elsewhere."""
     from ._vendor.packaging.requirements import Requirement
 
     try:
@@ -165,7 +169,27 @@ def parse_from(spec: str) -> Req:
     if not _sources.is_moxi_distribution(req.name):
         raise InstallError(f"--from {spec!r} is not a Moxi distribution (moxi or "
                            f"moxi-<module>)")
-    return Req(normalize(req.name), sorted(normalize(e) for e in req.extras), url=req.url)
+    return Req(normalize(req.name), sorted(normalize(e) for e in req.extras),
+               url=_full_url(req.url))
+
+
+def _full_url(url: str) -> str:
+    """`url` with a relative path, bare or after `file:`, made a full `file:` URL against
+    the current folder; any other URL as it is."""
+    import re
+
+    base, mark, fragment = url.partition("#")
+    if base[:5].lower() == "file:":
+        where = base[5:]
+        if where.startswith(("/", "\\")):
+            return url
+    elif re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", base):
+        return url
+    else:
+        where = base
+    if not where or os.path.isabs(where):
+        return url
+    return Path(os.path.abspath(where)).as_uri() + mark + fragment
 
 
 # -- the uv tool receipt ------------------------------------------------------------------
@@ -457,15 +481,16 @@ def installed_source(dist_name: str) -> Req | None:
 
 # -- running things (replaced in tests) ----------------------------------------------------
 
-def run(argv: list[str], env: dict[str, str] | None = None) -> int:
-    """Run a command with the installer's output; returns its exit code."""
-    process_env = None
+def run(argv: list[str], env: dict[str, str] | None = None,
+        cwd: Path | None = None) -> int:
+    """Run a command with the installer's output, in folder `cwd` when given, with this
+    process's environment and `env` over it; returns its exit code."""
+    process_env = dict(os.environ)
     if env:
-        process_env = dict(os.environ)
         process_env.update(env)
     print("$ " + " ".join(_quote(a) for a in argv), flush=True)
     try:
-        return subprocess.run(argv, env=process_env, check=False).returncode
+        return subprocess.run(argv, env=process_env, cwd=cwd, check=False).returncode
     except OSError as exc:
         print(f"moxi install: cannot run {argv[0]}: {exc}", file=sys.stderr)
         return 127
@@ -566,7 +591,7 @@ _SNAPSHOT = "import sys\nfrom moxi.cli import main\nsys.exit(main(['modules', '-
 
 def snapshot(python: str) -> dict:
     """`moxi modules --json`, read by a fresh process so it sees what was just installed."""
-    done = subprocess.run([python, "-c", _SNAPSHOT], capture_output=True, text=True,
+    done = subprocess.run([python, "-P", "-c", _SNAPSHOT], capture_output=True, text=True,
                           check=False)
     if done.returncode != 0:
         raise InstallError(f"`moxi modules --json` failed after the install "
@@ -584,7 +609,7 @@ def left_count(python: str, modules: list[str]) -> int:
     """How many install questions `modules` leave unanswered (`moxi._settle.unanswered`),
     read by a fresh process; 0 when it can't tell."""
     try:
-        done = subprocess.run([python, "-c", _LEFT, *modules], capture_output=True,
+        done = subprocess.run([python, "-P", "-c", _LEFT, *modules], capture_output=True,
                               text=True, check=False)
     except OSError:
         return 0
@@ -954,7 +979,7 @@ class Installer:
             argv = _plain_command(reqs)
             _check_uv(argv)
             with _moxi_moved_aside(env):
-                code = run(argv)
+                code = run(argv, cwd=_installer_dir())
         if code != 0:
             print(f"moxi install: the install failed (exit {code}); nothing was set up.",
                   file=sys.stderr)
@@ -1123,6 +1148,16 @@ def _prompt(question: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _installer_dir() -> Path:
+    """The folder a plain environment's installer starts in, so that it runs the same
+    from every folder: the core's state directory, made when missing."""
+    from . import files, paths
+
+    where = paths.core().state_dir()
+    files._make_dirs(where)
+    return where
+
+
 def _plain_command(reqs: list[Req]) -> list[str]:
     import shutil
 
@@ -1135,7 +1170,7 @@ def _plain_command(reqs: list[Req]) -> list[str]:
     if uv is not None:
         return [uv, "pip", "install", "--python", sys.executable,
                 *_sources.ignored(reqs).flags(), *texts]
-    return [sys.executable, "-m", "pip", "install", *texts]
+    return [sys.executable, "-P", "-m", "pip", "install", *texts]
 
 
 def _check_uv(argv: list[str]) -> None:

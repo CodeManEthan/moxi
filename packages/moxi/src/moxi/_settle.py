@@ -297,7 +297,7 @@ def child_argv(python: str, module: str, *, replace: bool = False,
     ask."""
     from .units import UNITS_ONLY
 
-    argv = [str(python), "-m", "moxi._settle"]
+    argv = [str(python), "-P", "-m", "moxi._settle"]
     if teardown:
         return [*argv, "--teardown", module]
     if setup_only:

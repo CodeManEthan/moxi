@@ -346,7 +346,7 @@ class SchtasksBackend:
                                          "runs the gate under it so no window opens")
         daemon = spec.kind == "daemon"
         log = self.log_path(spec.module, spec.name)
-        gate = ["-m", "moxi", "run"]
+        gate = ["-P", "-m", "moxi", "run"]
         home = dict(spec.env).get(HOME_ENV)
         if home:
             gate += ["--home", home]

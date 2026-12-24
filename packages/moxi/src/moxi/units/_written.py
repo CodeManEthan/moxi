@@ -163,7 +163,10 @@ def for_ref(impl, ref: str) -> Written | None:
 
 
 def past_gate(argv: tuple[str, ...], recorded: tuple[str, ...] | None) -> tuple[str, ...]:
-    """Read past Moxi's recorded run gate when ``argv`` still uses that exact gate."""
+    """Read past Moxi's recorded run gate when ``argv`` still uses that exact gate.
+
+    A gate is `moxi run ...`, `python -P -m moxi run ...`, or `python -m moxi run ...`
+    as a Windows task written by an earlier version has it."""
     if not recorded:
         return argv
     try:
@@ -171,8 +174,9 @@ def past_gate(argv: tuple[str, ...], recorded: tuple[str, ...] | None) -> tuple[
     except ValueError:
         return argv
     direct = len(recorded) > 1 and recorded[1] == "run"
-    module = len(recorded) > 3 and recorded[1:4] == ("-m", "moxi", "run")
-    if not (direct or module) or argv[:divider + 1] != recorded[:divider + 1]:
+    module = recorded[1:5] == ("-P", "-m", "moxi", "run")
+    earlier = recorded[1:4] == ("-m", "moxi", "run")  # noqa: MX8 -- reads a gate, starts nothing
+    if not (direct or module or earlier) or argv[:divider + 1] != recorded[:divider + 1]:
         return argv
     return argv[divider + 1:]
 
