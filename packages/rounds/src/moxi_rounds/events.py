@@ -275,6 +275,20 @@ TYPES = _types(
               ("stage", "job", "run", "state", "left", "owed", "files", "files_typed",
                "block", "base", "tip", "file", "uncounted"),
               required=("stage", "state", "block")),
+    # The driver acted on a step of an open build: the `row` that matched, the `stage`
+    # and `step`, what it did (`act`, `queued`), the `brief` it wrote (None for a queued
+    # finish), the tip guard's `key` (`[stage, step, tip]`, with the target's head for a
+    # drift re-check), the `result` (`marked` or `refused`) and the refusal's `code`.
+    EventType("drive.did",
+              ("row", "stage", "step", "act", "brief", "key", "result", "code"),
+              required=("row", "stage", "step", "act", "key", "result")),
+    # A queue job that carried a step of an open build ended: the `stage`, `step`, `job`
+    # and its `run`, the end `state` (`done`, `failed`, `removed`), the tip guard's
+    # `key` read when it ended (None where the tip could not be read), and the
+    # launcher's request id of the run that ended (`launch`) where the launcher gave it.
+    EventType("drive.ended",
+              ("stage", "step", "job", "run", "state", "key", "launch"),
+              required=("stage", "step", "job", "run", "state")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found
     # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's

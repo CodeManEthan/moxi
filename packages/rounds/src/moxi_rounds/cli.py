@@ -78,7 +78,7 @@
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
-    moxi rounds list [PROJECT] [--closed] [--json]
+    moxi rounds list [PROJECT] [--closed] [--lead NAME] [--json]
     moxi rounds list [PROJECT] --waiting [--summary] [--json]
     moxi rounds list [PROJECT] --numbers [--json]
     moxi rounds list ROUND --questions [--view docket|ratify] [--json] [--out DIR]
@@ -419,7 +419,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
-from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
+from .errors import BadArgument, Locked, Refused, RoundsError, UnfencedTest, Unmet
 
 # -- what every writing verb shares ------------------------------------------------------
 
@@ -3208,14 +3208,17 @@ def _finish(args, out) -> int:
 def _queue_finish(args, name: str, stage: str, out) -> int:
     """`finish` in a repo that lands through its queue: join it and start its lander,
     or with `--leave` leave it."""
-    from . import joining, lander
+    from . import finishing, joining, lander
 
     if args.again is not None:
         raise BadArgument("--again runs a finish action again, and a queued build's "
                           "finish runs none: the lander merges it",
                           f"moxi rounds finish {name} {stage}")
     if args.leave:
-        left = joining.leave(name, stage, by=_actor(args))
+        try:
+            left = joining.leave(name, stage, by=_actor(args))
+        except Locked as exc:  # its one record was not written
+            raise finishing.Held.of(exc) from None
         print(f"left the queue: {left.name} {left.stage} at {left.tip[:12]}", file=out)
         if left.rebuilds is not None:
             print(f"it was in batch {left.rebuilds}: the lander builds that batch again "
@@ -3225,7 +3228,10 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
             print(f"lander: started ({started.how}); it reads the held member's exit "
                   f"and logs to {started.log}", file=out)
         return codes.OK
-    joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+    try:
+        joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+    except Locked as exc:  # its one record was not written
+        raise finishing.Held.of(exc) from None
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
@@ -3372,6 +3378,49 @@ def _ci_way_on(name: str, stage: str, whole: str) -> list[str]:
             ci.ABSENT: [f"push the branch or set ci.remote, see that the workflow runs on "
                         f"a branch push, then {again}"],
             ci.RED: [f"fix and commit, then {again}", f"or {full}"]}.get(whole, [])
+
+
+# -- drive -------------------------------------------------------------------------------
+
+def _declare_drive(verbs) -> None:
+    said = ("Run the driver: the steps of a round that are decided from records alone, "
+            "each through the verb that owns it, where the round's project has a switch "
+            "of the driver's on (drive, start_when_ready, land_command). With a round, "
+            "drive that round; with none, drive the rounds due, the sweep's included, up "
+            "to drive.per_tick. --dry-run says, for each step, the row that would act "
+            "and why, and writes and tells nothing. Exits 0 when done or when there is "
+            "nothing to do, 3 when a row's verb refused, the round can't be found or no "
+            "switch is on, 2 for a bad argument.")
+    parser = verbs.add_parser("drive", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out, the rounds due")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="say what each row would do, and write and tell nothing")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print what was decided as JSON")
+
+
+def _drive(args, out) -> int:
+    import json
+
+    from . import driving
+
+    if args.target is not None:
+        done = [driving.drive(args.target, dry_run=args.dry_run, say=None)]
+    elif args.dry_run:
+        done = [driving.drive(name, dry_run=True) for name in driving.open_rounds()]
+    else:
+        done = driving.drive_rounds()
+    if args.as_json:
+        out.write(json.dumps([one.data() for one in done], indent=2, sort_keys=True)
+                  + "\n")
+    else:
+        if not done:
+            print("no round is due for the driver", file=out)
+        for one in done:
+            for line in driving.lines(one):
+                print(line, file=out)
+    return codes.REFUSED if any(one.refused for one in done) else 0
 
 
 # -- drop --------------------------------------------------------------------------------
@@ -4138,6 +4187,9 @@ def _declare_list(verbs) -> None:
                              "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
+    parser.add_argument("--lead", metavar="NAME",
+                        help="keep the rounds listing to the rounds NAME leads, their own "
+                             "lead or else their project's, any @scope left off")
     parser.add_argument("--numbers", action="store_true",
                         help="sum the numbers of the closed rounds: passes, folds, "
                              "time in each step, findings, questions, decisions, "
@@ -4174,6 +4226,10 @@ def _list(args, out) -> int:
     if args.summary and not args.waiting:
         raise BadArgument("--summary counts what waits on you",
                           "add --waiting, or leave --summary out")
+    if args.lead is not None and (args.waiting or args.numbers or args.questions
+                                  or args.tags):
+        raise BadArgument("--lead keeps the rounds listing to a lead's rounds",
+                          "list the open or --closed rounds with it, or leave it out")
     if args.questions:
         return _list_questions(args, out)
     for flag, given in (("--view", args.view), ("--out", args.out)):
@@ -4199,6 +4255,8 @@ def _list(args, out) -> int:
         as_text = listing.numbers_as_text
     else:
         found = listing.rounds(args.name, ended=args.closed)
+        if args.lead is not None:
+            found = listing.led_by(found, args.lead)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
     if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
@@ -4283,6 +4341,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_installed,
     _declare_mark,
     _declare_drop,
+    _declare_drive,
     _declare_next,
     _declare_queue,
     _declare_line,
@@ -4303,6 +4362,7 @@ _VERBS: dict[str, Callable] = {
     "check": _check,
     "claim": _claim,
     "commission": _commission,
+    "drive": _drive,
     "drop": _drop,
     "finish": _finish,
     "fix": _fix,
@@ -4352,6 +4412,11 @@ def _split_command(argv: Sequence[str]) -> tuple[list[str], list[str] | None]:
     return words[:at], words[at + 1:]
 
 
+#: The verbs whose writes can make a step of the driver's ready: it drives each round
+#: they wrote to once they exit 0.
+_WAKES_DRIVER = frozenset({"drop", "hand-in", "rule", "verdict"})
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int:
     parser = _parser(prog)
     words, command = _split_command(sys.argv[1:] if argv is None else argv)
@@ -4372,6 +4437,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
+        if code == 0 and args.verb in _WAKES_DRIVER:
+            from . import driving
+
+            driving.after_writes(writes)
         return code
     except quiet.Restarted as exc:
         # A gated verb started again on Windows as a child; exit with its code.

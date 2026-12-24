@@ -13,6 +13,44 @@
   running batch is told `finish --leave`. `build_levels` gives the level that never runs
   for a stage with no open build that a park mark covers. The index is derived again.
 
+- A driver: rounds runs the steps of a build that need no judgment by itself, through
+  the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
+  as shipped) it writes the check brief and queues `verify-build` once the newest
+  hand-in at the tip reads `state: done`, queues each fix below
+  `defaults.drive_fix_passes` (2) passes on a stage with no slices, and queues each
+  re-check; with `defaults.land_command` set (empty as shipped) it marks a ready
+  `finish` for the queue with no brief, and `queue_work` gives that row the command,
+  filled for the build, and its tip (a queued `finish` with no brief is refused where
+  `land_command` is empty). It leaves a step a person marked or named, or an open job
+  carries, and a build claimed since its commission until the queue run that claimed it
+  ends (a `drive.ended` carrying the claim's `launch`; a claim by hand holds until a
+  `--worker none` of the step); queues one job per step at one tip; and records
+  `drive.did` and `drive.ended` under the actor `driver`. It runs the self-start too,
+  whose ready line, with `drive` on, says what the driver takes from the hand-in. Woken
+  after a finish, after `verdict`, `hand-in`, `rule` and `drop` where `drive` or
+  `land_command` is on, at each pass of the
+  round notice timer, by the sweep (`drive.sweep_minutes`, 30) and by the new `moxi
+  rounds drive [ROUND] [--dry-run] [--json]`, at most `drive.per_tick` (4) rounds a call.
+  The read API's interface 14 adds `drive_due(ended)`, for the launcher's queue.
+- `next_line`'s `driver` is true where the driver queued the step at the tip and no job
+  carries it yet, which makes `needs` `none`; a step whose key a job's end spent names
+  the job and how to free it.
+- `finish` exits 75, not 3, when a round's lock holds it out before it recorded anything
+  or ran an action, the merge queue's join and leave included, and when another finish
+  running on this machine holds the repo's finish lock; another machine's holder, or a
+  ref in no format it reads, stays exit 3.
+
+- A lead's or the queue tender's session starts with a few lines of its rounds, through a
+  new `start` row on turns: each round's next step (its `next` line), what landed or
+  failed since the seat's newest handoff (else in the last day), and for the tender the
+  queue notices that need it and how many rounds the queue carries. turns asks it only
+  with `rounds` on its `start.order`, which ships without it. New keys `start_lines.max`
+  (8) and `start_lines.rounds` (5). `moxi rounds list --lead NAME` keeps the rounds
+  listing to one lead's rounds.
+- A check that starts on this machine because a lane named ahead of it ran out of its
+  time to answer now always says why the lane was passed over: its run's `passed_over`
+  names the lane with "gave no answer from its check lock", also where the time ran
+  out between the lane's read and the next look at the clock.
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of

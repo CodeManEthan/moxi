@@ -18,7 +18,7 @@ from moxi_rounds import (checking, commissioning, dropping, finishing, joining, 
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
-from moxi_rounds.errors import BadArgument, Refused
+from moxi_rounds.errors import BadArgument, Locked, Refused
 
 ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
@@ -688,3 +688,18 @@ def test_a_members_standing_is_read_from_the_round_log(ready, round_log):
     joining.join(ROUND, "B1", by="coder", urgent=True)
     found = queue_log.standing(states.fold(log.read_round(round_log)), "B1")
     assert found.queued and found.tip == tree.rev() and found.urgent
+
+
+def test_a_round_lock_held_at_the_join_or_the_leave_exits_75(ready, round_log,
+                                                             monkeypatch):
+    ready()
+
+    def held(*args, **kwargs):
+        raise Locked(Path("round.lock"), 4321, 0.1)
+
+    monkeypatch.setattr(joining, "join", held)
+    monkeypatch.setattr(joining, "leave", held)
+
+    assert main(["finish", ROUND, "B1"]) == 75
+    assert main(["finish", ROUND, "B1", "--leave"]) == 75
+    assert not events(round_log, joining.JOINED)
