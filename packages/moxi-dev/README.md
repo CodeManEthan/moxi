@@ -291,8 +291,8 @@ pronoun, machine-text, shown-time and read steps alone, over the whole repositor
 with the lines, summary line and exit codes they give in a full check, and nothing else:
 no lock check, no package picking, no
 stamps, web compare, sync, lint or tests, and nothing that needs the network. It takes
-about 220 to 240 s on this repository with four CPUs, so it suits a gate run before a
-push.
+one to two minutes on this repository, longer on a slow or busy machine, so it suits a
+gate run before a push.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does, picks the packages the same way the
