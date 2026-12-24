@@ -115,10 +115,11 @@ class Git:
         self.root = Path(root)
 
     def _run(self, *args: str, ok: tuple[int, ...] = (0,),
-             stdin_data: str | None = None) -> tuple[int, str]:
+             stdin_data: str | None = None,
+             timeout_s: float | None = None) -> tuple[int, str]:
         """git's exit code and what it printed, each line end a line feed. Raises
         `UnicodeDecodeError` when that is not UTF-8, so no name is read as another."""
-        answer = self._done(args, ok, stdin_data)
+        answer = self._done(args, ok, stdin_data, timeout_s)
         text = answer.out.decode("utf-8")
         return answer.code, text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -128,10 +129,11 @@ class Git:
         return self._done(args, ok).out
 
     def _done(self, args: Sequence[str], ok: tuple[int, ...],
-              stdin_data: str | bytes | None = None) -> core_git.Answer:
+              stdin_data: str | bytes | None = None,
+              timeout_s: float | None = None) -> core_git.Answer:
         """The answer of git run with `args`, fed `stdin_data`. Raises `GitError` when it
         can't run, gives no answer in time or exits other than `ok`."""
-        answer = self.answer(*args, stdin_data=stdin_data)
+        answer = self.answer(*args, timeout_s=timeout_s, stdin_data=stdin_data)
         if answer.code not in ok:
             raise GitError(["git", "-C", str(self.root), *args], failure(answer))
         return answer
@@ -383,6 +385,17 @@ class Git:
             found[name] = (None if added == b"-" or removed == b"-"
                            else (int(added), int(removed)))
         return found
+
+    def holds_at(self, commit: str, path: str, *, timeout_s: float | None = None) -> bool:
+        """Whether `commit` holds a file or a folder at `path` (`/`-separated, from the
+        repo's top). Raises `GitError` when git can't read the commit."""
+        code, _out = self._run("cat-file", "-e", f"{commit}:{path}", ok=(0, 1, 128),
+                               timeout_s=timeout_s)
+        if code == 128:
+            # git ends with 128 for a path the tree lacks and for a repo or a commit it
+            # can't read; only the second fails this too.
+            self._run("rev-parse", "--verify", f"{commit}^{{tree}}", timeout_s=timeout_s)
+        return code == 0
 
     def file_count(self, commit: str) -> int:
         """How many files `commit` tracks: every entry of its tree and the trees under

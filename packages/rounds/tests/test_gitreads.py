@@ -12,7 +12,6 @@ import pytest
 from conftest import GitRepo
 
 from moxi import proc
-from moxi_dev.testing import console_script
 from moxi_rounds import gitreads
 from moxi_rounds.gitreads import Git
 
@@ -198,21 +197,6 @@ def test_a_commit_the_repo_lacks_can_t_be_counted_and_is_asked_again(git_repo, c
 
 # -- how a call that failed is told --------------------------------------------------------
 
-@pytest.fixture
-def only_git(tmp_path, monkeypatch):
-    """`only_git(code)`: the only git on PATH is a stand-in that runs the Python `code`;
-    with None there is no git."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-
-    def stand_in(code: str | None) -> None:
-        if code is not None:
-            console_script(bin_dir, "git", code)
-        monkeypatch.setenv("PATH", str(bin_dir))
-
-    return stand_in
-
-
 def why(root) -> str:
     """What the error of a read git gave no answer for says of git."""
     with pytest.raises(gitreads.GitError) as failed:
@@ -277,3 +261,16 @@ def test_text_that_is_not_utf_8_is_never_read_as_empty(only_git, tmp_path):
     only_git("import sys\nsys.stdout.buffer.write(b'caf\\xe9')\n")
     with pytest.raises(UnicodeDecodeError):
         Git(tmp_path)._run("status")
+
+
+def test_a_path_a_commit_holds_is_told_from_one_it_lacks_and_from_no_answer(
+        git_repo, tmp_path, monkeypatch):
+    head = git_repo.commit("src/a.txt")
+    git = Git(git_repo.root)
+    assert git.holds_at(head, "src/a.txt") and git.holds_at(head, "src")
+    assert not git.holds_at(head, "src/b.txt")
+    for root, commit in ((git_repo.root, "1" * 40), (tmp_path, head)):
+        with pytest.raises(gitreads.GitError, match="exited 128"):
+            Git(root).holds_at(commit, "src/a.txt")
+    with pytest.raises(gitreads.GitError, match="gave no answer in 0 seconds"):
+        git.holds_at(head, "src/a.txt", timeout_s=0)

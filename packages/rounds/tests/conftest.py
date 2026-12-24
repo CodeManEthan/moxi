@@ -348,6 +348,23 @@ def _holders(top_dir: Path) -> list[str]:
     return said
 
 
+@pytest.fixture
+def only_git(tmp_path, monkeypatch):
+    """`only_git(code)`: the only git on PATH is a stand-in that runs the Python `code`;
+    with None there is no git."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    def stand_in(code: str | None) -> None:
+        if code is not None:
+            from moxi_dev.testing import console_script
+
+            console_script(bin_dir, "git", code)
+        monkeypatch.setenv("PATH", str(bin_dir))
+
+    return stand_in
+
+
 class GitRepo:
     """A git repo for one test, at `root`, with one commit on `main`. `git(...)` runs git
     there and gives what it printed, stripped. The environment is built from nothing but

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- What git gives no answer for is no longer told as a no. `moxi rounds brief
+  --base-read` says why git couldn't look for the path, where it said the path isn't at
+  the base commit. `stage_build`'s `origin_why` says the root has no origin remote only
+  when git says so, and else why git couldn't read it. A bundle for a lane counts as empty
+  by the commits it would hold, not by git's English words, so a lane that lacks nothing
+  is served with a git in any language.
 - rounds' reads of a repo's git go through `moxi.git`. The environment, the time limit and
   the words of each failure stay as they were. On Windows, output of git's that is not
   UTF-8 now fails the read, where it was read as empty.
