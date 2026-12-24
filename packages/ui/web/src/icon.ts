@@ -76,9 +76,13 @@ export function iconShapes(name: string | null): readonly IconShape[] | null {
   return (name !== null && GLYPHS.get(name)) || null;
 }
 
+/** The names an icon draws: the set's and `chevron`. Any other takes no room, even as an
+ * item of a flex or grid parent, where an empty box would still take the parent's gap. */
+const DRAWN = [...ICON_NAMES, "chevron"].map((name) => `[name="${name}"]`).join(", ");
+
 const CSS = `
 :host { display: inline-flex; flex: none; vertical-align: -3px; line-height: 0; }
-:host([hidden]) { display: none; }
+:host([hidden]), :host(:not(${DRAWN})) { display: none; }
 svg { width: var(--moxi-icon-size, 16px); height: var(--moxi-icon-size, 16px); overflow: visible; }
 `;
 

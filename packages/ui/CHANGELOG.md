@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
+  the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
+  row's one control, the problem line under it, and a card at 720 px and under.
+  `<moxi-ui-mark plain>` draws a state's shape alone before its word, and marks gain the
+  row states `running`, `scheduled`, `idle`, `held` and `off`. New `<moxi-ui-empty>` and
+  `<moxi-ui-notice>`, and `kitStyles`, a stylesheet for a page's header, sections, tables,
+  chips, buttons, tiles and links. No page uses them yet; the kit page shows each.
+
+- An icon whose name isn't in the set now takes no room in a flex or grid row either; it
+  took the parent's gap before.
+
 - Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
   `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
   each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
