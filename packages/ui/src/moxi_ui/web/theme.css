@@ -36,12 +36,12 @@
   --moxi-state-yours: light-dark(#8a6100, #e0b24a);
   --moxi-state-yours-soft: light-dark(#f7efdb, #2a2414);
   --moxi-state-failed: light-dark(#b3261e, #ff7a6b);
-  --moxi-series-1: light-dark(#1d1d1b, #e4e4e0);
-  --moxi-series-2: light-dark(#454543, #bfbfbb);
-  --moxi-series-3: light-dark(#646462, #a2a29f);
-  --moxi-series-4: light-dark(#7a7a78, #8d8d8b);
-  --moxi-series-5: light-dark(#838381, #7c7c7a);
-  --moxi-series-6: light-dark(#8c8c8a, #747472);
+  --moxi-series-1: light-dark(#0b8bc0, #0481b3);
+  --moxi-series-2: light-dark(#6f18b7, #b57cff);
+  --moxi-series-3: light-dark(#d92d8e, #ce1f85);
+  --moxi-series-4: light-dark(#6d65fe, #665bf3);
+  --moxi-series-5: light-dark(#08a2af, #0698a4);
+  --moxi-series-6: light-dark(#0045c7, #246bf6);
   --moxi-kind-1: light-dark(#005256, #7dcece);
   --moxi-kind-2: light-dark(#1171a0, #6d9dce);
   --moxi-kind-3: light-dark(#58488a, #ccb9f1);
@@ -54,6 +54,21 @@
   --moxi-font-mono: "Adwaita Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --moxi-font-size: 15px;
   --moxi-font-size-sm: 13px;
+  --moxi-font-size-xs: 12px;
+  --moxi-font-size-lg: 17px;
+  --moxi-font-size-xl: 24px;
+  --moxi-font-size-figure: 30px;
+  --moxi-space-1: 4px;
+  --moxi-space-2: 8px;
+  --moxi-space-3: 12px;
+  --moxi-space-4: 16px;
+  --moxi-space-5: 24px;
+  --moxi-space-6: 32px;
+  --moxi-space-7: 48px;
+  --moxi-page-width: 1200px;
+  --moxi-control-height: 32px;
+  --moxi-row-height: 40px;
+  --moxi-strip-width: 44px;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
@@ -91,12 +106,12 @@
   --moxi-state-yours: light-dark(#7d5c09, #ffd25e);
   --moxi-state-yours-soft: light-dark(#fbf3dc, #1f1a14);
   --moxi-state-failed: light-dark(#a63a26, #ff7461);
-  --moxi-series-1: light-dark(#6a4fd6, #ff9f45);
-  --moxi-series-2: light-dark(#c03c86, #ff4f9a);
-  --moxi-series-3: light-dark(#c8682a, #c77dff);
-  --moxi-series-4: light-dark(#a8820f, #7b6ff0);
-  --moxi-series-5: light-dark(#2a7049, #5ee6b5);
-  --moxi-series-6: light-dark(#6c6572, #ffd25e);
+  --moxi-series-1: light-dark(#0b8bc0, #0481b3);
+  --moxi-series-2: light-dark(#6f18b7, #b57cff);
+  --moxi-series-3: light-dark(#d92d8e, #ce1f85);
+  --moxi-series-4: light-dark(#6d65fe, #665bf3);
+  --moxi-series-5: light-dark(#08a2af, #0698a4);
+  --moxi-series-6: light-dark(#0045c7, #246bf6);
   --moxi-kind-1: light-dark(#005256, #7dcece);
   --moxi-kind-2: light-dark(#1171a0, #679ecc);
   --moxi-kind-3: light-dark(#58488a, #d0b8ee);
