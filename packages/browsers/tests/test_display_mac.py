@@ -50,9 +50,9 @@ def test_the_doctors_display_row_says_why_when_there_is_no_provider(account_plac
 def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,
                                                                 monkeypatch):
     monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
-    row = doctor.check_open(account_places, None)
+    row = doctor.check_open(account_places, type("Policy", (), {"guard_profile_open": False}))
     assert row.state == "off" and row.detail.endswith(display_mac.REASON)
-    assert all(launch.NOT_BUILT[kind] in row.detail for kind in ("network", "watch"))
+    assert launch.NOT_BUILT["watch"] in row.detail
 
 
 @MAC

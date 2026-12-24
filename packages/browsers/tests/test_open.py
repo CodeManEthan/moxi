@@ -17,7 +17,7 @@ import pytest
 from moxi import proc
 
 from moxi_browsers import (audit, caller, cli, display, doctor, engines, launch, lock,
-                           machine)
+                           machine, network)
 from moxi_browsers.records import OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
@@ -46,6 +46,8 @@ def run(account_places, monkeypatch, capsys):
     monkeypatch.setattr(cli, "read_places", lambda: account_places)
     monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId(MACHINE_ID))
     monkeypatch.setattr(engines, "binary", lambda *a, **k: "/made/up/chrome")
+    monkeypatch.setattr(network, "problem", lambda *a, **k: "")
+    monkeypatch.setattr(network, "check", lambda places, record: "")
     real_argv = launch.browser_argv
     monkeypatch.setattr(launch, "browser_argv", lambda *a, **k: [sys.executable, FAKE]
                         + real_argv(*a, **k)[1:])
@@ -117,8 +119,8 @@ def test_an_agents_open_is_refused_naming_what_it_waits_for(run, account_places,
     code, _, err = run("open", "work", URL, agent=True)
     assert code == 3
     assert "the profile-open guard is off" in err
-    for kind in ("network", "watch"):
-        assert launch.NOT_BUILT[kind] in err
+    assert launch.NOT_BUILT["watch"] in err
+    assert launch.NOT_BUILT["network"] not in err
     assert f"moxi browsers open work {URL} --person" in err
     assert lock.read_open(account_places, "work") is None
     assert not (Path(added) / "fake-browser.json").exists()
@@ -126,15 +128,16 @@ def test_an_agents_open_is_refused_naming_what_it_waits_for(run, account_places,
 
 def test_the_doctors_open_row_says_an_agents_open_is_refused_and_why(account_places,
                                                                     monkeypatch):
-    row = doctor.check_open(account_places, None)
+    off = type("Policy", (), {"guard_profile_open": False})
+    row = doctor.check_open(account_places, off)
     assert row.state == "off" and row.detail.startswith("a person's open is available")
-    for kind in ("network", "watch"):
-        assert launch.NOT_BUILT[kind] in row.detail
+    assert launch.NOT_BUILT["watch"] in row.detail
     ready = type("Ready", (), {"ready": staticmethod(lambda places, session: "")})
     monkeypatch.setattr(launch, "_optional", lambda name: ready)
     monkeypatch.setattr(display, "status", lambda places: display.Status(
         "", available=True, detail="stand-in"))
-    assert doctor.check_open(account_places, None).state == "ok"
+    row = doctor.check_open(account_places, off)
+    assert row.state == "off" and row.detail.endswith("the profile-open guard is off")
 
 
 def test_an_agents_open_for_the_person_is_withheld_with_the_command(run, account_places,
