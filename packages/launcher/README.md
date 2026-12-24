@@ -4284,7 +4284,11 @@ it ends the pass where it is met, and a launch it stops leaves its job `launchin
 declaration used, a run open) end or hold that job as before. A job counts its faults on
 its `faults` settings key: the step, the passes in a row it faulted there, since when, the
 words, and whether another job went through that step in the streak. A pass that takes the
-job through the step removes the key, and `queue show` prints it.
+job through the step removes the key, and `queue show` prints it. A job goes through a
+step only when it does the part that can fail for the others: a start only when it
+launches (a launching job started again from the reap counts as its start), a walk only
+when it comes out with an entry. One that only waited there (held, passed over, held by
+the memory gate or a full lane) goes through nothing and keeps its key as it is.
 
 At the third fault in a row at a step another job went through, a waiting or continuing
 job is put aside: held as `queue hold` holds it, reason `put aside: <words>`, and its

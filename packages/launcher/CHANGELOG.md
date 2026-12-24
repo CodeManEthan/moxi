@@ -14,7 +14,9 @@
   and `moxi launcher queue release ID`. A launching or running job keeps its state and is
   told once. The count is the job's `faults` settings key, which `queue show` prints,
   `queue release` clears and a `queue add --again` copy leaves behind. The held-job
-  reminder says "put aside" for such a job, with the release command.
+  reminder says "put aside" for such a job, with the release command. A job that only
+  waited at a step (held, passed over, held by the memory gate or a full lane) has not got
+  through it, and a launching job started again at the reap counts at its start.
 - A fault no job is to blame for (no other job went through that step, or a step that
   belongs to no job) fails the tick, and the tick's other steps still run; with the
   rotation unreadable, command jobs still start. Each fork-base build is guarded on its

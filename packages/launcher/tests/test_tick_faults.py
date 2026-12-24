@@ -7,6 +7,7 @@ copy each leave the key behind."""
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -275,3 +276,167 @@ def test_a_broken_adapter_beside_a_running_job_of_another_harness_fails_the_pass
         assert job.settings["faults"]["step"] == "start claude"
         assert job.settings["faults"]["others_through"] is False
         assert notices_of(job_id) == []
+
+
+def gate_holds(monkeypatch, held: set[str]) -> None:
+    """The memory gate holds each launch of the jobs in `held`, and admits the rest."""
+    real = tick._Tick._admit
+
+    def admit(self, job):
+        if job.job_id in held:
+            reasons = [f"{tick.MEMORY_GATE} memory: no room"]
+            self.gate_held = (self._waits(job, reasons), reasons)
+            return None
+        return real(self, job)
+
+    monkeypatch.setattr(tick._Tick, "_admit", admit)
+
+
+def raise_for(monkeypatch, name: str, bad: set[str], words: str) -> None:
+    """`_Tick.<name>` raises for the jobs in `bad` (its first argument the job)."""
+    real = getattr(tick._Tick, name)
+
+    def call(self, job, *args, **kwargs):
+        if job.job_id in bad:
+            raise RuntimeError(words)
+        return real(self, job, *args, **kwargs)
+
+    monkeypatch.setattr(tick._Tick, name, call)
+
+
+def assert_the_passes(job_ids: tuple[str, ...], step: str, passes: int = 3) -> None:
+    """Each of `job_ids` keeps its fault at `step` as the pass's: counted, no other job
+    through, nothing held or told; and the stamp counts the failed passes."""
+    assert tick.read_stamp()["failed_passes"] == passes
+    assert tick.read_stamp()["step"] == step
+    for job_id in job_ids:
+        kept = find(job_id).settings["faults"]
+        assert (kept["step"], kept["passes"], kept["others_through"]) == (step, passes,
+                                                                          False)
+        assert find(job_id).state != "held"
+        assert notices_of(job_id) == []
+
+
+def test_a_broken_adapter_beside_a_job_the_memory_gate_holds_fails_the_pass(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", "claude", 3), ("b1", "codex", 2))
+    add(brief, tmp_path, "--id", "x1", "--notify", "lead-x", "--harness", "codex")
+    add(brief, tmp_path, "--id", "c1", "--notify", "lead-c1", "--harness", "claude")
+    add(brief, tmp_path, "--id", "c2", "--notify", "lead-c2", "--harness", "claude")
+    add(brief, tmp_path, "--id", "c3", "--notify", "lead-c3", "--harness", "claude")
+    gate_holds(monkeypatch, {"c3"})
+    broken = BrokenAdapter({"c1", "c2"})
+    for _ in range(3):
+        tick.tick(room_api=usage, teller=None, launch=broken)
+    # c3 only waited at the claude start: it is no job that got through it.
+    assert_the_passes(("c1", "c2"), "start claude")
+    assert (find("x1").state, find("c3").state) == ("running", "waiting")
+    assert "faults" not in find("c3").settings
+
+
+@pytest.mark.parametrize("held_behind", [True, False])
+def test_a_room_read_that_breaks_for_all_holds_no_job(usage, brief, tmp_path,
+                                                      monkeypatch, held_behind):
+    write_rotation(("a1", "claude", 5))
+    for job_id in ("j1", "j2", "j3"):
+        add(brief, tmp_path, "--id", job_id, "--notify", f"lead-{job_id}")
+    if held_behind:
+        # Held by its after: it waits at the walk and never asks for room.
+        add(brief, tmp_path, "--id", "j4", "--notify", "lead-j4", "--after", "j1")
+    real = tick._Tick._room
+
+    def broken(self, item, job):
+        raise RuntimeError("the usage store can't be read")
+
+    monkeypatch.setattr(tick._Tick, "_room", broken)
+    for _ in range(3):
+        ticked(usage)
+    assert_the_passes(("j1", "j2", "j3"), "walk")
+    monkeypatch.setattr(tick._Tick, "_room", real)
+    ticked(usage)
+    for job_id in ("j1", "j2", "j3"):
+        assert find(job_id).state == "running"
+        assert "faults" not in find(job_id).settings
+
+
+def test_one_job_whose_launch_raises_beside_one_launched_is_told_at_the_third_pass(
+        usage, brief, tmp_path):
+    write_rotation(("a1", "claude", 2))
+    add(brief, tmp_path, "--id", "bad", "--notify", "lead-b")
+    add(brief, tmp_path, "--id", "good", "--notify", "lead-g")
+    broken = BrokenAdapter({"bad"})
+    for _ in range(3):
+        tick.tick(room_api=usage, teller=None, launch=broken)
+    assert find("good").state == "running"
+    bad = find("bad")
+    assert bad.state == "launching"
+    assert (bad.settings["faults"]["step"], bad.settings["faults"]["passes"]) == (
+        "start claude", 3)
+    told = notices_of("bad")
+    assert len(told) == 1
+    assert queue_store.needs_of(told[0]) == queue_store.NEEDS_LEAD
+    assert tick.read_stamp()["failed_passes"] == 0
+
+
+def test_a_reap_fault_beside_a_job_that_waits_for_the_queue_is_the_passes(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", "claude", 2))
+    add(brief, tmp_path, "--id", "bad", "--notify", "lead-b")
+    add(brief, tmp_path, "--id", "later", "--notify", "lead-l")
+    tick.tick(room_api=usage, teller=None, launch=BrokenAdapter({"later"}))
+    assert (find("bad").state, find("later").state) == ("running", "launching")
+    # With the queue off, `later` only waits at the reap to be launched again.
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+    raise_for(monkeypatch, "_reap", {"bad"}, "an end that can't be read")
+    for _ in range(3):
+        ticked(usage)
+    assert_the_passes(("bad",), "reap")
+    assert find("later").state == "launching"
+
+
+def test_a_wrap_up_fault_beside_a_run_with_no_wrap_mark_is_the_passes(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", "claude", 2))
+    add(brief, tmp_path, "--id", "bad", "--notify", "lead-b")
+    add(brief, tmp_path, "--id", "plain", "--notify", "lead-p")
+    ticked(usage)
+    assert (find("bad").state, find("plain").state) == ("running", "running")
+    # a1 has no wrap mark, so `plain` is never asked to wrap up.
+    raise_for(monkeypatch, "_wrap_up", {"bad"}, "the wrap mark can't be read")
+    for _ in range(3):
+        ticked(usage)
+    assert_the_passes(("bad",), "wrap-up")
+
+
+def test_a_stall_fault_beside_a_stall_not_yet_due_is_the_passes(usage, brief, tmp_path,
+                                                                monkeypatch):
+    write_rotation(("a1", "claude", 1))
+    add(brief, tmp_path, "--id", "first")
+    add(brief, tmp_path, "--id", "bad", "--notify", "lead-b")
+    add(brief, tmp_path, "--id", "waits", "--notify", "lead-w")
+    ticked(usage)
+    assert (find("bad").state, find("waits").state) == ("waiting", "waiting")
+    # `waits` has waited less than the stall notice's minutes: nothing is told of it.
+    raise_for(monkeypatch, "_stall", {"bad"}, "the stall can't be written")
+    for _ in range(3):
+        ticked(usage)
+    assert_the_passes(("bad",), "notice")
+    assert find("waits").state == "waiting"
+
+
+def test_a_command_start_fault_beside_a_command_the_gate_holds_is_the_passes(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True,
+                                                    "queue.commands_max": 4})
+    write_rotation(("a1", "claude", 1))
+    for job_id in ("bad", "held"):
+        (tmp_path / job_id).mkdir()
+        queue.add(queue.Asked(command=True, argv=(sys.executable, "-c", "pass"),
+                              job_id=job_id, cwd=str(tmp_path / job_id),
+                              caller_cwd=str(tmp_path), notify=f"lead-{job_id}"))
+    gate_holds(monkeypatch, {"held"})
+    raise_for(monkeypatch, "_start_command", {"bad"}, "the waiter can't be started")
+    for _ in range(3):
+        ticked(usage)
+    assert_the_passes(("bad",), "command")
+    assert find("held").state == "waiting"

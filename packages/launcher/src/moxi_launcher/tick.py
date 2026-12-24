@@ -142,6 +142,11 @@ the job again, a job the store now says launches or runs is counted on its lane 
 place, and the pass goes on with the rest. A job whose `holds` faulted reads as held by
 `fault` at each of its callers (the walk, the displacement pass, the share of lanes) for
 the rest of the pass, and a job that faulted is passed over by the rest of the pick.
+A job goes through a step only when it does the part that can fail for the others: a
+start or a command only when it launches (a launching job started again from the reap is
+guarded as its start, never as `reap`), a walk only when it comes out with an entry, a
+wrap-up only when it asks, a notice only when it is told or written. One that waited, was
+held, passed over or refused there goes through nothing, and its `faults` key stays.
 At the pass's end (`_Tick._keep_faults`) each fault is counted on its job's `faults`
 settings key (`queue_store.FAULTS`): the step, the passes in a row it faulted there, since
 when, the words, and whether another job went through that step in a pass of the streak;
@@ -622,6 +627,24 @@ class Fault:
 _FAILED = object()
 
 
+@dataclass(frozen=True)
+class _Waited:
+    """What a call through `_Tick._guarded` gives when its job did not do the part of
+    its step that can fail for the others: it waited, was held, passed over or refused
+    there. The guard gives `answer` and keeps the job out of the step's `through`, so
+    the job's `faults` key neither grows nor ends and it blames no other job."""
+
+    answer: Any = None
+
+
+def _launched(job: queue_store.Job | None) -> queue_store.Job | _Waited | None:
+    """`job` when a start launched it, else `_Waited`: only a launch goes through the
+    steps `start <harness>` and `command`."""
+    if job is not None and job.state in ("launching", "running"):
+        return job
+    return _Waited(job)
+
+
 def store_unusable(exc: BaseException) -> bool:
     """Whether `exc` says the store can't be used, the pass's fault at once and never
     one job's: `store.Busy`, `store.NoLaunchLog`, the core's `StoreTooNew` and a plain
@@ -879,7 +902,8 @@ class _Tick:
         """Run `call(*args, **kwargs)`, one read or act of `step` (`STEPS`) on `job` (the
         job, or its `seq`), and give its answer; with the job kept as one that went
         through `step`. An error the store can't be used by (`store_unusable`) rolls back
-        and is raised: it ends the walk. Any other rolls back an open transaction, reads
+        and is raised: it ends the walk. A call that gives `_Waited` gives its answer and
+        is no job through `step`. Any other error rolls back an open transaction, reads
         the job again from the store, keeps the fault on that job, and gives the `Fault`:
         a job the store now says launches or runs, from waiting, is counted on its lane
         and its place, so it is never started twice and its lane is not given away."""
@@ -901,6 +925,8 @@ class _Tick:
                           queue_store.get(self.conn, seq))
             self._faulted(fault, was)
             return fault
+        if isinstance(answer, _Waited):
+            return answer.answer
         self.through.setdefault(step, set()).add(seq)
         return answer
 
@@ -959,7 +985,13 @@ class _Tick:
         if seq is None:
             found = self._step("base", lambda: call(*args))
             return None if found is _FAILED else found
-        found = self._guarded("base", seq, call, *args)
+
+        def done(*given: Any) -> Any:
+            # A build whose base job has not ended yet waits: no job through `base`.
+            found = call(*given)
+            return _Waited() if found is None else found
+
+        found = self._guarded("base", seq, done, *args)
         return None if isinstance(found, Fault) else found
 
     def _failure(self) -> tuple[str, str] | None:
@@ -1188,7 +1220,10 @@ class _Tick:
 
     # -- reap ----------------------------------------------------------------------------
 
-    def _reap(self, job: queue_store.Job, *, enabled: bool = True) -> None:
+    def _reap(self, job: queue_store.Job, *, enabled: bool = True) -> _Waited | None:
+        """Reap launching or running `job`: settle it once its run has ended. A job found
+        `launching` with no launch row is launched again (guarded as its start), or
+        waits; either way it is no job through `reap`."""
         run = job.last_run or {}
         request_id = run.get("request_id") or job.request_id
         run_entry = next((e for e in self.entries
@@ -1202,36 +1237,36 @@ class _Tick:
                     # it on launches again with the same request id.
                     self.lines.append(f"{job.job_id}: launching again once the queue "
                                       "is on")
-                    return
+                    return _Waited()
                 if job.is_command:
                     # A start, not a reap: guarded as the pick guards one.
                     self._guarded("command", job, self._start_again, job, None,
                                   request_id)
-                    return
+                    return _Waited()
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
                 if job.settings.get("base") and not self.entries_read:
                     self.lines.append(f"{job.job_id}: launching again once presets.toml "
                                       "can be read")
-                    return
+                    return _Waited()
                 if job.settings.get("base") and item is None:
                     self._unaccepted(job, f"no-entry-accepts {job.work}")
-                    return
+                    return _Waited()
                 if item is None:
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
                                "longer in presets.toml", expect=("launching",))
-                    return
+                    return _Waited()
                 if job.settings.get("base"):
                     # Not before the displacement pass, which may end it unstarted.
                     self.relaunch.append((job, item, request_id))
-                    return
+                    return _Waited()
                 self._guarded(f"start {item.harness}", job, self._start_again, job, item,
                               request_id)
-                return
+                return _Waited()
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                          env=self.env, at=self.at, limit=entry_limit,
                          result_api=self._result_reader())
             self._settled(new)
-            return
+            return None
         if row.state == "failed":
             if job.is_command:
                 self._end_command_tree(row)
@@ -1244,7 +1279,7 @@ class _Tick:
                 self._fail(job, row.reason or "failed",
                            _launch_failed_words(self.conn, request_id, row.reason),
                            expect=("launching", "running"), request_id=request_id)
-            return
+            return None
         if job.state == "launching":
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
                                      state="running") or job
@@ -1262,6 +1297,7 @@ class _Tick:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
                                  env=self.env, at=self.at, limit=entry_limit,
                                  result_api=self._result_reader()))
+        return None
 
     def _result_reader(self) -> Any:
         """rounds' read API at `step_result.ROUNDS_INTERFACE`, looked up once a tick."""
@@ -1289,7 +1325,7 @@ class _Tick:
             self.check_api = queued_check.rounds_api()
         for job in owed:
             line = self._guarded("check", job, queued_check.follow, self.conn, job,
-                                 self.check_api, at=self.at)
+                                 self.check_api, at=self.at, waited=_Waited)
             if line and not isinstance(line, Fault):
                 self.lines.append(line)
 
@@ -1389,21 +1425,23 @@ class _Tick:
         self._base_pass(bases, running, held_places)
 
     def _relaunch(self, job: queue_store.Job, item: rotation.Entry,
-                  request_id: str) -> None:
+                  request_id: str) -> queue_store.Job | _Waited | None:
         """Launch base job `job`, found `launching` with no launch row, again with its
         request id, unless the displacement pass ended it."""
         now = queue_store.get(self.conn, job.seq)
         if now is not None and now.state == "launching":
-            self._start_again(now, item, request_id)
+            return self._start_again(now, item, request_id)
+        return _Waited()
 
     def _start_again(self, job: queue_store.Job, item: rotation.Entry | None,
-                     request_id: str) -> queue_store.Job | None:
+                     request_id: str) -> queue_store.Job | _Waited | None:
         """Launch `job`, found `launching` with no launch row, again with its request id
         once the memory gate admits it: an agent job on `item`, a command job (`item`
-        None) on the command lane. The gate's admission is freed when the start raises."""
+        None) on the command lane. The gate's admission is freed when the start raises.
+        `_Waited` unless it launched."""
         admission = self._admit(job)
         if admission is None:
-            return None
+            return _Waited()
         self.lines.append(f"{job.job_id}: launching "
                           + ("command " if item is None else "")
                           + "again with its request id")
@@ -1413,37 +1451,41 @@ class _Tick:
         except BaseException:
             self._admitted(admission, None)
             raise
-        return self._admitted(admission, started)
+        return _launched(self._admitted(admission, started))
 
     def _held_waits(self, job: queue_store.Job, holds: list[str],
-                    stalled: list[tuple[queue_store.Job, list[str]]]) -> None:
-        """Keep why held `job` waits, for its stall."""
+                    stalled: list[tuple[queue_store.Job, list[str]]]) -> _Waited:
+        """Keep why held `job` waits, for its stall: no walk."""
         stalled.append((self._waits(job, holds), holds))
+        return _Waited()
 
     def _walk_one(self, job: queue_store.Job,
                   stalled: list[tuple[queue_store.Job, list[str]]]
-                  ) -> tuple[queue_store.Job, rotation.Entry] | None:
+                  ) -> tuple[queue_store.Job, rotation.Entry] | _Waited | None:
         """The walk of agent job `job` in the pick: the job and the entry it goes on to
-        start on, or None when it waits (its wait kept) or is walked again for `share`."""
+        start on, or None when it found one but is walked again for `share`; `_Waited`
+        when it found none (its wait kept), so only a job that came out with an entry
+        went through the walk."""
         reasons, item, job = self._walk(job, self._running(), ask_tier=True,
                                         shared=True)
         if self.share.walked(job, reasons, lane=item, to_start=item is not None):
-            return None
+            return None if item is not None else _Waited()
         if item is None:
             stalled.append((self._waits(job, reasons), reasons))
-            return None
+            return _Waited()
         return job, item
 
     def _pick_start(self, job: queue_store.Job, item: rotation.Entry, bases: Any,
                     stalled: list[tuple[queue_store.Job, list[str]]]
-                    ) -> queue_store.Job | None:
+                    ) -> queue_store.Job | _Waited | None:
         """Start agent job `job` on `item` in the pick, once the memory gate admits it:
-        forking a base where the entry's table decides so, and counted on its lane."""
+        forking a base where the entry's table decides so, and counted on its lane;
+        `_Waited` unless it launched."""
         decided = bases.decide(job, item)
         admission = self._admit(job)
         if admission is None:
             stalled.append(self.gate_held)
-            return None
+            return _Waited()
         try:
             started = self._start(
                 job, item,
@@ -1455,22 +1497,23 @@ class _Tick:
         started = self._admitted(admission, started)
         self.share.note_started(started, item)
         self._started(started, item, self._running(), self.held_places)
-        return started
+        return _launched(started)
 
     def _pick_command(self, job: queue_store.Job,
                       stalled: list[tuple[queue_store.Job, list[str]]]
-                      ) -> queue_store.Job | None:
-        """Walk and start command job `job` in the pick, on the command lane."""
+                      ) -> queue_store.Job | _Waited | None:
+        """Walk and start command job `job` in the pick, on the command lane; `_Waited`
+        unless it launched."""
         full = _count_full(job, self.counts, self.caps) or self.share.passes(job, None)
         if self.share.walked(job, [full] if full else [], to_start=not full):
-            return None
+            return _Waited()
         if full:
             stalled.append((self._waits(job, [full]), [full]))
-            return None
+            return _Waited()
         admission = self._admit(job)
         if admission is None:
             stalled.append(self.gate_held)
-            return None
+            return _Waited()
         try:
             started = self._start_command(job)
         except BaseException:
@@ -1484,7 +1527,7 @@ class _Tick:
                 self.held_places[started.place] = started.job_id
         elif self.not_admitted is not None:
             stalled.append(self.not_admitted)
-        return started
+        return _launched(started)
 
     def _level_reader(self) -> levels_read.Reader:
         """The pass's one read of the levels, from `rounds_api` when it offers them."""
@@ -1565,12 +1608,10 @@ class _Tick:
                     or self._held(job, places):
                 continue
             # A base ends only for a job its lane can take, so the tier is asked for here too.
-            walked = self._guarded("walk", job, self._walk, job, free, ask_tier=True)
-            if isinstance(walked, Fault):
+            walked = self._guarded("walk", job, self._walk_to, job, free)
+            if walked is None or isinstance(walked, Fault):
                 continue
             _, item, job = walked
-            if item is None:
-                continue
             taken = running.get(item.name, 0) + planned.get(item.name, 0)
             planned[item.name] = planned.get(item.name, 0) + 1
             free[item.name] = free.get(item.name, 0) + 1
@@ -1591,6 +1632,12 @@ class _Tick:
                     if base_job.place:
                         held_places.pop(base_job.place, None)
 
+    def _walk_to(self, job: queue_store.Job, running: Mapping[str, int]) -> Any:
+        """`_walk` of `job` for the displacement pass, the tier asked too; `_Waited` when
+        it found no entry, so only a job that came out with one went through the walk."""
+        found = self._walk(job, running, ask_tier=True)
+        return found if found[1] is not None else _Waited()
+
     def _place_on(self, job: queue_store.Job, item: rotation.Entry) -> str | None:
         """The place `job` would hold on `item`: its own, else that of the folder its
         request resolves to there; None when that can't be read."""
@@ -1606,16 +1653,17 @@ class _Tick:
         return held_place(str(resolved.values.get("cwd") or job.cwd),
                           job.settings.get("one_per") or "repo")
 
-    def _displace_one(self, base_job: queue_store.Job, job: queue_store.Job) -> bool:
+    def _displace_one(self, base_job: queue_store.Job,
+                      job: queue_store.Job) -> bool | _Waited:
         """End base job `base_job` for `job`: its build `displaced` and the job `removed`
         at once, `job` told, then its run ended, a failed end said on the tick's lines
-        and never undone. False when it had already ended."""
+        and never undone. `_Waited` (False) when it had already ended."""
         from . import forkbase
 
         built = base_job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         if base is None:
-            return False
+            return _Waited(answer=False)
         run = base_job.last_run or {}
         request_id = run.get("request_id") or base_job.request_id
         text = (f"queue: {job.chain}: fork base "
@@ -1631,7 +1679,7 @@ class _Tick:
                              needs=queue_store.NEEDS_NOTHING)],
             at=store.stamp(self.at))
         if new is None:
-            return False
+            return _Waited(answer=False)
         self.displaced.add(base.key)
         row = store.get(self.conn, request_id) if request_id else None
         how = (queue.end_launch(row, env=self.env) if row is not None
@@ -1701,29 +1749,32 @@ class _Tick:
             counted.setdefault(_base_entry(job), job.seq)
 
     def _base_start(self, job: queue_store.Job, holds: list[str], counted: dict[str, int],
-                    running: dict[str, int], held_places: dict[str, str]) -> None:
+                    running: dict[str, int], held_places: dict[str, str]
+                    ) -> queue_store.Job | _Waited | None:
         """Walk waiting base job `job` on its own entry and start it there, or keep why it
-        waits."""
+        waits; `_Waited` unless it launched."""
         if holds:
             self._waits(job, holds)
-            return
+            return _Waited()
         own = _base_entry(job)
         if counted.get(own, job.seq) != job.seq:
             self._waits(job, [f"entry-has-base {own}"])
-            return
+            return _Waited()
         reasons, item, job = self._walk(job, running)
         if item is None:
             self._waits(job, reasons)
-            return
+            return _Waited()
         admission = self._admit(job)
         if admission is None:
-            return
+            return _Waited()
         try:
             started = self._start(job, item)
         except BaseException:
             self._admitted(admission, None)
             raise
-        self._started(self._admitted(admission, started), item, running, held_places)
+        started = self._admitted(admission, started)
+        self._started(started, item, running, held_places)
+        return _launched(started)
 
     def _waiting_bases(self) -> list[queue_store.Job]:
         bases = [job for job in queue_store.jobs(self.conn, ("waiting",))
@@ -1768,23 +1819,26 @@ class _Tick:
                 continue
             self._guarded("wrap-up", job, self._wrap_up, job)
 
-    def _wrap_up(self, job: queue_store.Job) -> None:
-        """Ask running job `job` to wrap up when its entry's rule answers `wrap`."""
+    def _wrap_up(self, job: queue_store.Job) -> _Waited | None:
+        """Ask running job `job` to wrap up when its entry's rule answers `wrap`;
+        `_Waited` when it was not asked."""
         from . import wrapup
 
         item = next((e for e in self.entries if e.name == job.entry), None)
         if item is None or not (item.limit or {}).get("wrap_marks") \
                 or self.refused.get(item.name):
-            return
+            return _Waited()
         answer = self._room(item, job)
-        if answer.wrap:
-            why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
-            said = wrapup.ask(self.conn, job.request_id, why, lock=None)
-            asked = queue_store.find(self.conn, job.job_id)
-            words = wrapup.warning(asked) if asked is not None else None
-            self.lines.append(f"{job.job_id}: " + (words or f"asked to wrap up ({said})"))
-            self.data.setdefault("wrapped", []).append({"job": job.job_id,
-                                                        "outcome": said})
+        if not answer.wrap:
+            return _Waited()
+        why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
+        said = wrapup.ask(self.conn, job.request_id, why, lock=None)
+        asked = queue_store.find(self.conn, job.job_id)
+        words = wrapup.warning(asked) if asked is not None else None
+        self.lines.append(f"{job.job_id}: " + (words or f"asked to wrap up ({said})"))
+        self.data.setdefault("wrapped", []).append({"job": job.job_id,
+                                                    "outcome": said})
+        return None
 
     def _started(self, started: queue_store.Job | None, item: rotation.Entry,
                  running: dict[str, int], held_places: dict[str, str]) -> None:
@@ -2130,22 +2184,25 @@ class _Tick:
         for job, reasons in stalled:
             self._guarded("notice", job, self._stall, job, reasons, minutes)
 
-    def _stall(self, job: queue_store.Job, reasons: list[str], minutes: int) -> None:
-        """Tell `job`'s stall on `reasons` once it has waited `minutes` on them."""
+    def _stall(self, job: queue_store.Job, reasons: list[str],
+               minutes: int) -> _Waited | None:
+        """Tell `job`'s stall on `reasons` once it has waited `minutes` on them;
+        `_Waited` when nothing was due."""
         if any(r.split(" ", 1)[0] == NO_ENTRY for r in reasons):
-            self._no_entry(job, reasons)
-            return
+            return self._no_entry(job, reasons)
         if any(r.split(" ", 1)[0] in NOT_STALLS for r in reasons):
-            return
+            return _Waited()
         since = job.settings.get("waits_since")
-        if since and (self.at - store.parse_time(since)).total_seconds() >= minutes * 60:
-            said = "; ".join(_stall_words(r) for r in reasons)
-            count = 1 + len(_held_behind(self.conn, job))
-            text = f"queue: {job.chain}: {count} job(s) wait on {said}."
-            key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
-            subject = f"queue job {job.chain} waiting on {', '.join(cause(reasons))}"
-            _add_notices(self.conn, job, text, key, needs=queue_store.NEEDS_TENDER,
-                         extra={"heads_up": subject[:HEADS_UP_MAX]})
+        if not since or (self.at - store.parse_time(since)).total_seconds() < minutes * 60:
+            return _Waited()
+        said ="; ".join(_stall_words(r) for r in reasons)
+        count = 1 + len(_held_behind(self.conn, job))
+        text = f"queue: {job.chain}: {count} job(s) wait on {said}."
+        key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
+        subject = f"queue job {job.chain} waiting on {', '.join(cause(reasons))}"
+        _add_notices(self.conn, job, text, key, needs=queue_store.NEEDS_TENDER,
+                     extra={"heads_up": subject[:HEADS_UP_MAX]})
+        return None
 
     def _hold_reminders(self) -> None:
         """Keep one reminder notice for each hold, by hand or of a job put aside, still in
@@ -2156,12 +2213,13 @@ class _Tick:
         for job in queue_store.jobs(self.conn, ("held",)):
             self._guarded("notice", job, self._hold_reminder, job, minutes)
 
-    def _hold_reminder(self, job: queue_store.Job, minutes: int) -> None:
-        """Keep the reminder of held `job` once its hold is `minutes` old."""
+    def _hold_reminder(self, job: queue_store.Job, minutes: int) -> _Waited | None:
+        """Keep the reminder of held `job` once its hold is `minutes` old; `_Waited`
+        before."""
         held = queue_store.last_event(self.conn, job.seq, "held")
         if held is None or (self.at - store.parse_time(held.at)).total_seconds() < \
                 minutes * 60:
-            return
+            return _Waited()
         aside = (job.reason or "").startswith(f"{queue_store.PUT_ASIDE}: ")
         if aside:
             text = (f"queue: {job.chain}: {job.job_id} remains put aside after {minutes} "
@@ -2172,19 +2230,20 @@ class _Tick:
                     f"{minutes} minutes: {job.reason or 'held by hand'}.")
         _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}",
                      needs=queue_store.NEEDS_TENDER)
+        return None
 
-    def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> None:
+    def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> _Waited | None:
         """Tell a job waiting `no-entry-accepts` once it has waited on it
         `NO_ENTRY_FIRST_MINUTES`, then once in each `NO_ENTRY_EVERY_MINUTES` after, each
         send kept once by its slot's key. The notice names what holds it and the entries
         out of rotation that would take its work."""
         since = job.settings.get("no_entry_since")
         if not since:
-            return
+            return _Waited()
         waited_s = (self.at - store.parse_time(since)).total_seconds()
         first_s = NO_ENTRY_FIRST_MINUTES * 60
         if waited_s < first_s:
-            return
+            return _Waited()
         slot = int((waited_s - first_s) // (NO_ENTRY_EVERY_MINUTES * 60))
         out = [item for item in (queue.entries_taking(self.found, job.work, job.harnesses)
                                  if self.found is not None else ())
@@ -2198,6 +2257,7 @@ class _Tick:
                 + f" {_held_behind_words(self.conn, job)}")
         _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}",  # noqa: MX7 -- a notice key
                      needs=queue_store.NEEDS_TENDER)
+        return None
 
     # -- launch --------------------------------------------------------------------------
 
@@ -4709,12 +4769,20 @@ def tell_notices(conn, teller: Any, *, retry: bool = True,
     heads_up: dict[str, bool] = {}
     for event in queue_store.untold(conn, seq):
         if guard is not None and event.job_seq:
-            told = guard("notice", int(event.job_seq), _tell_one, conn, teller, event,
-                         heads_up)
+            told = guard("notice", int(event.job_seq), _told_through, conn, teller,
+                         event, heads_up)
         else:
             told = _tell_one(conn, teller, event, heads_up)
         count += told is True
     return count
+
+
+def _told_through(conn, teller: Any, event: queue_store.QueueEvent,
+                  heads_up: dict[str, bool]) -> bool | _Waited:
+    """`_tell_one` through the tick's guard: `_Waited` (False) for a notice not told (it
+    needs nothing, no teller, or the tell raised and is tried at the next tick), so only
+    a told notice goes through the step `notice`."""
+    return True if _tell_one(conn, teller, event, heads_up) else _Waited(answer=False)
 
 
 def _tell_one(conn, teller: Any, event: queue_store.QueueEvent,
