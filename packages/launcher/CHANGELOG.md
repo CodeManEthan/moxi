@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A Grok launch on `--target acp` that a person starts, from the launcher page or a
+  `moxi launcher run`, `preview` or `resume` typed in their own terminal, takes
+  `[defaults] permission_mode` as its mode, as Grok's other targets do: `auto` and
+  `bypassPermissions` go to turns' ACP host with no `--off-posture`, the row records
+  `mode_from_defaults: true`, and the launch says so in one line. Where the launcher can't
+  tell a person started it, the saved mode is left out with a line that says so. A resume
+  or relaunch of a marked row asks again about whoever makes it. A saved
+  `bypassPermissions` skips the check of the files that set a mode and gives the host
+  `--off-posture`. `moxi launcher show` prints an ACP launch's recorded mode and mark.
+  `LaunchRequest` takes `from_cli`, and `ReplayRequest` and `resume.resume` take
+  `from_cli` and `from_page`.
 - A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
   Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
   which used to refuse every such launch. The host sets it on the open session and reads it
