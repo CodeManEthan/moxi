@@ -434,7 +434,9 @@ def _work(repo, *, step, poll_s, sleep, env, say, start_stamp, teller) -> None:
                 quiet.remove(ticket.path)
         outcome, done = _read_after(repo, outcome, say=say, env=env)
         pass_record.end(loop, failed=outcome.failed, through=outcome.through,
-                        counts=outcome.counts, telling=teller, env=env)
+                        counts=outcome.counts, also=outcome.also,
+                        at_once=outcome.at_once, tried=outcome.tried, telling=teller,
+                        env=env)
         if done:
             pass_record.clear(loop, telling=teller, env=env)
             return

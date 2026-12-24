@@ -28,6 +28,12 @@ sends go through comms' shared teller under the keys `("loop-fails", <loop>, <si
 and `("loop-runs", <loop>, <since>)`; a tell that raises isn't marked told, so the next
 pass tells it, and each pass asks comms to try again a send it still holds (`owed`).
 Without comms nothing is sent: the doctor and the loop's own log show the count.
+
+A pass may ask for more (`end`'s `also`, `at_once`): names told beside those of the
+loop (the leads of the builds whose merge failed, for the lander), and a stop told at
+its first failed pass, not the `TELL_AT`th (a merge that ran past its time limit, since
+each try costs that long). The record also keeps what the streak tried (`tried`: the
+waiting builds the lander tried a merge of), emptied when the streak ends.
 """
 
 from __future__ import annotations
@@ -79,7 +85,8 @@ class Record:
     queue owner first when one was set), None while it is untold; `nobody` that the
     last try found nobody to tell; `going` that a pass is under way; `owed` the shared
     teller keys comms still tries; `ended` the end of a told stop still to be sent,
-    `{"key": [...], "text": ..., "to": [...]}`."""
+    `{"key": [...], "text": ..., "to": [...]}`; `tried` what the streak tried, as the
+    loop names it."""
 
     loop: str
     failed: int = 0
@@ -91,6 +98,7 @@ class Record:
     going: bool = False
     owed: list[list[str]] = field(default_factory=list)
     ended: dict | None = None
+    tried: list[str] = field(default_factory=list)
 
     @property
     def failing(self) -> bool:
@@ -126,7 +134,9 @@ def read(loop: str, env=None) -> Record:
                         owed=[[str(one) for one in key] for key in raw.get("owed") or ()
                               if isinstance(key, list) and key],
                         ended=raw.get("ended") if isinstance(raw.get("ended"), dict)
-                        else None)
+                        else None,
+                        tried=[str(one) for one in raw.get("tried") or ()
+                               if isinstance(one, str) and one])
     except (TypeError, ValueError):
         return Record(loop)
     return record
@@ -197,19 +207,24 @@ def begin(loop: str, *, telling: Telling | None = None, env=None,
 
 def end(loop: str, *, failed: tuple[str, str] | None = None,
         through: frozenset[str] | set[str] = frozenset(), counts: bool = True,
+        also: tuple[str, ...] | list[str] = (), at_once: bool = False,
+        tried: tuple[str, ...] | list[str] = (),
         telling: Telling | None = None, env=None,
         clock: Callable[[], float] = time.time) -> Record:
     """End a pass of `loop`. `failed` is `(step, words)` of the step it failed at, None
-    when it failed at none; `through` the steps it got through. A pass with `counts`
-    False (it only met a busy round lock or an install update) changes nothing but the
-    mark of a pass under way. The record as written."""
+    when it failed at none; `through` the steps it got through. A failed pass's stop is
+    told to `also` beside the loop's names, and at once when `at_once`; `tried` is kept
+    with the streak. A pass with `counts` False (it only met a busy round lock or an
+    install update) changes nothing but the mark of a pass under way. The record as
+    written."""
     record = read(loop, env)
     record.going = False
     before = list(record.owed)
     if counts:
         if failed is not None:
             _count(record, failed[0], failed[1], clock=clock)
-            _tell_stop(record, telling)
+            record.tried = list(dict.fromkeys([*record.tried, *tried]))
+            _tell_stop(record, telling, also=also, at_once=at_once)
         elif record.failed and record.step in through:
             _close(record, telling, text=_runs_text(record, telling))
     _send_ended(record, telling)
@@ -247,7 +262,7 @@ def _close(record: Record, telling: Telling | None, *, text: str) -> None:
         record.ended = {"key": [RUNS_KEY, record.loop, record.since], "text": text,
                         "to": list(record.told)}
     record.failed, record.step, record.since, record.words = 0, None, None, ""
-    record.told, record.nobody = None, False
+    record.told, record.nobody, record.tried = None, False, []
 
 
 def _what(telling: Telling | None, record: Record) -> str:
@@ -274,9 +289,12 @@ def _cleared_text(record: Record, telling: Telling | None) -> str:
             "cleared; the fault wasn't seen to go away.")
 
 
-def _tell_stop(record: Record, telling: Telling | None) -> None:
-    """Tell the stop once, from the `TELL_AT`th failed pass on, until a tell goes."""
-    if record.failed < TELL_AT or record.told is not None or telling is None:
+def _tell_stop(record: Record, telling: Telling | None, *,
+               also: tuple[str, ...] | list[str] = (), at_once: bool = False) -> None:
+    """Tell the stop once, from the `TELL_AT`th failed pass on (from the first when
+    `at_once`), until a tell goes; `also` is told beside the loop's names."""
+    if (record.failed < TELL_AT and not at_once) or record.told is not None \
+            or telling is None:
         return
     if telling.comms is None:
         return
@@ -285,6 +303,8 @@ def _tell_stop(record: Record, telling: Telling | None) -> None:
         named = [one for one in dict.fromkeys(telling.named()) if one and one != owner]
         if not owner and not named:
             named = [one for one in dict.fromkeys(telling.leads()) if one]
+        named += [one for one in dict.fromkeys(also)
+                  if one and one != owner and one not in named]
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- the next pass asks again

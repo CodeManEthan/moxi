@@ -122,11 +122,19 @@ def test_a_rebuild_whose_commit_a_hook_refuses_is_a_failed_merge_not_a_conflict(
     # git merge runs pre-merge-commit; only the rebuild's own commit runs pre-commit.
     kit.hook(repo, "pre-commit", 'import sys\nprint("signing failed: no key")\nsys.exit(1)')
     lander_pass()
-    ejected = events(tmp_path, OTHER, "queue.ejected")[-1]
-    assert ejected["reason"] == "a commit hook refused its merge"
-    assert "blocker" not in ejected
-    assert "signing failed: no key" in ejected["output"]
+    # Refused only on top of the first: at the base it merges, so it waits uncounted.
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
+    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+    assert not events(tmp_path, OTHER, "queue.ejected")
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    # Alone on the new head its rebuilt commit is refused, and no merge went through.
+    done = batching.step("proj-a", candidate_ci=fake, comms=None, say=lambda line: None,
+                         lock_wait_s=0)
+    assert done.failed[0] == batching.MERGE_STEP
+    assert "signing failed: no key" in done.failed[1]
+    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+    assert not events(tmp_path, OTHER, "queue.ejected")
 
 
 def test_a_source_conflict_is_ejected_as_today_naming_merge_target(

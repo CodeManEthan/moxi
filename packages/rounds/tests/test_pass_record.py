@@ -226,3 +226,35 @@ def test_a_loop_name_is_kept_inside_the_records_folder(fenced, loop):
     path = pass_record.path(loop)
     assert path.parent.name == pass_record.RECORDS_DIR and path.suffix == ".json"
     assert "/" not in path.name and " " not in path.name
+
+
+def test_a_stop_told_at_once_goes_at_the_first_failed_pass_with_the_names_beside():
+    comms = Comms(owner="owner-a")
+    teller = telling(comms)
+    pass_record.begin(LOOP, telling=teller)
+    pass_record.end(LOOP, failed=("merge", "no answer"), also=("lead-b", "owner-a"),
+                    at_once=True, telling=teller)
+    assert len(comms.told) == 1
+    assert comms.told[0].to == ["director-a", "lead-b"]
+    assert pass_record.read(LOOP).told == ["owner-a", "director-a", "lead-b"]
+
+
+def test_the_names_beside_go_with_the_leads_when_nobody_else_is_named():
+    comms = Comms()
+    teller = telling(comms, named=())
+    for _ in range(3):
+        pass_record.begin(LOOP, telling=teller)
+        pass_record.end(LOOP, failed=("merge", "x"), also=("lead-b",), telling=teller)
+    assert comms.told[0].to == ["lead-a", "lead-b"]
+
+
+def test_what_a_streak_tried_is_kept_and_emptied_when_it_ends():
+    teller = telling(None)
+    pass_record.begin(LOOP, telling=teller)
+    pass_record.end(LOOP, failed=("merge", "x"), tried=("r B1 t",), telling=teller)
+    pass_record.begin(LOOP, telling=teller)
+    pass_record.end(LOOP, failed=("merge", "x"), tried=("r B1 t", "s B1 u"),
+                    telling=teller)
+    assert pass_record.read(LOOP).tried == ["r B1 t", "s B1 u"]
+    passed(teller)
+    assert pass_record.read(LOOP).tried == []
