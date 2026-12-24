@@ -1906,7 +1906,8 @@ def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git
     hung_git.on()
     answer = asked(repo, run, "call_y")
     assert (answer.deny, answer.breaks, answer.judged) == (None, (), (stop.GUARD_ID,))
-    assert all(0 < limit < HEAD_READ_S < 0.5 for limit in hung_git.limits)
+    # Windows' clock may not have moved since the check began.
+    assert all(0 < limit <= HEAD_READ_S + 0.001 < 0.5 for limit in hung_git.limits)
     assert kept(run) == before
     hung_git.off()
     run.request(crossing_tokens() + 1_000, "call_z")

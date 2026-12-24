@@ -477,7 +477,8 @@ def test_a_scope_whose_git_gives_no_answer_judges_within_its_time_and_keeps_its_
     got = ceiling.judge(scoped_call(a, "toolu_y", crossing + 100, worktree))
     assert not isinstance(got, turns.Deny)
     [limit] = limits
-    assert 0 < limit < HEAD_READ_S < guards.CEILING_DEADLINE_MS / 1000
+    # Windows' clock may not have moved since the check began.
+    assert 0 < limit <= HEAD_READ_S + 0.001 < guards.CEILING_DEADLINE_MS / 1000
     monkeypatch.setattr(ceiling, "HEAD_READ_S", 30.0)
     monkeypatch.setattr(stop, "read_head", real)
     assert isinstance(ceiling.judge(scoped_call(a, "toolu_z", crossing + 200, worktree)),
