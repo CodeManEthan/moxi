@@ -7,7 +7,10 @@
    system Python and an editable `moxi` are refused. The core lock is taken once, here,
    and held to the end, so an install and an uninstall never interleave.
 1. The module must be installed (present or broken). An installed module that requires
-   it refuses the uninstall, naming each one.
+   it refuses the uninstall, naming each one. In a uv tool environment, step 6's
+   `uv tool install` re-run is built and checked here too: uv on PATH, a uv new enough
+   for the flags it takes, and a receipt it can write back. A no stops the uninstall
+   with nothing changed, and its line names the fix.
 2. Its `TEARDOWN`, in a fresh process (`python -m moxi._settle --teardown`), before
    anything is removed, so it still finds the module's units in place. A `TEARDOWN`
    that raises `moxi.modules.Refused` stops the uninstall with its reason (exit 3); any
@@ -42,7 +45,9 @@
    so only the core's are removed.
 
 From step 3 on, a step that fails prints why and the later steps still run; the exit is
-then 1. Without `--purge` the module's config file and stores are kept.
+then 1. A package step that fails leaves the module installed without what steps 2 to 5
+removed, and its line names `moxi install <module>`, which sets them up again. Without
+`--purge` the module's config file and stores are kept.
 """
 
 from __future__ import annotations
@@ -124,6 +129,8 @@ class Uninstaller:
             return self._run(module)
 
     def _run(self, module: str) -> int:
+        import tempfile
+
         from . import install
 
         env = install.install_env()
@@ -133,19 +140,21 @@ class Uninstaller:
         target = self._target(module)
         dist = target.distribution or names.distribution(module)
         pulled = self._pulled_in(module, dist)
+        with tempfile.TemporaryDirectory(prefix="moxi-uninstall-") as scratch:
+            plan = self._package_plan(module, pulled, Path(scratch))
 
-        # step 2 ------------------------------------------------------------------
-        code = self._teardown(target)
-        if code is not None:
-            return code
+            # step 2 --------------------------------------------------------------
+            code = self._teardown(target)
+            if code is not None:
+                return code
 
-        # steps 3 to 5 --------------------------------------------------------------
-        self._listeners(module)
-        self._units(module)
-        self._placements(module)
+            # steps 3 to 5 ----------------------------------------------------------
+            self._listeners(module)
+            self._units(module)
+            self._placements(module)
 
-        # step 6 ------------------------------------------------------------------
-        self._package(module, dist, pulled)
+            # step 6 --------------------------------------------------------------
+            self._package(dist, plan)
 
         # step 7 ------------------------------------------------------------------
         if self.purge:
@@ -155,8 +164,9 @@ class Uninstaller:
         print()
         version = f" {target.version}" if target.version else ""
         if "package" in self.failed:
-            print(f"{module} was not uninstalled: its package is still installed",
-                  file=sys.stderr)
+            print(f"{module} was not uninstalled: its package is still installed, and what "
+                  f"the steps before it removed is gone. To set the module up again: "
+                  f"moxi install {module}", file=sys.stderr)
         else:
             print(f"uninstalled {module} ({dist}{version})")
         for name in pulled:
@@ -198,6 +208,45 @@ class Uninstaller:
             if not others:
                 out.append(name)
         return out
+
+    def _package_plan(self, module: str, pulled: list[str], scratch: Path):
+        """Step 6's command and its environment variables, built and checked before
+        anything is removed: in a uv tool environment, the `uv tool install` re-run
+        without the module, which needs uv on PATH, a uv that takes its flags and a
+        receipt it can write back; its files go in `scratch`. None in a plain
+        environment, whose command step 6 builds. A no raises `InstallError`, with
+        nothing changed."""
+        from . import install
+
+        env = self.env
+        if env.kind != install.TOOL:
+            return None
+        import shutil
+
+        stopped = f"{module} was not uninstalled, and nothing was changed"
+        uv = shutil.which("uv")
+        if uv is None:
+            raise InstallError(f"{stopped}: this is a uv tool environment, and uv is not on "
+                               f"PATH. Put uv on PATH and run moxi uninstall {module} again.")
+        keep = []
+        for name in pulled:
+            req = None
+            try:
+                req = install.installed_source(names.distribution(name))
+            except InstallError:
+                pass
+            keep.append(req or install.Req(names.distribution(name)))
+        try:
+            argv, extra_env, _ = install.tool_command(
+                env.receipt, env.prefix, keep, uv, scratch, without=module)
+        except InstallError as exc:
+            raise InstallError(f"{stopped}: {exc}. Once uv's record of the moxi tool can be "
+                               f"written back, run moxi uninstall {module} again.") from None
+        try:
+            install._check_uv(argv)
+        except InstallError as exc:
+            raise InstallError(f"{stopped}: {exc}") from None
+        return argv, extra_env
 
     # step 2 ----------------------------------------------------------------------
     def _teardown(self, target) -> int | None:
@@ -304,47 +353,19 @@ class Uninstaller:
             self.failed.append("placements")
 
     # step 6 ----------------------------------------------------------------------
-    def _package(self, module: str, dist: str, pulled: list[str]) -> None:
+    def _package(self, dist: str, plan) -> None:
+        """Remove distribution `dist`: with `plan`, step 1's uv tool re-run; without
+        one, the plain environment's `uninstall_command`."""
         from . import install
         from ._settle import say
 
         env = self.env
-        if env.kind == install.TOOL:
-            import shutil
-            import tempfile
-
-            uv = shutil.which("uv")
-            if uv is None:
-                say("moxi uninstall: this is a uv tool environment, and uv is not on PATH",
-                    err=True)
-                self.failed.append("package")
-                return
-            keep = []
-            for name in pulled:
-                req = None
-                try:
-                    req = install.installed_source(names.distribution(name))
-                except InstallError:
-                    pass
-                keep.append(req or install.Req(names.distribution(name)))
-            with tempfile.TemporaryDirectory(prefix="moxi-uninstall-") as scratch:
-                try:
-                    argv, extra_env, _ = install.tool_command(
-                        env.receipt, env.prefix, keep, uv, Path(scratch), without=module)
-                    install._check_uv(argv)
-                except InstallError as exc:
-                    say(f"moxi uninstall: {exc}", err=True)
-                    self.failed.append("package")
-                    return
-                with install._moxi_moved_aside(env):
-                    code = install.run(argv, extra_env)
-        else:
-            with install._moxi_moved_aside(env):
-                code = install.run(uninstall_command(dist))
+        with install._moxi_moved_aside(env):
+            code = (install.run(*plan) if plan is not None
+                    else install.run(uninstall_command(dist)))
         if code != 0:
             say(f"moxi uninstall: removing {dist} failed (exit {code})", err=True)
             self.failed.append("package")
-
 
     # step 7 ----------------------------------------------------------------------
     def _purge(self, target) -> None:

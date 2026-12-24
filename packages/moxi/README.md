@@ -104,7 +104,12 @@ commands:
   that isn't installed waits for that module: it isn't asked or counted until then.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
-  unless `--purge` is given (`--yes` answers its questions).
+  unless `--purge` is given (`--yes` answers its questions). In a uv tool environment it
+  first checks that it can remove the package: uv on PATH, a uv new enough for the call,
+  and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
+  changed and says what to fix. If removing the package fails all the same, the module
+  stays installed without its teardown's work, units and skills, and
+  `moxi install <module>` sets them up again.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set

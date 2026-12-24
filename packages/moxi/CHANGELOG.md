@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
+  package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
+  and a receipt it can write back. A no stops it with nothing changed, and names the fix.
+  Before, the teardown, units and skills went first, and the module was left installed
+  without them. A package step that fails all the same now names `moxi install <module>`,
+  which sets them up again.
 - `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
   with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
   isn't valid. A lock held while the change is judged refuses an agent's change at once
