@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The notice timer's pass names each repo whose lander notices it had to leave to a
+  later pass, with the error, once a pass, where before it skipped the repo and said
+  nothing.
 - With `notices.timer` off, each lander pass tries again the Landed lines and the small
   fixes' messages (a round opened with `--broken` among them) that comms couldn't take
   yet, as when the command ran inside a session, each within its bound. Before, only the

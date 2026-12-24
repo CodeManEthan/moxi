@@ -3204,6 +3204,8 @@ each repo's queue file and what comms keeps of its notices, and retries only whe
 something is owed: a send comms still has to try or finish, a result the newest queue row
 lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
 notice is owed only when it reached someone. Whether a lander runs makes no difference.
+A repo whose retry fails is left to the next pass, and the pass names it and the error on
+its error output, once.
 With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
