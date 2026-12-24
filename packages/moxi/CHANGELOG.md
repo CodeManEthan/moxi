@@ -10,6 +10,11 @@
   Before, the teardown, units and skills went first, and the module was left installed
   without them. A package step that fails all the same now names `moxi install <module>`,
   which sets them up again.
+- `moxi.github`, new: the GitHub repository (`owner/name`) a git remote names, and
+  whether a value is an `owner/name`, for any module that needs either. It reads every
+  form cloud's own reader read, an SSH host alias included when asked (`ssh -G`, at most
+  3 seconds; without `ssh` an alias names none), and `ssh.github.com`, GitHub's SSH host
+  on port 443, in either SSH form and as what an alias leads to.
 - A timer's gate, `moxi run`, skips its runs while the timer's pause record (in the
   core's state directory, `pauses/<module>-<name>.json`) holds an entry that is kept or
   whose end is ahead: one run line with the new result `paused`, exit 0 (a skip under

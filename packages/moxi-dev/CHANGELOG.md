@@ -8,6 +8,8 @@
   git checkout", "no merge base", a `--target` that names no commit, or a tree that moved
   during a pre-check part. The contract check still walks the folder where there is no git
   to ask.
+- The core's `github` is one of the core modules another module may import
+  (`CORE_MODULES`).
 - The contract check counts `git` among the core modules another module may import, and
   the names check reads its surface.
 - The browser jobs' apt retry moves each later try to another of Ubuntu's own archive

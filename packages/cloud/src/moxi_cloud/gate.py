@@ -49,7 +49,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import github, triggers
+from moxi import github
+
+from . import triggers
 from .settings import MODULE
 
 log = logging.getLogger(__name__)

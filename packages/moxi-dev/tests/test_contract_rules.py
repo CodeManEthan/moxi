@@ -154,6 +154,7 @@ def test_the_core_modules_another_module_may_import(repo):
         "exit",
         "files",
         "git",
+        "github",
         "harnesses",
         "harnessfile",
         "ipc",
