@@ -91,6 +91,20 @@ def test_each_record_carries_its_prompts_interaction_as_its_turn(tmp_path):
     assert request.turn_id == second
 
 
+def test_every_agents_lines_carry_the_main_prompts_interaction(tmp_path):
+    session, wrote = helper_run(tmp_path)
+    [prompt] = [r for r in mapped(session) if isinstance(r, Message) and r.role == "user"]
+    interaction = prompt.turn_id
+    assert isinstance(interaction, str) and interaction
+
+    for agent in wrote["agents"].values():
+        own = mapped(session, agent_id=agent)
+        assert own and {record.turn_id for record in own} == {interaction}
+    whole = mapped(session, helpers=True)
+    after = whole[whole.index(prompt):]
+    assert {record.turn_id for record in after} == {interaction}
+
+
 def test_tools_markers_and_settings_map_as_the_table_says(tmp_path):
     session = CopilotSession(tmp_path)
     session.start()
@@ -152,6 +166,17 @@ def test_a_bad_line_is_the_main_agents_and_the_whole_files_alone(tmp_path):
     assert [(r.kind, r.why, r.agent_id) for r in helper] == [
         ("malformed", BAD_STRUCTURE, "agent-1")]
     assert len(mapped(session, helpers=True)) == 3
+
+
+def test_a_usage_record_without_a_model_keeps_its_bytes_and_its_unterminated_flag():
+    line = json.dumps({"type": "session.usage_record", "id": "ev-1",
+                       "data": {"usage": {"inputTokens": 5}}}).encode()
+    for unterminated in (False, True):
+        mapper = copilot.Mapper(session_id="copilot-test")
+        [record] = mapper.feed(line, line=1, offset=0, unterminated=unterminated)
+        assert isinstance(record, Malformed) and record.why == BAD_STRUCTURE
+        assert (record.raw, record.unterminated) == (line, unterminated)
+        assert record.raw_kind == "session.usage_record"
 
 
 def test_a_usage_record_without_its_id_keeps_a_line_key_per_agent(tmp_path):

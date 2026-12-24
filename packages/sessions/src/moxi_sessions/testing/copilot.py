@@ -2,7 +2,9 @@
 
 `CopilotSession` writes `<root>/<session id>/events.jsonl` and `workspace.yaml` in the
 shapes Copilot 1.0.129 writes, where `root` stands for Copilot's `session-state` folder.
-Every agent's lines go into the one file; a helper's carry its `agentId`. `helper_run`
+Every agent's lines go into the one file; a helper's carry its `agentId`. As Copilot
+does, a person's prompt opens an interaction and every agent's lines while it runs carry
+its `interactionId`, a helper's own prompt included. `helper_run`
 writes a run of the shape a scripted model gave: a main agent that starts a helper,
 which starts a helper of its own, each model call with its usage record.
 """
@@ -44,7 +46,7 @@ class CopilotSession:
         self._ids = 0
         self._last: str | None = None
         self._turns: dict[str | None, int] = {}
-        self._interaction: dict[str | None, str] = {}
+        self._interaction = ""
         self._written = 0
 
     def _id(self, prefix: str) -> str:
@@ -82,8 +84,11 @@ class CopilotSession:
 
     def user(self, text: str = "Hello.", *, agent: str | None = None,
              source: str | None = None) -> str:
-        """A prompt; it opens a new interaction for its agent, whose id it returns."""
-        interaction = self._interaction[agent] = self._id("ia")
+        """A prompt; returns its interaction id. The main agent's opens a new interaction;
+        a helper's carries the one in force, as every agent's lines do."""
+        if agent is None or not self._interaction:
+            self._interaction = self._id("ia")
+        interaction = self._interaction
         self._turns[agent] = 0
         data: dict[str, Any] = {"content": text, "transformedContent": text,
                                 "messageId": self._id("msg"), "delivery": "idle",
@@ -96,8 +101,7 @@ class CopilotSession:
     def turn_start(self, *, agent: str | None = None) -> int:
         return self.event("assistant.turn_start", {
             "turnId": str(self._turns.get(agent, 0)),
-            "interactionId": self._interaction.get(agent, ""),
-            "agentMode": "interactive"}, agent=agent)
+            "interactionId": self._interaction, "agentMode": "interactive"}, agent=agent)
 
     def turn_end(self, *, agent: str | None = None) -> int:
         turn = self._turns.get(agent, 0)
@@ -123,7 +127,7 @@ class CopilotSession:
                   calls: list[dict[str, Any]] | None = None) -> int:
         data: dict[str, Any] = {"messageId": self._id("msg"), "model": self.model,
                                 "content": text, "toolRequests": calls or [],
-                                "interactionId": self._interaction.get(agent, ""),
+                                "interactionId": self._interaction,
                                 "turnId": str(self._turns.get(agent, 0)),
                                 "outputTokens": 7}
         return self.event("assistant.message", data, agent=agent)
@@ -142,7 +146,7 @@ class CopilotSession:
     def tool_result(self, call_id: str, text: str = "ok", *, agent: str | None = None,
                     failed: bool = False) -> int:
         data: dict[str, Any] = {"toolCallId": call_id, "model": self.model,
-                                "interactionId": self._interaction.get(agent, ""),
+                                "interactionId": self._interaction,
                                 "turnId": str(self._turns.get(agent, 0)),
                                 "success": not failed}
         if failed:
@@ -157,7 +161,8 @@ class CopilotSession:
         data: dict[str, Any] = {"toolCallId": call_id, "agentName": "general-purpose",
                                 "agentDisplayName": name, "agentDescription": name,
                                 "model": self.model, "agentType": "general-purpose",
-                                "executionMode": "background"}
+                                "executionMode": "background",
+                                "interactionId": self._interaction}
         if parent is not None:
             data["parentId"] = parent
         self.event("subagent.started", data, agent=agent)
@@ -166,7 +171,8 @@ class CopilotSession:
     def subagent_done(self, agent: str, call_id: str, *, total_tokens: int) -> int:
         return self.event("subagent.completed", {
             "toolCallId": call_id, "agentName": "general-purpose",
-            "model": self.model, "totalTokens": total_tokens}, agent=agent)
+            "model": self.model, "totalTokens": total_tokens,
+            "interactionId": self._interaction}, agent=agent)
 
     def compaction(self, *, pre_tokens: int, agent: str | None = None) -> int:
         return self.event("session.compaction_complete", {

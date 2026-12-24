@@ -182,17 +182,18 @@ class Mapper:
         try:
             entry = json.loads(data)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return self._malformed(None, at, data, unterminated, UNDECODABLE)
+            return self._malformed(None, at, data, UNDECODABLE, unterminated=unterminated)
         if not isinstance(entry, dict):
-            return self._malformed(None, at, data, unterminated, NOT_OBJECT)
+            return self._malformed(None, at, data, NOT_OBJECT, unterminated=unterminated)
         owner = _owner(entry)
         if not self.helpers and owner != self.agent_id:
             return []
         kind = entry.get("type")
         body = entry.get("data")
+        line_raw = entry if self.keep_raw else data
         if not isinstance(kind, str) or not isinstance(body, dict):
-            return self._malformed(owner, at, entry if self.keep_raw else data,
-                                   unterminated, BAD_STRUCTURE)
+            return self._malformed(owner, at, line_raw, BAD_STRUCTURE,
+                                   unterminated=unterminated)
         if isinstance(body.get("interactionId"), str) and body["interactionId"]:
             self._turns[owner] = body["interactionId"]
         stamp = parse_timestamp(entry.get("timestamp"))
@@ -200,13 +201,15 @@ class Mapper:
                       time=stamp if stamp is not None else UNKNOWN,
                       turn_id=self._turns.get(owner, UNKNOWN), raw_kind=kind,
                       raw=entry if self.keep_raw else None)
+        if kind == "session.usage_record":
+            return [self._request(body, common, line_raw, unterminated=unterminated)]
         return self._map(kind, body, entry, common)
 
     def finish(self) -> list[Any]:
         return []
 
-    def _malformed(self, owner: str | None, at: dict[str, int], raw: Any,
-                   unterminated: bool, why: str) -> list[Any]:  # noqa: FBT001
+    def _malformed(self, owner: str | None, at: dict[str, int], raw: Any, why: str, *,
+                   unterminated: bool) -> list[Any]:
         if owner is None and not self.helpers and self.agent_id is not None:
             return []
         return [Malformed(harness=COPILOT, session_id=self.session_id, agent_id=owner,
@@ -236,8 +239,6 @@ class Mapper:
                                is_error=(data["success"] is False
                                          if isinstance(data.get("success"), bool)
                                          else UNKNOWN))]
-        elif kind == "session.usage_record":
-            return [self._request(data, common)]
         elif kind == "assistant.turn_start":
             return [Marker(**common, marker="turn_start", fields={})]
         elif kind == "assistant.turn_end":
@@ -260,11 +261,15 @@ class Mapper:
             return [Other(**common, recognised=True)]
         return [Unmapped(**common, keys=names(entry), meta=metadata(entry))]
 
-    def _request(self, data: dict[str, Any], common: dict[str, Any]) -> Any:
+    def _request(self, data: dict[str, Any], common: dict[str, Any], line_raw: Any, *,
+                 unterminated: bool) -> Any:
+        """A usage record's request; one with no model is malformed, holding the line as
+        every malformed record does: its bytes, or its object when `keep_raw` is on."""
         usage = data.get("usage")
         model = usage.get("model") if isinstance(usage, dict) else None
         if not isinstance(model, str) or not model:
-            return Malformed(**common, why=BAD_STRUCTURE)
+            return Malformed(**{**common, "raw": line_raw}, unterminated=unterminated,
+                             why=BAD_STRUCTURE)
         accounting = usage.get("accounting")
         request_id = (accounting.get("usageId")
                       if isinstance(accounting, dict) else None)
@@ -298,7 +303,7 @@ def _result(data: dict[str, Any]) -> str:
     return ""
 
 
-def workspace_name(folder: str | Path) -> str | None:
+def workspace_name(session_dir: str | Path) -> str | None:
     """The `name` a session's `workspace.yaml` gives, read as one plain line: a line
     `name: <value>` at the left edge whose value is a plain one-line YAML value. None when
     the file can't be read or holds no such line, and when the value is quoted, empty,
@@ -306,7 +311,7 @@ def workspace_name(folder: str | Path) -> str | None:
     to an indented next line: no YAML parser is used, so such a value gives no title
     rather than a wrong one."""
     try:
-        with open(Path(folder) / "workspace.yaml", "rb") as fh:
+        with open(Path(session_dir) / "workspace.yaml", "rb") as fh:
             data = fh.read(WORKSPACE_MAX_BYTES + 1)
     except OSError:
         return None
