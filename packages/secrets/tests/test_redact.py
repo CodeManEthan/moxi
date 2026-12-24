@@ -688,6 +688,20 @@ def test_a_github_value_is_replaced_to_the_end_of_its_run(engine_name, strict):
     assert redact(text, ("credentials",), strict=strict) == ph("github-pat") + " end"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_long_run_after_a_token_is_replaced_and_what_follows_its_break_stays(engine_name,
+                                                                              strict):
+    token = "ghp_" + corpus.chars(corpus.rng(90), 36)
+    # Short enough that the fallback's strict broad scan stays well inside its deadline.
+    after = " " + "b" * 2000 + "\nthe next line"
+    text = "a" * 200 + token + "b" * 2000 + after
+    assert redact(text, ("credentials",), strict=strict) == \
+        "a" * 200 + ph("github-pat") + after
+    out = redact(text, GITLEAKS, strict=strict)
+    assert out.endswith(after) and "b" * 9 not in out[:-len(after)]
+    assert not _slices_left(token, out)
+
+
 def test_a_long_value_is_replaced_to_the_end_of_its_run(engine_name):
     value = "ab01" * 400
     text = "api_key=" + value + '"'
