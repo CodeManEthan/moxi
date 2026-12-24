@@ -971,6 +971,8 @@ def test_lead_answers_then_a_commit_asks_again(opened):
     tree.commit("more.txt", "more work")
     [gate] = gate_12(path)
     assert "the lead's answer" in gate.unmet.reason
+    assert f"a new answer of the lead's at {tree.rev()[:7]} is owed" in gate.unmet.reason
+    assert "re-check" not in gate.unmet.reason
     fixes.fix(ROUND, "B1." + FINDING, [tree.rev()], no_behaviour_change=True, by="planner")
     assert gate_12(path) == []
 

@@ -182,26 +182,28 @@ def marked_commits(state: states.State, build: builds.Build) -> frozenset[str]:
 def since_uncovered(state: states.State, build: builds.Build, *, tip: str | None,
                     head: str | None, since: tuple[str, ...] | None,
                     covered: Iterable[str] = (),
-                    whose: str = "the verdict") -> str | None:
+                    whose: str = "the verdict",
+                    owed: str = "a re-check") -> str | None:
     """Why the commits from `head` to `tip` are not covered, or None when they are.
 
     They are covered when every one of `since` (as git gave them, from `head` to `tip`)
     is a commit a lead's mark of `build` named or one of `covered`, the commits a merge
     of the target into the branch brought that the drift rule accepts. `whose` names
-    what was given at `head`. `since` None means git could not give them. A lead's
-    done-when answer counts by this same reading."""
+    what was given at `head`, and `owed` what the tip needs in its place. `since` None
+    means git could not give them. A lead's done-when answer counts by this same
+    reading."""
     if tip is None:
         return f"{build.stage} has no tip to read"
     if since is None:
         return (f"the commits from {str(head)[:7]} to {tip[:7]} can't be read "
-                "from git: a re-check at the tip is owed")
+                f"from git: {owed} at the tip is owed")
     known = marked_commits(state, build) | frozenset(covered)
     left = [one for one in since if one not in known]
     if not left:
         return None
     return (f"{len(left)} commit{'' if len(left) == 1 else 's'} since {whose} at "
             f"{str(head)[:7]} {'is' if len(left) == 1 else 'are'} neither named by "
-            "a lead's mark nor a merge of the target the drift rule accepts: a re-check "
+            f"a lead's mark nor a merge of the target the drift rule accepts: {owed} "
             f"at {tip[:7]} is owed, reading {head}..{tip}")
 
 

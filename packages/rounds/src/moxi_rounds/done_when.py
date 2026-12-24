@@ -617,7 +617,8 @@ def _lead_said(state: states.State, build, *, tip: str | None,
     else:
         since, covered = pair
     return findings.since_uncovered(state, build, tip=tip, head=head, since=since,
-                                    covered=covered, whose="the lead's answer")
+                                    covered=covered, whose="the lead's answer",
+                                    owed="a new answer of the lead's")
 
 
 # -- the lead's answer -------------------------------------------------------------------
