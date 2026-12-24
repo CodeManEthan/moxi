@@ -939,6 +939,11 @@ def test_past_the_end_the_next_run_goes_on_with_nobody_acting(on, tmp_path):
     '{"entries": [{"until": "soon", "by": {}, "at": 1, "why": ""}]}',
     '{"entries": [{"until": true, "by": {}, "at": 1, "why": ""}]}',
     '{"entries": [{"until": Infinity, "by": {}, "at": 1, "why": ""}]}',
+    pytest.param('{"entries": [{"until": 1' + "0" * 400 + ', "by": {}, "at": 1, "why": ""}]}',
+                 id="until-too-large"),
+    pytest.param('{"entries": [{"until": null, "by": {}, "at": 1' + "0" * 400
+                 + ', "why": ""}]}', id="at-too-large"),
+    pytest.param("[" * 200000, id="nested-too-deep"),
     '{"entries": [{"by": {}, "at": 1, "why": ""}]}',
     '{"entries": [{"until": null, "by": {"comms": 1}, "at": 1, "why": ""}]}',
     '{"entries": [{"until": null, "by": {}, "at": "now", "why": ""}]}',

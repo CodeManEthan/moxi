@@ -341,8 +341,15 @@ def pause_entries(data: bytes | str) -> list[dict]:
     """The entries of a pause record's text, each checked. Raises `ValueError` naming
     what is wrong: text that is not JSON, no `entries` list, or an entry whose `until`
     is neither null nor a number, whose `at` is not a number, whose `by` is not a table
-    of strings or whose `why` is not a string."""
-    record = json.loads(data)
+    of strings or whose `why` is not a string. Text nested too deep to read, and a number
+    too large for a time, are such text too."""
+    try:
+        return _checked(json.loads(data))
+    except RecursionError:
+        raise ValueError("it is nested too deep") from None
+
+
+def _checked(record: object) -> list[dict]:
     if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
         raise ValueError('it is not {"entries": [...]}')
     for i, entry in enumerate(record["entries"]):
@@ -365,8 +372,11 @@ def pause_entries(data: bytes | str) -> list[dict]:
 def _number(value: object) -> bool:
     import math
 
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value))
+    try:
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value))
+    except OverflowError:  # an integer past the largest float
+        return False
 
 
 def is_paused(entries: list[dict], at: float) -> bool:
