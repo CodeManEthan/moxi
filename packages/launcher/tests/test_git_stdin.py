@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from moxi_launcher import brief_text, forkbase, rotation
+from moxi_launcher import brief_text, forkbase, queue, rotation, seed, tick
 
 
 @pytest.fixture
@@ -49,4 +49,29 @@ def test_a_fork_base_common_dir_starts_git_with_stdin_closed(repo, git_calls):
 
 def test_a_fork_base_ref_commit_starts_git_with_stdin_closed(repo, git_calls):
     assert rotation.ref_commit(str(repo), "HEAD") is None
+    _all_closed(git_calls)
+
+
+def test_a_trust_roots_git_starts_with_stdin_closed(repo, git_calls):
+    assert seed.trust_root(repo) == repo.resolve()
+    _all_closed(git_calls)
+
+
+def test_a_trust_readings_common_dir_starts_git_with_stdin_closed(repo, git_calls):
+    assert seed._common_dir(repo) == (repo / ".git").resolve()
+    _all_closed(git_calls)
+
+
+def test_the_queues_worktree_question_starts_git_with_stdin_closed(repo, git_calls):
+    assert queue._in_git(str(repo))
+    _all_closed(git_calls)
+
+
+def test_the_count_of_uncommitted_paths_starts_git_with_stdin_closed(repo, git_calls):
+    assert tick.uncommitted(str(repo)) == (0, [])
+    _all_closed(git_calls)
+
+
+def test_the_ticks_other_git_reads_start_git_with_stdin_closed(repo, git_calls):
+    assert tick._git(str(repo), "rev-parse", "--is-inside-work-tree") == "true"
     _all_closed(git_calls)
