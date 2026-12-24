@@ -1204,13 +1204,9 @@ class _Tick:
                                       "is on")
                     return
                 if job.is_command:
-                    admission = self._admit(job)
-                    if admission is None:
-                        return
-                    self.lines.append(f"{job.job_id}: launching command again with its "
-                                      "request id")
-                    self._admitted(admission, self._start_command(job,
-                                                                  request_id=request_id))
+                    # A start, not a reap: guarded as the pick guards one.
+                    self._guarded("command", job, self._start_again, job, None,
+                                  request_id)
                     return
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
                 if job.settings.get("base") and not self.entries_read:
@@ -1228,11 +1224,8 @@ class _Tick:
                     # Not before the displacement pass, which may end it unstarted.
                     self.relaunch.append((job, item, request_id))
                     return
-                admission = self._admit(job)
-                if admission is None:
-                    return
-                self.lines.append(f"{job.job_id}: launching again with its request id")
-                self._admitted(admission, self._start(job, item, request_id=request_id))
+                self._guarded(f"start {item.harness}", job, self._start_again, job, item,
+                              request_id)
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                          env=self.env, at=self.at, limit=entry_limit,
@@ -1400,10 +1393,27 @@ class _Tick:
         """Launch base job `job`, found `launching` with no launch row, again with its
         request id, unless the displacement pass ended it."""
         now = queue_store.get(self.conn, job.seq)
-        if now is not None and now.state == "launching" \
-                and (admission := self._admit(now)) is not None:
-            self.lines.append(f"{job.job_id}: launching again with its request id")
-            self._admitted(admission, self._start(now, item, request_id=request_id))
+        if now is not None and now.state == "launching":
+            self._start_again(now, item, request_id)
+
+    def _start_again(self, job: queue_store.Job, item: rotation.Entry | None,
+                     request_id: str) -> queue_store.Job | None:
+        """Launch `job`, found `launching` with no launch row, again with its request id
+        once the memory gate admits it: an agent job on `item`, a command job (`item`
+        None) on the command lane. The gate's admission is freed when the start raises."""
+        admission = self._admit(job)
+        if admission is None:
+            return None
+        self.lines.append(f"{job.job_id}: launching "
+                          + ("command " if item is None else "")
+                          + "again with its request id")
+        try:
+            started = (self._start_command(job, request_id=request_id) if item is None
+                       else self._start(job, item, request_id=request_id))
+        except BaseException:
+            self._admitted(admission, None)
+            raise
+        return self._admitted(admission, started)
 
     def _held_waits(self, job: queue_store.Job, holds: list[str],
                     stalled: list[tuple[queue_store.Job, list[str]]]) -> None:

@@ -238,3 +238,40 @@ def test_the_reminder_of_a_job_put_aside_says_put_aside(usage, brief, tmp_path,
     assert "remains put aside after 60 minutes" in reminder[0]
     assert "by hand" not in reminder[0]
     assert "moxi launcher queue release bad" in reminder[0]
+
+
+class BrokenAdapter(Launcher):
+    """The launcher's `launch`, raising for each launch of the jobs in `bad`, as an
+    adapter that won't load does for every job of its harness."""
+
+    def __init__(self, bad: set[str]) -> None:
+        super().__init__()
+        self.bad = bad
+
+    def __call__(self, request, *, env=None):
+        if request.queue_job in self.bad:
+            raise RuntimeError("the claude adapter won't load")
+        return super().__call__(request, env=env)
+
+
+def test_a_broken_adapter_beside_a_running_job_of_another_harness_fails_the_pass(
+        usage, brief, tmp_path):
+    write_rotation(("a1", "claude", 2), ("b1", "codex", 2))
+    add(brief, tmp_path, "--id", "x1", "--notify", "lead-x", "--harness", "codex")
+    add(brief, tmp_path, "--id", "c1", "--notify", "lead-c1", "--harness", "claude")
+    add(brief, tmp_path, "--id", "c2", "--notify", "lead-c2", "--harness", "claude")
+    broken = BrokenAdapter({"c1", "c2"})
+    for _ in range(3):
+        done = tick.tick(room_api=usage, teller=None, launch=broken)
+        # From the second pass on, c1 and c2 are launched again from the reap: still
+        # the claude start, which no job got through.
+        assert done.data["outcome"] == "raised"
+        assert done.data["fault"]["step"] == "start claude"
+    assert tick.read_stamp()["failed_passes"] == 3
+    assert find("x1").state == "running"
+    for job_id in ("c1", "c2"):
+        job = find(job_id)
+        assert job.state == "launching"
+        assert job.settings["faults"]["step"] == "start claude"
+        assert job.settings["faults"]["others_through"] is False
+        assert notices_of(job_id) == []
