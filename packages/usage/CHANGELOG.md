@@ -6,10 +6,11 @@
   on disk: in `STATE/usage/stop/<harness>-<session_id>.heads`, and in `heads` beside an
   agent's markers. The sweeps that delete latches and markers delete them. A run without
   the switch gets no file.
-- The stop decides the hard mark from the record before `HEAD` is read, and starts no git once
-  it is passed. A git asked for `HEAD` answers within 0.4 s of the check's start or is ended.
-  A `HEAD` that isn't known leaves the reads and baselines as they are, and the next call
-  reads it again.
+- The stop and a ceiling scope decide the hard mark from the record before `HEAD` is read,
+  and start no git once it is passed. A git asked for `HEAD` answers within the check's own
+  time or is ended: 0.4 s after the stop's check began, 1.6 s after a ceiling scope's. A
+  `HEAD` that isn't known leaves the reads and baselines as they are, and the next call reads
+  it again.
 - The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
   file), so a check that is a process of its own loads it before the judge's time starts.
 - The stop and a ceiling scope read the model table once for each call they judge, not once

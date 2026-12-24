@@ -34,6 +34,8 @@ SESSION = "0190b000-0000-7000-8000-0000000004c1"
 AGENT = "a0190b00000004c1"
 THREAD = "0190c000-0000-7000-8000-0000000004c2"
 MODEL = "claude-opus-5-5"
+#: The ceiling's own limit for a git asked for HEAD, which the `worktree` fixture lengthens.
+HEAD_READ_S = ceiling.HEAD_READ_S
 WARN, HARD = 100_000, 150_000
 THRESHOLDS = f"[ceiling]\nwarn_tokens = {WARN}\nhard_tokens = {HARD}\n"
 NOW = 1793400000.0
@@ -387,6 +389,8 @@ def worktree(tmp_path, monkeypatch):
     empty.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # What a read of HEAD decides is tested here, not how soon a busy machine's git answers.
+    monkeypatch.setattr(ceiling, "HEAD_READ_S", 30.0)
     work = tmp_path / "work"
     work.mkdir()
     git(work, "init", "-q")
@@ -441,6 +445,45 @@ def test_a_scope_with_the_switch_and_no_commit_latches_nothing(tmp_path, worktre
     assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
 
 
+def test_a_scopes_hard_mark_is_decided_before_git_is_asked(
+        tmp_path, worktree, monkeypatch):
+    from moxi_usage import stop
+
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
+    past = 6 * scope_at("1x")
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_x", past, worktree)), turns.Deny)
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_y", 9_000, worktree)), turns.Deny)
+
+
+def test_a_scope_whose_git_gives_no_answer_judges_within_its_time_and_keeps_its_baseline(
+        tmp_path, worktree, monkeypatch):
+    from moxi_usage import guards, stop
+
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_x", crossing, worktree)),
+                      turns.Allow)
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "slice")
+    real, limits = stop.read_head, []
+    monkeypatch.setattr(ceiling, "HEAD_READ_S", HEAD_READ_S)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, limit: limits.append(limit))
+    got = ceiling.judge(scoped_call(a, "toolu_y", crossing + 100, worktree))
+    assert not isinstance(got, turns.Deny)
+    [limit] = limits
+    assert 0 < limit < HEAD_READ_S < guards.CEILING_DEADLINE_MS / 1000
+    monkeypatch.setattr(ceiling, "HEAD_READ_S", 30.0)
+    monkeypatch.setattr(stop, "read_head", real)
+    assert isinstance(ceiling.judge(scoped_call(a, "toolu_z", crossing + 200, worktree)),
+                      turns.Deny)
+
+
 def test_a_scopes_commit_switch_holds_with_a_process_for_each_call(tmp_path, worktree):
     root = tmp_path / "round"
     root.mkdir()
@@ -489,7 +532,7 @@ def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monke
     write_config(scope_config(default=True, at_commit=True))
     quoted = f"Someone quoted Brief for round x, stage N4, role build; round folder {tmp_path}"
     a = scoped(tmp_path, prompt=quoted)
-    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
     assert ceiling.judge(scoped_call(a, "toolu_x", 50_000, str(tmp_path))) is None
 
 

@@ -40,7 +40,9 @@ matched agent takes the row's `warn_at` and `stop_at`, `<k>x` multiples turned i
 tokens from its own calls, latches at a request past `stop_at` or a compaction past
 `warn_at`, and with the row's `stop_at_commit` at its first commit after `warn_at`, read
 as the stop guard reads it (`moxi_usage.stop.CommitWatch`) from the agent's own record
-and the `HEAD` of the folder each of its calls runs in. For a model the table can't price
+and the `HEAD` of the folder each of its calls runs in. The record is read first: where
+it latches the agent no git is started, and a git with no answer is ended `HEAD_READ_S`
+after the check began. For a model the table can't price
 both marks are estimates (`moxi_usage.estimates`), as the stop's are: the warning and each
 refusal end with the sentence that says so, and the hard marker keeps what the mark
 rested on under `ESTIMATE_KEY`, so a later refusal says the same. Grok writes no priced
@@ -92,6 +94,9 @@ WARN, HARD = "warn", "hard"
 #: The file beside the markers that keeps a scope's commit switch's reads
 #: (`moxi_usage.stop.CommitWatch`).
 HEADS = "heads"
+#: The seconds from the start of a scope's check in which a git asked for `HEAD` answers
+#: or is ended: less than the guard's own bound (`moxi_usage.guards`).
+HEAD_READ_S = 1.6
 #: A scope's marker's key for what an estimated mark rested on.
 ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
@@ -543,34 +548,65 @@ def _deny(reason: str):
 
 def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                 agent_id: str, env, where) -> dict | None:
-    """Read a scoped agent's own prompt and live restart-point marks; None while its
-    record isn't written yet (`_agent_source`), holds no request, or names no scope.
-    The reading's `fault` says why a mark can't be worked out, else None. Raises what a
-    read of the record raises."""
+    """Read a scoped agent's own prompt and live restart-point marks, then `HEAD` where
+    the scope's commit switch needs it; None while its record isn't written yet
+    (`_agent_source`), holds no request, or names no scope. The reading's `fault` says
+    why a mark can't be worked out, else None. Raises what a read of the record raises."""
+    import time
+
+    head_by = time.monotonic() + HEAD_READ_S
+    has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
+
+    def switched() -> bool:
+        return has_switched_scope and (agent.scope.stop_at_commit if agent.scope is not None
+                                       else not agent.scope_checked)
+
+    if switched():
+        from .stop import CommitWatch
+
+        agent.commits = agent.commits or CommitWatch(
+            None if where is None else os.path.join(where, HEADS),
+            lambda: _make_dir(where, r, env=env))
+    reading = None
+    try:
+        reading = _scope_record(agent, call, r, harness, session_id, agent_id, env, where,
+                                calls=has_switched_scope)
+    finally:
+        # Without a reading the record may show this call later, so its read is kept.
+        if (agent.commits is not None and switched() and agent.latched is None
+                and not (reading and _past_hard(reading))):
+            from .stop import read_head
+
+            head = read_head(getattr(call, "cwd", None), head_by - time.monotonic())
+            agent.commits.before_call(getattr(call, "tool_use_id", None), head)
+            if reading is not None:
+                reading["committed"] = agent.commits.record_head(head)
+    return reading
+
+
+def _past_hard(reading: dict) -> bool:
+    """Whether the record alone latches the agent."""
+    return reading["hard"] is not None and (reading["hard_crossed"] or reading["compacted"]
+                                            or reading["current"] >= reading["hard"])
+
+
+def _scope_record(agent: _Agent, call, r: Rules, harness: str, session_id: str,
+                  agent_id: str, env, where, *, calls: bool) -> dict | None:
+    """`_scope_read`'s reading from the record alone, `committed` False. With `calls` the
+    record's tool calls are read too, for the commit switch."""
     from moxi_sessions import api as sessions
 
     from . import thresholds
     from .mark import bound_thresholds
     from .stop import _table as model_table
 
-    has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
-    watch, head = None, None
-    if has_switched_scope and (agent.scope.stop_at_commit if agent.scope is not None
-                   else not agent.scope_checked):
-        from .stop import CommitWatch, read_head
-
-        watch = agent.commits = agent.commits or CommitWatch(
-            None if where is None else os.path.join(where, HEADS),
-            lambda: _make_dir(where, r, env=env))
-        head = read_head(getattr(call, "cwd", None))
-        watch.before_call(getattr(call, "tool_use_id", None), head)
     source = agent.source
     if source is None:
         source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id,
                                               seen=_seen(agent, where))
     if source is None:
         return None
-    kinds = ("marker", "message", "request") + (("tool_call",) if has_switched_scope else ())
+    kinds = ("marker", "message", "request") + (("tool_call",) if calls else ())
     batch = sessions.records_since(source, agent.cursor, kinds=kinds)
     if batch.reset:
         agent.cursor = None
@@ -692,8 +728,6 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     point = point_for(scope)
     warn = point.marks[scope.warn_at].tokens
     hard = point.marks[scope.stop_at].tokens
-    committed = (scope.stop_at_commit and agent.commits is not None
-                 and agent.commits.record_head(head))
     kept = None
     if point.estimate is not None and point.estimate.words is not None:
         from .estimates import record
@@ -707,7 +741,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                  f"{point.marks[missing].reason}")
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
-            "committed": committed, "model": point.model, "estimate": kept,
+            "committed": False, "model": point.model, "estimate": kept,
             "fault": fault}
 
 
@@ -791,8 +825,7 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         return _wrap_up(call, r, agent.latched[1], None, scope=scope,
                         handoff_root=agent.handoff_root, estimate=agent.estimate)
     kept = reading.get("estimate")
-    if hard is not None and (reading["hard_crossed"] or reading["compacted"]
-                             or reading["committed"] or current >= hard):
+    if _past_hard(reading) or hard is not None and reading["committed"]:
         body = {"growth": growth, "current": current, "baseline": agent.baseline,
                 "at": now, "scope": scope.name}
         if kept is not None:
