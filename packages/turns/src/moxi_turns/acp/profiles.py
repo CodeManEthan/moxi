@@ -244,6 +244,10 @@ class Profile:
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
     self_start: bool = False
+    #: Whether Cancel can't stop a turn the agent began: `session/cancel` ends only a
+    #: prompt in flight, so the agent's own work goes on. On such a turn the chat says so
+    #: in one line at its first Cancel, and that Release ends the turn.
+    cancel_spares_own_work: bool = False
     #: The update that ends a turn the agent began, by its `sessionUpdate`.
     idle_signal: str | None = None
     #: The notification `idle_signal` comes in, when it is not `session/update`.

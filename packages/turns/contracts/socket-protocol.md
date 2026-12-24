@@ -1107,7 +1107,8 @@ subagent's call still open when the prompt's response comes, or when a turn the 
 is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
 it says neither that the call finished nor that it runs, and a later update for the call
 changes it again), `interaction` (the whole interaction
-record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel`, `goes-on` or `release`;
+or `retry`,
 one line for a failed model request the harness retries, whose `state` is `retrying`,
 then `retried` once the retry is under way, or `ended` when the prompt's response, or the
 release of a turn the agent began, came
@@ -1127,7 +1128,10 @@ offers it.
 
 `cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
 command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
-or `refused` when no turn is open. The turn ends when the agent's prompt ends.
+or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
+the agent began that the harness's cancel can't stop (OpenCode 2), its work goes on: the
+first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
+ends the turn.
 `turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
 signal when it is idle, and answers `{taken}`, false when that turn is not open.
 
