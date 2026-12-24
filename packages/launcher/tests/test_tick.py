@@ -3386,7 +3386,18 @@ def test_a_stall_is_told_once_per_cause_whatever_usage_says(usage, brief, tmp_pa
     usage.why[HARNESS_A] = "5h at 97%"
     run_tick(usage, comms=comms, at=start + timedelta(minutes=62))
     assert [t for _, _, t in comms.sent] == [
-        "queue: j: 1 job(s) wait on a1: 5h at 95% (room expected 14:20)."]
+        "queue: j: 1 job(s) wait on a1: 5h at 95% (room expected 14:20), and the queue "
+        "starts the job by itself then."]
+
+
+def test_a_stall_on_busy_run_slots_says_so_and_not_full():
+    """`full` is the lane's run slots, never an account: the notice says which, and a
+    no-room answer with no time promises no start."""
+    assert tick._stall_words("full a1") == "a1: all of a1's run slots are busy"
+    assert tick._stall_words("no-room a1: 5h at 95%") == "a1: 5h at 95%"
+    assert tick._stall_words("no-room a1: 5h at 95% (room expected 14:20)") == (
+        "a1: 5h at 95% (room expected 14:20), and the queue starts the job by itself then")
+    assert tick._stall_words("row-refused a1: model") == "a1: row-refused: model"
 
 
 def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, brief,

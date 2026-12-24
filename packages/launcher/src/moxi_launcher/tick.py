@@ -2800,14 +2800,22 @@ def cause(reasons: Sequence[str]) -> list[str]:
 
 
 def _stall_words(reason: str) -> str:
+    """A stall reason in a reader's words: `full` says the lane's run slots are busy
+    (not that an account is used up), and a no-room answer that expects room at a time
+    says the queue starts the job then by itself."""
     code, _, rest = reason.partition(" ")
     if code == round_step.NO_TIER_MODEL:
         return f"{rest}: {code}"
-    if code in ("no-room", "row-refused"):
+    if code == "no-room":
         name, _, why = rest.partition(": ")
-        return f"{name}: {why}" if code == "no-room" else f"{name}: row-refused: {why}"
+        later = (", and the queue starts the job by itself then"
+                 if why.endswith(")") and " (room expected " in why else "")
+        return f"{name}: {why}{later}"
+    if code == "row-refused":
+        name, _, why = rest.partition(": ")
+        return f"{name}: row-refused: {why}"
     if code == "full":
-        return f"{rest}: full"
+        return f"{rest}: all of {rest}'s run slots are busy"
     if code == "harness-not-in-rotation":
         return f"{rest}: harness-not-in-rotation"
     return reason

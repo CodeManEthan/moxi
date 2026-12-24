@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The queue's stall notice says "all of LANE's run slots are busy" where it said "LANE:
+  full", which read as a used-up account, and a wait for room that names a time adds
+  that the queue starts the job by itself then. `queue list` still shows `full LANE`.
 - Checking the words passed on to a harness no longer grows with each flag that takes a
   value and is followed by another flag: 40 such flags took about 2.9 GB, and 42 ran out
   of 4 GB. The issues it finds are the same.
