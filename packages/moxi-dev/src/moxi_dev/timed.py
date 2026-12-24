@@ -162,6 +162,11 @@ def _git(root: Path, *args: str) -> str | None:
     return answer.line if answer.ok else None
 
 
+def _place(root: Path, *args: str) -> str | None:
+    """`gitcalls.place`, with a `TimedError` for what isn't an answer."""
+    return gitcalls.place(root, *args, refusal=_refusal("rev-parse", *args))
+
+
 def workspace_root(start: Path) -> Path | None:
     """The nearest directory up from `start` whose `pyproject.toml` declares the uv
     workspace."""
@@ -177,14 +182,14 @@ def workspace_root(start: Path) -> Path | None:
 
 def common_record_dir(root: Path) -> Path | None:
     """`<git common dir>/moxi-dev/timed` of the checkout at `root`, or None outside git;
-    `TimedError` where git gave no answer."""
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    `TimedError` where git didn't say."""
+    common = _place(root, "--path-format=absolute", "--git-common-dir")
     return Path(common) / "moxi-dev" / "timed" if common else None
 
 
 def find_tree(start: Path) -> Tree:
     """The tree a run measures from `start` (module doc)."""
-    top = _git(start, "rev-parse", "--show-toplevel")
+    top = _place(start, "--show-toplevel")
     if top is not None:
         root = Path(top)
         record_dir = common_record_dir(root)

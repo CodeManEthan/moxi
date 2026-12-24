@@ -3,7 +3,7 @@
 `ask` runs one git and returns its `moxi.git.Answer`. `read` is for a step that needs
 git's output: the answer when git exited 0, else the step's own error. `answered` is for a
 step that goes on where git says no: any answer git gave, and the step's error only when it
-gave none. `files` lists the files git knows, which most steps start from.
+gave none. `place` asks where the repository is, and None is a folder in none. `files` lists the files git knows, which most steps start from.
 
 Three things are the same for every call:
 
@@ -55,6 +55,14 @@ def answered(root: str | os.PathLike, *args: str,
     return answer if answer.answered else _ok(answer, refusal)
 
 
+def place(root: str | os.PathLike, *args: str, refusal: Refusal | None = None) -> str | None:
+    """What `git rev-parse <args>` says about where `root`'s repository is, without its line
+    end, or None when `root` is in no repository. Any other failure raises as `read` does,
+    a repository git refuses to read among them."""
+    answer = ask(root, "rev-parse", *args, tell_no_repo=True)
+    return None if answer.state == git.NO_REPO else _ok(answer, refusal).line
+
+
 def _ok(answer: git.Answer, refusal: Refusal | None) -> git.Answer:
     if not answer.ok:
         if refusal is not None:
@@ -94,6 +102,7 @@ __all__ = [
     "answered",
     "ask",
     "files",
+    "place",
     "read",
     "words",
     # keep-sorted end

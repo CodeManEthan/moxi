@@ -1269,6 +1269,15 @@ def test_only_git_s_word_makes_a_tree_one_outside_git(tmp_path, monkeypatch):
         timed.find_tree(root)
 
 
+def test_a_repository_git_refuses_to_read_is_not_a_tree_outside_git(repo):
+    put(repo / timed.TREE_TIMED_DIR / timed.COMMIT_JSON, {"commit": SHA1})
+    git(repo, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(timed.TimedError, match="^git rev-parse --show-toplevel: "):
+        timed.find_tree(repo)
+    with pytest.raises(timed.TimedError, match="^git rev-parse --path-format=absolute "):
+        timed.common_record_dir(repo)
+
+
 def test_the_record_s_verbs_say_a_silent_git_and_need_none_with_record_dir(
         repo, host, rec, monkeypatch, capsys):
     monkeypatch.chdir(repo)

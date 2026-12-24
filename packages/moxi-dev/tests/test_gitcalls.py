@@ -163,6 +163,22 @@ def test_answered_gives_a_no_and_raises_only_without_an_answer(repo, tmp_path, m
     assert seen == [git.TIMED_OUT, git.FAILED, git.NOT_RUN]
 
 
+def test_a_place_is_none_only_in_no_repository(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    top = ("--show-toplevel",)
+    assert Path(gitcalls.place(repo / "sub", *top)).samefile(repo)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert gitcalls.place(plain, *top) is None
+    # A format no git knows: the repository is there, and git refuses to read it.
+    run_git(repo, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(subprocess.CalledProcessError):
+        gitcalls.place(repo, *top)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    with pytest.raises(StepError):
+        gitcalls.place(plain, *top, refusal=lambda answer: StepError(answer.state))
+
+
 def test_words_are_all_git_wrote_or_why_it_gave_no_answer():
     def words(state, code, err):
         return gitcalls.words(git.Answer(("git",), state, code, b"", err, 600.0))

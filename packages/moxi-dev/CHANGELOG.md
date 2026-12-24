@@ -8,6 +8,8 @@
   stand on a check rounds recorded, or read as a tree outside git, a tree with no changes,
   or a base from before the shown-time step. A package git gave no answer about runs its
   suite, and the output says why. `timed take --record-dir` needs no git.
+- `moxi-dev timed`, `timed show`, `timed take` and the durations record say git's words for a
+  repository git refuses to read, where they took the folder for one outside git.
 - `moxi-dev timed` exits 2 with git's words when git can't list the tree's changes, where
   it kept the run as the commit's.
 - `moxi-dev check`, `contract` and `precheck` run git through the core, with a limit of

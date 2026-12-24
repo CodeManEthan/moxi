@@ -3132,6 +3132,14 @@ def test_outside_git_there_are_no_records_and_a_silent_git_is_not_outside(
         durations.records_dir(repo)
 
 
+def test_a_repository_git_refuses_to_read_is_not_outside_git(tmp_path):
+    from moxi_dev import durations
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(durations.DurationsError, match="^git rev-parse --path-format=absolute "):
+        durations.records_dir(tmp_path)
+
+
 def test_a_silent_git_costs_the_record_or_the_delta_and_says_so(ignoring, silent, capsys,
                                                                  monkeypatch):
     on_main(ignoring, "packages/moxi/a.py", {"cache": [5.0]})

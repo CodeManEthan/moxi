@@ -138,21 +138,26 @@ def summarize(runs: Mapping[str, PackageRun]) -> Summary:
 
 
 class DurationsError(Exception):
-    """git gave no answer about the records or their commits; the message says why."""
+    """git didn't say where the records are or which commits they are of; the message says
+    why."""
+
+
+def _refusal(*args: str) -> gitcalls.Refusal:
+    return lambda answer: DurationsError(f"git {' '.join(args)}: {gitcalls.words(answer)}")
 
 
 def _git(root: Path, *args: str) -> str | None:
     """git's output without its line end, None where git said no; `DurationsError` where
     it gave no answer."""
-    answer = gitcalls.answered(root, *args, refusal=lambda answer: DurationsError(
-        f"git {' '.join(args)}: {gitcalls.words(answer)}"))
+    answer = gitcalls.answered(root, *args, refusal=_refusal(*args))
     return answer.line if answer.ok else None
 
 
 def records_dir(root: Path) -> Path | None:
     """`<git common dir>/moxi-dev/durations` of the checkout at `root`, None outside git;
-    `DurationsError` where git gave no answer."""
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    `DurationsError` where git didn't say."""
+    where = ("--path-format=absolute", "--git-common-dir")
+    common = gitcalls.place(root, *where, refusal=_refusal("rev-parse", *where))
     return Path(common) / "moxi-dev" / "durations" if common else None
 
 
