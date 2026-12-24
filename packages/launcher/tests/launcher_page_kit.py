@@ -44,6 +44,10 @@ HARNESSES = ("claude", "codex")
 
 FAKE = """
 import json, os, sys, time
+if sys.argv[1:2] == ["plugin"]:
+    if sys.argv[2:] == ["list", "--json"]:
+        print("[]", flush=True)
+    sys.exit(0)
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 pid = os.getpid()
 with open(os.path.join({seen!r}, "%d.json" % pid), "w") as fh:
@@ -65,7 +69,12 @@ class Harness:
     an empty `<pid>.done` mark beside it (never renaming the record), prints one line and
     exits 0: at once, or with `stay` after `STAY_S` or when killed, as a session in a real
     slot must keep running past the launcher's startup watch. `runs` lists `*.done` and
-    reads only the record beside each mark."""
+    reads only the record beside each mark.
+
+    A `plugin` command is no session: it exits 0 at once, `stay` or not, and records
+    nothing, so `runs` holds sessions alone. `plugin list --json`, which turns' setup reads
+    before a session starts, prints an empty list. turns runs it in a session of its own,
+    so one that stayed would outlive the test's shell."""
 
     def __init__(self, root: Path, *, stay: bool = False):
         self.bin = root / "bin"
