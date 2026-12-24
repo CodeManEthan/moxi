@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- usage's new `session-facts` component tells Home how full each recent session's context
+  is: by session claim, one `context` figure, tokens over the window with the 1x mark as
+  its tick, and no fact where the context or window is not known. It needs the moxi-ui
+  released with it, which reads facts' figures.
 - The index's worker processes start the same way from every folder.
 - The stop's commit switch reads `HEAD` through the core's git call (`moxi.git`), within
   the same 2 seconds. The folder a tool call runs in now decides which repository is read,

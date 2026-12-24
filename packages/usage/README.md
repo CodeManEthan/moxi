@@ -1917,6 +1917,28 @@ builds or migrates nothing itself. Days are the page server's days in the shown 
 asked. The page only reads and shows; it changes no setting and runs no command but the
 pass.
 
+### Sessions' context on Home
+
+usage's `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)
+tells Home how full each recent session's context is. It draws nothing. It sends what
+ui's `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for
+each session with a request in the last 24 hours (`/api/sessions`, the 200 started last),
+keyed by the session's claim, `<harness>/<session id>`, with one figure, `context`: the
+newest request's whole prompt in tokens over its window, and the session's own 1x
+restart-point mark as its `tick`:
+
+```json
+{"facts": [{"key": "claude/<session id>",
+            "figures": [{"label": "context", "value": 82000, "max": 200000, "tick": 120000}]}]}
+```
+
+A session whose context or window is not known has no fact, never a 0, and one with no
+1x mark has no `tick`. usage names no limit: where a session's own limit sits is the
+launcher's to say. The component reads only usage's own `/api/sessions`: when it is placed
+and every minute, and nothing while the page is hidden. A read that fails or is refused
+reports null, and the rows draw as they do without usage. On the phone it reads nothing
+and reports nothing, since that route is not the gateway's.
+
 ## In the Claude apps
 
 With its `connector` extra (`moxi install usage --with connector`), usage gives the
