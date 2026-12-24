@@ -2127,9 +2127,10 @@ def _act_parsers(verbs) -> None:
         allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
-                    "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. While watch.enabled is "
-                    "off it makes neither check. Either way it tells a launch's directors "
+                    "has stopped, and once more when it runs again, while "
+                    "watch.queue_stop is on (as shipped); tell a round's lead whose "
+                    "launched session went cold with work out, while watch.enabled is "
+                    "on. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
                     "session's cache, its directors, else the operator, once per "
                     "model, when its session runs on a model usage can't price, and "

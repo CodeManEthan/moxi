@@ -7,6 +7,8 @@ first fault, the launches and the passes in a row that failed, with exit 0 while
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from moxi import exit as codes
 
@@ -173,3 +175,23 @@ def test_one_fork_base_ask_that_breaks_holds_up_no_other(world, monkeypatch):  #
     assert base_job() is not None and base_job().settings["model"] == "sonnet"
     assert "opus" in {demand.model for demand in asked()}
     assert done.data["fault"] == {"step": "base", "words": "the opus table broke"}
+
+
+def test_the_stamp_keeps_when_the_failed_passes_began_and_what_they_launched():
+    def stamp(outcome, launched):
+        tick.write_stamp(SimpleNamespace(data={
+            "outcome": outcome, "enabled": True, "launched": ["j"] * launched,
+            "fault": {"step": "marks", "words": "w"}}))
+        return tick.read_stamp()
+
+    first = stamp("raised", 1)
+    assert (first["since"], first["launched_in_row"]) == (first["at"], 1)
+    second = stamp("raised", 0)
+    third = stamp("raised", 2)
+    assert second["since"] == third["since"] == first["at"]
+    assert (third["failed_passes"], third["launched"], third["launched_in_row"]) == \
+        (3, 2, 3)
+    clean = stamp("ticked", 1)
+    assert "since" not in clean and "launched_in_row" not in clean
+    again = stamp("raised", 0)
+    assert again["since"] == again["at"] and again["launched_in_row"] == 0

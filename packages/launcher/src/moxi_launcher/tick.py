@@ -7,7 +7,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
    that finds it held does nothing. A tick that took it writes `queue-tick.json` beside
    the launch log as it leaves (`{"at", "outcome", "enabled", "failed_passes"}`, and
-   for a failed pass `step`, `words` and `launched`, atomically; `write_stamp`), which
+   for a failed pass `step`, `words`, `launched`, `launched_in_row` and `since`,
+   atomically; `write_stamp`), which
    the launcher's watch reads to tell a tick that runs but never takes the lock, or
    whose passes fail. It says
    which entries in rotation have a preset run limit at or over their own `wall_clock_s`
@@ -776,9 +777,10 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
     for a failed pass, and for a tick that raised `error` with `done` None, else
     `ticked`), whether the switch was on, and `failed_passes`, the passes in a row that
     failed, read on from the stamp before it. A failed pass adds its first fault's
-    `step` and `words` (`tick` and the error's words for a tick that raised) and
-    `launched`, how many jobs it launched. A stamp that can't be written changes nothing
-    of the tick."""
+    `step` and `words` (`tick` and the error's words for a tick that raised),
+    `launched`, how many jobs it launched, `launched_in_row`, how many the failed passes
+    in a row launched, and `since`, when the first of them left. A stamp that can't be
+    written changes nothing of the tick."""
     data = dict(done.data) if done is not None else {}
     outcome = data.get("outcome") or "raised"
     body: dict[str, Any] = {"at": store.stamp(datetime.now(timezone.utc)),
@@ -792,9 +794,15 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None,
         fault = data.get("fault") if isinstance(data.get("fault"), Mapping) else {}
         words = fault.get("words") if done is not None or error is None \
             else _words(error) or type(error).__name__
+        launched = len(data.get("launched") or ())
+        earlier = before.get("launched_in_row", before.get("launched")) if count else 0
+        earlier = earlier if isinstance(earlier, int) and not isinstance(earlier, bool) \
+            else 0
+        since = before.get("since") or before.get("at") if count else None
         body.update({"failed_passes": count + 1,
                      "step": fault.get("step") or "tick", "words": words or "",
-                     "launched": len(data.get("launched") or ())})
+                     "launched": launched, "launched_in_row": earlier + launched,
+                     "since": since if isinstance(since, str) else body["at"]})
     try:
         files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
     except OSError:
