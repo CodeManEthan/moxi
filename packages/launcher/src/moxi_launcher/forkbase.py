@@ -150,8 +150,8 @@ def common_dir(path: str) -> str | None:
     its worktrees; None outside a repository or when git can't read it."""
     try:
         found = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"],
-                               capture_output=True, text=True, timeout=GIT_WAIT_S,
-                               check=False)
+                               capture_output=True, stdin=subprocess.DEVNULL, text=True,
+                               timeout=GIT_WAIT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     text = found.stdout.strip()
