@@ -395,6 +395,65 @@ def test_a_reuse_leaves_the_pace_clock_to_its_first_page(run, account_places, ad
     assert lines(account_places, "open")[-1].detail["reused"] is True
 
 
+@pytest.mark.parametrize(("listed", "comms"), [
+    (["writer"], "agent-x"),
+    (["writer"], ""),
+    (["writer@proj"], "writer"),
+    (["writer"], "writer@proj"),
+])
+def test_an_agents_open_off_the_profiles_agents_list_is_refused_and_logged(
+        run, account_places, added, agent_may_open, monkeypatch, listed, comms):
+    cli._write_profile(account_places, "work", agents=listed)
+    monkeypatch.setattr(caller, "comms_name", lambda: comms)
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "Nothing was opened" in err, err
+    assert f"profile work opens only for the agents its agents list names ({listed[0]})" \
+        in err
+    assert "[profiles.work] agents" in err and str(account_places.config_file) in err
+    assert agent_may_open == [] and stores.pinned(account_places, "work") is None
+    assert lock.read_open(account_places, "work") is None
+    refused = lines(account_places, "open")[-1]
+    assert (refused.result, refused.by, refused.url) == (
+        "refused", comms or audit.UNKNOWN, URL)
+    assert refused.detail["why"].startswith("profile work opens only for")
+
+
+@pytest.mark.parametrize(("listed", "comms"), [
+    ([], "agent-x"),
+    ([], ""),
+    (["agent-x"], "agent-x"),
+    (["writer", "agent-x@global"], "agent-x"),
+    (["agent-x@proj"], "agent-x@proj"),
+])
+def test_an_agent_the_profiles_agents_list_names_or_any_agent_for_an_empty_list_opens(
+        run, account_places, added, agent_may_open, monkeypatch, listed, comms):
+    cli._write_profile(account_places, "work", agents=listed)
+    monkeypatch.setattr(caller, "comms_name", lambda: comms)
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 1 and "stand-in supervisor" in err, err
+    assert len(agent_may_open) == 1
+
+
+def test_the_persons_open_isnt_held_to_the_agents_list(run, account_places, added,
+                                                      monkeypatch):
+    cli._write_profile(account_places, "work", agents=["writer"])
+    monkeypatch.setattr(caller, "comms_name", lambda: "")
+    code, _, err = run("open", "work", URL, "--person")
+    assert code == 0, err
+    assert lock.read_open(account_places, "work").owner.kind == "person"
+
+
+def test_a_reuse_by_an_agent_the_list_no_longer_names_is_refused(
+        run, account_places, added, live_agent, monkeypatch):
+    monkeypatch.setattr(launch, "agent_missing", lambda places, session: [])
+    monkeypatch.setattr(caller, "comms_name", lambda: "agent-x")
+    cli._write_profile(account_places, "work", agents=["writer"])
+    code, out, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "is open already" not in out, err
+    assert "profile work opens only for the agents" in err
+    assert not any(one.detail.get("reused") for one in lines(account_places, "open"))
+
+
 def test_a_persons_open_pins_nothing(run, account_places, added):
     assert run("open", "work", URL, "--person")[0] == 0
     assert stores.pinned(account_places, "work") is None

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A profile's `agents` list decides which agents open it: when it names any, an agent's
+  open is refused, with a refused `open` line in the audit, unless the comms name comms
+  proves for its session is on it; a session with no proven name matches none. An empty
+  list lets any agent, and the person's own open isn't held to it. A second open in the
+  same session is held to the list as it stands then.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An

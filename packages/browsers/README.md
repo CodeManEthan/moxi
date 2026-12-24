@@ -21,14 +21,18 @@ each at your own terminal (over SSH too).
    as a profile and records this computer in its `machines`.
 2. `moxi browsers open NAME URL --person` opens it on your own screen, where you sign in
    by hand; or leave it signed out.
-3. `moxi browsers record-network NAME --label LABEL` on each network agents may use it
+3. To let only some agents open it, name them in its `agents` list in browsers' config
+   file, under `[profiles.NAME]`: `agents = ["writer"]`. Each is a comms name, written as
+   comms writes it (`writer`, or `writer@project` for a project's name). Left empty, any
+   agent may open it (see Settings).
+4. `moxi browsers record-network NAME --label LABEL` on each network agents may use it
    on (see Networks). A profile whose sites are all on this computer needs none.
-4. `moxi config set browsers guard.profile_open true` turns the profile-open guard on;
+5. `moxi config set browsers guard.profile_open true` turns the profile-open guard on;
    it needs turns. A Claude Code session started or cleared after that is covered (see
    The profile-open guard).
-5. A separate display: on Linux install Xvfb from your system's packages; Windows needs
+6. A separate display: on Linux install Xvfb from your system's packages; Windows needs
    nothing more; macOS has none in this version (see Displays).
-6. Optionally, `moxi browsers shim` and the PATH line it prints (see The PATH shims).
+7. Optionally, `moxi browsers shim` and the PATH line it prints (see The PATH shims).
 
 `moxi doctor browsers` shows, in its open and network rows, what is still missing and
 the command for each.
@@ -107,7 +111,8 @@ as an agent with no session. No session found is not proof that a person asked.
 
 An agent's open record and its audit lines carry its comms name, which comms proves for
 the session that holds it. Without comms, or with no answer within 3 seconds, the name
-is `unknown`.
+is `unknown`. A profile's `agents` list is matched against that proven name only, never
+a name the session states; an `unknown` name matches no list.
 
 ## Person acts
 
@@ -138,7 +143,8 @@ to an open browser's debugging port.
 
 `open` refuses, changing nothing, unless every check passes: the caller (an agent's
 session that turns finds, or for `--person` your approval), a profile that is registered,
-not retired and not held, for an agent this computer among the profile's `machines`, a
+not retired and not held, for an agent its comms name on the profile's `agents` list when
+the list names any, for an agent this computer among the profile's `machines`, a
 URL on one of the profile's sites that is no page of the deny list (lifted for
 `--person`) or the challenge list, a store that passes the copy checks, `extra_args`
 browsers passes, and a binary it finds. An agent's open also waits out the profile's
@@ -211,7 +217,10 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
   in its usual place.
 - `[profiles.<name>]`, one table per profile: `engine`, `dir` (the store folder),
   `brand`, `sites`, `agents`, `machines`, `networks`, `password_store`, `extra_args`,
-  `note`, `min_gap_s`, `navigations_max` and `retired`. `networks` holds the routers
+  `note`, `min_gap_s`, `navigations_max` and `retired`. `agents` names the comms names
+  that may open the profile; an agent's open is refused, with a refused `open` line in
+  the audit, unless the name comms proves for its session is one of them. Empty, any
+  agent may. Your own open (`--person`) isn't held to it. `networks` holds the routers
   `record-network` recorded, each `{ label, link, routers, at }`: the label you gave, the
   router's link address, its IP addresses and when it was recorded.
 
