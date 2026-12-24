@@ -8,6 +8,11 @@
   back before any prompt; a name the harness doesn't list or doesn't take fails the launch
   with the names it offers, and the reason ends "type --model, or --leave-out model".
   `moxi doctor` doesn't expect the host's `--model` in `opencode acp --help`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- On Windows, a queued command's bare name searches `PATH`, as documented; write
+  `.\name` for a program in the job's folder. A job already waiting with such a name is
+  refused at its turn, and the refusal gives the name to write.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
