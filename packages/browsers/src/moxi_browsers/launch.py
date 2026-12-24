@@ -46,9 +46,12 @@ the supervisor, "" while the open may go on and the reason to close it otherwise
 The launch line (`browser_argv`) is the binary itself, never a driver's launcher, with
 browsers' own switches only: the store and its one profile folder, a debugging port
 the browser picks for an agent's open (none for the person's, which gives no endpoint),
-no first-run or default-browser prompt, the automation feature off, the profile's
-password store on Linux, the profile's `extra_args`, then the URL for the person's open
-and a blank page for an agent's (the supervisor loads its URL once the watch is on).
+no first-run or default-browser prompt, the automation feature off, for an agent's open
+no proxy (`--no-proxy-server`, so its traffic takes no path the check of its network
+can't name, the system's own proxy settings included; the person's keeps them), the
+profile's password store on Linux, the profile's `extra_args`, then the URL for the
+person's open and a blank page for an agent's (the supervisor loads its URL once the
+watch is on).
 `--enable-automation` is never passed. The browser's environment (`browser_env`) holds no proxy variable,
 which would send its traffic past the check of its network; an agent's holds no display
 variable of whoever ran the command either.
@@ -105,11 +108,13 @@ READINESS = (
     ("network", "moxi_browsers.network"),
     ("watch", "moxi_browsers.watch"),
 )
-#: Why each kind is missing while its module isn't there.
+#: Why each kind is missing while its module isn't there: an install that lacks it.
 NOT_BUILT = {
-    "guard": "browsers' guard of an agent's session isn't in this version yet",
-    "network": "the check of the network this computer is on isn't in this version yet",
-    "watch": "the watch of an agent's pages isn't in this version yet",
+    "guard": "browsers' guard of an agent's session isn't in this install; reinstall "
+             "moxi-browsers",
+    "network": "the check of the network this computer is on isn't in this install; "
+               "reinstall moxi-browsers",
+    "watch": "the watch of an agent's pages isn't in this install; reinstall moxi-browsers",
 }
 #: The modules whose `check(places, record)` a supervisor polls.
 WATCHES = ("moxi_browsers.network", "moxi_browsers.watch")
@@ -145,6 +150,8 @@ def browser_argv(binary: str | os.PathLike, profile, url: str, *, agent: bool,
         argv.append("--remote-debugging-port=0")
     argv += ["--no-first-run", "--no-default-browser-check",
              "--disable-blink-features=AutomationControlled"]
+    if agent:
+        argv.append("--no-proxy-server")
     if system.startswith("linux") and profile.password_store:
         argv.append(f"--password-store={profile.password_store}")
     argv += list(profile.extra_args)
@@ -196,11 +203,25 @@ def _optional(name: str):
     return importlib.import_module(name)
 
 
-def not_built() -> list[str]:
-    """`NOT_BUILT`'s words of each readiness kind whose module this version lacks, in
-    `READINESS` order; asks no session."""
-    return [NOT_BUILT[kind] for kind, name in READINESS
-            if getattr(_optional(name), "ready", None) is None]
+def install_missing(places: Places) -> list[str]:
+    """What this install lacks for any agent's open, asking no session, in `READINESS`
+    order: `NOT_BUILT`'s words of a kind whose module isn't there, and each module's
+    `ready(places, None)` past the guard's, whose answer needs a session."""
+    out = []
+    for kind, name in READINESS:
+        ready = getattr(_optional(name), "ready", None)
+        if ready is None:
+            out.append(NOT_BUILT[kind])
+            continue
+        if kind == "guard":
+            continue
+        try:
+            problem = ready(places, None)
+        except Exception as exc:  # noqa: BLE001 - a failed check is a missing one
+            problem = f"the {kind} check failed ({exc})"
+        if problem:
+            out.append(problem)
+    return out
 
 
 def agent_missing(places: Places, session) -> list[str]:
@@ -790,10 +811,10 @@ __all__ = [
     "clear_launches",
     "commit",
     "end_open",
+    "install_missing",
     "launch_dir",
     "main",
     "mark_open",
-    "not_built",
     "on_gone",
     "on_stop",
     "pace_left",

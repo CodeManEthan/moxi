@@ -65,6 +65,10 @@ class FakeLauncher:
         for rid, row in self.rows.items():
             if row["digest"] == digest and self._state(rid) in ("asked", "allowed"):
                 return self._of(rid, "again")
+            if row["digest"] == digest and self._state(rid) == "untold":
+                # An open request that reached no door is sent now, under its own id.
+                row["state"] = "untold" if self.no_door else "asked"
+                return self._of(rid, "no-door" if self.no_door else "asked")
         self.made += 1
         rid = f"r{self.made:04d}"
         self.rows[rid] = dict(state="untold" if self.no_door else "asked", digest=digest,
@@ -109,6 +113,40 @@ class FakeLauncher:
         """The operator's answer to request `rid`: yes or no."""
         self.rows[rid].update(state="allowed" if word == "yes" else "refused", by=by,
                               at=at or store.now())
+
+
+class Askers(FakeLauncher):
+    """The launcher at interface 14 as agents' turn-ons meet it: one request for a digest
+    whoever asks, the first agent its asker (`Approval.asker`), each asking agent noted as
+    shown it, and a yes typed to an agent counted only once that agent was shown it
+    (`said`), as `moxi launcher answer RID yes --said` refuses "no agent asked this here".
+    Agents are known by `chat.identity`, their comms name."""
+
+    def __init__(self, chat):
+        super().__init__()
+        self.chat = chat
+        self.shown: set[tuple[str, str]] = set()
+
+    def ask_approval(self, module, words, digest, command):
+        found = super().ask_approval(module, words, digest, command)
+        self.rows[found.id].setdefault("asker", self.chat.identity)
+        self.shown.add((found.id, self.chat.identity))
+        return self._with(found)
+
+    def read_approval(self, module, rid):
+        return self._with(super().read_approval(module, rid))
+
+    def _with(self, found):
+        asker = self.rows.get(found.id, {}).get("asker")
+        return SimpleNamespace(**{**vars(found), "asker": asker})
+
+    def said(self, rid, who) -> bool:
+        """A plain yes the agent `who` read from the operator: counted only once `who`
+        was shown request `rid`."""
+        if (rid, who) not in self.shown:
+            return False
+        self.answer(rid, "yes")
+        return True
 
 
 @pytest.fixture
@@ -174,6 +212,28 @@ def test_an_agents_enable_adds_one_ask_to_the_one_request(fake, capsys, api, age
     assert waiting().code == request.code
 
 
+def test_two_agents_meet_one_request_and_a_yes_typed_to_the_second_counts_after_its_ask(
+        fake, capsys, launcher, chat, agent_run):
+    a_timer(fake)
+    api = launcher["api"] = Askers(chat)
+    chat.identity = "agent-a"
+    code, _out, first = run(capsys, "enable", "nightly")
+    assert code == 75, first
+    assert rid() == "r0001" and api.made == 1
+    assert "Nobody can tell you when they answer" not in first
+    assert not api.said("r0001", "agent-b")
+    chat.identity = "agent-b"
+    code, _out, second = run(capsys, "enable", "nightly")
+    assert code == 75, second
+    assert rid() == "r0001" and api.made == 1 and api.rows["r0001"]["asker"] == "agent-a"
+    assert "Nobody can tell you when they answer, so run that once they say they have." \
+        in second
+    assert api.said("r0001", "agent-b")
+    code, _out, err = run(capsys, "enable", "nightly", "--request", "r0001")
+    assert code == 0, err
+    assert on() and standing().pointer == "launcher:r0001" and api.made == 1
+
+
 def test_a_request_the_watch_made_keeps_its_code_and_gains_an_ask(fake, capsys, api, chat,
                                                                   agent_run):
     row = a_timer(fake)
@@ -204,7 +264,7 @@ def test_an_untold_ask_stays_and_its_later_yes_counts(fake, capsys, api, agent_r
     code, _out, err = run(capsys, "enable", "nightly")
     assert code == 3 and "reached no door" in err
     assert run(capsys, "enable", "nightly")[0] == 3
-    assert len(api.asked) == 1 and rid() == "r0001"
+    assert len(api.asked) == 2 and rid() == "r0001"
     api.answer("r0001", "yes")
     code, _out, err = run(capsys, "enable", "nightly")
     assert code == 0, err
@@ -781,7 +841,7 @@ def test_a_step_seven_store_with_an_open_request_migrates(store_path):
     assert before.waiting("services/a").rid is None
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
     conn.close()
     after = store.read_ledger()
     assert after.waiting("services/a") == before.waiting("services/a")

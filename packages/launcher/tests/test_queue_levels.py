@@ -704,7 +704,9 @@ def test_level_is_taken_for_a_job_with_no_build_with_and_without_rank(
      "launcher queue hold JOB", codes.REFUSED),
     (("--level", "critical"), "level-asks",
      "critical asks the operator first, so a job takes it only through its build",
-     "add the job with --round ROUND --stage B<n> --step STEP", codes.REFUSED),
+     "add the job with --round ROUND --stage B<n> --step STEP, and the build is marked "
+     "instead: moxi rounds mark ROUND B<n> --level critical --reason TEXT, which puts the "
+     "question", codes.REFUSED),
     (("--level", "priority", "--rank", "100"), "bad-rank", "--rank is 100",
      "give a whole number from -99 to 99", codes.USAGE),
     (("--level", "priority", "--rank", "-100"), "bad-rank", "--rank is -100",

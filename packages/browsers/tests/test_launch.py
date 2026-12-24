@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import proc
 
-from moxi_browsers import audit, display, launch, lock, records, settings, watch
+from moxi_browsers import audit, display, launch, lock, network, records, settings, watch
 from moxi_browsers.records import Display, OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
@@ -67,12 +67,13 @@ def test_the_launch_line_holds_browsers_own_switches_and_never_automation():
     assert found == ["/opt/chrome", "--user-data-dir=/stores/work",
                      "--profile-directory=Default", "--remote-debugging-port=0",
                      "--no-first-run", "--no-default-browser-check",
-                     "--disable-blink-features=AutomationControlled",
+                     "--disable-blink-features=AutomationControlled", "--no-proxy-server",
                      "--password-store=basic", "--lang=fr", launch.BLANK]
     person = launch.browser_argv("/opt/chrome", profile(password_store="basic"),
                                  "https://example.com", agent=False, system="win32")
     assert person[-1] == "https://example.com"
     assert not any(word.startswith("--remote-debugging") for word in person)
+    assert not any("proxy" in word for word in person)
     assert not any(word.startswith("--password-store") for word in person)
     for argv in (found, person):
         assert "--enable-automation" not in argv
@@ -165,7 +166,7 @@ def test_an_agents_open_names_each_missing_piece(account_places, monkeypatch):
         available=False, detail="no separate display"))
     missing = launch.agent_missing(account_places, None)
     assert "browsers has no guard for this harness" in missing[0]
-    assert missing[1:] == [launch.NOT_BUILT["network"], "no separate display"]
+    assert missing[1:] == ["no separate display"]
 
     def boom(places, session):
         raise RuntimeError("bad")
@@ -253,6 +254,7 @@ def supervise(account_places, tmp_path, monkeypatch):
     the supervisor, its thread and its result list."""
     shown = FakeDisplay()
     monkeypatch.setattr(display, "start", lambda places, generation, **_: shown)
+    monkeypatch.setattr(network, "check", lambda places, record: "")
     runs = []
 
     def attach(places, **attached):

@@ -152,9 +152,10 @@ def sessions(*, limit: int | None = None, before: str | datetime | None = None,
     entries (`data["sessions"]`). `turns` stands in for turns' API (None: no turns)."""
     api = _turns(turns)
     codex_resume = cache(_codex_resume)
+    acp_resume = cache(_acp_resume)
     try:
         with relaunch._store(conn) as c:
-            entries = [entry(c, row, api, codex_resume=codex_resume)
+            entries = [entry(c, row, api, codex_resume=codex_resume, acp_resume=acp_resume)
                        for row in store.log(c, limit=limit, before=before)]
     except target.NotLaunched:
         entries = []
@@ -163,9 +164,10 @@ def sessions(*, limit: int | None = None, before: str | datetime | None = None,
 
 
 def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
-          codex_resume: Callable[[], bool] | None = None) -> Past:
-    """`row`'s entry in the list, its liveness read now. `codex_resume` is as
-    `static_refusal`'s."""
+          codex_resume: Callable[[], bool] | None = None,
+          acp_resume: Callable[[], bool] | None = None) -> Past:
+    """`row`'s entry in the list, its liveness read now. `codex_resume` and `acp_resume`
+    are as `static_refusal`'s."""
     known = store.session_ids(conn, row.request_id)
     newest = known[-1][0] if known else row.session_id
     holder = store.resolve(conn, newest) if newest else None
@@ -173,7 +175,7 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
                and holder.request_id != row.request_id else None)
     # A later launch's session is not this launch's to read: only its own process is.
     live, unread = liveness(row, None if held_by else newest, turns)
-    refused = static_refusal(row, newest, codex_resume=codex_resume)
+    refused = static_refusal(row, newest, codex_resume=codex_resume, acp_resume=acp_resume)
     if refused is None and held_by:
         refused = Refused("held-by", f"launch {held_by} resumed session {newest} since",
                           f"resume it as that launch's: moxi launcher resume {newest}")
@@ -233,14 +235,17 @@ def liveness(row: store.LaunchRow, session_id: str | None,
 
 
 def static_refusal(row: store.LaunchRow, session_id: str | None, *,
-                   codex_resume: Callable[[], bool] | None = None
+                   codex_resume: Callable[[], bool] | None = None,
+                   acp_resume: Callable[[], bool] | None = None
                    ) -> catalog.Refused | None:
     """The refusal a resume of `row` meets whatever its session's state, or None.
 
     `codex_resume` answers whether comms' Codex wrapper resumes a thread, asked only for
-    a launch with a comms name on a harness that binds its name through comms' wrapper;
-    the list passes one that reads comms once for all
-    its entries. None reads it now (`presets.comms_codex_resume`)."""
+    a launch with a comms name off the `acp` target on a harness that binds its name
+    through comms' wrapper; `acp_resume` whether comms' ACP wrapper hands `--resume` on
+    to turns' ACP host, asked only for a launch with a comms name on the `acp` target,
+    whatever its harness. The list passes ones that read comms once for all its entries.
+    None reads it now (`presets.comms_codex_resume`, `presets.comms_acp_flags`)."""
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"resume it with {row.harness} itself")
@@ -260,7 +265,13 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                         "resume",
                        f"a {row.harness} launch made without turns' host never "
                        f"learned its session id: use {command}")
-    if (catalog.traits(row.harness).identity == "wrapper" and row.identity
+    if row.target == catalog.ACP_TARGET:
+        if row.identity and slots.links("comms") and not (acp_resume or _acp_resume)():
+            return Refused("not-yet", f"launch {row.request_id} runs {row.harness} on "
+                                      f"turns' ACP host as comms name {row.identity}, and "
+                                      "comms' ACP wrapper here can't resume a session",
+                           "upgrade moxi-comms")
+    elif (catalog.names_by(row.harness, row.target) == "wrapper" and row.identity
             and slots.links("comms")
             and not _wrapper_resumes(row.harness, codex_resume or _codex_resume)):
         label = "Codex" if row.harness == "codex" else row.harness
@@ -500,6 +511,13 @@ def _running(api: Any) -> bool:
 
 def _codex_resume() -> bool:
     return presets.comms_codex_resume()
+
+
+def _acp_resume() -> bool:
+    """Whether comms' ACP wrapper hands `--resume` on to turns' ACP host: it is in the
+    wrapper's `ACP_WRAPPER_FLAGS` (`presets.comms_acp_flags`). False with no comms, or one
+    with no such set."""
+    return "--resume" in (presets.comms_acp_flags(presets.comms_api()) or frozenset())
 
 
 def _turns(given: Any) -> Any | None:

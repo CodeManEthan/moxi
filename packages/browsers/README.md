@@ -8,8 +8,30 @@ session above the process that asks, keeps each profile's state (its mutex and o
 record, its holds and the audit), has the gate a person act will go through, and makes
 the separate display an agent's browser runs on. Its command, `moxi browsers`,
 registers, lists, shows, retires and clears profiles, opens and closes them, and reads and
-repairs the audit. The person can open a profile on their own screen now; an agent's open
-is refused in this version, naming what it still waits for (see Opening a profile).
+repairs the audit, records the networks agents may use, watches an agent's pages and
+writes the command shims. The person can open a profile on their own screen, and an
+agent can open one once the person has set it up (see Letting agents open a profile).
+
+## Letting agents open a profile
+
+Nothing ships on: an agent's open is refused until you take these steps, in this order,
+each at your own terminal (over SSH too).
+
+1. `moxi browsers add NAME --dir DIR --engine chrome --site HOST...` registers a store
+   as a profile and records this computer in its `machines`.
+2. `moxi browsers open NAME URL --person` opens it on your own screen, where you sign in
+   by hand; or leave it signed out.
+3. `moxi browsers record-network NAME --label LABEL` on each network agents may use it
+   on (see Networks). A profile whose sites are all on this computer needs none.
+4. `moxi config set browsers guard.profile_open true` turns the profile-open guard on;
+   it needs turns. A Claude Code session started or cleared after that is covered (see
+   The profile-open guard).
+5. A separate display: on Linux install Xvfb from your system's packages; Windows needs
+   nothing more; macOS has none in this version (see Displays).
+6. Optionally, `moxi browsers shim` and the PATH line it prints (see The PATH shims).
+
+`moxi doctor browsers` shows, in its open and network rows, what is still missing and
+the command for each.
 
 ## Commands
 
@@ -19,12 +41,14 @@ is refused in this version, naming what it still waits for (see Opening a profil
 | `list` | anyone | The profiles: engine, brand, sites, hold, open and last open. |
 | `show NAME [--machine-id]` | anyone | One profile, with the accounts read live from its store and its copy checks. `--machine-id` prints this computer's id alone. |
 | `retire NAME` | the person | Stops the profile's use; its store is left as it is. |
-| `open NAME URL` | an agent session | Opens the profile's browser for the session, on a display of its own, and prints its DevTools endpoint. Refused in this version, naming what it waits for. |
+| `open NAME URL` | an agent session | Opens the profile's browser for the session, on a display of its own, with its pages watched, and prints its DevTools endpoint. Refused, naming each missing piece, until the person has set it up (see Letting agents open a profile). |
 | `open NAME URL --person` | the person | Opens the profile's browser on your own screen, to sign in by hand. |
 | `close NAME` | the open's own session, or the person | Ends the profile's browser and releases it. |
 | `clear NAME [--signed-in-by-hand]` | the person | Lifts the profile's holds; with the flag, also accepts the accounts the copy check found in your own stores, as ones you signed in to by hand. |
 | `audit [NAME] [--since TIME] [--json]` | anyone | The audit's lines, times in your time settings; `--json` keeps them in UTC. |
+| `record-network NAME --label LABEL` | the person | Lets agents open the profile on the network this computer is on now, by its router. Run it once on each network. |
 | `repair-audit` | the person | Keeps a damaged audit and any damaged hold file, starts a new audit and holds every registered profile for review. |
+| `shim` | the person | Writes the PATH shims and prints the line that puts their folder first on PATH (see below). |
 
 A profile is never a copy of a signed-in store: you sign in to it by hand inside that
 profile, or it stays signed out. `add` and `show` read the store's own files, never its
@@ -122,10 +146,10 @@ least gap since its last open, up to 60 seconds, and refuses a longer one; after
 restart, or with no record of the last open, it waits the whole gap. Your own open
 waits for no gap.
 
-An agent's open also needs the profile-open guard on and covering its session (see The
-profile-open guard), and, in this version still missing, the check of the network this
-computer is on, and a separate display (none on macOS). Its refusal names each, and the
-command you run to open the profile yourself.
+An agent's open also needs this computer on one of the profile's networks (see
+Networks), the profile-open guard on and covering its session (see The profile-open
+guard), and a separate display (none on macOS). Its refusal names each that is missing,
+and the command you run to open the profile yourself.
 
 An agent's first open of a profile whose store is signed in pins the store's accounts.
 Each later agent open, and turns' `stop` of a session with the profile open, compares
@@ -133,8 +157,10 @@ the store's accounts with the pins: an account they don't name, added or put in 
 one, holds the profile, and closes a browser it has open. An account signed out holds
 nothing. `stop` gives up the check after half a second when the profile's mutex is busy
 and leaves it for the next open; it never closes a healthy browser for anything else.
-When you clear that hold, the accounts the store holds then are pinned. Pins that can't
-be read refuse an agent's open.
+A clear of that hold first shows the accounts signed in to the store and pins those, the
+ones your yes covers. When, by the time of your yes, the store holds other accounts, or
+can't be read, the clear is refused with exit 3, saying what differs, and nothing is
+cleared or pinned. Pins that can't be read refuse an agent's open.
 
 The browser is started as the binary itself, never through a driver, with browsers' own
 switches only: the store and its one `Default` profile folder, no first-run or
@@ -142,10 +168,12 @@ default-browser prompt, the automation feature off (`--enable-automation` is nev
 passed), the profile's `password_store` on Linux, its `extra_args` and the URL. An
 agent's open adds a debugging port the browser picks, which is its endpoint; yours
 passes none. An agent's browser starts on a blank page and loads the URL only once the
-watch of its pages is on. A `--password-store` in `extra_args` is refused when it
-differs from the profile's `password_store`, or is `basic` for a signed-in store whose
-`password_store` isn't. The browser gets no proxy variable, and an agent's browser no display variable of
-whoever ran the command.
+watch of its pages is on (see The watch of an agent's pages). A `--password-store` in
+`extra_args` is refused when it differs from the profile's `password_store`, or is
+`basic` for a signed-in store whose `password_store` isn't. The browser gets no proxy
+variable, and an agent's browser no display variable of whoever ran the command. An
+agent's browser also starts with `--no-proxy-server`, so it uses no proxy, the one your
+system's settings name included (see Networks); yours keeps your system's proxy.
 
 Each open has a small process of its own that starts the browser and stays with it, so
 the browser outlives the command. It closes the browser, and releases the profile with
@@ -178,7 +206,9 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
   in its usual place.
 - `[profiles.<name>]`, one table per profile: `engine`, `dir` (the store folder),
   `brand`, `sites`, `agents`, `machines`, `networks`, `password_store`, `extra_args`,
-  `note`, `min_gap_s`, `navigations_max` and `retired`.
+  `note`, `min_gap_s`, `navigations_max` and `retired`. `networks` holds the routers
+  `record-network` recorded, each `{ label, link, routers, at }`: the label you gave, the
+  router's link address, its IP addresses and when it was recorded.
 
 The check refuses a profile with no site, an unknown engine, a store folder shared with
 another profile or inside another's, and an `extra_args` entry browsers never passes:
@@ -220,6 +250,57 @@ one sends its tab to a blank page, after it was drawn for a moment. A watch that
 the browser, or a browser that refuses it, closes the browser. The watch can't tell
 which DevTools client asked for a page, nor see a challenge drawn in a page with no
 address of its own. Your own open is not watched.
+
+## Networks
+
+Agents open a profile only on a network you recorded for it. On any other network an
+agent can't open it, and a browser an agent has open closes. A profile with no recorded
+network has no agent's open. Your own `open --person` is never checked.
+
+`moxi browsers record-network NAME --label LABEL` records the network this computer is on
+now: for each address family, IPv4 and IPv6, it reads the web route, the route this
+computer's own table picks for traffic to the Internet (the default route, or what a VPN
+put in its place), and records its router by the router's link address, the router's own
+hardware address, not your adapter's. It takes no router or address from you. Run it once
+on each network, for as many as you like; a replaced router is recorded the same way. It
+is your act: at your own terminal, over SSH too when the login has a terminal. On a Mac or
+a Windows computer you reach only over SSH without such a terminal, the router can't be
+recorded, as the command takes no router from elsewhere.
+
+What counts:
+
+- Cable and Wi-Fi through one router are one network: switching between them doesn't
+  close a browser. A moment with no web route at all, as while one hands over to the
+  other, is let pass for 10 seconds.
+- Routes that don't carry web traffic, such as Tailscale's own or Docker's, don't count.
+  A family with no web route isn't checked.
+- A VPN that carries the web traffic is a network of its own, and can be recorded when its
+  route has a router with a link address. A full-tunnel VPN or an exit node usually has
+  none: it can't be recorded, and while it is on agents can't open a profile.
+- A profile whose sites are all on this computer (`localhost`, 127.0.0.0/8) needs no
+  network: neither an agent's open nor the watch checks it. A profile with any other site
+  is checked, also for an open at `localhost`, since the browser can go on to its other
+  sites between two checks; record the network, or give such work a profile whose sites
+  are all on this computer. A destination on your local network, such as a dev server at
+  192.168.1.50, has no router of its own, so the web route's router is checked for it as
+  for any other.
+- A router missing from the neighbour table, or stale there, is asked for its address (one
+  empty UDP datagram to its discard port) before an open is refused. The doctor sends
+  nothing and reads the table as it is.
+
+Routes are read from the system: netlink on Linux, a routing socket on macOS, the IP
+Helper functions on Windows. No outside service is asked. The check can't tell a network
+made to look like one you recorded, and it says nothing of where the traffic leaves for
+the Internet.
+
+An agent's browser uses no proxy, so its traffic takes the route the check reads: it starts
+with `--no-proxy-server`, which also turns off the proxy your system's settings name
+(GNOME, Windows Internet settings, macOS). On a network you can leave only through a
+proxy, an agent's pages then don't load. Two things win over the switch: a proxy set by a
+managed Chrome policy (`ProxySettings`, or the older `ProxyMode`; Chrome's policy text
+says it then ignores the command line's proxy options), and one an extension in the
+profile sets through `chrome.proxy`, as Chromium ranks an extension's settings above the
+command line's. Neither is read or refused.
 
 ## Records
 
@@ -337,6 +418,47 @@ Antigravity and Muse sessions are refused until their guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
+## The PATH shims
+
+`moxi browsers shim` writes small files named `playwright-cli`, `chrome`, `chromium`,
+`chromium-browser`, `google-chrome` and `google-chrome-stable` into the `shims` folder of
+browsers' data folder, one for each of those programs that is on your PATH now. A program
+that isn't there gets none, so no shim claims a browser you don't have; one you install
+later needs `moxi browsers shim` again. The command says what it wrote and what it left
+out, and prints the line that puts the folder first on PATH: for your shell's profile on
+Linux and macOS, and on Windows for PowerShell's `$PROFILE` or your user PATH. On
+Windows the user PATH comes after the machine PATH, so a program on the machine PATH still
+comes before the shims, and `moxi doctor browsers` shows it. It edits no profile file and
+no PATH itself. It is a person act; an agent's call changes nothing.
+
+Each shim runs the browser's own program, found in the folders PATH names past the shim
+folder, and never in the current folder unless PATH names it, after the
+guard's own launch and driver rules judge the run: a launch of a registered profile's
+store, its default store, or a debugging port another session holds, and a driver whose
+words, `PLAYWRIGHT_MCP_USER_DATA_DIR`, `PLAYWRIGHT_MCP_CDP_ENDPOINT`,
+`PLAYWRIGHT_MCP_CONFIG` or config file (`--config`, `.playwright/cli.config.json` in the
+working folder or in your home) names one, are refused with exit 3, naming
+`moxi browsers open NAME URL` (`--person` for you). It judges everyone, you too, since a
+store opened past the verb breaks the one-session rule, and it works whether the guard is
+on or not. When it can't check, say because the config doesn't read, it says so in one
+line and runs the program. A program that has gone since exits 127. On Linux and macOS
+the shim becomes the program, so its pid, terminal and signals stay; on Windows it waits
+for it and passes its exit code on. `moxi browsers open` never runs a shim: it starts the
+browser by its absolute path. `moxi doctor browsers` shows whether the shims are first on
+PATH.
+
+On Linux and macOS each shim is a small `sh` script. On Windows it is a copy of the
+`moxi-browsers-shim.exe` launcher that comes with browsers, named `chrome.exe` and so on:
+`cmd`, Windows PowerShell and PowerShell 7 hand it the words as they hand them to any
+program, and no shell reads them again on the way, so an address with `&` or `%` arrives
+as typed. A real program that is a `.cmd`, as npm's `playwright-cli` is, gets each word
+in double quotes through `cmd.exe`, so that it receives the words the shim got. Ctrl+C
+reaches the program, and its exit code comes back.
+
+**What the shims miss.** A program run by its full path, or under another name, reaches
+none: they are a speed bump, not a wall. A batch file of the real program's own that uses
+a word outside `%*` may read it again, as it would without the shim.
+
 ## Displays
 
 An agent's browser runs headed, never headless, and never on your own screen: it gets a
@@ -362,7 +484,9 @@ signed-in stores beside your own or in `doctor.scan_dirs` that no profile regist
 holds waiting for the person, live and stale opens,
 whether the audit reads whole and in line with the holds, naming the command to run, and
 whether a separate display can be made here, with each one in use, whether an agent's
-open may go ahead or what it waits for, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
+open may go ahead or what this computer still lacks for it, with the command for each
+(the profile-open guard off among them), whether
+this computer is among each profile's machines and on one of its networks now, and any folder this process's environment moves. Where you can't reach a terminal of your own on this
 computer, a shut profile stays shut until you can.
 
 What these checks are for: they run under your own account, guide agents that aren't

@@ -416,7 +416,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
-from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
+from .errors import BadArgument, Locked, Refused, RoundsError, UnfencedTest, Unmet
 
 # -- what every writing verb shares ------------------------------------------------------
 
@@ -1476,6 +1476,26 @@ def _declare_mark(verbs) -> None:
                            "the digest recorded at its freeze, record the copy's "
                            "digest as the version's; needs --record; changes no "
                            "standing, and an ended round takes it")
+    level = parser.add_argument_group(
+        "a build's level", "change the kind, level or rank of the open build of the "
+        "stage B<n>, as a lead or the operator, never its own builder, with --reason "
+        "and optionally --record PTR where the reason was given; a level that asks the "
+        "operator first puts the question on the round's record, and until the operator answers "
+        "the build does what that level's unanswered setting says")
+    level.add_argument("--kind", metavar="KIND",
+                       help="the build's kind from now on, and the level it gives; its "
+                            "guards run as at a commission")
+    level.add_argument("--level", metavar="LEVEL",
+                       help="the build's level from now on, keeping its kind; parked "
+                            "holds it in every line, and another level releases it")
+    level.add_argument("--rank", metavar="N",
+                       help="the build's rank within its level, a whole number from "
+                            "-99 to 99, higher first")
+    level.add_argument("--unblocks", metavar="REF",
+                       help="with --kind, what a kind that names what it unblocks "
+                            "unblocks: B<n>, Q<n>, <round>:B<n> or <round>:Q<n>")
+    level.add_argument("--reason", metavar="TEXT",
+                       help="with --kind, --level or --rank, why, in words; required")
     parser.add_argument("--brief", metavar="FILE",
                         help="size a worker's brief for the stage B<n> before the "
                              "worker gets it, or with --step ... --queued the brief "
@@ -1515,7 +1535,9 @@ def _declare_mark(verbs) -> None:
                              "install step's landing was installed elsewhere; "
                              "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
-                             "lead wrote why, one token: comms:<digits>, "
+                             "lead wrote why; with --kind, --level or --rank, a "
+                             "pointer to where the reason was given; one token: "
+                             "comms:<digits>, "
                              "<session>@<UTC time>, an https:// URL, file:<path "
                              "in the round's folder>#<anchor>, or page:<page>/<act "
                              "id>@<UTC time>; "
@@ -1533,6 +1555,9 @@ def _declare_mark(verbs) -> None:
 def _mark(args, out) -> int:
     from . import marking, questions
 
+    if any(value is not None for value in (args.kind, args.level, args.rank,
+                                           args.unblocks, args.reason)):
+        return _mark_level(args, out)
     if args.hold or args.release:
         return _mark_hold(args, out)
     if args.step is not None:
@@ -1603,6 +1628,55 @@ def _mark(args, out) -> int:
     print(f"{found.id}: {found.state}   blocks: {questions.said(found.blocks)}",
           file=out)
     _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_level(args, out) -> int:
+    """`mark ROUND B<n> (--kind KIND [--unblocks REF] | --level LEVEL | --rank N)
+    --reason TEXT [--record PTR]`: change a build's kind, level or rank."""
+    from . import marking
+
+    if args.kind is None and args.level is None and args.rank is None:
+        raise BadArgument("--unblocks and --reason go with --kind, --level or --rank",
+                          f"{args.prog} mark ROUND B<n> --level LEVEL --reason TEXT")
+    others = [flag for flag, given in (
+        ("--blocks", args.blocks is not None), ("--reopen", args.reopen),
+        ("--put", args.put), ("--after", args.after is not None),
+        ("--needs", args.needs is not None), ("--hold", args.hold),
+        ("--release", args.release), ("--step", args.step is not None),
+        ("--fixed", args.fixed), ("--done", args.done), ("--misfiled", args.misfiled),
+        ("--accept", args.accept), ("--reject", args.reject), ("--major", args.major),
+        ("--flow", args.flow is not None), ("--lead", args.lead is not None),
+        ("--close", args.close), ("--accept-risk", args.accept_risk),
+        ("--resync", args.resync), ("--reread", args.reread),
+        ("--tags", args.tags is not None), ("--restamp", args.restamp),
+        ("--brief", args.brief is not None)) if given]
+    if others:
+        raise BadArgument(f"--kind, --level and --rank are a mark of their own, and "
+                          f"{', '.join(others)} is another",
+                          f"{args.prog} mark ROUND B<n> --level LEVEL --reason TEXT")
+    if args.id is None:
+        raise BadArgument("a level is set on a stage's build", f"{args.prog} mark "
+                          f"{args.target} B<n> --level LEVEL --reason TEXT")
+    done = marking.set_level(args.target, args.id, by=_actor(args), kind=args.kind,
+                             level=args.level, rank=args.rank, unblocks=args.unblocks,
+                             reason=args.reason, record=args.record)
+    where = f"{done.name} {done.stage}"
+    if done.event is None:
+        print(f"{where}: level unchanged", file=out)
+    else:
+        kind = done.event.get("kind")
+        said = ", ".join([*([f"kind {kind}"] if kind else []),
+                          f"rank {done.event.get('rank', 0)}"])
+        agreed = done.event.get("agreed")
+        print(f"{where}: level {done.level} ({said})"
+              + (f", agreed: {agreed}" if agreed else ""), file=out)
+    if done.question is not None:
+        put = "asked the operator as" if done.asked else "the operator's question is open:"
+        print(f"{put} {done.question}; {done.why}", file=out)
+    if done.queue is not None:
+        print(done.queue, file=out)
+    _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -3003,6 +3077,19 @@ def _declare_finish(verbs) -> None:
     _writes(parser)
 
 
+def _refuse_urgent_over_a_level(name: str, stage: str) -> None:
+    """Refuse `finish --urgent` for a build with a level on record: a set level is
+    changed by `mark`, with a reason, and an urgent mark over it would move nothing."""
+    from . import levels
+
+    placed = levels.build_levels([(name, stage)])[0]
+    if placed is None or placed["old_urgent"]:
+        return
+    raise Refused([Unmet(
+        f"{stage} has a level on record ({placed['level']}); a level changes by mark",
+        f"moxi rounds mark {name} {stage} --level LEVEL --reason TEXT")])
+
+
 def _finish(args, out) -> int:
     from . import finishing, joining
 
@@ -3019,6 +3106,8 @@ def _finish(args, out) -> int:
     repo = joining.queue_repo(name, stage)
     joining.refuse_flags(urgent=args.urgent, leave_=args.leave, repo=repo, name=name,
                          stage=stage)
+    if repo is not None and args.urgent:
+        _refuse_urgent_over_a_level(name, stage)
     if repo is not None:
         return _queue_finish(args, name, stage, out)
 
@@ -3086,14 +3175,17 @@ def _finish(args, out) -> int:
 def _queue_finish(args, name: str, stage: str, out) -> int:
     """`finish` in a repo that lands through its queue: join it and start its lander,
     or with `--leave` leave it."""
-    from . import joining, lander
+    from . import finishing, joining, lander
 
     if args.again is not None:
         raise BadArgument("--again runs a finish action again, and a queued build's "
                           "finish runs none: the lander merges it",
                           f"moxi rounds finish {name} {stage}")
     if args.leave:
-        left = joining.leave(name, stage, by=_actor(args))
+        try:
+            left = joining.leave(name, stage, by=_actor(args))
+        except Locked as exc:  # its one record was not written
+            raise finishing.Held.of(exc) from None
         print(f"left the queue: {left.name} {left.stage} at {left.tip[:12]}", file=out)
         if left.rebuilds is not None:
             print(f"it was in batch {left.rebuilds}: the lander builds that batch again "
@@ -3103,7 +3195,10 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
             print(f"lander: started ({started.how}); it reads the held member's exit "
                   f"and logs to {started.log}", file=out)
         return codes.OK
-    joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+    try:
+        joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+    except Locked as exc:  # its one record was not written
+        raise finishing.Held.of(exc) from None
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
@@ -3250,6 +3345,49 @@ def _ci_way_on(name: str, stage: str, whole: str) -> list[str]:
             ci.ABSENT: [f"push the branch or set ci.remote, see that the workflow runs on "
                         f"a branch push, then {again}"],
             ci.RED: [f"fix and commit, then {again}", f"or {full}"]}.get(whole, [])
+
+
+# -- drive -------------------------------------------------------------------------------
+
+def _declare_drive(verbs) -> None:
+    said = ("Run the driver: the steps of a round that are decided from records alone, "
+            "each through the verb that owns it, where the round's project has a switch "
+            "of the driver's on (drive, start_when_ready, land_command). With a round, "
+            "drive that round; with none, drive the rounds due, the sweep's included, up "
+            "to drive.per_tick. --dry-run says, for each step, the row that would act "
+            "and why, and writes and tells nothing. Exits 0 when done or when there is "
+            "nothing to do, 3 when a row's verb refused, the round can't be found or no "
+            "switch is on, 2 for a bad argument.")
+    parser = verbs.add_parser("drive", help=said, description=said)
+    parser.add_argument("target", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out, the rounds due")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="say what each row would do, and write and tell nothing")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print what was decided as JSON")
+
+
+def _drive(args, out) -> int:
+    import json
+
+    from . import driving
+
+    if args.target is not None:
+        done = [driving.drive(args.target, dry_run=args.dry_run, say=None)]
+    elif args.dry_run:
+        done = [driving.drive(name, dry_run=True) for name in driving.open_rounds()]
+    else:
+        done = driving.drive_rounds()
+    if args.as_json:
+        out.write(json.dumps([one.data() for one in done], indent=2, sort_keys=True)
+                  + "\n")
+    else:
+        if not done:
+            print("no round is due for the driver", file=out)
+        for one in done:
+            for line in driving.lines(one):
+                print(line, file=out)
+    return codes.REFUSED if any(one.refused for one in done) else 0
 
 
 # -- drop --------------------------------------------------------------------------------
@@ -4161,6 +4299,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_installed,
     _declare_mark,
     _declare_drop,
+    _declare_drive,
     _declare_next,
     _declare_queue,
     _declare_line,
@@ -4181,6 +4320,7 @@ _VERBS: dict[str, Callable] = {
     "check": _check,
     "claim": _claim,
     "commission": _commission,
+    "drive": _drive,
     "drop": _drop,
     "finish": _finish,
     "fix": _fix,
@@ -4230,6 +4370,11 @@ def _split_command(argv: Sequence[str]) -> tuple[list[str], list[str] | None]:
     return words[:at], words[at + 1:]
 
 
+#: The verbs whose writes can make a step of the driver's ready: it drives each round
+#: they wrote to once they exit 0.
+_WAKES_DRIVER = frozenset({"drop", "hand-in", "rule", "verdict"})
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int:
     parser = _parser(prog)
     words, command = _split_command(sys.argv[1:] if argv is None else argv)
@@ -4250,6 +4395,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
+        if code == 0 and args.verb in _WAKES_DRIVER:
+            from . import driving
+
+            driving.after_writes(writes)
         return code
     except quiet.Restarted as exc:
         # A gated verb started again on Windows as a child; exit with its code.

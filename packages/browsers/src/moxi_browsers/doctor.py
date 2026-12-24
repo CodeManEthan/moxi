@@ -37,10 +37,25 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   `ok` naming the harnesses it covers, and that an agent on any other, or on a Codex
   session Moxi's launcher didn't start, can't open a profile.
 - open: `ok` when both a person's open and an agent's may go ahead; `off` saying that a
-  person's open is available and an agent's is refused, naming each piece it still waits
-  for in this version (`launch.NOT_BUILT`), what the watch of an agent's pages lacks
-  in this install (`watch.ready`) and a separate display it can't have (on macOS,
-  `display_mac.REASON`). Starts nothing and asks no session.
+  person's open is available and an agent's is refused, naming each piece this computer
+  lacks for any agent's open, with the command for each: the profile-open guard when it
+  is off or not run (what `guard.guard_state` and `guard.profile_open` say, without a
+  session), a module this install lacks (`launch.NOT_BUILT`), a reading of networks or
+  a watch of pages this install can't make (each `ready` of `launch.READINESS` past the
+  guard's, asked with no session) and a separate display it can't have (on macOS,
+  `display_mac.REASON`); each profile's machines and networks are the network row's.
+  Starts nothing and asks no session.
+- network: for each registered profile that isn't retired, whether this computer is
+  among its `machines`, the networks it records and whether this computer is on one of
+  them now (`network.read` of the neighbour table as it is: the doctor sends nothing,
+  so a router not seen lately can read as missing until an open asks it). `ok` when
+  every one is; `warn` naming each that isn't, with `moxi browsers record-network`, and
+  a web route that can't be recorded, such as a full-tunnel VPN's; `off` with no
+  profile.
+- shim: the PATH shims (`shim`). `off` with none written, naming `moxi browsers shim`;
+  `warn` when the shim folder isn't first on this process's PATH, with the line that puts
+  it there, or a shim's program has gone or it runs another install's Moxi, with the
+  command that writes them again; `ok` naming the shims and that a program run by its full path reaches none.
 - places: `ok` naming the account's config, state and data folders; `warn` naming each
   one this process's environment moves, with the fact that browsers doesn't use moved
   folders in this version and refuses acts and opens until the variables are unset.
@@ -57,7 +72,7 @@ from collections.abc import Iterator
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, engines, guard, holds, launch, lock, stores, watch
+from . import audit, display, engines, guard, holds, launch, lock, stores
 from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
@@ -223,18 +238,80 @@ def check_display(places: Places, policy) -> Row:
     return Row(MODULE, "display", "ok", detail)
 
 
+def _guard_refusal(policy) -> tuple[str, str]:
+    """Why the profile-open guard refuses every agent's open, read without a session,
+    and what the person runs for it; ("", "") when it is on and turns runs it."""
+    from moxi import modules
+
+    turns = modules.available("turns")
+    found, problem = guard.guard_state() if turns else (None, None)
+    if not policy.guard_profile_open and not (found is not None and "list" in found.by):
+        return ("the profile-open guard is off",
+                f"moxi config set browsers {guard.SWITCH} true: {PERSON_RUNS}")
+    if not turns:
+        return "the profile-open guard is on but turns is not installed", "moxi install turns"
+    if problem is not None:
+        return (f"the profile-open guard is on but turns' guard loader reports: {problem}",
+                "the guard row names the problem")
+    if found is None:
+        return ("the profile-open guard is on but turns doesn't run it",
+                "moxi install turns writes turns' hooks again")
+    return "", ""
+
+
 def check_open(places: Places, policy) -> Row:
-    missing = launch.not_built()
-    problem = watch.ready(places, None)
-    if problem:
-        missing.append(problem)
+    missing, fixes = [], []
+    refused, fix = _guard_refusal(policy)
+    if refused:
+        missing.append(refused)
+        fixes.append(fix)
+    missing += launch.install_missing(places)
     found = display.status(places)
     if not found.available:
         missing.append(found.detail)
+        if found.fix:
+            fixes.append(found.fix)
     if not missing:
         return Row(MODULE, "open", "ok", "a person's open and an agent's are available")
     return Row(MODULE, "open", "off", "a person's open is available; an agent's is "
-               "refused: " + "; ".join(missing))
+               "refused: " + "; ".join(missing), "; ".join(fixes))
+
+
+def check_network(places: Places, policy) -> Row:
+    from . import machine, network
+
+    live = [one for one in policy.profiles if not one.retired]
+    if not live:
+        return Row(MODULE, "network", "off", "no profile is registered")
+    this = machine.read()
+    links = frozenset().union(*(network.allowed_links(one) for one in live))
+    reading = network.read(allowed=links, resolve=False)
+    good, bad, fixes = [], [], []
+    for profile in live:
+        labels = ", ".join(one.label for one in profile.networks) or "none recorded"
+        if not machine.granted(profile, this):
+            bad.append(f"{profile.name}: this computer ("
+                       + (this.id if this.known else this.problem) + ") isn't among its "
+                       "machines")
+            fixes.append(f"add this computer to {profile.name}'s machines: moxi browsers "
+                         f"show {profile.name} --machine-id prints its id")
+            continue
+        problem = network.profile_problem(profile, reading)
+        if problem:
+            bad.append(f"{profile.name} (networks: {labels}): {problem}")
+            if not reading.problems():
+                fixes.append(f"{network.RECORD_COMMAND.format(name=profile.name)}: "
+                             f"{PERSON_RUNS}")
+            continue
+        now = {one.link: one.label for one in profile.networks}
+        good.append(f"{profile.name} on {now[reading.routes[0].link]}")
+    if reading.problems():
+        fixes.append("a VPN or exit node that carries all traffic can't be recorded: turn "
+                     "it off while agents use a profile")
+    if bad:
+        return Row(MODULE, "network", "warn", "; ".join(bad), "; ".join(fixes) or None)
+    shown = ", ".join(one.shown() for one in reading.routes)
+    return Row(MODULE, "network", "ok", f"{'; '.join(good)} ({shown})")
 
 
 def check_profiles(places: Places, policy) -> Row:
@@ -318,6 +395,38 @@ def check_guard(places: Places, policy) -> Row:
                "on Codex not started by Moxi's launcher, can't open a profile")
 
 
+def check_shim(places: Places, policy) -> Row:
+    from . import shim
+
+    shim_dir = shim.shims_dir(places)
+    try:
+        mine = sorted(one for one in shim_dir.iterdir() if shim.ours(one))
+    except OSError:
+        mine = []
+    if not mine:
+        return Row(MODULE, "shim", "off", "no PATH shims are written",
+                   f"moxi browsers shim writes them: {PERSON_RUNS}")
+    names = sorted(one.stem if one.suffix.lower() == ".exe" else one.name for one in mine)
+    gone = [name for name in names if shim.real_program(name, shim_dir) is None]
+    stale = [one.name for one in mine if not shim.current(one)]
+    if gone or stale:
+        what = "; ".join(part for part in (
+            f"no program past the shim folder for {', '.join(gone)}" if gone else "",
+            f"{', '.join(stale)} no longer runs this install's Moxi" if stale else "")
+            if part)
+        return Row(MODULE, "shim", "warn", what,
+                   f"moxi browsers shim writes them again: {PERSON_RUNS}")
+    if not shim.first_on_path(shim_dir):
+        where, line = shim.path_lines(shim_dir)[0]
+        return Row(MODULE, "shim", "warn",
+                   f"the shims ({', '.join(names)}) are written, but {shim_dir} isn't first "
+                   "on this process's PATH, so they check nothing here",
+                   f"add to {where}: {line}")
+    return Row(MODULE, "shim", "ok",
+               f"{shim_dir} is first on PATH, with shims for {', '.join(names)}; a "
+               "program run by its full path reaches none")
+
+
 def check_places(places: Places, policy) -> Row:
     found = moved(places)
     if found:
@@ -341,6 +450,8 @@ CHECKS = (
     ("display", check_display),
     ("guard", check_guard),
     ("open", check_open),
+    ("network", check_network),
+    ("shim", check_shim),
     ("places", check_places),
 )
 
@@ -352,9 +463,11 @@ __all__ = [
     "check_guard",
     "check_holds",
     "check_locks",
+    "check_network",
     "check_open",
     "check_places",
     "check_profiles",
+    "check_shim",
     "check_stores",
     "rows",
 ]
