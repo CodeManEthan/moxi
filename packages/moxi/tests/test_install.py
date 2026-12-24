@@ -641,7 +641,7 @@ def test_the_installer_dir_is_made_at_a_first_install():
     assert install._installer_dir() == where and where.is_dir()
 
 
-def test_run_gives_the_child_this_environment_and_the_folder(tmp_path, monkeypatch, capfd):
+def test_run_gives_the_child_this_env_and_the_working_dir(tmp_path, monkeypatch, capfd):
     monkeypatch.setenv("MADEUP_KEPT_VALUE", "kept")
     code = install.run([sys.executable, "-P", "-c",
                         "import os; print(os.getcwd(), os.environ['MADEUP_KEPT_VALUE'], "
