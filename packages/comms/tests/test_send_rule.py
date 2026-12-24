@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -92,6 +93,17 @@ def message(rig, mid):
 
 def claim_env(socket_path) -> dict:
     return {CLAIM_SOCKET_ENV: str(socket_path)}
+
+
+def child_code(code: str) -> str:
+    """`code` for a child process, run with this test's short socket directory and socket
+    path limit. The conftest moves the core's short directory in the test's process only:
+    a claim socket the rig put there is outside a child's runtime directory unless the
+    child has the same."""
+    from moxi import paths as moxi_paths
+
+    return (f"from moxi import paths\npaths._SHORT_ROOT = {moxi_paths._SHORT_ROOT!r}\n"
+            f"paths.SOCKET_MAX = {moxi_paths.SOCKET_MAX!r}\n" + code)
 
 
 def child_env(**extra) -> dict:
@@ -314,7 +326,7 @@ def test_a_loop_holding_two_bindings_sends_as_each_from_its_own_process(rig, loo
 def test_a_loops_tree_child_is_inside_its_binding_and_no_other(rig, loop):
     speaker = loop.hold("alice", "codex")
     driver = loop.hold("coder", "opencode")
-    child = driver.spawn([sys.executable, "-c", CHILD_ASK, str(driver.socket_path),
+    child = driver.spawn([sys.executable, "-c", child_code(CHILD_ASK), str(driver.socket_path),
                           str(speaker.socket_path)], env=child_env(),
                          stdout=subprocess.PIPE, text=True)
     answers = json.loads(child.communicate(timeout=60)[0])
@@ -327,7 +339,7 @@ def test_a_loops_tree_child_sends_as_its_binding(rig, loop):
         pytest.skip("a child process cannot reach the mock's in-memory record")
     driver = loop.hold("coder", "opencode")
     bob = rig.shim(name="bob", scope="proj-a")
-    child = driver.spawn([sys.executable, "-c", CHILD_SEND, BOB, "from the child"],
+    child = driver.spawn([sys.executable, "-c", child_code(CHILD_SEND), BOB, "from the child"],
                          env=child_env(), stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True)
     out = child.communicate(timeout=60)[0]
@@ -339,10 +351,37 @@ def test_a_loops_tree_child_sends_as_its_binding(rig, loop):
     assert message(rig, mid).author_id == "coder@proj-a"
 
 
+@pytest.fixture
+def low_socket_limit(monkeypatch):
+    """A socket path limit so low that every socket goes to the core's short directory,
+    as a long temp directory sends them on macOS."""
+    from moxi import paths as moxi_paths
+
+    monkeypatch.setattr(moxi_paths, "SOCKET_MAX", 8)
+
+
+def test_a_loops_tree_child_sends_as_its_binding_from_a_short_socket_path(
+        low_socket_limit, rig, loop):
+    if rig.backend != "local":
+        pytest.skip("a child process cannot reach the mock's in-memory record")
+    driver = loop.hold("coder", "opencode")
+    runtime = Path(os.environ["MOXI_COMMS_RUNTIME_DIR"])
+    assert Path(driver.socket_path).parent != runtime / "comms", "the path is a short one"
+    bob = rig.shim(name="bob", scope="proj-a")
+    child = driver.spawn([sys.executable, "-c", child_code(CHILD_SEND), BOB, "from the child"],
+                         env=child_env(), stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    out = child.communicate(timeout=60)[0]
+    assert child.returncode == 0, out
+    mid = sent_line(out, BOB)
+    wait_for_queue(bob, 1)
+    assert message(rig, mid).author_id == "coder@proj-a"
+
+
 def test_a_process_the_loop_did_not_spawn_is_refused(rig, loop):
     driver = loop.hold("coder", "opencode")
     before = len(history(rig))
-    done = subprocess.run([sys.executable, "-c", CHILD_SEND, BOB, "x"],
+    done = subprocess.run([sys.executable, "-c", child_code(CHILD_SEND), BOB, "x"],
                           env=child_env(**claim_env(driver.socket_path)),
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 3, done
@@ -382,7 +421,7 @@ def test_the_consoles_comms_send_child_sends_as_on_main(rig, console):
     if rig.backend != "local":
         pytest.skip("a child process cannot reach the mock's in-memory record")
     bob = rig.shim(name="bob", scope="proj-a")
-    child = console.spawn([sys.executable, "-c", CHILD_SEND, BOB, "your brief"],
+    child = console.spawn([sys.executable, "-c", child_code(CHILD_SEND), BOB, "your brief"],
                           env=child_env(MOXI_COMMS_PROJECT="acme"),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     out = child.communicate(timeout=60)[0]
