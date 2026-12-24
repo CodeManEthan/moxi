@@ -4,8 +4,9 @@ The step reads every `.py` file under a package's `src/`, vendored code left out
 syntax tree. It refuses:
 
 1. a list, a tuple or a call's arguments where `-m` or `-c` follows a Python with neither
-   `-P` nor `-I` between them. A Python is `sys.executable`, a call of `python()`, or a
-   name or text that reads as an interpreter (`python`, `pythonw`, `py`);
+   `-P` nor `-I` between them. Lists and tuples added in one expression count as one. A
+   Python is `sys.executable`, or a name, a call or a text that reads as an interpreter
+   (`python`, `venv_python()`, `pythonw`, `py`);
 2. the same three where `-m` is followed by a module of Moxi's own (`moxi`, `moxi.x`,
    `moxi_x`) or by `__name__`, with neither option before it, whatever comes first;
 3. an import of `multiprocessing`, and `ProcessPoolExecutor` imported or used as an
@@ -34,7 +35,7 @@ CODE = "MX8"
 MESSAGE = "a helper Python starts with -P or -I, so it runs the same from every folder"
 FIX = 'put "-P" before "-m" or "-c", or mark the line'
 
-#: The options that keep the current folder off a Python's import path.
+#: The options a helper Python starts with, one of them at least.
 _SAFE = frozenset("PI")
 #: A run of short options written together, such as `-m`, `-u` or `-Pm`.
 _SHORT = re.compile(r"-[A-Za-z]+")
@@ -86,8 +87,7 @@ def _is_python(node: ast.AST) -> bool:
     if text is not None:
         return bool(_INTERPRETER_TEXT.fullmatch(text))
     if isinstance(node, ast.Call):
-        parts = _parts(node.func)
-        return bool(parts) and parts[-1] == "python"
+        node = node.func
     parts = _parts(node)
     if not parts:
         return False
@@ -149,15 +149,28 @@ def _shape(items: Sequence[ast.AST]) -> Iterator[tuple[ast.AST, str]]:
             yield item, "-m before a module of Moxi's own"
 
 
+def _added(node: ast.AST, seen: set[ast.AST]) -> list[ast.AST]:
+    """The items of lists and tuples added in one expression, in order, with anything else
+    added there as itself. Each part read is put in `seen`."""
+    seen.add(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return [*_added(node.left, seen), *_added(node.right, seen)]
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return node.elts
+    return [ast.Starred(node)]
+
+
 def _shapes(tree: ast.AST) -> dict[int, str]:
     shapes: dict[int, str] = {}
+    seen: set[ast.AST] = set()
 
     def add(node: ast.AST, shape: str) -> None:
         shapes.setdefault(getattr(node, "lineno", 0), shape)
 
     for node in ast.walk(tree):
-        if isinstance(node, (ast.List, ast.Tuple)):
-            for hit, shape in _shape(node.elts):
+        if node not in seen and (isinstance(node, (ast.List, ast.Tuple)) or (
+                isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))):
+            for hit, shape in _shape(_added(node, seen)):
                 add(hit, shape)
         elif isinstance(node, ast.Call):
             for hit, shape in _shape(node.args):

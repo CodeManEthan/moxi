@@ -267,8 +267,9 @@ base. Each problem names the path, line, shape and fix.
 The starts step (`MX8`) reads every `.py` file under a package's `src/`, vendored code
 left out, as a syntax tree: a helper Python starts with `-P` or `-I`, so it runs the
 same from every folder. It refuses a list, a tuple or a call's arguments where `-m` or
-`-c` follows a Python (`sys.executable`, a call of `python()`, or a name or text that
-reads as `python`, `pythonw` or `py`) with neither option between them; the same where
+`-c` follows a Python (`sys.executable`, or a name, a call or a text that reads as
+`python`, `pythonw` or `py`) with neither option between them, lists and tuples added in
+one expression counting as one; the same where
 `-m` is followed by a module of Moxi's own or by `__name__`, with neither option before
 it; and an import of `multiprocessing` or a use of `ProcessPoolExecutor`. `-m pytest`
 passes, since a project's tests import its own code. A rightful exception carries
