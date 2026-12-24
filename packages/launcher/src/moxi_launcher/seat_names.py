@@ -11,6 +11,7 @@ other scope `name@scope`. Two names differ only when their qualified names diffe
     seat_name(name, scope, request_id) -> SeatName | None  # the read `api.seat_name` gives
     seats_taking(found, qualified) -> tuple[str, ...]      # the seats a name is
     is_agent(env) -> bool                                   # whether an agent runs this process
+    is_persons_launch(request, env) -> bool                 # whether a person started a launch
     refusal(request, resolved, caller, env) -> SeatNameTaken | None  # the launch check
 
 **The launch check** refuses a launch that types a seat's name for itself, without going
@@ -20,6 +21,16 @@ Does the launch go some other way than through that seat (`request.seat` is not 
 the seats that take it)? Did the asker make the launch itself, outside Home (not a
 request from Home, `from_page`, and not one the launcher makes: a replay or a child)?
 Is the process an agent's (`is_agent`)?
+
+**Whether a person started a launch** (`is_persons_launch`) is answered once for a launch,
+by the first line that fits: a child, a queued run, or a launch asked from another
+machine is nobody's; one from the launcher page (`from_page`) is a person's; one
+`moxi launcher`'s own command line asks for (`from_cli`: run, preview, resume) is a
+person's when its environment has no queue stamp (`QUEUE_RUN_ENV`) and the core's person
+test says so (`moxi.terminal.person`: a terminal on both standard streams, and no harness
+and nothing Moxi started above the process); every other launch is nobody's, a test that
+raises included. A relaunch, recycle, keep-warm or restore the launcher makes itself, a
+detached job's and a Python caller's launch carry neither mark, so they are nobody's.
 """
 
 from __future__ import annotations
@@ -118,6 +129,31 @@ def is_agent(env: Mapping[str, str] | None = None) -> bool:
     if (os.environ if env is None else env).get(QUEUE_RUN_ENV):
         return True
     return terminal.agent() is not None
+
+
+def is_persons_launch(request: Any, *, env: Mapping[str, str] | None = None) -> bool:
+    """Whether a person started the launch `request` asks for (module doc). `env` is the
+    asking process's environment, read for the queue's stamp; None reads this process's.
+    The person test (`allow.person`) runs only for a request the command line marks."""
+    if (getattr(request, "child", None) is not None or _queued(request)
+            or getattr(request, "remote", None) is not None):
+        return False
+    if getattr(request, "from_page", False):
+        return True
+    if not getattr(request, "from_cli", False):
+        return False
+    if (os.environ if env is None else env).get(QUEUE_RUN_ENV):
+        return False
+    from . import allow
+
+    return allow.person()
+
+
+def _queued(request: Any) -> bool:
+    """Whether the run queue made the launch: its agent run, a headless run's job or a
+    queued run's stop."""
+    return bool(getattr(request, "queued", False) or getattr(request, "queue_job", None)
+                or getattr(request, "queue_stop", None))
 
 
 def _launcher_made(request: Any) -> bool:
