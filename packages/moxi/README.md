@@ -398,6 +398,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  Each run of a timer goes through the core's gate, `moxi run`, which also reads the
+  timer's pause record, `pauses/<module>-<name>.json` in the core's state directory.
+  While an entry of it is kept, or its end is still ahead, the gate runs nothing and
+  writes one run line with the result `paused` and exit 0 (a skip, not a failure, to
+  systemd for a wrapped timer); past the end the next run goes on with nobody acting.
+  The schedule itself stays on, and no switch changes. A record that can't be read runs
+  nothing either: its run line reads `unreadable` with exit 3, as for a switch that
+  can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
+  A daemon's gate never reads a pause record.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
