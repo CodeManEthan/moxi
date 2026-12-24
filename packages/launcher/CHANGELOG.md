@@ -4,8 +4,8 @@
 
 - One job that faults no longer stops the run queue. Each read or act on one job in a tick
   goes through one guard, and its work is split into acts, each a part that can fail for a
-  reason of its own (`reap`, `settle`, `check`, `holds`, `room <entry>`, `walk`, `fork base
-  <entry>`, `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`,
+  reason of its own (`reap`, `settle`, `check`, `holds` with `after`, `scope` and `place`
+  inside it, `room <entry>`, `walk`, `fork base <entry>`, `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`,
   `notice`, `stall`, `no-entry`, `reminder`); the fault is kept on the job that was read
   under the name of the act it was raised in, and the tick goes on with the rest. A job whose holds can't be read is passed over
   by the walk, the displacement pass and the share of lanes alike. A store that can't be
@@ -19,6 +19,7 @@
   reminder says "put aside" for such a job, with the release command. A job finishes an act
   only where the code says so: one that only waited (held, passed over, held by the memory
   gate or a full lane) has not, nor has a running job whose run has not ended for `settle`,
+  nor a job with no binding, no lost last run or no place for `after`, `scope` or `place`,
   and a launching job started again at the reap counts at its start.
 - A fault no job is to blame for (no other job finished that act, one raised in no act, or
   a step that belongs to no job) fails the tick, and the tick's other steps still run; with the

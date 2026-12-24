@@ -131,7 +131,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 
 Every read or act on one job goes through one guard (`_Tick._guarded`), and the work on a
 job is split into acts (`ACTS`, `_Tick._act`), each a part that can fail for a reason of
-its own: `reap`, `settle`, `check`, `holds`, `room <entry>`, `walk`, `fork base <entry>`,
+its own: `reap`, `settle`, `check`, `holds` with `after`, `scope` and `place` inside it
+(the reads only some jobs make there), `room <entry>`, `walk`, `fork base <entry>`,
 `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`, `notice`,
 `stall`, `no-entry` and `reminder`. An error the store can't be used by
 (`store_unusable`: `store.Busy`, `store.NoLaunchLog`, the core's `StoreTooNew` and a
@@ -142,16 +143,18 @@ ends the walk; a launch it stops leaves its job `launching`, never `failed`. Eve
 error is kept on the job that was read, under the name of the innermost act it was raised
 in: the guard rolls back an open transaction and reads
 the job again, a job the store now says launches or runs is counted on its lane and its
-place, and the pass goes on with the rest. A job whose `holds` faulted reads as held by
-`fault` at each of its callers (the walk, the displacement pass, the share of lanes) for
-the rest of the pass, and a job that faulted is passed over by the rest of the pick.
+place, and the pass goes on with the rest. A job whose `holds`, or an act inside it,
+faulted reads as held by `fault` at each of its callers (the walk, the displacement pass,
+the share of lanes) for the rest of the pass, and a job that faulted is passed over by
+the rest of the pick.
 A job goes through an act only where the code says that act is finished
 (`_Tick._finished`), never by default: a start or a command only when it launches (a
 launching job started again from the reap is guarded as its start, never as `reap`), a
 reap once its row and end were read, a settle once it came back, a walk only when it
-comes out with an entry, a wrap-up only when it asks, a notice only when it is told. One
-that waited, was held, passed over or refused there goes through nothing, and its
-`faults` key stays. A fault raised in no act (a wait kept, a failed launch row failed,
+comes out with an entry, a wrap-up only when it asks, a notice only when it is told, an
+`after` only for a job with a binding not yet released, a `scope` only for one whose last
+run was lost, a `place` only for one with a place. One that waited, was held, passed
+over or refused there goes through nothing, and its `faults` key stays. A fault raised in no act (a wait kept, a failed launch row failed,
 a generation latched: parts only some jobs do) is the pass's.
 At the pass's end (`_Tick._keep_faults`) each fault is counted on its job's `faults`
 settings key (`queue_store.FAULTS`): the act, the passes in a row it faulted there, since
@@ -418,7 +421,8 @@ BACKGROUND_STOPPED = "background-stopped"
 #: reason of its own, which a job goes through only where the code that does it says it
 #: is finished. `fork base`, `room` and `start` are named for what they act on:
 #: `fork base <entry>`, `room <entry>` and `start <harness>`.
-ACTS = ("base build",
+ACTS = ("after",
+        "base build",
         "base entry",
         "check",
         "command",
@@ -427,14 +431,22 @@ ACTS = ("base build",
         "holds",
         "no-entry",
         "notice",
+        "place",
         "reap",
         "reminder",
         "room",
+        "scope",
         "settle",
         "stall",
         "start",
         "walk",
         "wrap-up")
+#: The acts of `_Tick._holds`: `holds`, and inside it the reads only some jobs make,
+#: `after` (a binding not yet released), `scope` (a lost last run) and `place` (a place).
+HOLDS_ACTS = ("after",
+              "holds",
+              "place",
+              "scope")
 #: The acts of `ACTS` that name what they act on, as `<act> <name>`.
 NAMED_ACTS = ("fork base",
               "room",
@@ -444,7 +456,8 @@ NAMED_ACTS = ("fork base",
 PASS_STEPS = ("rotation", "scopes", "reap", "marks", "checks", "results", "drives",
               "reminders", "sweep", "pull", "release", "pick", "wrap-up", "allow",
               "notice", "faults", "room")
-#: What a job whose `holds` faulted in a pass reads as held by, at every caller.
+#: What a job whose `holds`, or an act inside it (`HOLDS_ACTS`), faulted in a pass reads
+#: as held by, at every caller.
 FAULT = "fault"
 #: The passes in a row a job faults at one step before it is put aside or told, when
 #: another job went through that step in the streak (`_Tick._keep_faults`).
@@ -1084,8 +1097,9 @@ class _Tick:
     def _held(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         """`_holds` of `job` through the guard, for each of its callers (the walk,
         `_displace`, `share.Share`): a job whose `holds` faulted in this pass reads as held
-        by `FAULT` at every caller."""
-        if job.seq in self.faults and self.faults[job.seq].step == "holds":
+        by `FAULT` at every caller, and so does one whose fault was in an act inside it
+        (`HOLDS_ACTS`)."""
+        if job.seq in self.faults and self.faults[job.seq].step in HOLDS_ACTS:
             return [FAULT]
         found = self._guarded("holds", job, self._holds, job, held_places)
         return [FAULT] if isinstance(found, Fault) else found
@@ -2010,16 +2024,26 @@ class _Tick:
                     self.answers.pop(key, None)
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
+        """What holds `job` before the walk, in act `holds` (`_held`). The reads only some
+        jobs make are acts of their own inside it, each finished only by a job that made
+        it: `after` (`_after`, a binding not yet released), `scope` (`_scope_left`, a
+        lost last run) and `place` (a place read and checked). `holds` is finished at
+        the end, by an agent job that made the entries' check."""
         out: list[str] = []
-        out += self._after(job)
-        left = self._scope_left(job)
+        with self._act("after", job):
+            out += self._after(job)
+        with self._act("scope", job):
+            left = self._scope_left(job)
         if left:
             out.append(f"{SCOPE_LIVES} {left}")
         until = requeue.held_until(job, self.at)
         if until:
             out.append(until)
-        place = job.place or job_place(job, env=self.env)
-        busy = _busy(place, job, held_places) if place else None
+        with self._act("place", job):
+            place = job.place or job_place(job, env=self.env)
+            busy = _busy(place, job, held_places) if place else None
+            if place:
+                self._finished("place", job)
         if busy:
             out.append(f"folder-busy {busy}")
         if job.is_command:
@@ -2036,8 +2060,11 @@ class _Tick:
         return out
 
     def _after(self, job: queue_store.Job) -> list[str]:
+        """What `job`'s `after` bindings hold it by, in act `after`: finished once the
+        bindings not yet released were read, never by a job with none."""
         out: list[str] = []
         bindings = [dict(b) for b in job.settings.get("after") or []]
+        pending = any(not binding.get("released") for binding in bindings)
         changed = False
         for binding in bindings:
             if binding.get("released"):
@@ -2083,16 +2110,21 @@ class _Tick:
             # The pass goes on with this `job`, and what it writes next starts from its
             # settings: they hold the bindings as written.
             job.settings["after"] = bindings
+        if pending:
+            self._finished("after", job)
         return out
 
     def _scope_left(self, job: queue_store.Job) -> str | None:
         """The job scope of `job`'s lost last run while it still holds a process after the
         reaper has run: its run is launched again only once that scope is gone, so a job
-        never runs twice at once."""
+        never runs twice at once. In act `scope`, finished once that scope was read; a
+        job whose last run was not lost never reads it."""
         run = job.last_run or {}
         if (run.get("end") or {}).get("outcome") != "lost" or not run.get("request_id"):
             return None
-        return jobcap.scope_left(store.get(self.conn, str(run["request_id"])))
+        left = jobcap.scope_left(store.get(self.conn, str(run["request_id"])))
+        self._finished("scope", job)
+        return left
 
     def _admit(self, job: queue_store.Job) -> Any:
         """The memory gate's admission of a launch of `job` now (`moxi.memgate.admit`),
@@ -5673,7 +5705,9 @@ __all__ = ["ACTS",
            "BACKGROUND_STOPPED",
            "CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HELD_SCREEN_END",
-           "HELD_SCREEN_END_DEFAULT", "HOLDS", "LOCK_NAME",
+           "HELD_SCREEN_END_DEFAULT", "HOLDS",
+           "HOLDS_ACTS",
+           "LOCK_NAME",
            "NAMED_ACTS",
            "NOT_STALLS",
            "NO_ENTRY",

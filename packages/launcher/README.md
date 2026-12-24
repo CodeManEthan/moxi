@@ -4276,8 +4276,10 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
 
 **A fault in a tick.** Each read or act on one job goes through one guard, and the work on
 a job is split into acts, each a part that can fail for a reason of its own: `reap` (its
-run's row and end read), `settle`, `check`, `holds`, `room <entry>` (that entry's room
-read for the job), `walk` (it came out with an entry), `fork base <entry>`, `start
+run's row and end read), `settle`, `check`, `holds` with three acts inside it for the
+reads only some jobs make there (`after`, a binding not yet released; `scope`, a lost last
+run's job scope; `place`, the job's place), `room <entry>` (that entry's room read for the
+job), `walk` (it came out with an entry), `fork base <entry>`, `start
 <harness>` (one for each harness), `command`, `base build`, `base entry`, `displace`,
 `wrap-up`, `notice`, `stall`, `no-entry` and `reminder`. A fault is kept on the job that
 was read under the name of the act it was raised in, and the pass goes on with the rest. Only a store that can't be used (busy, no
@@ -4291,7 +4293,8 @@ through the act removes the key, and `queue show` prints it. A job goes through 
 where the code that does it says the act is finished: a start only when it launches (a
 launching job started again from the reap counts as its start), a walk only when it comes
 out with an entry, a reap only once its row and end were read, a settle only once it came
-back, a notice only once it was told. Nothing counts by itself: a job that only waited
+back, a notice only once it was told, an `after`, a `scope` or a `place` only for a job
+that made that read. Nothing counts by itself: a job that only waited
 there (held, passed over, held by the memory gate or a full lane) goes through nothing and
 keeps its key as it is. A part that only some jobs do and that is no act (keeping why a job
 waits, failing a job whose launch failed, latching a base's generation) has no job to blame:

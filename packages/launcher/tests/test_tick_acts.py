@@ -121,6 +121,64 @@ def row_holds(case, usage, brief, tmp_path, monkeypatch):
     return Row("holds", bad, plain(usage))
 
 
+def lost(job_id: str) -> None:
+    """`job_id` waits again after a last run that was lost, its launch row still there."""
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id=f"old-{job_id}", by="test", harness="command",
+                     target="headless", cwd=".", values={}, argv=["x"], env={},
+                     posture="")
+        job = queue_store.find(conn, job_id)
+        queue_store.update(conn, job.seq, state="waiting", runs=[
+            {"n": 1, "request_id": f"old-{job_id}", "end": {"outcome": "lost"}}])
+    finally:
+        conn.close()
+
+
+def no_place(job_id: str) -> None:
+    """`job_id` sets no `--cwd`, so it holds no place before the walk."""
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, job_id)
+        queue_store.update(conn, job.seq, settings={
+            k: v for k, v in job.settings.items() if k != "cwd"})
+    finally:
+        conn.close()
+
+
+def row_after(case, usage, brief, tmp_path, monkeypatch):
+    # `first` has no binding: it goes through `holds`, never through `after`.
+    jobs(brief, tmp_path, "first", rotation=(("a1", "claude", 3),))
+    for job_id in ("d1", "d2"):
+        add(brief, tmp_path, "--id", job_id, "--notify", f"lead-{job_id}",
+            "--after", "first")
+    bad = bad_of(case)
+    broken(monkeypatch, tick._Tick, "_after", bad, lambda self, job: job.job_id)
+    return Row("after", bad, plain(usage))
+
+
+def row_scope(case, usage, brief, tmp_path, monkeypatch):
+    # `plain`'s last run was not lost: it never reads a scope.
+    jobs(brief, tmp_path, "plain", "d1", "d2", rotation=(("a1", "claude", 3),))
+    for job_id in ("d1", "d2"):
+        lost(job_id)
+    bad = bad_of(case)
+    broken(monkeypatch, tick.jobcap, "scope_left", bad,
+           lambda row, **k: row.request_id.removeprefix("old-"),
+           good=lambda row, **k: None)
+    return Row("scope", bad, plain(usage))
+
+
+def row_place(case, usage, brief, tmp_path, monkeypatch):
+    # `plain` sets no `--cwd`: it holds no place before the walk.
+    jobs(brief, tmp_path, "plain", "d1", "d2", rotation=(("a1", "claude", 3),))
+    no_place("plain")
+    assert tick.job_place(find("plain")) is None and tick.job_place(find("d1"))
+    bad = bad_of(case)
+    broken(monkeypatch, tick, "_busy", bad, lambda place, job, held: job.job_id)
+    return Row("place", bad, plain(usage))
+
+
 def row_room(case, usage, brief, tmp_path, monkeypatch):
     jobs(brief, tmp_path, "d1", "d2")
     bad = bad_of(case)
@@ -288,7 +346,8 @@ def row_reminder(case, usage, brief, tmp_path, monkeypatch):
                lambda n: ticked(usage, at=later + timedelta(minutes=n)))
 
 
-ROWS = {"base build": row_base_build,
+ROWS = {"after": row_after,
+        "base build": row_base_build,
         "base entry": row_base_entry,
         "check": row_check,
         "command": row_command,
@@ -297,9 +356,11 @@ ROWS = {"base build": row_base_build,
         "holds": row_holds,
         "no-entry": row_no_entry,
         "notice": row_notice,
+        "place": row_place,
         "reap": row_reap,
         "reminder": row_reminder,
         "room": row_room,
+        "scope": row_scope,
         "settle": row_settle,
         "stall": row_stall,
         "start": row_start,
@@ -409,3 +470,24 @@ def test_one_entrys_room_read_that_breaks_beside_a_start_on_another_entry_is_the
         ticked(usage)
     assert find("on-b").state == "running"
     assert_the_passes(("on-a",), "room a1")
+
+
+def test_a_scope_read_that_breaks_for_a_lost_run_beside_two_plain_jobs_is_the_passes(
+        usage, brief, tmp_path, monkeypatch):
+    jobs(brief, tmp_path, "lost", "p1", "p2", rotation=(("a1", "claude", 3),))
+    lost("lost")
+    reads = []
+
+    def scope_left(row, **kwargs):
+        reads.append(row.request_id)
+        raise RuntimeError("the cgroup tree can't be read")
+
+    monkeypatch.setattr(tick.jobcap, "scope_left", scope_left)
+    for _ in range(3):
+        ticked(usage)
+    # p1 and p2 went through `holds`, never through `scope`.
+    assert_the_passes(("lost",), "scope")
+    assert find("lost").state == "waiting"
+    assert {find(j).state for j in ("p1", "p2")} == {"running"}
+    # It reads as held by its fault at each caller of the pass: one read a pass.
+    assert reads == ["old-lost"] * 3
