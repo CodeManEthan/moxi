@@ -1412,7 +1412,7 @@ def test_v2_a_turn_the_agent_began_takes_cancel_and_stays_open_until_release(
 
 
 def goes_on(host):
-    """The chat's lines that say a cancelled turn's own work goes on."""
+    """The chat's lines that say a cancelled turn's own work may go on."""
     return [item for item in latest(host) if item.get("event") == "goes-on"]
 
 
@@ -1426,7 +1426,7 @@ def test_v2_the_first_cancel_of_a_turn_the_agent_began_says_its_work_goes_on(hos
     turn = until(lambda: endpoint.ledger.open)
     assert host.cancel() == "sent"
     [line] = goes_on(host)
-    assert line["text"] == "OpenCode's own work goes on after Cancel; Release ends this turn"
+    assert line["text"] == "OpenCode's own work may go on after Cancel; Release ends this turn"
     assert (line["turn_id"], line["session_id"]) == (turn.turn_id, host.session_id)
     assert moxi_events(host) == ["cancel", "goes-on"]
     # A second Cancel of the same turn is sent, and says it once only.

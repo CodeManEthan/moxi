@@ -1471,7 +1471,7 @@ class AcpHost(Harness):
     def cancel(self) -> str:
         """Cancel immediately, outside the endpoint's ordered worker. On a turn the agent
         began, where the profile's Cancel can't stop it (`cancel_spares_own_work`), the
-        chat says once in that turn that the agent's work goes on and that Release ends
+        chat says once in that turn that the agent's work may go on and that Release ends
         the turn."""
         with self._lock:
             turn_id = self._turn_id or self._next_turn
@@ -1488,7 +1488,7 @@ class AcpHost(Harness):
         self._chat.add("moxi", text="interrupted by you", event="cancel",
                        session_id=self.session_id, turn_id=turn_id)
         if spared:
-            self._chat.add("moxi", text=f"{self.profile.title}'s own work goes on after "
+            self._chat.add("moxi", text=f"{self.profile.title}'s own work may go on after "
                                         "Cancel; Release ends this turn",
                            event="goes-on", session_id=self.session_id, turn_id=turn_id)
         if self._stop_retry():

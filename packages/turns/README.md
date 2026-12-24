@@ -453,8 +453,8 @@ and a shorter one would let a late piece open a turn you then release. The turn 
 until you press Release: while it is open, a message sent only if the session is idle doesn't
 go in. **Cancel doesn't stop that work**: it is sent to OpenCode, which goes on, and ends the
 work only where it waits on a permission request, which Cancel answers (seen on 2.4.5). So
-at the turn's first Cancel the chat says in one line that OpenCode's own work goes on and
-that Release ends the turn; a turn a prompt began is cancelled with no such line. A
+at the turn's first Cancel the chat says in one line that OpenCode's own work may go
+on and that Release ends the turn; a turn a prompt began is cancelled with no such line. A
 release while OpenCode still works lets its next piece open another turn, and a prompt sent
 after such an early release hides the rest of that work: it goes on, but its calls and text no
 longer reach the host. A subagent's update opens no turn, nor does its permission

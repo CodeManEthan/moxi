@@ -61,7 +61,7 @@ deadline, and sends no prompt and announces no session before the mark is there.
 background subagent ends, and sends no frame that marks that work's end: work past a grace
 of `GRACE_MS` opens a turn the agent began, which stays open until the person releases it.
 Cancel doesn't stop that work: `session/cancel` ends only a prompt in flight, and OpenCode
-goes on (seen on 2.4.5), so the chat says at the turn's first Cancel that the work goes on
+goes on (seen on 2.4.5), so the chat says at the turn's first Cancel that the work may go on
 and that Release ends the turn (`Profile.cancel_spares_own_work`). It tells of a subagent only during the prompt that started it, so the host lists a subagent
 from the main agent's `subagent` call (`child_started`), settles a subagent's calls still
 open with it, and places a question that names no call by the subagent's title before

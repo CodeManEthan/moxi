@@ -1129,7 +1129,7 @@ offers it.
 `cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
 command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
 or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
-the agent began that the harness's cancel can't stop (OpenCode 2), its work goes on: the
+the agent began that the harness's cancel can't stop (OpenCode 2), its work may go on: the
 first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
 ends the turn.
 `turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
