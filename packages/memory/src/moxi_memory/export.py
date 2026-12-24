@@ -53,9 +53,13 @@ the push on, before anything is written, each push address of the folder's `orig
 own repo, fetch or push. An https form and an ssh form of one address are the same,
 and so are a trailing slash, a trailing `.git` and another case. It is also refused when that
 address reads with no credentials, which is a public repo. The refusal names the
-address without its credentials and what to do. A local path is pushed as before. A
-remote host that could not be asked is written and not pushed, and the next export
-asks again; the result is not ok. `--no-push` writes the files and asks nothing.
+address without its credentials and what to do. A local path is pushed as before. When
+a remote host could not be asked, or git couldn't say whether the two folders share a
+repo, where `origin` pushes to or which addresses the project's remotes have, the files
+are written and nothing is committed or pushed; the result is not ok, its line says why,
+and the next export asks again. `--no-push` writes the files and asks nothing about
+`origin`. Where nothing is pushed anyway, with `--no-push` or without repo, the export
+goes on and a line says what git couldn't say.
 With repo installed, the export folder must be the top of a git
 work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
 commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
@@ -74,11 +78,12 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from moxi import git
 
 from . import index, labels, links, rows, settings, table
 
@@ -121,8 +126,8 @@ class Refused(Exception):
 class Exported:
     """One export's outcome.
 
-    `ok` is false when it was refused (`refused` says why) or, once pushing, when its
-    commit or push failed. `root_name` is the root folder's name as written; `to` is the
+    `ok` is false when it was refused (`refused` says why) or, with the push on, when its
+    commit or push failed or was held back. `root_name` is the root folder's name as written; `to` is the
     export folder. `sessions` counts the sessions in the export, `written` and `removed`
     the session files written and removed, `redactions` the hits redacted. Left out:
     `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch or
@@ -164,17 +169,16 @@ def _real(path: str | os.PathLike) -> str:
     return os.path.realpath(os.path.expanduser(os.fspath(path)))
 
 
-def git_top(start: str | os.PathLike) -> str | None:
-    """The top of the git work tree `start` is in, or None when it is in none or git
-    can't be run."""
-    try:
-        done = subprocess.run(["git", "-C", os.fspath(start), "rev-parse",
-                               "--show-toplevel"], capture_output=True, text=True,
-                              timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    top = done.stdout.strip()
-    return top if done.returncode == 0 and top else None
+def _words(answer: git.Answer) -> str:
+    """Why `answer` isn't `ok`, on one line: all git wrote to stderr when it answered, since
+    a refusal may end in the command that mends it (`safe.directory`), else `said`."""
+    wrote = " ".join(answer.err.decode("utf-8", "replace").split())
+    return wrote if answer.answered and wrote else answer.said
+
+
+def git_top(start: str | os.PathLike) -> git.Answer:
+    """git's answer for the top of the work tree `start` is in: `line` is that top."""
+    return git.run(start, "rev-parse", "--show-toplevel", tell_no_repo=True)
 
 
 def project_root(root: str | os.PathLike | None = None, *,
@@ -185,10 +189,12 @@ def project_root(root: str | os.PathLike | None = None, *,
     if root is None:
         start = os.fspath(cwd) if cwd is not None else os.getcwd()
         top = git_top(start)
-        if top is None:
-            raise Refused(f"{start} is in no git work tree; run export in the project's "
-                          "checkout, or give --root")
-        root = top
+        how = "run export in the project's checkout, or give --root"
+        if top.state == git.NO_REPO:
+            raise Refused(f"{start} is in no git work tree; {how}")
+        if not top.ok:
+            raise Refused(f"git can't say which work tree {start} is in ({_words(top)}); {how}")
+        root = top.line
     real = _real(root)
     if not os.path.isdir(real):
         raise Refused(f"{root} is not a folder")
@@ -209,35 +215,43 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _git_common_dir(start: str) -> str | None:
-    """The common git dir of the repo `start` is in, resolved, which every worktree of
-    one repo shares; None when it is in none or git can't be run."""
-    try:
-        done = subprocess.run(["git", "-C", start, "rev-parse", "--git-common-dir"],
-                              capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    common = done.stdout.strip()
-    if done.returncode != 0 or not common:
-        return None
-    return _real(os.path.join(start, common))
+def _git_common_dir(start: str) -> git.Answer:
+    """git's answer for the common git dir of the repo `start` is in, which every worktree
+    of one repo shares: `line` is its path, from `start` when it is a relative one."""
+    return git.run(start, "rev-parse", "--git-common-dir", tell_no_repo=True)
 
 
-def _own_checkout(out_dir: str, root: str) -> bool:
+def _own_checkout(out_dir: str, root: str) -> tuple[bool, str | None]:
     """Whether export folder `out_dir` is project root `root`, holds it, is in a linked
     worktree of the root's repo at a place that is in the root or holds it, or is anywhere
     in a work tree of the root's repo (its common git dir is the root's), where a commit
-    would go to the project's own repo."""
+    would go to the project's own repo; and, when git couldn't say whether the two share a
+    repo, so that only the folders were compared, a clause that says so with git's words,
+    else None."""
     if _inside(root, out_dir):
-        return True
-    common = _git_common_dir(out_dir)
-    if common is not None and common == _git_common_dir(root):
-        return True
+        return True, None
+    unread = None
+    commons = []
+    for start in (out_dir, root):
+        common = _git_common_dir(start)
+        if not common.ok:
+            if common.state != git.NO_REPO:
+                unread = (f"git couldn't say whether {out_dir} is in a work tree of the "
+                          f"project's repo ({_words(common)})")
+            break
+        commons.append(_real(os.path.join(start, common.line)))
+    if len(commons) == 2 and commons[0] == commons[1]:
+        return True, None
     main_place = labels.main_tree_cwd(out_dir)
     if main_place is None:
-        return False
+        return False, unread
     main_place = _real(main_place)
-    return _inside(main_place, root) or _inside(root, main_place)
+    return _inside(main_place, root) or _inside(root, main_place), unread
+
+
+def _own_checkout_refusal(out_dir: str) -> str:
+    return (f"{out_dir} is the project's own checkout, holds it, or is in a work tree of its "
+            "repo; clone the project's private export repo in a folder of its own")
 
 
 def _place(row: table.Row | None) -> str | None:
@@ -300,14 +314,17 @@ _SCP_FORM = re.compile(r"^(?:[^@\s/]+@)?([A-Za-z0-9._-]+):(?![/\\])(.+)$")
 
 @dataclass(frozen=True)
 class _PushPlace:
-    """What an export does with the push addresses of `origin`.
+    """Whether an export may go where `origin` pushes to.
 
     `refused` is why nothing is written. `held` is why the files are written and
-    nothing is pushed. Both empty means the commit and push go ahead.
+    nothing is committed or pushed. Both empty means the commit and push go ahead, where
+    repo is there to run them. `unread` is a line for each thing git couldn't say, for an
+    export that pushes nothing itself.
     """
 
     refused: str | None = None
     held: str | None = None
+    unread: tuple[str, ...] = ()
 
 
 def _host_path(url: str) -> tuple[str, str] | None:
@@ -386,54 +403,73 @@ def _same_address(left: str, right: str) -> bool:
     return key is not None and key == _local_key(right)
 
 
-def _git_lines(start: str, *args: str) -> list[str]:
-    """The lines `git -C start args` prints, or none when git can't be run or refuses."""
-    try:
-        done = subprocess.run(["git", "-C", start, *args], capture_output=True,
-                              text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if done.returncode != 0:
-        return []
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+def _remote_lines(start: str, *args: str) -> tuple[list[str], str | None]:
+    """The lines `git -C start remote args` prints, and None; or no lines and git's words
+    when it couldn't say. A folder in no repository and a remote that isn't there have no
+    lines by git's own answer."""
+    found = git.run(start, "remote", *args, tell_no_repo=True)
+    if found.ok:
+        return [line.strip() for line in found.text.splitlines() if line.strip()], None
+    if found.state == git.NO_REPO or found.code == 2:  # git's exit for no such remote
+        return [], None
+    return [], _words(found)
 
 
-def _origin_push_urls(out_dir: str) -> list[str]:
-    """Every push address of `origin` in `out_dir`, git's own answer."""
-    return _git_lines(out_dir, "remote", "get-url", "--push", "--all", REMOTE)
+def _origin_push_urls(out_dir: str) -> tuple[list[str], str | None]:
+    """Every push address of `origin` in `out_dir`, git's own answer; and git's words when
+    it couldn't say, else None."""
+    return _remote_lines(out_dir, "get-url", "--push", "--all", REMOTE)
 
 
-def _project_urls(root: str) -> list[str]:
-    """Every fetch address and every push address of every remote of `root`."""
+def _project_urls(root: str) -> tuple[list[str], str | None]:
+    """Every fetch address and every push address of every remote of `root` that git gave;
+    and git's words when it couldn't say them all, else None."""
+    names, unread = _remote_lines(root)
     urls: list[str] = []
-    for name in _git_lines(root, "remote"):
-        urls += _git_lines(root, "remote", "get-url", "--all", name)
-        urls += _git_lines(root, "remote", "get-url", "--push", "--all", name)
-    return urls
+    for name in names:
+        for args in (("--all", name), ("--push", "--all", name)):
+            found, said = _remote_lines(root, "get-url", *args)
+            urls += found
+            unread = unread or said
+    return urls, unread
 
 
-def _push_place(out_dir: str, root: str, *,
+def _compared_by_place(unread: str) -> str:
+    return f"{unread}; only their folders were compared"
+
+
+def _push_place(out_dir: str, root: str, *, unread: str | None,
                 reader: Callable[[str], bool | None] | None) -> _PushPlace:
     """Whether the push addresses of `out_dir`'s `origin` can take this export.
 
-    `reader` is repo's `reads_anonymously`, or None when the export is not asking
-    (repo is not installed). None from `reader` for a remote host holds the push.
-    A local path is not an ask. The reader's own time limit bounds the ask.
+    `unread` is `_own_checkout`'s. `reader` is repo's `reads_anonymously`, or None when the
+    export pushes nothing itself (repo is not installed). With a `reader`, anything git
+    couldn't say holds the push, and so does None from it for a remote host; a refusal goes
+    before both. A local path is not an ask. The reader's own time limit bounds the ask.
     """
-    urls = _origin_push_urls(out_dir)
-    if not urls:
-        return _PushPlace()
-    own = _project_urls(root)
-    for url in urls:
-        if any(_same_address(url, one) for one in own):
-            shown = _shown_address(url)
-            return _PushPlace(refused=(
-                f"{shown} is an address of the project's own repo; point origin at a "
-                "private export repo of its own, or pass --no-push to write the files "
-                "only"))
+    unsure = [] if unread is None else [unread]
+    lines = [] if unread is None else [_compared_by_place(unread)]
+    by_hand = f"check that {REMOTE} isn't the project's own repo before you push"
+    urls, said = _origin_push_urls(out_dir)
+    if said is not None:
+        unsure.append(f"git couldn't say where {REMOTE} of {out_dir} pushes to ({said})")
+        lines.append(f"{unsure[-1]}; {by_hand}")
+    if urls:
+        own, said = _project_urls(root)
+        for url in urls:
+            if any(_same_address(url, one) for one in own):
+                shown = _shown_address(url)
+                return _PushPlace(refused=(
+                    f"{shown} is an address of the project's own repo; point origin at a "
+                    "private export repo of its own, or pass --no-push to write the files "
+                    "only"))
+        if said is not None:
+            unsure.append("git couldn't say which addresses the project's remotes have "
+                          f"({said})")
+            lines.append(f"{unsure[-1]}; {by_hand}")
     if reader is None:
-        return _PushPlace()
-    held = None
+        return _PushPlace(unread=tuple(lines))
+    unasked = None
     for url in urls:
         if _host_path(url) is None:
             continue
@@ -443,10 +479,15 @@ def _push_place(out_dir: str, root: str, *,
             return _PushPlace(refused=(
                 f"{shown} reads with no credentials; point origin at a private repo, "
                 "or pass --no-push to write the files only"))
-        if answer is None and held is None:
-            held = (f"{_shown_address(url)} could not be asked whether it reads with "
-                    "no credentials; nothing was pushed, and the next export tries again")
-    return _PushPlace(held=held)
+        if answer is None and unasked is None:
+            unasked = (f"{_shown_address(url)} could not be asked whether it reads with "
+                       "no credentials")
+    if unasked is not None:
+        unsure.append(unasked)
+    if not unsure:
+        return _PushPlace()
+    return _PushPlace(held="; ".join(unsure) + "; nothing was pushed, and the next export "
+                                               "tries again")
 
 
 def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | None = None,
@@ -470,24 +511,28 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
         if not os.path.isdir(out_dir):
             raise Refused(f"{out_dir} is not a folder; clone the project's private export "
                           "repo there first")
-        if _own_checkout(out_dir, real_root):
-            raise Refused(f"{out_dir} is the project's own checkout, holds it, or is in a "
-                          "work tree of its repo; clone the project's private export repo "
-                          "in a folder of its own")
+        own, unread = _own_checkout(out_dir, real_root)
+        if own:
+            raise Refused(_own_checkout_refusal(out_dir))
         if _inside(out_dir, real_root) and not os.path.lexists(os.path.join(out_dir, ".git")):
             raise Refused(f"{out_dir} is inside the project and is no git clone of its own")
         repo = links.repo() if push else None
-        if repo is not None and repo.ready and _real(git_top(out_dir) or "") != out_dir:
-            raise Refused(f"{out_dir} is not the top of a git clone; clone the project's "
-                          "private export repo there, or give --no-push")
-        held = None
+        if repo is not None and repo.ready:
+            top = git_top(out_dir)
+            how = "clone the project's private export repo there, or give --no-push"
+            if not top.ok and top.state != git.NO_REPO:
+                raise Refused(f"git can't say whether {out_dir} is the top of a git clone "
+                              f"({_words(top)}); {how}")
+            if not top.ok or _real(top.line) != out_dir:
+                raise Refused(f"{out_dir} is not the top of a git clone; {how}")
         if push:
             reader = (repo.api.reads_anonymously if repo is not None and repo.ready
                       else None)
-            place = _push_place(out_dir, real_root, reader=reader)
+            place = _push_place(out_dir, real_root, unread=unread, reader=reader)
             if place.refused:
                 raise Refused(place.refused)
-            held = place.held
+        else:
+            place = _PushPlace(unread=() if unread is None else (_compared_by_place(unread),))
     except Refused as exc:
         return _refused(str(exc))
     except ConfigError as exc:
@@ -496,9 +541,11 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     try:
         with files.lock(settings.state_dir(env) / EXPORT_LOCK, timeout_s=LOCK_WAIT_S):
             done = _write(real_root, out_dir, sets, _dirs(config), env)
-            if held:
-                line = f"memory export: not pushed: {held}"
+            if place.held:
+                line = f"memory export: not pushed: {place.held}"
                 return replace(done, ok=False, lines=(*done.lines, line))
+            done = replace(done, lines=(*done.lines, *(f"memory export: {line}"
+                                                       for line in place.unread)))
             if repo is not None:
                 done = _commit(done, repo)
             return done

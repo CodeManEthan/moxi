@@ -122,7 +122,9 @@ half of `PUSH_TIMEOUT` doubles the step, and one in under half the next lower li
 one off `slow`. A push the pre-push hook refused is read as the hook's refusal, and one
 that ran out of time while the hook ran as the hook running past the limit; the push's
 trace2 events, written to `<common git dir>/moxi-repo/push-trace` while it runs, say how
-the hook ended.
+the hook ended. They also say whether the push was started: `git()` starts none when git
+doesn't answer the read of the user's ssh before it. That failure says so, asks the remote
+nothing, and opens the push record with the step and `slow` unchanged.
 
 The push set is the branch HEAD is on, each branch with a failed push in the state
 entry, and each branch with a piece size, so a branch keeps going up in pieces after HEAD
@@ -1886,7 +1888,7 @@ def _push_one(spec: Spec, p: _Pass, piece: _Piece) -> None:
     except subprocess.TimeoutExpired as exc:
         code, out = None, _text(exc.stdout) + _text(exc.stderr)
     took = _now() - began
-    hook = _pre_push(trace)
+    events = _trace_events(trace)
     trace.unlink(missing_ok=True)
     lines = [line.rstrip() for line in out.splitlines() if line.strip()]
     if code == 0:
@@ -1894,34 +1896,65 @@ def _push_one(spec: Spec, p: _Pass, piece: _Piece) -> None:
         p.push_lines += said
         _landed(p, piece, piece.tip if piece.whole else piece.sha, said, took=took)
         return
-    _judge(spec, p, piece, code, lines, hook=hook)
+    if events and not _push_started(events):
+        _not_started(spec, p, piece, code, lines)
+        return
+    _judge(spec, p, piece, code, lines, hook=_pre_push(events))
 
 
-def _pre_push(trace: Path) -> int | str | None:
-    """How the push's pre-push hook ended, from git's trace2 events: its exit code,
-    "killed" when it started and never ended (the push ran out of time while it ran), or
-    None when no pre-push hook ran or the events can't be read."""
+def _trace_events(trace: Path) -> list[dict]:
+    """git's trace2 events in the file `trace`; none when it can't be read."""
     try:
         text = trace.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
-    top, child, out = None, None, None
+        return []
+    out = []
     for line in text.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
-            continue
-        # The push writes first; the hook's own git calls write under their own sids.
-        top = top or event.get("sid")
-        if event.get("sid") != top:
-            continue
-        if (event.get("event") == "child_start" and event.get("child_class") == "hook"
+        if isinstance(event, dict):
+            out.append(event)
+    return out
+
+
+def _push_started(events: list[dict]) -> bool:
+    """Whether a `git push` is among the gits that wrote `events`. Without one, only the
+    read of the user's ssh before the push ran, and git didn't answer it."""
+    return any(event.get("event") == "start" and "push" in (event.get("argv") or ())
+               for event in events)
+
+
+def _not_started(spec: Spec, p: _Pass, piece: _Piece, code: int | None,
+                 lines: list[str]) -> None:
+    """A push `git()` didn't start, since git gave no answer about the user's ssh: a failed
+    push that says nothing about the remote or the piece's size."""
+    how = (f"gave no answer within {int(piece.limit_s)} s" if code is None
+           else f"was ended (exit {code})")
+    _failed(spec, p, piece, f"the push was not started: git {how} when asked for the repo's "
+                            "core.sshCommand", lines,
+            fix=f"see whether git answers: git -C {quote_arg(p.where.top)} config --get "
+                f"core.sshCommand; the first pass after {_plain(spec.push_backoff_s)} s tries "
+                "again")
+
+
+def _pre_push(events: list[dict]) -> int | str | None:
+    """How the push's pre-push hook ended, from git's trace2 events: its exit code,
+    "killed" when it started and never ended (the push ran out of time while it ran), or
+    None when no pre-push hook ran or there are no events."""
+    push, child, out = None, None, None
+    for event in events:
+        # Other gits write here too, under their own sids: the read of the user's ssh
+        # before the push, and what the hook runs, a push of its own included. The first
+        # pre-push hook started is the push's, or that of a submodule it pushes first
+        # (`push.recurseSubmodules=on-demand`), whose refusal stops the push as well.
+        if (child is None and event.get("event") == "child_start"
+                and event.get("child_class") == "hook"
                 and event.get("hook_name") == "pre-push"):
-            child, out = event.get("child_id"), "killed"
-        elif event.get("event") == "child_exit" and child is not None \
-                and event.get("child_id") == child:
+            push, child, out = event.get("sid"), event.get("child_id"), "killed"
+        elif (event.get("event") == "child_exit" and child is not None
+                and (event.get("sid"), event.get("child_id")) == (push, child)):
             code = event.get("code")
             out = code if type(code) is int else None
     return out

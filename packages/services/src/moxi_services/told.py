@@ -313,6 +313,32 @@ def watch_back(ident: str, *, since: str | None, missing: bool) -> tuple[str, st
                     f"since {_moment(since)}. It is back on now."))
 
 
+def _clock(at: float | None) -> str:
+    from moxi import times
+
+    return times.moment(at) if at is not None else "an earlier time"
+
+
+def pause_ran_out(ident: str, *, who: str, made: float | None, until: float | None,
+                  why: str) -> tuple[str, str]:
+    """An agent's timed pause of a timer ran out before its maker ended it: an update
+    may have died, or taken longer than it said."""
+    return (f"the pause of {ident} ran out",
+            _finish(f"{who} paused {ident} at {_clock(made)} until {_clock(until)} "
+                    f"({why or 'no reason given'}), and the pause ran out before it was "
+                    f"ended, so its runs have gone on since {_clock(until)}.",
+                    "That can mean that an update died or took longer than it said. "
+                    f"`{SHOW_WITH} {ident}` shows how its runs go now."))
+
+
+def pause_kept(ident: str, *, who: str, why: str) -> tuple[str, str]:
+    """An agent paused a timer with no end (`--keep`)."""
+    return (f"{ident} is kept off",
+            _finish(f"{who} paused {ident} with no end: {why or 'no reason given'}. Its "
+                    "runs are skipped until the pause is ended, with `moxi services "
+                    f"resume --kept {ident}`."))
+
+
 def joined(texts: Sequence[str]) -> tuple[str, str]:
     """Several messages in one."""
     body = []
@@ -682,6 +708,8 @@ __all__ = [
     "now",
     "off_outside",
     "owe",
+    "pause_kept",
+    "pause_ran_out",
     "removed",
     "ring_lock_path",
     "still_off",

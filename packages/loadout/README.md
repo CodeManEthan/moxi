@@ -152,15 +152,21 @@ With the folder in a git work tree and a branch checked out, it:
 
 1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
    it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
-   tip: ...`), since it can't tell what would go out;
-2. scans every commit the remote lacks (on a first push, every commit), your own
-   commits included, with the secrets sets `push.sets` (default `credentials` and
+   tip: ...`);
+2. scans every commit the remote lacks, as each push address lists them (on a first
+   push, every commit), oldest first and 200 at a time, your own commits included, with the secrets sets `push.sets` (default `credentials` and
    `private-names`, the sets notes' gates judge): the lines it adds, its author and
    committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
    scans them), its message (at `@message`) and the path of each file it adds (at
    `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
-   a push adds (`read_added`, repo's interface 3) reads all of it; a merge brings in only what it adds against
-   every parent, and a new file it doesn't add leaves its number empty;
+   a push adds (`read_added`, repo's interface 4) reads all of it, and repo's `outgoing`
+   asks each push address of the remote which branches and tags it has; a merge brings in
+   only what it adds against every parent, and a new file it doesn't add leaves its number
+   empty. An address that doesn't answer fails the push with git's reason and the command
+   that shows what git says (`git ls-remote ADDRESS`). The question may ask you to sign in
+   a second time (a passphrase, a touch key, a name and password), with at most 90 s to
+   answer. A long first push can take minutes and says on stderr how far it is; if you end
+   it while it scans, nothing has been sent;
    when `push.sets` leaves out `private-names`, it asks whether each of the remote's
    push URLs reads without credentials. If any one does, the push also scans private
    names without private allowances. A private or unknown answer keeps the setting;

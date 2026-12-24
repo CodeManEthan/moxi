@@ -16,9 +16,12 @@ refusal). On Windows `command` is the `.cmd` file and `args` is empty. Its timeo
 which would refuse every call whatever the guards say. Its matcher names the Grok tools of
 every guard available when it is written, on or off (`patterns`), but question mode's, an
 ask-step guard's and those of the guards only a session stamp turns on (`tool-list`,
-`run-limit`); a guard of the person's own that names `*` makes it every tool. A guard
-turned on or off counts at the next call; a guard added later is named from the next
-`moxi install turns`.
+`run-limit`). A guard that names every tool (`*`: usage's worker ceiling, or one of the
+person's own) is named only while it is on, and then makes it every tool, so a guard that
+is off doesn't start the script at every call on the machine. A guard of the other kinds
+turned on or off counts at the next call. A guard added later, and a `*` guard turned on
+after the hook was written, is named from the next `moxi install turns`; until then
+`points` and the doctor's row name it as one the hook leaves out (`unnamed`).
 
 The script. It holds the ping's path and the record's path (`guards.seen.record_path`),
 and first looks for the hook file beside it: with that file gone it exits 0 and says
@@ -228,18 +231,24 @@ def left_out(on) -> str | None:
 
 
 def patterns(env: Mapping[str, str] | None = None) -> list[str]:
-    """The Grok patterns the hook's matcher names, sorted: every available guard's, on or
-    off, as `_named` takes them."""
+    """The Grok patterns the hook's matcher names, sorted, as `_named` takes them: every
+    available guard's, on or off, but that a guard naming every tool (`*`) is named only
+    while it is on, so a guard that is off never makes the hook run at every call."""
     from . import guards
 
+    loaded = guards.load(env=os.environ if env is None else env)
+    on_ids = {on.id for on in loaded.on}
     found: set[str] = set()
     for g in guards.GUARDS:
-        found.update(_named(f"turns.{g.name}", g))
-    loaded = guards.load(env=os.environ if env is None else env)
+        named = _named(f"turns.{g.name}", g)
+        if "*" not in named or f"turns.{g.name}" in on_ids:
+            found.update(named)
     for on in loaded.on:
         found.update(_named(on.id, on.guard, on.by))
     for off in loaded.off:
-        found.update(_named(off.id, off.guard))
+        named = _named(off.id, off.guard)
+        if "*" not in named:
+            found.update(named)
     return sorted(found)
 
 

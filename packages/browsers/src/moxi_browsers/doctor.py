@@ -26,6 +26,10 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   history, a hold file that can't be read, or a state folder that can't be written,
   naming `moxi browsers repair-audit` and, where access is the cause, that it must be
   restored first; `warn` for a hold file out of line with the audit.
+- requests: whether an agent's request for a person act can reach the person
+  (`requests.reach`): `ok` with the launcher installed, offering its approval calls, and
+  comms, by which its doors tell the person; `off` with the reason it can't, and what to
+  install. The door itself is tried when a request is sent.
 - display: whether this system's provider can make a separate display for an agent's
   browser, found without starting one (`display.status`). `ok` naming what it uses and
   each open's display in use; `warn` when it can't, saying why and what would let it,
@@ -68,8 +72,11 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   folders in this version and refuses acts and opens until the variables are unset.
 
 Rows that name a person act say how to do it: the person runs the command at their own
-terminal, over SSH too. Where the audit keeps a profile shut, its row also says that the
-profile stays shut while the person can't reach a terminal of their own on this computer.
+terminal, over SSH too. The holds and audit rows also name the other way while the
+requests row is `ok`: an agent runs the command, which asks the person, and after their
+yes runs it again with `--request ID`. Where the audit keeps a profile shut and the
+requests row isn't `ok`, its row also says that the profile stays shut while the person
+can't reach a terminal of their own on this computer.
 """
 
 from __future__ import annotations
@@ -81,7 +88,7 @@ from pathlib import Path
 from moxi import files
 from moxi.doctor import Row
 
-from . import audit, display, engines, guard, holds, launch, lock, stores
+from . import audit, display, engines, guard, holds, launch, lock, requests, stores
 from .places import Places, PlacesError, moved, of_account
 from .records import RecordError
 
@@ -91,6 +98,21 @@ PERSON_RUNS = "the person runs it at their own terminal, over SSH too"
 #: their own to reach.
 NO_TERMINAL = ("where the person can't reach a terminal of their own on this computer, the "
                "profile stays shut until they can")
+#: The other way to do a person act, while an agent's request can reach the person.
+AGENT_ASKS = ("or an agent runs it, which asks the person, and after their yes runs it "
+              "again with --request ID")
+
+
+def _person_runs() -> str:
+    """How a person act is done: at the person's own terminal, and while an agent's
+    request can reach the person, by an agent's request and the person's yes."""
+    return f"{PERSON_RUNS}; {AGENT_ASKS}" if requests.reach()[0] else PERSON_RUNS
+
+
+def _shut(fix: str) -> str:
+    """`fix` for a profile the audit keeps shut, with `NO_TERMINAL` while no agent's
+    request can reach the person."""
+    return fix if requests.reach()[0] else f"{fix}; {NO_TERMINAL}"
 
 
 def rows() -> Iterator[Row]:
@@ -144,11 +166,11 @@ def check_holds(places: Places, policy) -> Row:
     if damaged:
         found = "; ".join(one.found for one in damaged.values())
         return Row(MODULE, "holds", "fail", f"{found}; held: {detail}" if detail else found,
-                   f"{next(iter(damaged.values())).fix}: {PERSON_RUNS}")
+                   f"{next(iter(damaged.values())).fix}: {_person_runs()}")
     if not waiting:
         return Row(MODULE, "holds", "ok", "no hold is waiting for the person")
     fix = " or ".join(holds.CLEAR_COMMAND.format(name=name) for name, _ in waiting)
-    return Row(MODULE, "holds", "warn", f"held: {detail}", f"{fix}: {PERSON_RUNS}")
+    return Row(MODULE, "holds", "warn", f"held: {detail}", f"{fix}: {_person_runs()}")
 
 
 def check_locks(places: Places, policy) -> Row:
@@ -180,15 +202,15 @@ def check_locks(places: Places, policy) -> Row:
 
 
 def check_audit(places: Places, policy) -> Row:
-    repair_fix = f"{audit.REPAIR_COMMAND}: {PERSON_RUNS}"
-    shut_fix = f"{repair_fix}; {NO_TERMINAL}"
+    repair_fix = f"{audit.REPAIR_COMMAND}: {_person_runs()}"
+    shut_fix = _shut(repair_fix)
     history = audit.read_history(places)
     if history.state == audit.UNREADABLE or (
             places.state_dir.is_dir() and not files.writable(places.state_dir)):
         detail = history.problem or f"{places.state_dir} can't be written"
         return Row(MODULE, "audit", "fail", detail,
-                   f"restore this account's access to {places.state_dir}, then "
-                   f"{repair_fix}; {NO_TERMINAL}")
+                   _shut(f"restore this account's access to {places.state_dir}, then "
+                         f"{repair_fix}"))
     names = _names(policy)
     found = [audit.problem(places, name, history) for name in names]
     found = [one for one in found if one]
@@ -202,7 +224,7 @@ def check_audit(places: Places, policy) -> Row:
     if damaged:
         first = next(iter(damaged.values()))
         return Row(MODULE, "audit", "fail", first.found,
-                   f"{first.fix}: {PERSON_RUNS}; {NO_TERMINAL}")
+                   _shut(f"{first.fix}: {_person_runs()}"))
     for name in names:
         listed = {one.hold for one in holds.read_file(places, name)}
         now = {one.hold for one in holds.standing(places, name, history)}
@@ -213,6 +235,16 @@ def check_audit(places: Places, policy) -> Row:
     count = len(history.lines)
     return Row(MODULE, "audit", "ok",
                f"{count} line{'' if count == 1 else 's'}, readable and in line with the holds")
+
+
+def check_requests(places: Places, policy) -> Row:
+    ready, why = requests.reach()
+    if ready:
+        return Row(MODULE, "requests", "ok", f"an agent's person act can ask the person: {why}")
+    return Row(MODULE, "requests", "off", f"an agent's person act can't ask the person "
+               f"({why}); it is refused, naming the command the person runs at their own "
+               "terminal", "moxi install launcher, with comms: to let an agent ask the "
+               "person")
 
 
 def check_display(places: Places, policy) -> Row:
@@ -563,6 +595,7 @@ CHECKS = (
     ("holds", check_holds),
     ("locks", check_locks),
     ("audit", check_audit),
+    ("requests", check_requests),
     ("display", check_display),
     ("guard", check_guard),
     ("open", check_open),
@@ -585,6 +618,7 @@ __all__ = [
     "check_open",
     "check_places",
     "check_profiles",
+    "check_requests",
     "check_shim",
     "check_stores",
     "count_people",
