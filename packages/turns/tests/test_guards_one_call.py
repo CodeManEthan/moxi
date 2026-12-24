@@ -81,17 +81,18 @@ def test_the_loader_reads_neither_switch_nor_sessions_of_a_guard_it_has_no_need_
     assert (got.on, got.off, got.problems) == ((), (), ())
 
 
-def test_a_judges_modules_load_on_the_callers_thread_before_it_is_asked(monkeypatch):
+def test_the_judges_modules_load_in_turn_on_one_thread_before_any_is_asked(monkeypatch):
     seen = []
     module = types.ModuleType("one_call_judge")
     module.judge = lambda call: seen.append("judged")
-    module.first = lambda call: seen.append((call.tool, threading.current_thread()))
+    module.first = lambda call: seen.append((call.tool, threading.current_thread().name))
     module.broken = lambda call: 1 / 0
     monkeypatch.setitem(sys.modules, "one_call_judge", module)
     space = types.SimpleNamespace(LOADS_FIRST={"g": "one_call_judge:first",
-                                               "h": "one_call_judge:broken"})
+                                               "h": "one_call_judge:broken",
+                                               "i": "one_call_judge:first"})
     on = tuple(On(found(name, space=space, judge="one_call_judge:judge"), ("list",))
-               for name in ("g", "h"))
+               for name in ("g", "h", "i"))
     runner = GuardRunner("codex", env={}, settings=lambda: ([], 3000), watched=False,
                          load=lambda listed: Loaded(on=on), warms=False,
                          record=lambda *a: None, clear=lambda *a: None)
@@ -99,12 +100,12 @@ def test_a_judges_modules_load_on_the_callers_thread_before_it_is_asked(monkeypa
     try:
         runner.reload()
         assert runner._warm is None
-        runner.load_judges(call, ["mod.g", "mod.h"])
-        assert seen == [("Bash", threading.current_thread())]
-        answer = runner.ask(call, ["mod.g", "mod.h"])
+        runner.load_judges(call, ["mod.g", "mod.h", "mod.i"])
+        answer = runner.ask(call, ["mod.g", "mod.h", "mod.i"])
     finally:
         runner.close()
-    assert answer.breaks == () and seen.count("judged") == 2
+    assert answer.breaks == ()
+    assert seen == [("Bash", "turns-guard-load")] * 2 + ["judged"] * 3
 
 
 def test_a_judge_that_does_not_import_breaks_its_guard_after_load_judges():
@@ -122,33 +123,98 @@ def test_a_judge_that_does_not_import_breaks_its_guard_after_load_judges():
     assert "its module did not load: ModuleNotFoundError" in answer.breaks[0].why
 
 
-def test_the_log_names_the_guard_whose_modules_still_load_at_the_wall(
-        tmp_path, monkeypatch, caplog):
-    release = threading.Event()
-    module = types.ModuleType("one_call_judge")
-    module.judge = lambda call: None
-    module.first = lambda call: release.wait(20)
-    monkeypatch.setitem(sys.modules, "one_call_judge", module)
-    space = types.SimpleNamespace(LOADS_FIRST={"g": "one_call_judge:first"})
-    on = (On(found("f", judge="one_call_judge:judge"), ("list",)),
-          On(found("g", space=space, judge="one_call_judge:judge"), ("list",)))
-    runner = GuardRunner("codex", env={}, settings=lambda: ([], 3000), watched=False,
-                         load=lambda listed: Loaded(on=on), warms=False,
-                         seen_path=tmp_path / "seen.json",
-                         record=lambda *a: None, clear=lambda *a: None)
-    call = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"},
-            "tool_use_id": "c", "cwd": "/"}
-    out = io.StringIO()
-    try:
-        guards_ping.run("codex", stream=io.StringIO(json.dumps(call)), out=out,
-                        guards=runner, wait_s=1.5, seen_path=tmp_path / "seen.json")
-    finally:
-        release.set()
-        for worker in threading.enumerate():
-            if worker.name == "turns-guards-ping":
-                worker.join(5)
-    assert out.getvalue() == ""                         # both guards allow on an error
-    assert "the modules of mod.g's judge were still loading" in caplog.text
+#: A module that waits as it is imported, one that takes longer to import than its judge has
+#: time, and one that waits in the function its guard names in `LOADS_FIRST`.
+WAITS = "import one_call_hold\none_call_hold.gate.wait(30)\ndef judge(call): return None\n"
+SLOW = ("import time\ntime.sleep(0.6)\nfrom moxi_turns.guards import Deny\n"
+        "def judge(call): return Deny('the other guard refuses')\n")
+LATE = ("def first(call): import {name}_waits\n"
+        "def judge(call): import {name}_waits\n")
+#: Each harness's name of the call these tests ask about.
+SHELL = {"claude": "Bash", "codex": "Bash", "grok": "Shell", "opencode": "bash"}
+
+
+@pytest.fixture()
+def checked(tmp_path, monkeypatch, request):
+    """`checked(rows, ...)` is one check's answer with those guards on, and the reasons it
+    logged. A row is `waits` (its judge's module waits), `late` (what it imports as it
+    judges waits), `slow` or `file` (they refuse), with its `on_error` after a colon."""
+    name = f"one_call_{abs(hash(request.node.nodeid))}"
+    hold = types.ModuleType("one_call_hold")
+    hold.gate = threading.Event()
+    monkeypatch.setitem(sys.modules, "one_call_hold", hold)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for kind, text in (("waits", WAITS), ("slow", SLOW), ("late", LATE)):
+        (tmp_path / f"{name}_{kind}.py").write_text(text.format(name=name), encoding="utf-8")
+    calls = {harness: (tool,) for harness, tool in SHELL.items()}
+    own = types.SimpleNamespace(judge=lambda call: guards.Deny("the other guard refuses"))
+    space = types.SimpleNamespace(LOADS_FIRST={"late": f"{name}_late:first"})
+
+    def row(text):
+        kind, _, on_error = text.partition(":")
+        fields = {"calls": calls, "on_error": on_error or "allow"}
+        if kind == "file":
+            guard = Guard(name=kind, judge=":judge", **fields)
+            return On(Found("own", guard, "py", path="/own.py", space=own), ("list",))
+        return On(found(kind, space=space, judge=f"{name}_{kind}:judge", **fields), ("list",))
+
+    def check(rows, *, harness="codex", env=None, wait_s=3.0):
+        why = []
+        runner = GuardRunner(harness, env=env or {}, settings=lambda: ([], 3000),
+                             watched=False, load=lambda listed: Loaded(on=tuple(map(row, rows))),
+                             warms=False, seen_path=tmp_path / "seen.json",
+                             in_endpoint=harness != "claude",
+                             record=lambda text, *a: why.append(text), clear=lambda *a: None)
+        call = {"session_id": "s", "tool_name": SHELL[harness], "tool_input": {"command": "ls"},
+                "tool_use_id": "c", "cwd": str(tmp_path), "hook_event_name": "PreToolUse"}
+        raw, out = json.dumps(call), io.StringIO()
+        stream = io.BytesIO(raw.encode()) if harness == "claude" else io.StringIO(raw)
+        guards_ping.run(harness, stream=stream, out=out, guards=runner, wait_s=wait_s,
+                        env=env or {}, placed={}, seen_path=tmp_path / "seen.json")
+        return out.getvalue(), " ".join(why)
+
+    yield check
+    hold.gate.set()
+    for worker in threading.enumerate():
+        if worker.name.startswith("turns-guard"):
+            worker.join(5)
+    for kind in ("waits", "slow", "late"):
+        sys.modules.pop(f"{name}_{kind}", None)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("rows", [("waits", "slow"), ("waits", "file"), ("late", "slow")])
+def test_a_guard_whose_modules_do_not_load_leaves_the_others_to_judge(checked, rows, turned):
+    said, why = checked(rows[::-1] if turned else rows)
+    assert "the other guard refuses" in said
+    assert f"guard mod.{rows[0]} could not check" in why and "it took longer than" in why
+    assert why.count("could not check") == 1
+
+
+@pytest.mark.parametrize("harness,env", [
+    ("claude", {}), ("grok", {}), ("grok", {"MOXI_TURNS_GROK_HOST": "1"}), ("opencode", {})])
+def test_every_harnesss_check_asks_the_others_beside_a_guard_that_does_not_load(
+        checked, harness, env):
+    said, why = checked(("waits", "slow"), harness=harness, env=env)
+    assert "the other guard refuses" in said
+    assert "guard mod.waits could not check" in why
+
+
+@pytest.mark.parametrize("kind", ["late", "waits"])
+@pytest.mark.parametrize("on_error,said", [
+    ("allow", "[turns] guard mod.{} could not check this call (it took longer than"),
+    ("deny", "turns could not check this call with guard mod.{} (it took longer than")])
+def test_a_guard_whose_modules_do_not_load_breaks_at_its_bound_with_its_line(
+        checked, caplog, kind, on_error, said):
+    answer, _why = checked((f"{kind}:{on_error}",), wait_s=1.5)
+    assert said.format(kind) in answer
+    assert ('"permissionDecision":"deny"' in answer) is (on_error == "deny")
+    assert f"the modules of mod.{kind}'s judge were still loading" in caplog.text
+
+
+def test_an_import_longer_than_its_judges_bound_still_counts(checked):
+    said, why = checked(("slow",), wait_s=2.0)
+    assert "the other guard refuses" in said and why == ""
 
 
 #: The modules a check of a plain call loads, by package: each guards file and what it

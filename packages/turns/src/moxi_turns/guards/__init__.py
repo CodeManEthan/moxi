@@ -1122,10 +1122,12 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
     key = f"{found.id}={target}"
     with _judges_lock:
         fn = _judges.get(key)
-        if fn is None:
-            fn = getattr(importlib.import_module(module_name), attr)
-            _judges[key] = fn
-        return fn
+    if fn is None:
+        # Not under the lock: one judge's import holds up no other's.
+        fn = getattr(importlib.import_module(module_name), attr)
+        with _judges_lock:
+            fn = _judges.setdefault(key, fn)
+    return fn
 
 
 # -- turns' own guards -------------------------------------------------------------------

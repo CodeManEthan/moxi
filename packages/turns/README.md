@@ -909,7 +909,9 @@ their reason goes to the harness's own log: Claude Code's debug log, Pi's standa
 A module's guard file may also hold `LOADS_FIRST`, a dict from a guard's name to a
 function, `"package.module:function"`, that takes the call and imports what the judge
 imports as it judges. The check that runs in a process of its own for each call runs it
-before the judge's time starts.
+before the judge's time starts. Such a check waits for the imports until shortly before its
+answer is due and then asks every guard the call needs: one whose modules are still loading
+breaks at its own bound and its `on_error` decides, and the others judge the call.
 
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
