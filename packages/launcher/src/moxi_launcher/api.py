@@ -2384,7 +2384,7 @@ SeatName = seat_names.SeatName
 
 def seat_handoff(key: str, *, cwd: str | Path | None = None, timeout_s: float = 1.0,
                  env: Mapping[str, str] | None = None) -> dict[str, str] | None:
-    """Interface 14: the newest handoff file of the seat `key`, picked or not, as
+    """Interface 15: the newest handoff file of the seat `key`, picked or not, as
     `{"path", "written_at"}`, or None (`handoffs.seat_written`). `cwd` is the folder whose
     handoff folder a key with no launch is read in, this directory by default;
     `timeout_s` bounds the wait for the launch log. Marks nothing picked. Raises
@@ -2393,7 +2393,7 @@ def seat_handoff(key: str, *, cwd: str | Path | None = None, timeout_s: float = 
 
 
 def start_skipped(env: Mapping[str, str] | None = None) -> bool:
-    """Interface 14: whether the start of the session whose environment is given (this
+    """Interface 15: whether the start of the session whose environment is given (this
     process's by default) shows its seat no lines of its own: its launch is headless, a
     fork, or held by another endpoint that still runs (`listen_handoff.start_skipped`).
     Claims nothing. Raises `moxi.store.StoreTooNew` when a newer launcher wrote the

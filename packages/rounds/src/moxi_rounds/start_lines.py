@@ -20,7 +20,8 @@ interface 15); with none, no launcher, or a launcher without it, the last day.
 - `rounds: you lead N open rounds.`, then one line of `next_line` per round: the rounds
   whose step reads ready or that have a failed job first, then by the newest write to
   their log, at most `start_lines.rounds`; the rest as `and K more: moxi rounds list
-  --lead NAME`. A round whose log can't be read reads `rounds: <round> unreadable`.
+  --lead NAME`. A round whose log can't be read, in a project the key leads, reads
+  `rounds: <round> unreadable`, among the first.
 - `since <time>: landed <round> B<n>, ...; failed <job> (<round> B<n> <step>), ...`: the
   builds of the key's rounds a finish recorded since then, and their queue jobs that
   failed since then; one line, the rest counted.
@@ -31,8 +32,10 @@ interface 15); with none, no launcher, or a launcher without it, the last day.
 A key that leads no open round, with nothing landed or failed and not the tender, gets
 no lines.
 
-**Time.** One read of the queue serves every round (`queue_read.read`), and `next_line`
-runs no trial merge. The rounds are read one by one until half of turns'
+**Time.** One read of the queue serves every round (`queue_read.read`), from
+`QUEUE_DAYS` before now or from the handoff where that is older, so that a round's line
+names a job that failed before the handoff as `moxi rounds next` does; `next_line`
+drops what ended before a build's commission, and runs no trial merge. The rounds are read one by one until half of turns'
 `listen.wait_ms` has passed since the ask came; the ones left then are counted in a last
 line, `rounds: K not read in time`. Each reader may be missing (no launcher, an older
 one, no comms, a log that can't be read): each gives its short line or none, and nothing
@@ -72,6 +75,8 @@ TURNS_WAIT = "listen.wait_ms"
 TURNS_WAIT_MS = 2000
 #: The events of a round's log that record a landing.
 LANDED = frozenset({"finish.done", "queue.landed"})
+#: How far back, in days, the one read of the queue reaches when the handoff is newer.
+QUEUE_DAYS = 30
 #: The field of a queue job that names its round.
 _ROUND = "round"
 #: How many of the tender's notices are named.
@@ -95,12 +100,14 @@ class Seat:
 @dataclass(frozen=True)
 class Led:
     """One round of the key's, as the index keeps it: its `name`, its folder, the step
-    it is at (`{"step", "stage", "state"}`, None at none) and whether it is open."""
+    it is at (`{"step", "stage", "state"}`, None at none), whether it is open, and
+    whether its log can't be read (`unreadable`: no step, and counted as open)."""
 
     name: str
     round_dir: str
     step: Mapping | None
     is_open: bool
+    unreadable: bool = False
 
 
 def lines(env: Mapping[str, str], *, cwd: str | None = None, settings=None,
@@ -120,7 +127,7 @@ def lines(env: Mapping[str, str], *, cwd: str | None = None, settings=None,
     shown_most = max(1, int(settings["start_lines.rounds"]))
     open_rounds, closed = _led(key, settings)
     names = {one.name for one in open_rounds} | {one.name for one in closed}
-    jobs = queue_read.read(seat.since)
+    jobs = queue_read.read(_read_from(seat.since))
     failed = _failed(jobs, names, seat.since)
     out: list[str] = []
     if seat.tender:
@@ -222,7 +229,7 @@ def _is_tender(key: str) -> bool:
 def _led(key: str, settings) -> tuple[list[Led], list[Led]]:
     """The key's open rounds, and its rounds that ended, as the index keeps them: read
     from the index alone, with no git read and nothing written. A round whose log can't
-    be read names no lead, so it is no one's here."""
+    be read names no lead of its own, so it is the key's when the key leads its project."""
     open_rounds: list[Led] = []
     closed: list[Led] = []
     try:
@@ -230,8 +237,11 @@ def _led(key: str, settings) -> tuple[list[Led], list[Led]]:
         for home in homes:
             for summary in index.rounds(home.project, home.rounds_dir):
                 lead = leads.chosen(summary.lead, home.lead)
-                if (summary.unreadable is not None or lead is None
-                        or lead["name"].split("@", 1)[0] != key):
+                if lead is None or lead["name"].split("@", 1)[0] != key:
+                    continue
+                if summary.unreadable is not None:
+                    open_rounds.append(Led(summary.name, str(summary.log_dir), None,
+                                           is_open=True, unreadable=True))
                     continue
                 step = next((dict(item.body) for item in summary.of(index.STEP)), None)
                 is_open = summary.status in (states.OPEN, None)
@@ -246,12 +256,13 @@ def _led(key: str, settings) -> tuple[list[Led], list[Led]]:
 
 
 def _ordered(rounds: list[Led], failed: list) -> list[Led]:
-    """The rounds whose step reads ready or that have a failed job first, then by the
-    newest write to their log."""
+    """The rounds whose step reads ready, that have a failed job or whose log can't be
+    read first, then by the newest write to their log."""
     failing = {str(queue_read.field(job, _ROUND)) for job in failed}
 
     def rank(one: Led):
-        ready = (one.step or {}).get("state") == "ready" or one.name in failing
+        ready = (one.unreadable or (one.step or {}).get("state") == "ready"
+                 or one.name in failing)
         return (not ready, -_written(one.round_dir))
 
     return sorted(rounds, key=rank)
@@ -269,6 +280,9 @@ def _round_lines(rounds: list[Led], jobs: queue_read.Read, settings, room: int,
         for one in rounds[:max(room, 0)]:
             if clock() >= deadline:
                 late += 1
+                continue
+            if one.unreadable:
+                read.append((False, f"rounds: {one.name} unreadable"))
                 continue
             stage = (one.step or {}).get("stage")
             try:
@@ -409,6 +423,15 @@ def _bound_s() -> float:
     except Exception:  # noqa: BLE001 -- turns' default bound stands
         pass
     return wait_ms / 2000
+
+
+def _read_from(since: str, now: datetime | None = None) -> str:
+    """Where the one read of the queue starts: `QUEUE_DAYS` before `now`, or `since`
+    where that is older."""
+    now = datetime.now(timezone.utc) if now is None else now
+    reach = (now - timedelta(days=QUEUE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: MX7 -- a stored UTC stamp
+    given = _instant(since)
+    return since if given is not None and given.timestamp() < _epoch(reach) else reach
 
 
 def _epoch(text) -> float:

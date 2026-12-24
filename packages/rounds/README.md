@@ -6170,7 +6170,8 @@ started inside a launch get nothing. The lines, at most `start_lines.max` (8):
 - `rounds: you lead N open rounds.` and one `next` line for each of at most
   `start_lines.rounds` (5) of them, the ones whose step is ready or that have a failed
   queue job first, then by the newest write to their log; the rest are counted, with
-  `moxi rounds list --lead NAME`;
+  `moxi rounds list --lead NAME`. A round whose log can't be read, in a project the
+  name leads, reads `rounds: <round> unreadable`, among the first;
 - `since <time>: landed <round> B<n>, ...; failed <job> (<round> B<n> <step>), ...`, from
   the time of the seat's newest handoff file (the launcher's `seat_handoff`), else
   `in the last day`;
@@ -6178,7 +6179,9 @@ started inside a launch get nothing. The lines, at most `start_lines.max` (8):
   <job>, ...` from the queue's notices that need the tender, and `rounds waiting on the
   queue: N`.
 
-The queue is read once for every round, `next` runs no trial merge, and the rounds are
+The queue is read once for every round, from 30 days back or from the handoff where that
+is older, so a round's `next` line names a job that failed before the handoff as
+`moxi rounds next` does. `next` runs no trial merge, and the rounds are
 read until half of turns' `listen.wait_ms` has passed; the ones left are counted in a
 last line, `rounds: K not read in time`. Without the launcher, comms or a readable log,
 each line that needs it is left out or says so; a session's start never fails for them.

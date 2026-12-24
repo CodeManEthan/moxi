@@ -4,14 +4,20 @@ notices; within its time, and with any reader missing."""
 
 from __future__ import annotations
 
+import json
+import shlex
+import sys
+import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from conftest import own_path
 from test_queue_read import Launcher, stand_in
 from test_queue_read import job as queue_job
 
-from moxi import times
-from moxi_rounds import listener, listeners, log, opening, start_lines
+from moxi import paths, times
+from moxi_rounds import listener, listeners, log, opening, queue_read, start_lines
 from moxi_rounds import settings as own
 
 LEAD = "lead-a"
@@ -91,7 +97,12 @@ def test_a_lead_reads_each_rounds_next_step_and_a_failed_job_since_its_handoff(
     assert found[2].startswith("proj-a/one: next: ")
     assert found[3] == (f"since {times.near(HANDOFF_AT)}: failed job-9 (proj-a/two B1 "
                         "build)")
-    assert seats.asked == [HANDOFF_AT] and seats.handoffs_asked == [(LEAD, "/work")]
+    # One read of the queue, from no later than the handoff and at most the reach back.
+    [asked] = seats.asked
+    reach = datetime.now(timezone.utc) - timedelta(days=start_lines.QUEUE_DAYS)
+    assert reach.timestamp() - 60 <= start_lines._epoch(asked) <= start_lines._epoch(
+        HANDOFF_AT)
+    assert seats.handoffs_asked == [(LEAD, "/work")]
 
 
 def test_with_no_handoff_the_lines_read_the_last_day(rounds_of, monkeypatch, no_tender):
@@ -218,6 +229,24 @@ def test_a_round_whose_log_cant_be_read_says_so(rounds_of, monkeypatch, no_tende
     assert lines()[1] == "rounds: proj-a/one unreadable"
 
 
+def test_a_round_whose_log_cant_be_read_in_a_project_the_key_leads_says_so(
+        rounds_of, monkeypatch, no_tender, tmp_path):
+    from moxi import cli
+
+    rounds_of("one", lead=None)
+    rounds_of("two")
+    assert cli.main(["projects", "set", "proj-a", "--lead", f"{LEAD}@home"]) == 0
+    with log.round_log(tmp_path / "notes" / "rounds" / "one").open("ab") as fh:
+        fh.write(b"not an event\n")
+    stand_in(monkeypatch, Seats())
+
+    found = lines()
+
+    assert found[0] == "rounds: you lead 2 open rounds."
+    assert found[1] == "rounds: proj-a/one unreadable"
+    assert found[2].startswith("proj-a/two: next: ")
+
+
 def test_landed_names_each_landing_recorded_since(rounds_of, monkeypatch, no_tender,
                                                   tmp_path):
     rounds_of("one")
@@ -261,10 +290,80 @@ def test_the_listener_gives_nothing_when_the_lines_fail(monkeypatch):
     assert listener.start(event) is None
 
 
-def test_the_bound_is_half_of_turns_listen_wait():
-    found = start_lines._bound_s()
+def _turns_config(tmp_path, fenced, text: str) -> None:
+    path = own_path(paths.Layout("turns").config_file(), tmp_path, fenced)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
-    assert found == pytest.approx(start_lines.TURNS_WAIT_MS / 2000) or 0 <= found < 3600
+
+def test_the_bound_is_half_of_a_set_listen_wait(tmp_path, fenced):
+    pytest.importorskip("moxi_turns")
+    _turns_config(tmp_path, fenced, "[listen]\nwait_ms = 3000\n")
+
+    assert start_lines._bound_s() == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("text", ["[listen\n", "[listen]\nwait_ms = \"soon\"\n"])
+def test_the_bound_is_half_of_turns_default_where_its_config_cant_be_read(
+        tmp_path, fenced, text):
+    _turns_config(tmp_path, fenced, text)
+
+    assert start_lines._bound_s() == pytest.approx(start_lines.TURNS_WAIT_MS / 2000)
+
+
+class Queue(Seats):
+    """`Seats` whose `stage_jobs` gives, as the launcher's does, the jobs that are open
+    or ended after the time asked from."""
+
+    def stage_jobs(self, ended_since):
+        self.asked.append(ended_since)
+        return tuple(job for job in self.jobs
+                     if queue_read.is_open(job) or queue_read.ended_after(job, ended_since))
+
+
+#: A check for proj-a, so a build's check is a step of its own.
+CHECKED = ("[projects.proj-a]\ncheck = { command = "
+           + json.dumps(shlex.join([sys.executable, "-c", "pass"])) + " }\n")
+
+
+def test_a_job_that_failed_before_the_handoff_is_in_its_rounds_line_and_not_since(
+        git_repo, tmp_path, write_config, capsys, monkeypatch, no_tender):
+    from moxi import cli
+    from moxi_rounds import commissioning, next_step
+
+    name = "proj-a/a-round"
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+    write_config(CHECKED)
+    opening.open_round(name, description="a placeholder round", by="planner",
+                       flow="fix", lead=LEAD)
+    log.append(log.round_log(tmp_path / "notes" / "rounds" / "a-round"), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    made = commissioning.commission(name, "B1", builder="coder", by="planner")
+    type(git_repo)(made.worktree).commit("tool.py", "print('a tool')")
+    capsys.readouterr()
+    failed_at = log.stamp(time.time() + 60)
+    handoff_at = log.stamp(time.time() + 120)
+    stand_in(monkeypatch, Queue(
+        [queue_job("job-1", "failed", name=name, step="check", ended_at=failed_at)],
+        handoff={"path": "/notes/handoffs/x.md", "written_at": handoff_at}))
+
+    found = lines()
+    alone = next_step.next_line(name, "B1")["line"]
+
+    assert " failed at " in alone
+    assert found[:2] == ["rounds: you lead 1 open round.", f"{name}: {alone}"]
+    assert not any(line.startswith("since ") for line in found)
+
+
+def test_the_one_read_reaches_back_thirty_days_or_to_an_older_handoff():
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+
+    assert start_lines._read_from("2026-12-20T10:00:00Z", now) == "2026-11-23T12:00:00Z"
+    assert start_lines._read_from("2026-10-01T00:00:00Z", now) == "2026-10-01T00:00:00Z"
+    assert start_lines._read_from("not a time", now) == "2026-11-23T12:00:00Z"
 
 
 def test_the_seats_handoff_and_these_lines_share_one_start_text(rounds_of, monkeypatch,
