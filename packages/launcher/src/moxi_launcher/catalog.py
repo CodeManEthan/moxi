@@ -122,7 +122,10 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                    agents        whether a directed wait reads the session's agents list
                                  as well as its open turn
                    batch_prompt  whether its first turn may ride the command line of a
-                                 command found as a Windows batch file
+                                 command found as a Windows batch file: npm's
+                                 cmd-shim is then run as its node and script
+                                 (`targets.runnable`), and another batch file is
+                                 refused
                    cache         whether the launcher reads its prompt cache and its
                                  transcript
                    fork          whether the launcher forks its sessions

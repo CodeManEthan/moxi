@@ -333,7 +333,12 @@ and park leaves it alone. `moxi launcher show` and `exit-session` take the launc
 request id; exit-session ends a plain launch's process tree at once. A first turn on the
 command line of a command found as a Windows `.cmd` or `.bat` file is refused
 (`batch-prompt`). A harness with a headless mode may launch headless; one without needs a
-non-batch form of its command. `moxi launcher preview` prints a `removes:` line naming the
+non-batch form of its command. Where `claude` or `codex` is npm's `.cmd` shim, the
+launcher runs the shim's own `node` and script, never `cmd.exe`, so the first turn, the
+folder and the sandbox reach the harness whole, and the launch's record and `moxi launcher
+preview` show that command. Another `.cmd` or `.bat` Claude or Codex is refused
+(`batch-prompt`) when its command line would carry the first turn or a line break.
+`moxi launcher preview` prints a `removes:` line naming the
 environment names a launch takes out.
 
 A Grok or Muse launch with an `identity` in a terminal or a slot runs behind comms'

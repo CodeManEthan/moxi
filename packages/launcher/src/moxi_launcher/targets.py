@@ -242,37 +242,113 @@ BATCH_ENDINGS = (".cmd", ".bat")
 
 
 class BatchPrompt(catalog.Refused):
-    """A plain launch whose first turn goes on the command line of a command found as a
-    Windows batch file. Nothing is written."""
+    """A launch whose first turn goes on the command line of a command found as a Windows
+    batch file that the launcher can't run otherwise: a plain harness's, or, for a
+    harness whose traits let its first turn ride a batch file (`batch_prompt`), one that
+    is not npm's cmd-shim (`npm_shim`). Nothing is written."""
 
     code = "batch-prompt"
 
-    def __init__(self, harness: str, command: str):
+    def __init__(self, harness: str, command: str, *, shim_read: bool = False):
         cat = catalog.load(harness)
         files_at = [name for name, mode in cat.modes.items()
                     if mode.prompt == "file"]
         targets = sorted({t for name in files_at
                           for t in cat.modes[name].targets})
+        name = cat.command or harness
         hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
                 "first turn in a file" if targets
-                else f"install a non-batch {cat.command or harness} command to pass the "
-                     "first turn safely")
-        super().__init__("target", f"on this system {harness} is the batch file "
-                                   f"{command}, which can't take free text on its command "
-                                   "line safely", hint)
+                else f"install a non-batch {name} command to pass the first turn safely")
+        problem = (f"on this system {harness} is the batch file {command}, which can't "
+                   "take free text on its command line safely")
+        if shim_read:
+            problem += (", and it is not an npm shim whose node and script the launcher "
+                        "can run itself")
+            hint = f"install {name} with npm, or put a non-batch {name} first on PATH"
+        super().__init__("target", problem, hint)
+
+
+#: The line of npm's cmd-shim that runs its script: node (`"%_prog%"`, or in an older
+#: shim `"%~dp0\node.exe"` or `node`), the script under the shim's folder, then every
+#: argument (`%*`).
+_SHIM_RUN = re.compile(
+    r'(?:"%_prog%"|"%~?dp0%?\\node\.exe"|(?:^|\s)node)\s+'
+    r'"%~?dp0%?\\(?P<script>[^"%\r\n]+)"\s+%\*\s*$', re.IGNORECASE | re.MULTILINE)
+#: The line of npm's cmd-shim that makes `node` its program when no `node.exe` is beside
+#: it; a shim for another program (`sh`) sets another.
+_SHIM_NODE = re.compile(r'SET\s+"_prog=node"', re.IGNORECASE)
+#: The most of a batch file read to tell whether it is npm's cmd-shim; the shim is a few
+#: hundred bytes.
+_SHIM_READ_CHARS = 16384
+
+
+def npm_shim(command: str, env: Mapping[str, str]) -> tuple[str, str] | None:
+    """The node and the script that npm's cmd-shim `command` runs, as the shim finds
+    them: the `node.exe` beside it, else `node` on `env`'s `PATH`. None when `command`
+    can't be read, is not such a shim (another batch file, or a shim for a program other
+    than node), or its node or its script is not there."""
+    try:
+        with open(command, encoding="utf-8") as fh:
+            text = fh.read(_SHIM_READ_CHARS)
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = _SHIM_RUN.search(text)
+    if found is None or ("%_prog%" in found.group(0) and not _SHIM_NODE.search(text)):
+        return None
+    shim_dir = os.path.dirname(os.path.abspath(command))
+    script = os.path.join(shim_dir, *found.group("script").split("\\"))
+    beside = os.path.join(shim_dir, "node.exe")
+    node = beside if os.path.isfile(beside) else shutil.which(
+        "node", path=env.get("PATH", os.defpath))
+    if node is None or not os.path.isfile(script):
+        return None
+    return node, script
+
+
+def _batch_cuts(composition: Composition) -> bool:
+    """Whether a batch file's command line would carry free text that `cmd.exe` cuts:
+    the first turn, or a word with a line break, where `cmd.exe` ends the line."""
+    return composition.prompt is not None or any(
+        "\n" in word or "\r" in word for word in composition.argv[1:])
+
+
+def runnable(composition: Composition, env: Mapping[str, str]) -> Composition:
+    """`composition` as it runs: where the child's `PATH` finds its command as npm's
+    cmd-shim (`npm_shim`) for a harness whose traits let its first turn ride a batch
+    file (`catalog.traits`, `batch_prompt`: Claude and Codex), its argv runs the shim's
+    node and script in the shim's place, so that no word passes through `cmd.exe`, which
+    ends the command line at the first line break and reads `%` and `&` itself. Any
+    other composition is given back as it is; a command that is not found is left for
+    `prepare` to refuse."""
+    if not composition.argv or not catalog.traits(composition.harness).batch_prompt:
+        return composition
+    try:
+        command = find(composition.argv[0], env)
+    except NoCommand:
+        return composition
+    shim = npm_shim(command, env) if command.lower().endswith(BATCH_ENDINGS) else None
+    if shim is None:
+        return composition
+    return replace(composition, argv=(*shim, *composition.argv[1:]))
 
 
 def command_of(composition: Composition, env: Mapping[str, str]) -> str:
     """The command `composition` runs as the child's PATH finds it (`find`). Raises
-    `BatchPrompt` when what is found is a batch file and the first turn rides the
-    command line of a harness whose traits don't let it (`catalog.traits`,
-    `batch_prompt`), a plain harness's among them; a Claude or Codex launch is never
-    refused for it."""
+    `BatchPrompt` when what is found is a batch file and the first turn rides its
+    command line, for a harness whose traits don't let it (`catalog.traits`,
+    `batch_prompt`), a plain harness's among them. A harness whose traits let it (Claude,
+    Codex) is refused when the batch file is not npm's cmd-shim (`npm_shim`) and its
+    command line carries the first turn or a word with a line break; npm's shim is run
+    as its node and script (`runnable`)."""
     command = find(composition.argv[0], env)
-    if (composition.prompt is not None
-            and not catalog.traits(composition.harness).batch_prompt
-            and command.lower().endswith(BATCH_ENDINGS)):
-        raise BatchPrompt(composition.harness, command)
+    if not command.lower().endswith(BATCH_ENDINGS):
+        return command
+    if not catalog.traits(composition.harness).batch_prompt:
+        if composition.prompt is not None:
+            raise BatchPrompt(composition.harness, command)
+        return command
+    if _batch_cuts(composition) and npm_shim(command, env) is None:
+        raise BatchPrompt(composition.harness, command, shim_read=True)
     return command
 
 
@@ -1749,5 +1825,6 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "STARTED", "SlotsFailed", "SlotsUnsupported", "Started", "Swept", "Target",
            "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
            "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
-           "failed_exit", "find", "get", "named_slot",
-           "request_file", "run_log", "runs_dir", "settle_bind", "skills_dir", "sweep"]
+           "failed_exit", "find", "get", "named_slot", "npm_shim",
+           "request_file", "run_log", "runnable", "runs_dir", "settle_bind", "skills_dir",
+           "sweep"]
