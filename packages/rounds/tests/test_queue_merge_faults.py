@@ -14,7 +14,7 @@ from test_queue_batch import (OTHER, ROUND, configure, events, fake,  # noqa: F4
                               lander_pass, queue, ready, repo, round_log_of)
 
 from moxi_rounds import (batching, finishing, joining, lander, leads, pass_record,
-                         places, queue_file)
+                         places, queue_file, queue_view)
 from moxi_rounds import settings as own
 from moxi_rounds.gitreads import GitError
 
@@ -190,6 +190,21 @@ def test_any_other_failure_while_another_merges_is_counted_and_held_at_the_third
     joining.join(ROUND, "B1", by="coder")
     again = queue().member(ROUND, "B1")
     assert again.state == queue_file.QUEUED and again.merge_failures == 0
+
+
+def test_the_queue_says_why_a_member_is_held_aside():
+    events_ = [{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": "t1"},
+               {"event": queue_file.HOLD, "round": ROUND, "stage": "B1", "tip": "t1",
+                "cause": queue_file.MERGE_CAUSE,
+                "reason": "its merge failed 3 times in a row while other builds' "
+                          "merges went through"},
+               {"event": queue_file.JOIN, "round": OTHER, "stage": "B1", "tip": "t2"},
+               {"event": queue_file.HOLD, "round": OTHER, "stage": "B1", "tip": "t2"}]
+    said = queue_view.lines(queue_file.fold("proj-a", events_), lander_runs=False)
+    assert (f"  {ROUND} B1 at t1: its merge failed 3 times in a row while other builds' "
+            "merges went through; other builds keep landing") in said
+    assert (f"  {OTHER} B1 at t2: comparison did not prove the failure new; other "
+            "builds keep landing") in said
 
 
 def test_one_failure_while_another_merges_is_a_merge_failed_and_stays(

@@ -128,9 +128,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     if holds:
         said.append("held aside:")
     for member in holds:
-        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
-                    "comparison did not prove the failure new; other builds keep "
-                    "landing")
+        why = member.reason or "comparison did not prove the failure new"
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: {why}; "
+                    "other builds keep landing")
         said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
         said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:

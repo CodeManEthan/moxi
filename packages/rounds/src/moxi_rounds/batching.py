@@ -3123,7 +3123,8 @@ class _Pass:
         and its quiet ticket go: its `local` on its batch, or, at `M`, on the target's
         head with a `local check ended` on the batch; a stalled line (`check_line.NotFree`)
         as a `local wait`; an error that kept it from starting, said and as a `local check
-        ended`, so the batch still owes it. Anything else that ended its thread is recorded
+        ended`, so the batch still owes it, and but for a stop asked by `Background.end`
+        a pass failed at `WORKTREE_STEP`. Anything else that ended its thread is recorded
         so too and raised. A record that can't be written keeps the handle for the next
         pass."""
         batch = queue_file.read(self.repo, self.env).batch(held.batch)
@@ -3143,6 +3144,8 @@ class _Pass:
                                why=f"it could not run: {exc}", **head)
             self.say(f"lander of {self.repo}: {what} could not run: {exc}; it starts "
                      "again")
+            if not isinstance(exc, queue_ci.Ended):
+                self.fail_at(WORKTREE_STEP, f"{what} could not run: {exc}")
         except UnfencedTest:
             raise
         except BaseException as exc:

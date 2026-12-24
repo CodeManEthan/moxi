@@ -4,10 +4,13 @@ worktree; else the pass fails at its worktree step and the next one looks again.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 import time
+
+import psutil
 
 from test_queue_batch import (ROUND, configure, fake, queue, ready,  # noqa: F401 -- fixtures
                               repo)
@@ -91,6 +94,20 @@ def test_the_rule_reads_each_condition(tmp_path):
     assert done.ok and done.removed == lock and not lock.exists()
 
 
+def _family(process: subprocess.Popen) -> set[int]:
+    """The pids of `process` and its children: on Windows a venv's python is a
+    launcher, and the interpreter it starts is its child."""
+    try:
+        return {process.pid, *(one.pid for one in
+                               psutil.Process(process.pid).children(recursive=True))}
+    except psutil.Error:
+        return {process.pid}
+
+
+def _found(found: list[str], pids: set[int], how: str) -> bool:
+    return any(f"pid {pid}: {how}" in found for pid in pids)
+
+
 def test_a_process_of_the_users_in_the_worktree_or_naming_it_is_found(tmp_path):
     place = tmp_path / "place"
     (place / "sub").mkdir(parents=True)
@@ -100,19 +117,24 @@ def test_a_process_of_the_users_in_the_worktree_or_naming_it_is_found(tmp_path):
     inside = subprocess.Popen(sleep, cwd=place / "sub")
     naming = subprocess.Popen([*sleep, f"--at={place}"], cwd=tmp_path)
     beside = subprocess.Popen([*sleep, str(other)], cwd=other)
+    started = (inside, naming, beside)
     try:
         deadline = time.monotonic() + 10
         found: list[str] = []
         while time.monotonic() < deadline:
             found = index_lock.users_of(place)
-            if (any(f"pid {inside.pid}:" in one for one in found)
-                    and any(f"pid {naming.pid}:" in one for one in found)):
+            if (_found(found, _family(inside), "its working folder")
+                    and _found(found, _family(naming), "its arguments")):
                 break
             time.sleep(0.1)
-        assert f"pid {inside.pid}: its working folder" in found
-        assert f"pid {naming.pid}: its arguments" in found
-        assert not any(f"pid {beside.pid}:" in one for one in found)
+        assert _found(found, _family(inside), "its working folder"), found
+        assert _found(found, _family(naming), "its arguments"), found
+        assert not any(f"pid {pid}:" in one for pid in _family(beside) for one in found)
     finally:
-        for one in (inside, naming, beside):
+        families = [_family(one) - {one.pid} for one in started]
+        for one in started:
             one.kill()
             one.wait(timeout=10)
+        for pid in set().union(*families):
+            with contextlib.suppress(psutil.Error):
+                psutil.Process(pid).kill()

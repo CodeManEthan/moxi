@@ -5606,6 +5606,9 @@ rounds	packages/rounds/tests/test_queue_merge_faults.py	"members": [{"round": RO
 rounds	packages/rounds/tests/test_queue_merge_faults.py	older = [{"event": "a kind from a newer lander", "round": ROUND, "stage": "B1"},	keep	round	round
 rounds	packages/rounds/tests/test_queue_merge_faults.py	assert failed[-1]["head"] == head and failed[-1]["round"] == OTHER	keep	round	round
 rounds	packages/rounds/tests/test_queue_merge_faults.py	queue_file.append("proj-a", {"event": queue_file.MERGE_FAILED, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.HOLD, "round": ROUND, "stage": "B1", "tip": "t1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.JOIN, "round": OTHER, "stage": "B1", "tip": "t2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.HOLD, "round": OTHER, "stage": "B1", "tip": "t2"}]	keep	round	round
 rounds	packages/rounds/tests/test_queue_read.py	return {"job_id": job_id, "state": state, "work_dir": work_dir, "round": name,	keep	round	round
 rounds	packages/rounds/tests/test_ratify_step.py	"after": []}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	"build": "0123456789abcdef"}, actor="planner")	use	actor=	by=
