@@ -303,7 +303,7 @@ def test_a_plain_env_needs_no_uv_before_the_teardown(site, tmp_path, monkeypatch
         code, out, err = moxi_uninstall(capsys, "turns")
     assert code == 0, err
     assert f.teardowns == ["turns"]
-    assert f.runs == [[sys.executable, "-m", "pip", "uninstall", "-y", "moxi-turns"]]
+    assert f.runs == [[sys.executable, "-P", "-m", "pip", "uninstall", "-y", "moxi-turns"]]
 
 
 # -- step 2: the teardown ---------------------------------------------------------------------
