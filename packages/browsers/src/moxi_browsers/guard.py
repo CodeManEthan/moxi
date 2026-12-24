@@ -135,11 +135,11 @@ LOGGER = "moxi.browsers"
 SHELL_INTERFACE = 9
 SESSION_GUARDS_INTERFACE = 13
 #: The harnesses the guard covers, in the order rows name them.
-COVERED = ("antigravity", "claude", "codex", "grok", "opencode", "pi")
+COVERED = ("antigravity", "claude", "codex", "grok", "muse", "opencode", "pi")
 #: The harnesses of `COVERED` whose calls the guard judges but from whose sessions `ready`
 #: still refuses an agent's open, since it can't tell those sessions run only the tools
 #: it judges.
-JUDGED_ONLY = ("grok",)
+JUDGED_ONLY = ("grok", "muse")
 #: The tools it covers, per harness: patterns in turns' form.
 CALLS = {
     "antigravity": ("call_mcp_tool", "edit_file", "manage_task", "run_command", "run_workflow",
@@ -149,6 +149,9 @@ CALLS = {
     "codex": ("Bash", "apply_patch", "*browser_navigate", "*browser_tabs"),
     "grok": ("monitor", "run_terminal_command", "search_replace", "use_tool", "write",
              "*browser_navigate", "*browser_tabs"),
+    "muse": ("bash", "bash_input", "edit_file", "mcp__*__browser_navigate",
+             "mcp__*__browser_tabs", "monitor", "powershell", "powershell_input",
+             "write_file"),
     "opencode": ("bash", "edit", "write", "*browser_navigate", "*browser_tabs"),
     "pi": ("bash", "edit", "powershell", "write",
            "mcp__*__browser_navigate", "mcp__*__browser_tabs"),
@@ -157,7 +160,14 @@ CALLS = {
 #: `bash` on 1.x and `shell` on 2.x.
 SHELLS = {"antigravity": ("manage_task", "run_command"), "claude": ("Bash",),
           "codex": ("Bash",), "grok": ("monitor", "run_terminal_command"),
+          "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input"),
           "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
+#: The dialect each shell tool's text is read in on every system, for the harnesses whose
+#: tool names say which shell runs them; turns' `call_dialects` reads the others. Muse's
+#: `bash_input` and `powershell_input` type text into a running shell, which turns hands
+#: on as `command`.
+DIALECTS = {"muse": {"bash": "sh", "bash_input": "sh", "monitor": "sh",
+                     "powershell": "powershell", "powershell_input": "powershell"}}
 #: The shell tools whose name doesn't say which shell runs them on Windows, read there in
 #: PowerShell's dialect as well as `sh`'s.
 EITHER_SHELL = frozenset({
@@ -398,10 +408,14 @@ def decide(call, *, places: Places | None = None, policy=None,
             return None
         if isinstance(command, (list, tuple)):
             dialects = ("sh",)
+        elif (own := DIALECTS.get(harness, {}).get(tool)) is not None:
+            dialects = (own,)
         elif (harness, tool) in EITHER_SHELL and sys.platform == "win32":
             dialects = ("sh", "powershell")
         else:
             dialects = _turns_shell().call_dialects(call, sys.platform)
+        if harness == "muse":
+            cwd = _joined(tool_input.get("workdir"), cwd, home) or cwd
         for dialect in dialects:
             reason = _shell(command, dialect, cwd, home, guarded, session)
             if reason is not None:
@@ -1865,6 +1879,8 @@ def ready(places: Places, session) -> str:
                     "session the launcher starts")
     if harness == "grok":
         return _grok_route()
+    if harness == "muse":
+        return _muse_ready()
     if harness in SESSION_GUARDS:
         title = SESSION_GUARDS[harness]
         turns = _turns(SESSION_GUARDS_INTERFACE)
@@ -1940,6 +1956,37 @@ def _grok_version(program: str, profile) -> str | None:
         return None
     found = re.search(r"\b(\d+\.\d+\.\d+)\b", done.stdout or done.stderr or "")
     return found.group(1) if done.returncode == 0 and found else None
+
+
+def _muse_ready() -> str:
+    """"" when this Muse session's calls are known to reach the guard, else what is
+    missing. Its calls reach a guard only through turns' hooks, which Moxi's ACP host
+    places for the guards on when it starts the session; a Muse in a terminal window, or
+    one Moxi didn't start, has none at its tool calls."""
+    turns = _turns(SESSION_GUARDS_INTERFACE)
+    session_obj = turns.find(pid=os.getpid())
+    if session_obj is None:
+        return "turns finds no Muse session above this process"
+    try:
+        hooked = "guards" in session_obj.capabilities
+        running = session_obj.guards
+    finally:
+        try:
+            session_obj.close()
+        except Exception:  # noqa: BLE001, S110 - the answer is read already
+            pass
+    if not hooked:
+        return ("this Muse session has no turns hooks at its tool calls, so they reach no "
+                "guard; open a profile from a Muse session Moxi's launcher starts over ACP")
+    if running is None:
+        return ("turns can't say which guards this Muse session runs: Moxi's hook hasn't "
+                "been heard from this session, so browsers can't tell that its calls reach "
+                "the profile-open guard; start a new session from Moxi's launcher")
+    if GUARD_ID not in running:
+        return ("this Muse session started before the profile-open guard was on; start a "
+                "new session")
+    return ("turns doesn't say which Muse version this session runs, so browsers can't tell "
+            "it is one whose tool names turns has tested")
 
 
 def guard_state(env: Mapping[str, str] | None = None):
@@ -2050,6 +2097,7 @@ def _fail(kind: str, message: str) -> None:
 __all__ = [
     "CALLS",
     "COVERED",
+    "DIALECTS",
     "GUARD_ID",
     "GUARD_NAME",
     "LOADER_VARIABLES",

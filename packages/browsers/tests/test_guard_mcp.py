@@ -116,7 +116,7 @@ def switched(account_places, monkeypatch):
     return write
 
 
-@pytest.mark.parametrize("harness", ["muse", "copilot", ""])
+@pytest.mark.parametrize("harness", ["copilot", ""])
 def test_a_harness_the_guard_doesn_t_cover_is_refused(switched, harness):
     reason = guard.ready(switched(), _session(harness))
     assert "no guard for" in reason
@@ -231,10 +231,11 @@ def test_the_row_is_off_with_the_switch_off_and_names_the_command(switched):
 def test_the_row_is_ok_naming_what_it_covers(switched):
     row = _row(switched())
     assert row.state == "ok"
-    assert "antigravity, claude, codex, grok, opencode, pi" in row.detail
+    assert "antigravity, claude, codex, grok, muse, opencode, pi" in row.detail
     assert "launcher" in row.detail
     assert "on Antigravity whose session turns can't say runs the guard" in row.detail
     assert "on Grok, whose session's toolset and route can't be read yet" in row.detail
+    assert "on Muse, whose running version isn't read yet" in row.detail
 
 
 def test_the_row_fails_on_a_loader_problem_or_a_guard_turns_doesn_t_run(switched):

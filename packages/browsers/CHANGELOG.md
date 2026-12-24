@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
+  edit_file calls, the text bash_input and powershell_input type into a running shell,
+  and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
+  agent's open in a Muse session is still refused, naming what is missing: nothing yet
+  reads which Muse version a session runs.
 - The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
   into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
   `write_file` and `call_mcp_tool`, for the main agent, its subagents and the agents a

@@ -364,9 +364,13 @@ resolved before the lists compare it.
 The profile-open guard is a guard of turns', `browsers.profile-open`. turns judges an
 agent's tool calls with it before they run: Claude Code's Bash, Write, Edit, MultiEdit
 and NotebookEdit, Codex's shell call and patches, Grok's run_terminal_command, monitor,
-write and search_replace, OpenCode's bash, write and edit, Pi's bash, powershell, write
-and edit, and each one's MCP `browser_navigate` and `browser_tabs` (Grok's through its
-use_tool), a subagent's calls as well as the main agent's. It ships off. You turn it on with
+write and search_replace, Muse's bash, monitor, powershell, write_file and edit_file and
+the text its bash_input and powershell_input type into a running shell, OpenCode's bash,
+write and edit, Pi's bash, powershell, write and edit, and each one's MCP
+`browser_navigate` and `browser_tabs` (Grok's through its use_tool), a subagent's calls
+as well as the main agent's. Muse's bash, bash_input and monitor are read as `sh` and
+its powershell and powershell_input as PowerShell on every system, in the folder a bash
+call's `workdir` names. It ships off. You turn it on with
 `moxi config set browsers guard.profile_open true`, or by naming it on turns'
 `guards.run`. It needs turns.
 
@@ -425,10 +429,12 @@ in one command; unknown programs given only a folder above; archives unpacked ab
 state folder (`tar xf b.tar -C ~`); a word it can't resolve at all; the names `xargs`
 reads from a file (`xargs -a list rm`, `xargs rm < list`); an MCP navigation
 whose server no profile is associated with (nothing records that association yet); text
-typed into a program a Codex shell let open; text typed into a running Antigravity
-shell in pieces, since each `send_input` is judged alone and a line split across two
-passes; what a `run_workflow` script does that its text doesn't name, a library workflow
-it imports, and a script file changed after the check; calls that bypass turns; and any call it
+typed into a program a Codex shell let open; a command Muse's bash_input or
+powershell_input types in parts, since each part is judged by itself; text typed into a
+running Antigravity shell in pieces, since each `send_input` is judged alone and a line
+split across two passes; what a `run_workflow` script does that its text doesn't name, a
+library workflow it imports, and a script file changed after the check; calls that bypass
+turns; and any call it
 can't check, which turns lets run with a line saying so. Code loaded before
 `moxi browsers` runs its checks also gets past: the loader variables `PYTHONPATH`,
 `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
@@ -449,8 +455,12 @@ guard's tools (`moxi install turns` places it again), Grok must list that hook, 
 must be the version turns has tested. With all three, it is still refused: Grok's model
 list, which its server sends, can give the model another set of tools whose names and
 fields the guard doesn't read, a Grok build may run its tools through a daemon of its
-own, and nothing yet reads which toolset and which route a session runs. Muse sessions
-are refused until their guards land. `moxi doctor
+own, and nothing yet reads which toolset and which route a session runs. A Muse session
+is refused too, saying what is missing: its calls reach the guard only through the hooks
+Moxi's ACP host places when it starts the session, and turns says which guards such a
+session runs once Moxi's hook is heard from it, but nothing reads which Muse version it
+is, so browsers can't tell its tool names are the ones turns tested. A Muse in a
+terminal window, or one Moxi didn't start, has no hooks at its tool calls. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
