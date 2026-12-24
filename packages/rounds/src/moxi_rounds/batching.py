@@ -264,8 +264,11 @@ found a test failing twice there, or main is known red and the head is a landing
 pushed, so the fix's landing gets a run whose green read ends the spell
 (`main_afterwards`). A green landing pushes nothing. One helper does every push
 (`push_head`), and pushes nothing while an older owed head's run still goes, since a
-newer push to the ref cancels it. An owed head, one pushed and neither read nor given
-up (`owed_heads`), is read each pass until its run ends; a push that shows no run
+newer push to the ref cancels it. An owed head (`owed_heads`), one pushed and neither
+read nor given up, or one whose full run was read going (pushed by hand or on a
+schedule), is read each pass until its run ends, also after the target moved; one read
+going stops being owed once its read says no run is there, or once a newer full run
+is read first, so its result never follows a newer one. A push that shows no run
 `ABSENT_S` after it is pushed again once while its run is still wanted, else given up
 quietly; after a second push with no run it is given up and the director told. Each
 pass also reads the target's head with no push, so a full run there (pushed by hand, or
@@ -4156,7 +4159,8 @@ class _Pass:
             return
         head = QueueGit(self.root).branch(target)
         for one in owed_heads(queue_file.read(self.repo, self.env)):
-            self.read_said(target, one)
+            if one != head:
+                self.read_said(target, one)
         queue = queue_file.read(self.repo, self.env)
         failed = _retest_failed_heads(queue)
         retested = next((one.main for one in reversed(queue.batches)
@@ -5859,23 +5863,49 @@ def _runs(event: dict) -> str:
 
 
 def owed_heads(queue: queue_file.Queue) -> list[str]:
-    """The target's heads the lander pushed for a full run and has neither read nor
-    given up since, oldest push first."""
+    """The target's heads owed a read, oldest first, none of them read to its end: each
+    the lander pushed for a full run and has not given up since, and each whose full run
+    was read going, by hand or on a schedule as much as by the lander. A head read going
+    is owed while its newest read says a run is there (anything but `absent`) and no
+    full run of the target, at any head, has been read to its end since it was first
+    read so: a newer result already says what the target is, and an older one recorded
+    after it would turn it."""
     first: dict[str, int] = {}
-    for index, one in enumerate(queue.head_runs):
-        head = str(one.get("head"))
-        if one.get("kind") == GAVE_UP:
+    pushed: set[str] = set()
+    going: dict[str, int] = {}
+    ended = -1
+    for index, one in enumerate(queue.events):
+        if one.get("event") in (queue_file.GREEN, queue_file.RED):
+            ended = index
+            continue
+        if one.get("event") != queue_file.RUN or not one.get("head") or one.get("batch"):
+            continue
+        head, kind = str(one.get("head")), one.get("kind")
+        if kind == GAVE_UP:
             first.pop(head, None)
-        elif one.get("kind") == PUSHED and head not in first:
-            first[head] = index
+            pushed.discard(head)
+            going.pop(head, None)
+            continue
+        if kind == PUSHED:
+            pushed.add(head)
+            first.setdefault(head, index)
+        elif kind == READ and one.get("reading") == ci.ABSENT:
+            going.pop(head, None)
+            if head not in pushed:
+                first.pop(head, None)
+        elif kind == READ:
+            going.setdefault(head, index)
+            first.setdefault(head, index)
     return [head for head in sorted(first, key=first.__getitem__)
-            if queue.main_at(head) is None]
+            if queue.main_at(head) is None
+            and (head in pushed or going.get(head, ended) > ended)]
 
 
 def main_owed(queue: queue_file.Queue) -> bool:
-    """Whether a head the lander pushed is still owed a read (`owed_heads`), so the
-    lander stays. Each one is read or given up within one full run, or two
-    `ABSENT_S` windows after its pushes."""
+    """Whether a head is still owed a read (`owed_heads`), so the lander stays. A head
+    the lander pushed is read or given up within one full run, or two `ABSENT_S`
+    windows after its pushes; one read going is read until its run ends, its read says
+    no run is there, or a newer full run is read first."""
     return bool(owed_heads(queue))
 
 

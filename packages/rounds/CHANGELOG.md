@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A full run of the target's head that the lander did not push, such as a nightly one,
+  is read to its end once the lander has read it going, also after the target moved,
+  and its `green` or `red` is recorded; the lander stays for it. It stops waiting when
+  its read says no run is there or a newer full run of the target is read first, so an
+  older result never turns a newer one.
 - When the target moves while a batch's CI still runs, the lander asks the carry's path
   rule at once: a batch whose change meets main's, or main's change holds a shared path,
   ends there as `the target moved` and is built again without waiting for its run to go

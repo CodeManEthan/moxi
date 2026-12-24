@@ -2770,7 +2770,10 @@ otherwise exits once nothing keeps it (no member
 waits, no batch runs, no message is still being tried, no head it pushed for a full run
 still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
-took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
+took the lock. A full run it did not push (a nightly one, or one pushed by hand) keeps it
+once it has read that run going: it reads the run to its end and records it, also after
+the target moved, unless its read then says no run is there or a newer full run of the
+target is read first. A red batch waiting on a
 given-up base is a running batch, so the lander stays until a run there is read or the
 target moves; the director was told when the base was given up, so a lander that does
 not exit then is waiting on that, not stuck.
