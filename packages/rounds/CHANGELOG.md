@@ -9,6 +9,18 @@
   removed job hands in nothing. With every switch off and no job ended, `drive_due`
   writes nothing; with only `start_when_ready` on, each tick's call may run the
   self-start.
+- `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
+  work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
+  ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,
+  the level its work goes in at and the ruling that agreed to it). The kind's guards
+  that need no build run first. A kind whose level asks puts its level question for the
+  round in the same append. Words of the new `defaults.hurry_words` setting in the
+  ruling's words (`--said`, the ask included) or its sentence, beside a kind at the plain
+  level or lower, put a hurry question (`kind:decision`) offering the levels above with
+  what each costs; its answer sets the round's level, and choosing a level that asks is
+  a yes to it.
+  Refused on a project, with `--standing`, an act, a decision, a switch, an answer to a
+  level or hurry question, and on an ended round.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

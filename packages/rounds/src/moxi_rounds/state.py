@@ -160,6 +160,8 @@ class Ruling:
     #: Its tags, in order: the newest `ruling.tagged` event's for it, else its
     #: recording's; empty when it carries none.
     tags: tuple[str, ...] = ()
+    #: The kind it gives its round's work, or None for a ruling that gives none.
+    build_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -641,7 +643,8 @@ def _ruling_recorded(state: State, event: dict) -> None:
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
         supersedes=event.get("supersedes"), revokes=event.get("revokes"),
         said=event.get("said"), said_from=event.get("said_from"),
-        widens=tuple(event.get("widens") or ()), tags=tagging.of(event)))
+        widens=tuple(event.get("widens") or ()), tags=tagging.of(event),
+        build_kind=event.get("build_kind")))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:

@@ -108,6 +108,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
+| `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND kind:KIND --record PTR` | open a configured kind that declares `needs_ruling` to the round's builds, so `mark --kind KIND` may give it; `revoke:` takes it back (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
@@ -3871,6 +3872,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
+| `defaults.hurry_words` | `["urgent", "urgently", "asap", "right away", "immediately", "hurry", "rush", "top priority"]` | words and short phrases in the words (`--said`, the ask included) or the sentence of a ruling given with `--build-kind` that put the hurry question, for a kind at the plain level or a lower one; `[]` turns the question off (see Urgency levels and kinds) |
 | `defaults.widening_words` | `["standing", "always", "never", "every time", "each time", "from now on", "without asking", "on its own", "permanently", "for good"]` | words and short phrases a ruling's `--text` sentence is flagged for when neither the operator's words nor the ask hold them; flagged, never refused; `[]` turns the check off (see Words that widen a ruling) |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.drive` | `false` | let the driver queue a build's check, fixes and re-checks by itself (see The driver, under Stages) |
@@ -5541,6 +5543,37 @@ stands for that round. The kind must be configured and declare `needs_ruling`, e
 ruling is refused; it may be ruled again, and `revoke:` takes one back, which closes the
 kind to the round's builds unless another such ruling stands. A build given the kind
 keeps it.
+
+**The round's kind.** `moxi rounds rule ROUND --text TEXT --said SAID --build-kind KIND
+--record PTR` (or an answer, `rule ROUND Q<n> ... --build-kind KIND`) records the kind
+of build the round's work is, as `build_kind` on the ruling's event; the ruling's own
+`kind` stays substance. The newest such ruling that stands is the round's kind; one
+replaced by a ruling with no kind, or taken back, leaves the newest that still stands,
+or none, and `rule` prints what the round's kind is now. The kind's guards that need no
+build run first: an unknown kind, or one that `needs_ruling` without its `kind:KIND`
+ruling, is refused with nothing written (rule `kind:KIND` first). `--build-kind` is
+refused on a project, with `--standing`, with an act on the process, a decision or a
+switch, with an answer to a level or hurry question (whose answer sets the level
+itself), and on a round that has ended, `--supersedes` included. Builds already
+commissioned keep their level.
+
+A kind whose level asks puts its level question for the round in the same append, with
+no stage named, unless a yes to that level is on record (given before the kind, too), or
+names the one open. A no to it, given after the kind, gives the round's work the level
+`b` names and asks nothing more; a later `--build-kind` asks again. When the ruling's
+words (`--said`, or the comms message's words, the ask included, and `--text`) hold an
+entry of `defaults.hurry_words` (whole words, case and accents aside) and the kind gives
+the plain level or a lower one, the ruling puts the hurry question, `kind:decision`:
+keep the level, or take one of up to three levels above it, nearest first, each saying
+what it costs in the words its level declares; it recommends the highest offered level
+that is batched and doesn't ask. Its `about`, `hurry:a=normal,b=priority,...`, names the
+level each key gives, so the answer is read from the question itself; an option whose
+level is no longer configured sets nothing, and `rule` says so. Choosing a level that
+asks is the operator's yes to it. One hurry question is open for a round at a time; no
+question is put when no level stands above the kind's, or when the list is empty. A
+later ruling with no `--build-kind` is not checked. `rule` prints `ROUND's work: kind
+KIND (given by C<n>), level LEVEL`, with `agreed by` the ruling that agreed to it, and
+the questions put or named.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its

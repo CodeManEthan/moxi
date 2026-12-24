@@ -136,6 +136,11 @@ def test_a_level_set_without_a_required_field_is_refused(key):
         events.check("build.level", fields)
 
 
+def test_a_ruling_may_name_the_kind_of_its_rounds_work():
+    events.check("ruling.recorded", {"id": "C1", "record": "comms:1",
+                                     "kind": "substance", "build_kind": "work"})
+
+
 def test_a_self_start_may_name_a_kind_and_passes_without_one():
     events.check("stage.start_set", {"stage": "B1", "kind": "fix"})
     events.check("stage.start_set", {"stage": "B1", "builder": "kestrel"})

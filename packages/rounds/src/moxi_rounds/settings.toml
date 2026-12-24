@@ -378,6 +378,15 @@ label = "Fix passes the driver queues for a build"
 line = "At least 0. Past it the lead is told and routes the next pass."
 unit = "passes"
 
+[defaults.hurry_words]
+type = "list"
+items = "str"
+default = ["urgent", "urgently", "asap", "right away", "immediately", "hurry", "rush", "top priority"]
+doc = "Words and short phrases that say the operator wants work soon. A ruling recorded with --build-kind whose --said or --text holds one (whole words, case and accents aside), for a kind at the plain level or a lower one, puts the operator a question on the round: keep that level, or take one of up to three levels above it. Empty turns the question off."
+read = "use"
+label = "Words that ask for haste"
+line = "Put a question on the round when a ruling giving it a plain or lower kind holds them. [] turns it off."
+
 [defaults.land_command]
 type = "list"
 items = "str"
