@@ -5,9 +5,11 @@
 - The profile-open guard covers Grok: its run_terminal_command and monitor (read in sh,
   and on Windows in PowerShell too), write and search_replace, and an MCP
   `browser_navigate` or `browser_tabs` run through use_tool, the main agent's and each
-  subagent's. An agent on Grok may open a profile once turns' Grok hook is in place and
-  names the guard's tools, Grok lists it, and Grok is the version turns tested; `open`
-  names what is missing. Run `moxi install turns` again after turning the guard on.
+  subagent's. An agent's open in a Grok session is still refused, naming what is
+  missing: turns' Grok hook in place and naming the guard's tools, Grok listing it, and
+  the Grok version turns tested come first; with all three, nothing can yet read which
+  toolset and which route the session runs. Run `moxi install turns` again after
+  installing this version, so that Grok's hook names the guard's tools.
 - `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
   Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
   On Windows each is a copy of the new `moxi-browsers-shim` launcher.

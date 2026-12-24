@@ -291,11 +291,15 @@ another way before the command starts.
 
 An agent may open a profile only from a session the guard covers: Claude Code (a session
 started or cleared after the guard came on), Codex where Moxi's launcher started it, so
-that typing into its running shell isn't a way round, Grok, OpenCode and Pi. Grok needs
-turns' Grok hook in place and naming the guard's tools (`moxi install turns` places it
-again after the guard comes on), Grok listing that hook, and the Grok version turns has
-tested; `open` names whichever is missing. Antigravity and Muse sessions are refused
-until their guards land. `moxi doctor
+that typing into its running shell isn't a way round, OpenCode and Pi. A Grok session
+is refused, saying what is missing. Its calls reach the guard through turns' Grok hook,
+which must be in place and name the guard's tools (`moxi install turns` places it
+again), Grok must list that hook, and Grok must be the version turns has tested. With
+all three, it is still refused: Grok's model list, which its server sends, can give the
+model another set of tools whose names and fields the guard doesn't read, a Grok build
+may run its tools through a daemon of its own, and nothing yet reads which toolset and
+which route a session runs. Antigravity and Muse sessions are refused until their
+guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
 
