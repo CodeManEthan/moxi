@@ -8,6 +8,19 @@
   guard file may name, in `LOADS_FIRST` beside `GUARDS`, a function that imports what a
   guard's judge imports as it judges. When such a check runs to its end with a judge's
   modules still loading, its log line names the guard.
+- The run-limit guard lets every call through in a session whose environment has no
+  `MOXI_TURNS_RUN_LIMIT`, also when the guard is on `guards.run`, where it refused every
+  call before; a stamp that is there and doesn't read (empty, blank or broken) still
+  refuses every call. `moxi doctor`'s rows for the run-limit and tool-list guards, which a
+  launch turns on, say so and no longer offer `moxi config set turns guards.run --add`.
+- The hook in Grok's own folder names a guard that takes every tool (`*`), such as usage's
+  worker ceiling, only while that guard is on, so a guard that is off no longer makes the
+  hook run at every Grok call on the machine. After turning such a guard on, run
+  `moxi install turns` once; until then `moxi doctor turns` names it as a guard on that
+  the hook's matcher lacks. Every other guard is named on or off, as before.
+- On Grok Build over ACP, text a guard adds to a call it allows, such as the worker
+  ceiling's warning, reaches the model. Grok drops what a hook before a call adds, so turns
+  gives the text with its answer after the session's next call that ran.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can

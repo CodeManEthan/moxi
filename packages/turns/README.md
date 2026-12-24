@@ -242,7 +242,9 @@ turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, teste
 1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
 carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
 hooks registered on every new session judge every tool call before it runs, a subagent's and
-an MCP call included, and carry after-tool text back to the model. A covered call is denied
+an MCP call included, and carry after-tool text back to the model. Text a guard adds to a call
+it allows goes out the same way, after the session's next call that ran, since Grok drops text
+added before one. A covered call is denied
 when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
 Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
 command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
@@ -817,7 +819,11 @@ example `moxi config set turns guards.removal true`:
   again, and a prompt the person typed, steered into a reporting child, can start the
   seconds again within its turn ("A child's report", below); the calls stay counted. A
   reporting child's listed `moxi turns report` shell command remains available
-  after the bound. The guard fails closed when its stamp or turn start cannot be read.
+  after the bound. In a session whose environment has no `MOXI_TURNS_RUN_LIMIT` at all the
+  guard lets every call through and counts, marks and warns nothing, also when it is on
+  `guards.run`; a launch turns it on, so `moxi doctor` offers no command that does. The
+  guard fails closed when its stamp is there and doesn't read (set but empty, blank or
+  broken), or when the turn start cannot be read.
   Before the bound it warns once a turn, and again for the seconds each time they start
   again: the call that crosses `run_limit.warn_percent`
   (default 80; 0 is no warning) of either bound runs with one added line,
@@ -1210,8 +1216,12 @@ English is found whatever the console's code page. The script asks `moxi-turns-p
 --guards-only --harness grok` about the call, and the ping's answer stands. A guard you
 turn on or off in turns' config counts at the next call, with no file rewritten and no
 restart; a guard added later is named from the next `moxi install turns`. Its matcher
-names the Grok tools of every available guard, on or off. It doesn't touch Grok's
-borrowing of Claude Code's hooks.
+names the Grok tools of every available guard, on or off, but a guard that names every
+tool (`*`), such as usage's worker ceiling: that one is named only while it is on, since
+it would make the hook start the script at every Grok call on the machine. So after you
+turn the ceiling on, run `moxi install turns` once; until then the hook leaves it out, and
+`moxi doctor turns` and `grok_points` name it as a guard on that the matcher lacks. It
+doesn't touch Grok's borrowing of Claude Code's hooks.
 
 **Sessions already open.** Grok reads its hook files when a session starts. A session that
 was open when the hook was placed or its matcher changed isn't guarded by it until you

@@ -108,7 +108,7 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert (g.name, g.who, g.judge, g.switch, g.on_error) == (
         "ceiling", "agents", "moxi_usage.ceiling:judge", "ceiling.enabled", "allow")
     assert g.calls == {"antigravity": ("*",), "claude": ("*",), "codex": ("*",),
-                       "opencode": ("*",)}
+                       "grok": ("*",), "muse": ("*",), "opencode": ("*",)}
     assert g.problems() == []
 
 
@@ -1122,7 +1122,7 @@ def test_an_agent_record_that_cannot_be_read_makes_the_judge_raise(tmp_path, mon
     def unreadable(*args, **kwargs):
         raise sessions.Unreadable("the file is locked")
 
-    monkeypatch.setattr(sessions, "records_since" if scope else "last_request", unreadable)
+    monkeypatch.setattr(sessions, "records_since" if scope else "last_context", unreadable)
     with pytest.raises(sessions.Unreadable, match="locked"):
         ceiling.judge(a.call())
 
@@ -1130,9 +1130,8 @@ def test_an_agent_record_that_cannot_be_read_makes_the_judge_raise(tmp_path, mon
 def test_a_newest_request_further_back_than_a_read_goes_makes_the_judge_raise(monkeypatch):
     write_config(THRESHOLDS)
     a = started()
-    real = sessions.last_request
-    monkeypatch.setattr(sessions, "last_request", lambda source, **kw: type(real(source))(
-        None, "limit", real(source)._header))
+    monkeypatch.setattr(sessions, "last_context", lambda source, **kw: sessions.ContextSize(
+        tokens=None, time=None, holds_output=False, ended="limit"))
     with pytest.raises(ceiling.Unchecked, match="further back than a read goes"):
         ceiling.judge(a.call())
 

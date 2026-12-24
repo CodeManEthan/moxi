@@ -10,15 +10,22 @@ for the model) or `Deny(reason)`, turns' own answers.
 allowed, and the doctor's `marks` row warns.
 
 **Growth** is the agent's current context minus its baseline: the current from sessions'
-`last_request` on the agent's own source, the baseline from the agent's first
-non-synthetic request, read forward once and held in memory per (session, agent).
-Context is a request's input tokens, cache reads and writes included. The agent's source
-is built from the call: on Codex the call's `record_path` is the agent's own rollout;
-elsewhere it is the session's `subagents()` entry for the agent, found from the session's
-own file (on OpenCode its database, the agent a child session; on Antigravity the child
-conversation its tracking file names). An OpenCode or Antigravity call is read by the
-allowlist under its harness's own tool names (`moxi_usage.allowlist.view`), and an
-OpenCode record once per tool call, request and marker (`moxi_usage.stop.Rereads`).
+`last_context` on the agent's own source, the baseline from its `first_context`, read
+forward once and held in memory per (session, agent). A context is the size the harness
+wrote, cached tokens included; the ceiling works none out. On Grok Build it is a tool
+call's `totalTokens`, which holds that model call's output too, so a Grok agent's growth
+is off by the difference of its first and newest call's output; elsewhere it is a
+request's input tokens. The agent's source is built from the call: on Codex the call's
+`record_path` is the agent's own rollout; on Grok the session whose id is the call's
+`agent_id`, a subagent being a session of its own; elsewhere it is the session's
+`subagents()` entry for the agent, found from the session's own file (on OpenCode its
+database, the agent a child session; on Antigravity the child conversation its tracking
+file names; on Muse Code the child its `child_session_bound` line names). A Grok agent's
+markers and memory are keyed by its own id for both, since the hook in Grok's own folder
+names the child as the session and turns' ACP host names the parent. An OpenCode,
+Antigravity, Muse or Grok call is read by the allowlist under its harness's own tool names
+(`moxi_usage.allowlist.view`), and an OpenCode record once per tool call, request and
+marker (`moxi_usage.stop.Rereads`).
 
 **Bands.** The return tools (`ceiling.return_tools`) are allowed before any measurement.
 At or above `warn_tokens` of growth, the call that creates the agent's warn marker gets
@@ -36,7 +43,10 @@ as the stop guard reads it (`moxi_usage.stop.CommitWatch`) from the agent's own 
 and the `HEAD` of the folder each of its calls runs in. For a model the table can't price
 both marks are estimates (`moxi_usage.estimates`), as the stop's are: the warning and each
 refusal end with the sentence that says so, and the hard marker keeps what the mark
-rested on under `ESTIMATE_KEY`, so a later refusal says the same.
+rested on under `ESTIMATE_KEY`, so a later refusal says the same. Grok writes no priced
+request while a turn runs, only a sum over the turn when it ends, which is never a
+context and never folded: a Grok agent is judged by the plain marks, and with either at 0
+one whose first prompt matches a scope can't be checked (`GROK_SCOPES`).
 
 **Markers** are files under `STATE/usage/ceiling/<session_id>/<agent_id>/`, `warn-<n>`
 and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`, and
@@ -44,12 +54,16 @@ and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`, 
 
 **What raises.** A judge that can't check a call raises, and None means it looked. The
 judge raises when usage's config doesn't read; when the session's or the agent's record
-can't be found or read; when a scope's mark can't be worked out (the model has no price,
-or a row of the model table doesn't read; a mark that is an estimate is worked out); when a
-hard marker is there and can't be read and the record doesn't show the refusal itself; and
-on any other error of its own. An agent the ceiling hasn't read before, whose session's
-listing of subagents read whole and doesn't hold it yet, is no fault: its record isn't
-written yet (`_agent_source`). A refusal already earned stands: an agent latched in
+can't be found or read, or a size it should give isn't there (sessions' `Unreadable`);
+when a scope's mark can't be worked out (the model has no price, or a row of the model
+table doesn't read; a mark that is an estimate is worked out), and on Grok for an agent a
+scope matches while a plain mark is 0; when a hard marker is there and can't be read and
+the record doesn't show the refusal itself; and on any other error of its own. An agent
+the ceiling hasn't read before, whose session's listing of subagents read whole and
+doesn't hold it yet, is no fault: its record isn't written yet (`_agent_source`). On Grok
+there is no such case: Grok writes a call's size before the call's check runs, so a Grok
+agent whose own record isn't found raises. An agent whose record holds no size yet has
+made no model call, and is no fault. A refusal already earned stands: an agent latched in
 memory, or by the plain rule's hard marker on disk, is refused even when its record can't
 be read now. A scope's hard marker is named by a mark that only the record gives, so in a
 new process it holds once the record reads. A marker that can't be written is no
@@ -83,8 +97,12 @@ ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 _DAY = 86400.0
-#: How sessions' `last_request` ends a read that met its byte limit before a request.
+#: How sessions' `last_context` ends a read that met its byte limit before a size.
 _READ_LIMIT = "limit"
+#: Grok's harness name: its agent id is a session id of its own.
+GROK = "grok"
+#: Why a Grok agent that matches a scope can't be judged by it.
+GROK_SCOPES = "scopes can't be worked out on Grok while a turn runs"
 
 
 class Unchecked(Exception):
@@ -366,6 +384,8 @@ def decide(call, *, now: float | None = None, env=None):
     harness = _text(getattr(call, "harness", None))
     if agent_id is None or session_id is None or harness is None:
         return None
+    if harness == GROK:
+        session_id = agent_id                # the agent's own session, on both ways in
     r = rules(env)
     if not r.active:
         return None
@@ -377,7 +397,16 @@ def decide(call, *, now: float | None = None, env=None):
         now = time.time()
     agent = _agent(harness, session_id, agent_id)
     where = marker_dir(session_id, agent_id, env)
-    if r.scopes:
+    if r.scopes and harness == GROK:
+        with agent.lock:
+            try:
+                _grok_scope_check(agent, call, r, agent_id, where)
+            except Exception:
+                held = _held_growth(agent, r, where)
+                if held is None:
+                    raise
+                return _wrap_up(call, r, held, None)
+    elif r.scopes:
         with agent.lock:
             try:
                 scoped = _scope_read(agent, call, r, harness, session_id, agent_id, env,
@@ -674,6 +703,46 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
             "fault": fault}
 
 
+def _grok_scope_check(agent: _Agent, call, r: Rules, agent_id: str, where) -> None:
+    """A Grok agent under `ceiling.scopes`: a scope's marks are worked out from priced
+    requests, and Grok writes a request only when a turn ends, so the agent is judged by
+    the plain marks. With either plain mark at 0, an agent whose first prompt matches a
+    scope raises `Unchecked`. The first prompt is read once (`_grok_prompt`); a record
+    with no prompt yet names no scope. Raises what finding and reading the record
+    raise."""
+    from moxi_sessions import api as sessions
+
+    if not agent.scope_checked:
+        source = agent.source
+        if source is None:
+            source = agent.source = _agent_source(sessions, call, GROK, agent_id,
+                                                  agent_id, seen=_seen(agent, where))
+        agent.prompt = _grok_prompt(sessions, source)
+        if agent.prompt is None:
+            return
+        _select_scope(agent, r)
+    if agent.scope is not None and (r.warn <= 0 or r.hard <= 0):
+        _fail("mark", "the worker ceiling can't work out a scope's mark on Grok")
+        raise Unchecked(f"agent {agent_id} matches scope {agent.scope.name}, and "
+                        f"{GROK_SCOPES}; set ceiling.warn_tokens and ceiling.hard_tokens "
+                        "to judge it")
+
+
+def _grok_prompt(sessions, source) -> str | None:
+    """A Grok record's first prompt: its first run of the person's message chunks, joined,
+    before the first answer, thought or tool call. None while it holds none."""
+    parts: list[str] = []
+    with sessions.records(source, kinds={"message", "tool_call"}) as read:
+        for record in read:
+            if (record.kind == "message" and record.role == "user"
+                    and record.synthetic is not True and isinstance(record.text, str)):
+                parts.append(record.text)
+            elif parts:
+                break
+    text = "".join(parts)
+    return text or None
+
+
 def _select_scope(agent: _Agent, r: Rules) -> None:
     """Match the first prompt once and keep its valid `root` capture."""
     if agent.scope_checked or agent.prompt is None:
@@ -765,8 +834,10 @@ def _first_line(record) -> bool:
 def _measure(agent: _Agent, call, harness: str, session_id: str, agent_id: str,
              where=None) -> tuple[int, int] | None:
     """(current, baseline) for the agent, or None while its record isn't written yet
-    (`_agent_source`) or holds no request. Raises `Unchecked` when the record can't be
-    found or its requests don't say their size, and what a read of it raises."""
+    (`_agent_source`) or holds no size: it has made no model call. Raises `Unchecked`
+    when the record can't be found or the newest size is further back than a read goes,
+    and what sessions' size read raises (`Unreadable`, when the record can't be read or a
+    size it should give isn't there)."""
     from moxi_sessions import api as sessions
 
     source = agent.source
@@ -775,24 +846,19 @@ def _measure(agent: _Agent, call, harness: str, session_id: str, agent_id: str,
                                               agent_id, seen=_seen(agent, where))
         if source is None:
             return None
-    last = sessions.last_request(source)
-    request = last.request
-    if request is None:
+    last = sessions.last_context(source)
+    current = last.tokens
+    if current is None:
         if last.ended == _READ_LIMIT:
-            _fail("record", "the worker ceiling can't find an agent's newest request")
-            raise Unchecked(f"agent {agent_id}'s newest request is further back than a "
+            _fail("record", "the worker ceiling can't find an agent's newest size")
+            raise Unchecked(f"agent {agent_id}'s newest size is further back than a "
                             "read goes")
-        return None                          # it has made no request yet
-    current = getattr(request, "input_tokens", None)
-    if not _count(current):
-        _fail("record", "the worker ceiling can't read an agent's context")
-        raise Unchecked(f"agent {agent_id}'s newest request does not say its input tokens")
+        return None                          # it has made no model call yet
     if agent.baseline is None:
         agent.baseline = _first(sessions, source)
         if agent.baseline is None:
             _fail("record", "the worker ceiling can't read an agent's context")
-            raise Unchecked(f"agent {agent_id}'s first request does not say its input "
-                            "tokens")
+            raise Unchecked(f"agent {agent_id}'s first model call gives no size")
     return current, agent.baseline
 
 
@@ -805,19 +871,23 @@ def _seen(agent: _Agent, where) -> bool:
 
 def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str, *,
                   seen: bool = False):
-    """The agent's own source: on Codex the call's `record_path` is its own rollout;
-    elsewhere the session's `subagents()` entry for it.
+    """The agent's own source: on Codex the call's `record_path` is its own rollout; on
+    Grok the session whose id is the agent's (`_grok_source`); elsewhere the session's
+    `subagents()` entry for it.
 
     None when the agent's record isn't written yet: the session's listing of subagents
     read whole (no part of it unreadable) and doesn't hold the agent, and the agent's
-    record was not read before (`seen`, false by default). Raises `Unchecked` when the
-    session's record can't be found, when a listing or a part of one can't be read, and
-    when an agent read before is no longer listed."""
+    record was not read before (`seen`, false by default). Never None on Grok. Raises
+    `Unchecked` when the session's record can't be found, when a listing or a part of one
+    can't be read, when an agent read before is no longer listed, and when a Grok agent's
+    record isn't found."""
     path = _text(getattr(call, "record_path", None))
     if harness == "codex" and path is not None:
         return sessions.Source("codex", path, agent_id, agent_id)
     from .context import _source as find_session
 
+    if harness == GROK:
+        return _grok_source(sessions, agent_id)
     if path is not None:
         main = sessions.Source(harness, path, session_id)
     else:
@@ -835,6 +905,21 @@ def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str, 
     _fail("record", "the worker ceiling can't find a subagent's own record")
     raise Unchecked(why if not whole else f"agent {agent_id}, read before, is no longer "
                                           "among the session's subagents")
+
+
+def _grok_source(sessions, agent_id: str):
+    """A Grok subagent's own record: the session whose id is the agent's, which Grok's
+    calls name on both ways in (over ACP the call's `agent_id`, in the hook of Grok's own
+    folder its `session_id` too). Raises `Unchecked` when no record of that id is found:
+    Grok writes a call's size before the call's check runs, so a record that isn't there
+    is never one not written yet."""
+    from .context import _source as find_session
+
+    found, _held_by, why = find_session(sessions, agent_id, GROK)
+    if found is None:
+        _fail("record", "the worker ceiling can't find a Grok subagent's own record")
+        raise Unchecked(f"Grok agent {agent_id}'s own record: {why}")
+    return sessions.Source(GROK, found.path, agent_id, agent_id)
 
 
 def _find_agent(sessions, source, agent_id: str):
@@ -871,14 +956,9 @@ def _find_agent(sessions, source, agent_id: str):
 
 
 def _first(sessions, source) -> int | None:
-    """The input tokens of the source's first non-synthetic request, or None."""
-    with sessions.records(source, kinds={"request"}) as read:
-        for record in read:
-            if record.synthetic is True:
-                continue
-            if _count(record.input_tokens):
-                return record.input_tokens
-    return None
+    """The source's first size (sessions' `first_context`), or None when it gives none.
+    Raises what that read raises."""
+    return sessions.first_context(source).tokens
 
 
 # --- markers ----------------------------------------------------------------------------
