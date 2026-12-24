@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
+  written to that day's file. After midnight it went to the new day's file before.
+
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and
