@@ -585,19 +585,54 @@ block, instructions and start posture go in the host's instructions file, which 
 in the session's `_meta.antigravity.systemPrompt.append`, never in a prompt.
 Grok's `acp` mode takes the folder, the model and `permission_mode`, and
 keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
-`bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:
-another value chosen is refused, and one from `[defaults]` alone is left out and recorded
-(with `--off-posture`, with a warning), since a default you set for Grok's other launches
-never turns its asking off here. `auto` and `bypassPermissions` ask nobody, so they need
-`--off-posture` even where `[defaults]` holds the same value; turns' prompts-off grant never
-lets Grok run in them without it, because a file named with `@` in a message is attached
-without a tool call, so no guard judges it. In `auto` Grok judges each shell command with a
-model call of its own and refuses one it finds unsafe, with no question to you; the launch
-and its preview say so. A resume and a relaunch carry the mode again. A launch is also refused, without `--off-posture`, when a
+`bypassPermissions` over ACP: another value chosen is refused, and one from `[defaults]`
+is left out and recorded, with the line `permission_mode X from your saved defaults is not
+applied: Grok over ACP takes default, auto or bypassPermissions`. In a launch you start
+yourself, your `[defaults] permission_mode` is the launch's mode, as on Grok's other
+targets: `auto` and `bypassPermissions` go to the host with no `--off-posture`, the launch
+records `mode_from_defaults: true` beside the mode, and it says so in one line
+(`permission_mode bypassPermissions, from your saved defaults: Grok runs tools without
+asking you`, or `permission_mode auto, from your saved defaults`). The saved mode is then
+the launch's default: a mode typed or set by the preset at the same value needs no
+`--off-posture`, and any other, Grok's own `default` included, does. Where Moxi can't tell
+that a person started the launch, the saved mode is left out and recorded, with the line
+`permission_mode X from your saved defaults is not applied: Moxi can't tell that a person
+started this launch`, and `auto` or `bypassPermissions` chosen for it needs `--off-posture`
+whatever `[defaults]` holds; with `--off-posture` and a saved mode nobody chose, the mode is
+left out too. Turns' prompts-off grant never lets Grok run in a mode where nothing asks
+without it, because a file named with `@` in a message is attached without a tool call, so
+no guard judges it. In `auto` Grok judges each shell command with a model call of its own
+and refuses one it finds unsafe, with no question to you; the launch and its preview say
+so. Grok gives no mode back over ACP, so these lines say what Moxi asked the host for.
+
+A launch you start yourself is one from the launcher page (its preview and a recent launch
+started again there included, and a resume there), or a `moxi launcher run`, `preview` or
+`resume` typed in your own terminal, with or without a preset, whose environment carries no
+queue stamp and where the core's person test holds: a terminal on both standard streams,
+and no harness and nothing Moxi started above the process. A child, a queued run, a launch
+asked from another machine, a relaunch, recycle, keep-warm or restore the launcher makes
+itself, and a launch through the Python API are nobody's, and so is any launch where the
+process walk fails. Its limits: an agent that types into your own open shell, or opens a
+pane in your own tmux server, looks like you. Two of your own shells read as nobody's: one
+in a Moxi slot, and one in your own tmux where Moxi's slots run without a service unit; so
+does a command whose output goes to a pipe or a file. The saved mode is left out there,
+which is the safe side.
+
+A resume or a relaunch of a launch whose row has `mode_from_defaults` asks again, about
+whoever makes it: for you, the row's recorded mode goes to the host again, even where
+`[defaults]` has changed since; for anyone else it is left out with the line above, and the
+new row keeps both values, so your next resume has the mode again. A row whose launch
+carried `--off-posture` replays its mode whoever asks, and a clear stays in the same host
+and keeps the mode. `moxi launcher show` prints the recorded mode and `mode_from_defaults`.
+
+A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
-when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch
-read those files again, and so does the host before the new session a clear opens.
+when that `config.toml` can't be read; the refusal names the file. A saved
+`bypassPermissions` in a launch you start yourself skips that check and tells the host
+`--off-posture`, since no file can make Grok ask less; the row still records
+`off_posture: false`. A resume and a relaunch read those files again, and so does the host
+before the new session a clear opens.
 OpenCode's takes none of its rows but the directory and the model; with `compaction.enabled` off, it
 also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
 launch before anything starts when a call-step guard that is on covers one of OpenCode's own

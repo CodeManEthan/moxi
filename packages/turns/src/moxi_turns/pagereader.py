@@ -620,10 +620,7 @@ class Reader:
                         "turn_self_started": False}
             held.chat_open = True
             read_since = 0 if not held.chat else since
-        answer = held.session.chat(read_since)
-        with self._lock:
-            held.chat_self_started = answer.get("turn_self_started") is True
-        self._on_chat(held, tuple(answer["items"]), answer["cursor"])
+        self._read_chat(held, read_since, self_started=True)
         with self._lock:
             items = [dict(item) for item in held.chat.values()
                      if int(item.get("cursor") or 0) > since]
@@ -794,11 +791,23 @@ class Reader:
                 return
             since = held.chat_cursor
         try:
-            answer = held.session.chat(since)
+            self._read_chat(held, since)
         except Exception as exc:  # noqa: BLE001 - the watch still brings later changes
             log.info("catching up the chat of %s failed: %s", held.key, exc)
-            return
-        self._on_chat(held, tuple(answer["items"]), answer["cursor"])
+
+    def _read_chat(self, held: _Held, since: int, *, self_started: bool = False) -> None:
+        """Merge an open chat's changes after ``since``, asking again from each answer's
+        cursor while the host says there is more. With ``self_started``, each answer's
+        `turn_self_started` is kept too."""
+        while True:
+            answer = held.session.chat(since)
+            if self_started:
+                with self._lock:
+                    held.chat_self_started = answer.get("turn_self_started") is True
+            self._on_chat(held, tuple(answer["items"]), answer["cursor"])
+            if not answer.get("more") or answer["cursor"] <= since:
+                return
+            since = answer["cursor"]
 
     def _on_chat(self, held: _Held, items: tuple[dict[str, Any], ...], cursor: int) -> None:
         with self._lock:

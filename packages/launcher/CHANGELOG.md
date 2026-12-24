@@ -8,6 +8,17 @@
   both hold shows once, saying where its settings come from. New agent saves a seat preset
   under the name. `GET /api/agents` is the list, joined by name from seat presets, project
   presets, the launch log and agent projects, writing nothing; the README gives its shape.
+- A Grok launch on `--target acp` that a person starts, from the launcher page or a
+  `moxi launcher run`, `preview` or `resume` typed in their own terminal, takes
+  `[defaults] permission_mode` as its mode, as Grok's other targets do: `auto` and
+  `bypassPermissions` go to turns' ACP host with no `--off-posture`, the row records
+  `mode_from_defaults: true`, and the launch says so in one line. Where the launcher can't
+  tell a person started it, the saved mode is left out with a line that says so. A resume
+  or relaunch of a marked row asks again about whoever makes it. A saved
+  `bypassPermissions` skips the check of the files that set a mode and gives the host
+  `--off-posture`. `moxi launcher show` prints an ACP launch's recorded mode and mark.
+  `LaunchRequest` takes `from_cli`, and `ReplayRequest` and `resume.resume` take
+  `from_cli` and `from_page`.
 - A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
   Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
   which used to refuse every such launch. The host sets it on the open session and reads it
@@ -19,6 +30,9 @@
 - On Windows, a queued command's bare name searches `PATH`, as documented; write
   `.\name` for a program in the job's folder. A job already waiting with such a name is
   refused at its turn, and the refusal gives the name to write.
+- The watch leaves a told queue stop open while the queue's run lines read `paused`,
+  rather than telling that the queue runs again, and a pause record the queue's ticks
+  can't read is named, with `moxi services resume launcher/queue` as the fix.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.

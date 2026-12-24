@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
 - `moxi services stop slots/server` and `restart slots/server` ask first. They read what
   is in use in slots' server's slots as the page does; with nothing in use they go
   ahead, and otherwise, or when the slots can't be read, they say how many sessions,
@@ -14,6 +15,15 @@
   whose supervisor read gave no unit a state, or whose store can't be read leaves each
   row of that source as it was. `alerts.json` keeps each episode's sources; a record
   without them reads as before.
+- `moxi services pause ID... [--for 1h | --keep "WHY"]` and `resume ID... [--kept]`
+  hold a timer's runs through its pause record, which the gate reads, and end the hold;
+  nothing is turned off. An agent may pause an approved timer, a module's timer with no
+  switch and one that is off; one on and never approved, or changed since, is refused.
+  Each caller, by comms name or session id, has its own entries; a `resume` that ends
+  nothing of the caller's while another's pause stands exits 3. An agent's pause that ran
+  out, and its kept pause, are told to the operator. A paused timer reads `paused` in
+  `list`, `show`, the doctor and the page, `start` and `restart` of it are refused, and
+  `moxi uninstall services` ends every pause.
 - services' guards name the settings each of them reads, in `SETTING_KEYS` beside
   `GUARDS`: each guard's switch, and no other setting.
 - The services page approves. A page opened from the operator's own terminal carries

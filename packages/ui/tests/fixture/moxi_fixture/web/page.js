@@ -4,12 +4,14 @@
 // gateway it hides the two desk-only acts and shows the phone's confirmed act instead.
 // At `kit` and under it, it is the kit's test page instead: a list in the kit's frame, a
 // pane that reads each item with the Markdown reader, the list keys, the pop-out, toasts
-// with and without an action, a sheet that confirms a change the page runs, and every
-// icon of the set beside its name.
+// with and without an action, a sheet that confirms a change the page runs, every
+// icon of the set beside its name, a boxed table of rows that open, one row for each
+// state a row's mark takes, an empty section and a failure and a waiting notice, drawn
+// with kitStyles.
 // Plain DOM, so it needs no build.
 import {
-  api, confirm, confirmRun, gateway, ICON_NAMES, inWindow, listKeys, navigate, place, popOut, setAddress, subscribe,
-  times, toast,
+  api, confirm, confirmRun, gateway, ICON_NAMES, inWindow, kitStyles, listKeys, navigate, place, popOut, setAddress,
+  subscribe, times, toast,
 } from "/m/ui/client.js";
 
 /** The kit page's items: each one's name and the Markdown its pane reads. */
@@ -26,6 +28,26 @@ function kitText(name) {
     ...Array.from({ length: 30 }, (_, at) => `Line ${at + 1} of the long tail.`),
   ].join("\n");
 }
+
+/** The kit table's rows: one for each state a row's mark takes, in two groups. Each is its
+ * name, its mark's state, its state word, its group, when it was last active, a count, and
+ * for one the problem line and for one an act of its own in a cell. */
+const KIT_GROUPS = [
+  { name: "Working now", rows: [
+    { name: "atlas", state: "running", word: "working", where: "desk", at: "2 min ago", count: 12, act: "Refresh" },
+    { name: "kestrel", state: "scheduled", word: "on schedule", where: "desk", at: "09:00 each day", count: 3 },
+    { name: "billing-export", state: "yours", word: "waiting on you: a question", where: "lab", at: "10:58",
+      count: 2, need: true },
+  ] },
+  { name: "Earlier", rows: [
+    { name: "ledger", state: "idle", word: "idle", where: "desk", at: "1 h ago", count: 0 },
+    { name: "harbour", state: "held", word: "held", where: "lab", at: "yesterday", count: 5 },
+    { name: "compass", state: "off", word: "ended", where: "lab", at: "3 days ago", count: 1 },
+    { name: "lantern", state: "done", word: "done", where: "desk", at: "10:42", count: 8 },
+    { name: "builder-1", state: "failed", word: "failed", where: "lab", at: "11:03", count: 4,
+      note: "The last read failed: the store is held by another shell." },
+  ] },
+];
 
 const kitSheet = new CSSStyleSheet();
 kitSheet.replaceSync(`
@@ -50,6 +72,15 @@ kitSheet.replaceSync(`
               margin: 0; padding: 0; list-style: none; }
   .icons li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px;
               border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); font-size: 13px; }
+  .pieces { margin-top: 24px; }
+  .pieces .moxi-section { margin-bottom: 24px; }
+  .notices { display: grid; gap: 8px; }
+  .kit-table { --moxi-row-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr) 80px 104px; }
+  @container (max-width: 959px) {
+    .kit-table { --moxi-row-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1.4fr) 80px 104px; }
+    .kit-table .c-where { display: none; }
+  }
+  .opened-text { margin: 0; color: var(--moxi-text-dim); font-size: 13px; }
 `);
 
 // The moment the panel shows, through `times`, so a test reads which zone and clock drew it.
@@ -106,8 +137,8 @@ class FixturePage extends HTMLElement {
 
   buildKit(route) {
     const root = this.attachShadow({ mode: "open" });
-    root.adoptedStyleSheets = [kitSheet];
-    window.__kit = { actions: [], closes: 0 };
+    root.adoptedStyleSheets = [kitStyles, kitSheet];
+    window.__kit = { actions: [], closes: 0, toggles: [], cellActs: [] };
     const frame = document.createElement("moxi-ui-frame");
     frame.setAttribute("back", "Fixture");
     frame.addEventListener("moxi-pane-close", (event) => {
@@ -134,6 +165,7 @@ class FixturePage extends HTMLElement {
       { label: "Undo", run: () => window.__kit.actions.push("Undo") }));
     button(tools, "Toast with Show", () => raise("builder-1 asks a question.",
       { label: "Show", run: () => window.__kit.actions.push("Show") }));
+    for (const toastButton of tools.querySelectorAll("button")) toastButton.className = "moxi-button";
     const keyLine = document.createElement("p");
     keyLine.className = "keys";
     const items = document.createElement("div");
@@ -154,7 +186,7 @@ class FixturePage extends HTMLElement {
       return cell;
     }));
     icons.append(iconsHead, iconList);
-    list.append(tools, keyLine, items, icons);
+    list.append(tools, keyLine, items, icons, this.buildPieces());
     const pane = document.createElement("div");
     pane.slot = "pane";
     frame.append(list, pane);
@@ -183,6 +215,174 @@ class FixturePage extends HTMLElement {
     });
     keyLine.textContent = this.keys.line;
     keyLine.hidden = this.keys.line === "";
+  }
+
+  /** The kit's table, empty state and notices, each a section of kitStyles. */
+  buildPieces() {
+    const pieces = document.createElement("div");
+    pieces.className = "pieces";
+    const section = (id, icon, title, count) => {
+      const part = document.createElement("section");
+      part.className = "moxi-section";
+      part.setAttribute("aria-labelledby", id);
+      const head = document.createElement("div");
+      head.className = "moxi-section-head";
+      const h2 = document.createElement("h2");
+      h2.id = id;
+      const glyph = document.createElement("moxi-ui-icon");
+      glyph.setAttribute("name", icon);
+      h2.append(glyph, title);
+      head.append(h2);
+      if (count !== undefined) {
+        const chip = document.createElement("span");
+        chip.className = "moxi-chip moxi-count";
+        chip.textContent = String(count);
+        head.append(chip);
+      }
+      part.append(head);
+      pieces.append(part);
+      return { part, head };
+    };
+
+    const rows = KIT_GROUPS.flatMap((group) => group.rows);
+    const { part: tablePart, head: tableHead } = section("kit-table", "session", "Table", rows.length);
+    const note = document.createElement("span");
+    note.className = "moxi-note";
+    note.textContent = "One row for each state a row's mark takes.";
+    tableHead.append(note);
+    const box = document.createElement("div");
+    box.className = "moxi-box";
+    const table = document.createElement("div");
+    table.className = "moxi-table kit-table";
+    table.setAttribute("role", "table");
+    table.setAttribute("aria-labelledby", "kit-table");
+    const labels = document.createElement("div");
+    labels.className = "moxi-labels";
+    labels.setAttribute("role", "row");
+    const COLUMNS = [["Name", "c-name"], ["State", "c-state"], ["Group", "c-where"], ["Last active", "c-at"],
+                     ["Count", "c-count moxi-num"], ["Act", "c-act"]];
+    for (const [label, cls] of COLUMNS) {
+      const header = document.createElement("div");
+      header.setAttribute("role", "columnheader");
+      header.className = cls;
+      header.textContent = label;
+      labels.append(header);
+    }
+    const chevronHeader = document.createElement("div");
+    chevronHeader.setAttribute("role", "columnheader");
+    const hidden = document.createElement("span");
+    hidden.className = "moxi-visually-hidden";
+    hidden.textContent = "Open";
+    chevronHeader.append(hidden);
+    labels.append(chevronHeader);
+    table.append(labels);
+    const cell = (cls, label, ...content) => {
+      const node = document.createElement("div");
+      node.slot = "cell";
+      node.setAttribute("role", "cell");
+      node.className = cls;
+      if (label !== null) node.dataset.label = label;
+      node.append(...content);
+      return node;
+    };
+    for (const group of KIT_GROUPS) {
+      const heading = document.createElement("div");
+      heading.className = "moxi-group";
+      heading.setAttribute("role", "row");
+      const headingCell = document.createElement("div");
+      headingCell.setAttribute("role", "cell");
+      const glyph = document.createElement("moxi-ui-icon");
+      glyph.setAttribute("name", "project");
+      const chip = document.createElement("span");
+      chip.className = "moxi-chip moxi-count";
+      chip.textContent = String(group.rows.length);
+      headingCell.append(glyph, group.name, chip);
+      heading.append(headingCell);
+      table.append(heading);
+      for (const item of group.rows) {
+        const row = document.createElement("moxi-ui-row");
+        row.setAttribute("layout", "table");
+        row.setAttribute("toggles", "");
+        row.setAttribute("name", item.name);
+        row.dataset.name = item.name;
+        if (item.note) row.setAttribute("note", item.note);
+        const mark = document.createElement("moxi-ui-mark");
+        mark.setAttribute("plain", "");
+        mark.setAttribute("state", item.state);
+        const word = document.createElement("span");
+        word.textContent = item.word;
+        if (item.need) word.className = "moxi-need";
+        const state = document.createElement("span");
+        state.className = "moxi-state";
+        state.append(mark, word);
+        const act = [];
+        if (item.act) {
+          const press = document.createElement("button");
+          press.type = "button";
+          press.className = "moxi-button moxi-small";
+          press.textContent = item.act;
+          press.addEventListener("click", () => window.__kit.cellActs.push(`${item.act} ${item.name}`));
+          act.push(press);
+        }
+        const name = document.createElement("span");
+        name.textContent = item.name;
+        if (item.need) name.className = "moxi-need";
+        row.append(cell("c-name", null, name), cell("c-state", "State", state), cell("c-where", "Group", item.where),
+                   cell("c-at", "Last active", item.at), cell("c-count moxi-num", "Count", String(item.count)),
+                   cell("c-act", null, ...act));
+        const opened = document.createElement("p");
+        opened.className = "opened-text";
+        opened.textContent = `${item.name}: what the row opens, in place under its line.`;
+        row.append(opened);
+        table.append(row);
+      }
+    }
+    table.addEventListener("moxi-row-toggle", (event) => {
+      const row = event.target;
+      window.__kit.toggles.push(row.dataset.name);
+      row.toggleAttribute("open");
+    });
+    box.append(table);
+    tablePart.append(box);
+
+    const { part: emptyPart } = section("kit-empty", "service", "Empty");
+    const empty = document.createElement("moxi-ui-empty");
+    empty.setAttribute("icon", "service");
+    empty.setAttribute("line", "No services yet");
+    empty.setAttribute("detail", "A module's services show here once one of them runs.");
+    const start = document.createElement("button");
+    start.type = "button";
+    start.slot = "act";
+    start.className = "moxi-button";
+    const startIcon = document.createElement("moxi-ui-icon");
+    startIcon.setAttribute("name", "start");
+    start.append(startIcon, "Start one");
+    empty.append(start);
+    emptyPart.append(empty);
+
+    const { part: noticePart } = section("kit-notices", "problem", "Notices");
+    const notices = document.createElement("div");
+    notices.className = "notices";
+    const failure = document.createElement("moxi-ui-notice");
+    failure.setAttribute("kind", "failure");
+    failure.setAttribute("summary", "3 reads failed: the store is held");
+    failure.setAttribute("cause", "Another shell holds the store. Close it, then read again.");
+    failure.setAttribute("more", "Show the 3 reads");
+    const reads = document.createElement("ul");
+    reads.slot = "detail";
+    for (const read of ["sessions: the store is held", "usage: the store is held", "comms: the store is held"]) {
+      const li = document.createElement("li");
+      li.textContent = read;
+      reads.append(li);
+    }
+    failure.append(reads);
+    const waiting = document.createElement("moxi-ui-notice");
+    waiting.setAttribute("kind", "waiting");
+    waiting.setAttribute("summary", "billing-export waits on you: a question");
+    waiting.setAttribute("cause", "Answer it to let the run go on.");
+    notices.append(failure, waiting);
+    noticePart.append(notices);
+    return pieces;
   }
 
   drawList() {

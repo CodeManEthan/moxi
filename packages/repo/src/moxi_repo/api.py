@@ -1852,8 +1852,8 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
 
 #: Each name this module hands out for another module -> the module it comes from. This
 #: includes the package exports, the added-data reader, the reader of what a push sends,
-#: and supporting names from repo's
-#: committer, git hooks, project resolver and commit-proof reader.
+#: supporting names from repo's committer, git hooks, project resolver and commit-proof
+#: reader, and one from the core's git call.
 REEXPORTS = {
     **_PACKAGE_EXPORTS,
     "Added": "moxi_repo.added",
@@ -1861,7 +1861,7 @@ REEXPORTS = {
     "FileChange": "moxi_repo.added",
     "NotARepo": "moxi_repo.gitconf",
     "Outgoing": "moxi_repo.outgoing",
-    "PATHSPEC_VARS": "moxi_repo.gitrun",
+    "PATHSPEC_VARS": "moxi.git",
     "ProjectUnavailable": "moxi_repo.projects",
     "Proof": "moxi_repo.proof_read",
     "ReadError": "moxi_repo.added",

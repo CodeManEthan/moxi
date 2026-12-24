@@ -393,13 +393,14 @@ class ReadFailed(Exception):
         self.argv, self.why = argv, why
 
 
-def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,),
+         timeout_s: float = FETCH_TIMEOUT_S) -> tuple[int, str]:
     # Read as bytes: a result file holds what a session wrote, UTF-8 or not.
     try:
-        done = proc.run(argv, timeout_s=FETCH_TIMEOUT_S, env=gitreads.git_env(), cwd=cwd,
+        done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
                         stdin_data=b"")
     except subprocess.TimeoutExpired:
-        raise ReadFailed(argv, f"gave no answer in {FETCH_TIMEOUT_S:g} s") from None
+        raise ReadFailed(argv, f"gave no answer in {timeout_s:g} s") from None
     except OSError as exc:
         raise ReadFailed(argv, f"could not run: {exc}") from None
     if done.returncode not in ok:
@@ -427,21 +428,36 @@ def storable(value):
     return kept
 
 
-def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> Read:
+def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str,
+                within_s: float | None = None) -> Read:
     """Read the result of the request at `tip` and `base` from `branch` on `remote`,
     fetched into the repo at `cwd` (a build's worktree, whose `FETCH_HEAD` it is).
-    Raises `ReadFailed` when git can't read the remote."""
+    Raises `ReadFailed` when git can't read the remote.
+
+    With `within_s`, the read of the remote and of what it fetched shares that many
+    seconds: each of its git calls gets what is left of them, never more than
+    `FETCH_TIMEOUT_S`, and one that has none left, or runs out, raises `ReadFailed`."""
+    ends_s = None if within_s is None else _monotonic() + within_s
+
+    def git_(argv: list[str], *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+        if ends_s is None:
+            return _git(argv, cwd, ok=ok)
+        left_s = ends_s - _monotonic()
+        if left_s <= 0:
+            raise ReadFailed(argv, f"had no time left of {within_s:g} s")
+        return _git(argv, cwd, ok=ok, timeout_s=min(float(FETCH_TIMEOUT_S), left_s))
+
     ref = f"refs/heads/{branch}"
-    code, _out = _git(["git", "ls-remote", "--exit-code", remote, ref], cwd, ok=(0, 2))
+    code, _out = git_(["git", "ls-remote", "--exit-code", remote, ref], ok=(0, 2))
     if code == 2:
         return Read(PENDING, why=(f"{branch} is not on {remote} yet: the check's code has "
                                   "not been pushed",))
-    _git(["git", "fetch", "--no-tags", "--quiet", remote, ref], cwd)
-    head = _git(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"], cwd)[1].strip()
+    git_(["git", "fetch", "--no-tags", "--quiet", remote, ref])
+    head = git_(["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"])[1].strip()
     git = Git(cwd)
     try:
         tip_tree = git.tree(tip)
-        holds = _git(["git", "cat-file", "-e", f"{head}:{RESULT_FILE}"], cwd,
+        holds = git_(["git", "cat-file", "-e", f"{head}:{RESULT_FILE}"],
                      ok=(0, 1, 128))[0] == 0
         if not holds:
             if git.tree(head) == tip_tree:
@@ -461,10 +477,10 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> 
             if changed != [RESULT_FILE]:
                 why.append(f"the result commit changes {', '.join(changed) or 'nothing'}, "
                            f"not {RESULT_FILE} alone")
-        message = _git(["git", "log", "-1", "--format=%B", head], cwd)[1]
+        message = git_(["git", "log", "-1", "--format=%B", head])[1]
         if SKIP_CI not in message:
             why.append(f"the result commit's message has no {SKIP_CI}")
-        text = _git(["git", "show", f"{head}:{RESULT_FILE}"], cwd)[1]
+        text = git_(["git", "show", f"{head}:{RESULT_FILE}"])[1]
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:

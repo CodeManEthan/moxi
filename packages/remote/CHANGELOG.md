@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Stop a run before it unpacks its tree when the far disk would keep less free than the
+  new `run.min_free_gib` (default 1 GiB, 0 turns the look off), with exit 125 and words
+  that say what is free, what is needed and what to do.
+- Add `sweep.prune_uv_cache`, off by default: each sweep by hand or by the hour then
+  deletes uv's editable builds on the far machine and runs `uv cache prune`, while no run
+  there is live and no other uv holds the cache, and says how much came free.
 - Programs start with the environment the command was given.
 - Stop reading the worktree when git gives no answer in five minutes; a git that hung
   held `moxi remote run` for ever. Say "is not in a git worktree" only where git finds no

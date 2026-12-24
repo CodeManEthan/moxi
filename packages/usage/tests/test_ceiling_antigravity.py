@@ -176,12 +176,13 @@ def test_view_reads_antigravitys_tools_as_the_allowlists():
         "write_file", {"Path": "a.md"})
 
 
-def test_the_ceiling_names_antigravity_and_not_grok_and_the_stop_is_unchanged():
+def test_the_ceiling_names_neither_copilot_nor_pi_and_the_stop_is_unchanged():
     from moxi_usage.guards import GUARDS
 
     ceiling_guard, stop_guard = GUARDS
     assert ceiling_guard.calls == {"antigravity": ("*",), "claude": ("*",),
-                                   "codex": ("*",), "opencode": ("*",)}
-    assert "grok" not in ceiling_guard.calls
+                                   "codex": ("*",), "grok": ("*",), "muse": ("*",),
+                                   "opencode": ("*",)}
+    assert "copilot" not in ceiling_guard.calls and "pi" not in ceiling_guard.calls
     assert stop_guard.calls == {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
     assert ceiling_guard.problems() == [] and stop_guard.problems() == []

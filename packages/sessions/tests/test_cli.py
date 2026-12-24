@@ -185,7 +185,7 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
     assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
-                         "antigravity", "pi"}
+                         "antigravity", "pi", "copilot"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
@@ -274,7 +274,9 @@ def test_root_names_pis_root_and_where_it_came_from(case, pi_env, capsys, monkey
         "roots": [{"root": str(pi_root), "held_in": "live", "from": detail}]}
     code, out, _ = run(capsys, "root")
     assert code == 0
-    assert out.splitlines()[-2:] == [f"pi: {pi_root} (live)", f"  from: {detail}"]
+    lines = out.splitlines()
+    at = lines.index(f"pi: {pi_root} (live)")
+    assert lines[at + 1] == f"  from: {detail}"
 
 
 def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_says_so(
@@ -288,7 +290,8 @@ def test_a_pi_session_dir_the_core_reader_can_t_place_lists_nothing_and_root_say
     assert code == 0
     code, out, _ = run(capsys, "root")
     assert code == 0
-    detail = out.splitlines()[-1]
+    lines = out.splitlines()
+    detail = lines[next(n for n, line in enumerate(lines) if line.startswith("pi: ")) + 1]
     assert detail.startswith("  from: PI_CODING_AGENT_SESSION_DIR; Pi's folder can't be placed")
 
 

@@ -44,10 +44,11 @@ test("a route names a session by harness and id, and a Claude subagent under it"
   assert.deepEqual(parseRoute("opencode/ses_1/"), { view: "session", target: { harness: "opencode", session: "ses_1", agent: null } });
   assert.deepEqual(parseRoute("codex/t%201"), { view: "session", target: { harness: "codex", session: "t 1", agent: null } });
   assert.deepEqual(parseRoute("grok/g1"), { view: "session", target: { harness: "grok", session: "g1", agent: null } });
+  assert.deepEqual(parseRoute("copilot/s1/a1"), { view: "session", target: { harness: "copilot", session: "s1", agent: "a1" } });
 });
 
 test("the added harnesses are named in the page's harness table", () => {
-  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi"]);
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity", "pi", "copilot"]);
   assert.equal(HARNESS_LABELS.muse, "Muse Code");
   assert.equal(HARNESS_LABELS.grok, "Grok Build");
   assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
