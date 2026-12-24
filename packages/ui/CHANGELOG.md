@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home can show a collapsible panel at each side. Nothing is drawn until a section fills
+  a side, so Home is unchanged until then. With one installed, each side opens and closes
+  to a 44 px strip, the page area is the window less what the sides take, and
+  `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
+
 - Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
   `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
   each dark set. Plain's series were greys, and midnight-neon's held its green and amber,

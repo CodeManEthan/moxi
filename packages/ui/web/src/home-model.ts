@@ -217,11 +217,17 @@ export function rowOpen(report: RowReport | null, clicked: boolean): boolean {
 }
 
 /** The window's width from which a side panel moves Home's column; under it the panel
- * lies over the page. */
+ * lies over the page. With no side panel drawn, this is the rule that still applies. */
 export const SIDE_FROM_PX = 1100;
 
-/** Half of the column's width. */
-const HALF_COLUMN_PX = 340;
+/** The width Home names for its column. */
+export const COLUMN_PX = 680;
+
+/** The page area that must remain before the column moves aside for the options panel. */
+export const CLEAR_PX = 700;
+
+/** Half of COLUMN_PX. */
+const HALF_COLUMN_PX = COLUMN_PX / 2;
 
 /**
  * Reads the `detail` of a `moxi-home-side` event: the width in px of the side panel the
@@ -242,6 +248,32 @@ export function readSide(detail: unknown): number {
  */
 export function sideMargin(width: number): string {
   return width > 0 ? `calc(50% - ${HALF_COLUMN_PX + width / 2}px)` : "";
+}
+
+/**
+ * How much of an options panel `optionsWidth` px wide still reaches into the page area
+ * once the right side has taken `rightTaken`. 0 when the side already covers it, and
+ * when there is no options panel.
+ */
+export function optionsReserve(optionsWidth: number, rightTaken: number): number {
+  const options = Number.isFinite(optionsWidth) && optionsWidth > 0 ? optionsWidth : 0;
+  const taken = Number.isFinite(rightTaken) && rightTaken > 0 ? rightTaken : 0;
+  return Math.max(0, options - taken);
+}
+
+/** Whether the column moves aside for `reserve`: at least `CLEAR_PX` of the page area stay. */
+export function columnMoves(pageArea: number, reserve: number): boolean {
+  return pageArea - reserve >= CLEAR_PX;
+}
+
+/**
+ * The room and the column's width in a page area that reserves `reserve` px at the right,
+ * for a page that names `named` px. The room is the page area less that reserve and the
+ * gutters. The column is the smaller of `named` and the room.
+ */
+export function columnBox(pageArea: number, reserve: number, named: number = COLUMN_PX): { room: number; width: number } {
+  const room = pageArea - reserve - 64;
+  return { room, width: Math.max(0, Math.min(named, room)) };
 }
 
 /** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */

@@ -193,6 +193,14 @@ facts component draws nothing: it reports facts about sessions or harnesses with
 has the fields, how rows are ordered and opened, the items and figures, the facts join,
 the `needs` and `order` scales and the side panel's event.
 
+Home can also hold a panel on the left, Pinned, and one on the right, Needs you. A side
+is drawn while a section fills it. With no section installed, Home keeps the layout it
+has today. With one, each side opens and closes to a 44 px strip, and the page's column
+centres in the room the sides leave. `panels` in `/m/ui/client.js` answers whether the
+right side is showing a section and opens it there.
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/panels.md)
+has the widths, what is kept, and the call.
+
 ## The row of a list
 
 `<moxi-ui-row>` is the two-line row a list page draws: a name, where it is and a fact at

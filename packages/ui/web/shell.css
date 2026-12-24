@@ -170,3 +170,161 @@ a:focus-visible, button:focus-visible {
   .moxi-notice, .moxi-status, .moxi-band, .moxi-review { padding: 8px 16px; }
   .moxi-panel { padding: 16px; }
 }
+
+/* The side panels, drawn only while a section fills a side. The top line stays full
+   width; under it the window is the left side, the page area and the right side, each
+   scrolling on its own. */
+#moxi-shell[data-panels] {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.moxi-panel-toggle {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--moxi-text-dim);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.moxi-panel-toggle[data-side="left"] { margin-right: 20px; }
+.moxi-panel-toggle[data-side="right"] { margin-left: 20px; }
+.moxi-panel-toggle:hover, .moxi-panel-toggle[aria-expanded="true"] { color: var(--moxi-text); }
+
+.moxi-panel-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  color: var(--moxi-state-yours);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.moxi-panel-diamond { width: 12px; height: 12px; fill: currentColor; }
+
+.moxi-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.moxi-side {
+  position: relative;
+  flex: none;
+  min-height: 0;
+  overflow: auto;
+  background: var(--moxi-bg-sunken);
+}
+
+.moxi-side[data-side="left"] { border-right: 1px solid var(--moxi-track); }
+.moxi-side[data-side="right"] { border-left: 1px solid var(--moxi-track); }
+
+.moxi-side[data-pose="over"] {
+  position: fixed;
+  z-index: 6;
+  top: var(--moxi-side-top, 0px);
+  bottom: 0;
+  overflow: auto;
+}
+
+.moxi-side[data-pose="over"][data-side="left"] { left: 0; }
+.moxi-side[data-pose="over"][data-side="right"] { right: 0; }
+
+.moxi-page-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#moxi-shell[data-panels] .moxi-panel {
+  flex: 1;
+  width: auto;
+  max-width: none;
+  margin: 0;
+  overflow: auto;
+}
+
+.moxi-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+}
+
+.moxi-strip-item {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--moxi-text-dim);
+  cursor: pointer;
+}
+
+.moxi-strip-item:hover { background: var(--moxi-bg-hover); color: var(--moxi-text); }
+
+.moxi-strip-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: var(--moxi-text-dim);
+  color: var(--moxi-bg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.moxi-open { padding: 12px 16px 24px; }
+
+.moxi-panel-block { margin: 0 0 16px; }
+.moxi-panel-block h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.moxi-sep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.moxi-side[data-side="left"] .moxi-sep { right: -4px; }
+.moxi-side[data-side="right"] .moxi-sep { left: -4px; }
+
+.moxi-panel-backdrop {
+  position: fixed;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: var(--moxi-side-top, 0px);
+  background: var(--moxi-text);
+  opacity: 0.32;
+}

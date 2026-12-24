@@ -3,6 +3,7 @@
 // the URL to this file. Written by `npm run build` from packages/ui/web/src/client.ts;
 // edit that file, not this one.
 
+export { panels } from "./panels.ts";
 /** The component contract version this script speaks. */
 export declare const CONTRACT: number;
 /** One attribute a component declares; a host passes it as an HTML attribute. */

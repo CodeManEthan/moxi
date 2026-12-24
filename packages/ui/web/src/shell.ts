@@ -25,8 +25,21 @@
 // the right in place of Settings, with no band of pages. `Back into the page` shows the
 // route in the page of the window that opened this one, if that window is still there,
 // and closes this one; else it opens the page here.
+//
+// On Home, a side is drawn only while a section fills it. With none, nothing of either
+// side is in the document and the page is as it is without them. The sections arrive on
+// `moxi-panel-sections` (`panel-model.ts` reads the detail), which is what sends them
+// when a module's panel block is read. Each side is open or closed to a strip, kept in
+// `localStorage`, and the page area is the window less what the two sides take.
 
 import type { ComponentInfo } from "./client.ts";
+import { columnMoves, optionsReserve, readSide } from "./home-model.ts";
+import {
+  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
+  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripIndex, writeKept,
+} from "./panel-model.ts";
+import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
+import { bindOpen, setShowsState } from "./panels.ts";
 import type { Gate } from "./hold-model.ts";
 import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
@@ -268,6 +281,385 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLE
   return node;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const FRAME_EVENT = "moxi-page-frame";
+const SECTIONS_EVENT = "moxi-panel-sections";
+
+/** The shell's side panels: the toggles, the strips, the open sides and the page area.
+ * With no section on Home, it leaves the document as it found it. */
+function mountPanels(root: HTMLElement, top: HTMLElement, band: HTMLElement, panel: HTMLElement,
+                     settings: HTMLElement): { draw: () => void } {
+  let kept = readKept(null);
+  try {
+    kept = readKept(localStorage.getItem(PANELS_STORAGE));
+  } catch {
+    // A blocked store reads as the defaults.
+  }
+  let session: { left: boolean | null; right: boolean | null } = { left: null, right: null };
+  let sections: Section[] = [];
+  let needs = 0;
+  let filter: FeedFilter = "needs";
+  let optionsWidth = 0;
+  let current: PageFrame | null = null;
+  let body: HTMLElement | null = null;
+  let area: HTMLElement | null = null;
+  let leftAside: HTMLElement | null = null;
+  let rightAside: HTMLElement | null = null;
+  let backdrop: HTMLElement | null = null;
+  let parked: ParentNode | null = null;
+  let parkedNext: ChildNode | null = null;
+  const leftButton = toggleButton("left");
+  const rightButton = toggleButton("right");
+  const rightCount = el("span");
+  rightCount.className = "moxi-panel-count";
+  rightCount.hidden = true;
+  rightButton.append(rightCount);
+
+  function save(): void {
+    try {
+      localStorage.setItem(PANELS_STORAGE, writeKept(kept));
+    } catch {
+      // Kept for this load only.
+    }
+  }
+
+  function onHome(): boolean {
+    const at = where(location.pathname);
+    return at !== null && !at.windowed && isHomeRoute(at.route);
+  }
+
+  function toggleButton(side: Side): HTMLButtonElement {
+    const button = el("button");
+    button.type = "button";
+    button.className = "moxi-panel-toggle";
+    button.dataset.side = side;
+    button.append(document.createTextNode(side === "left" ? "Pinned" : "Needs you"));
+    button.addEventListener("click", () => onToggle(side, false));
+    return button;
+  }
+
+  function onToggle(side: Side, forceOpen: boolean): void {
+    if (side === "right" && optionsWidth > 0) return;
+    const windowPx = window.innerWidth;
+    const now = intent(windowPx, kept, session)[side];
+    const next = forceOpen ? true : !now;
+    session[side] = next;
+    if (windowPx >= DOCK_FROM) {
+      kept[side].open = next;
+      save();
+    }
+    draw();
+  }
+
+  function glyph(name: string): HTMLElement {
+    const node = document.createElement("moxi-ui-icon");
+    node.setAttribute("name", name);
+    return node;
+  }
+
+  function diamond(): SVGElement {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("moxi-panel-diamond");
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", "M8 1.5 14.5 8 8 14.5 1.5 8Z");
+    svg.append(path);
+    return svg;
+  }
+
+  function sectionBlock(section: Section): HTMLElement {
+    const box = el("section");
+    box.className = "moxi-panel-block";
+    box.dataset.section = section.id;
+    const head = el("h2");
+    if (section.icon !== "") head.append(glyph(section.icon));
+    head.append(el("span", section.title));
+    box.append(head);
+    return box;
+  }
+
+  function onStripKey(strip: HTMLElement, event: KeyboardEvent): void {
+    const buttons = [...strip.querySelectorAll("button")];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = stripIndex(at < 0 ? 0 : at, buttons.length, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    buttons.forEach((button, index) => { button.tabIndex = index === next ? 0 : -1; });
+    buttons[next].focus();
+  }
+
+  function onSepKey(side: Side, sep: HTMLElement, event: KeyboardEvent): void {
+    const grow = side === "left" ? "ArrowRight" : "ArrowLeft";
+    const shrink = side === "left" ? "ArrowLeft" : "ArrowRight";
+    if (event.key !== grow && event.key !== shrink) return;
+    event.preventDefault();
+    kept[side].width = nudge(side, kept[side].width, event.key === grow ? NUDGE_PX : -NUDGE_PX);
+    save();
+    draw();
+    sep.focus();
+  }
+
+  function onDrag(side: Side, sep: HTMLElement, event: PointerEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startW = kept[side].width;
+    const move = (ev: PointerEvent): void => {
+      const delta = ev.clientX - startX;
+      kept[side].width = clampWidth(side, side === "left" ? startW + delta : startW - delta);
+      draw();
+    };
+    const up = (): void => {
+      sep.removeEventListener("pointermove", move);
+      sep.removeEventListener("pointerup", up);
+      save();
+    };
+    sep.setPointerCapture(event.pointerId);
+    sep.addEventListener("pointermove", move);
+    sep.addEventListener("pointerup", up);
+  }
+
+  function sideEl(side: Side): HTMLElement {
+    const aside = el("aside");
+    aside.className = "moxi-side";
+    aside.dataset.side = side;
+    aside.id = side === "left" ? "moxi-side-left" : "moxi-side-right";
+    aside.tabIndex = -1;
+    aside.setAttribute("aria-label", side === "left" ? "Pinned" : "Needs you");
+    const strip = el("div");
+    strip.className = "moxi-strip";
+    strip.setAttribute("role", "toolbar");
+    strip.setAttribute("aria-orientation", "vertical");
+    strip.setAttribute("aria-label", side === "left" ? "Pinned" : "Needs you");
+    strip.addEventListener("keydown", (event) => onStripKey(strip, event));
+    const open = el("div");
+    open.className = "moxi-open";
+    const sep = el("div");
+    sep.className = "moxi-sep";
+    sep.setAttribute("role", "separator");
+    sep.setAttribute("aria-orientation", "vertical");
+    sep.tabIndex = 0;
+    const min = side === "left" ? LEFT_MIN : RIGHT_MIN;
+    const max = side === "left" ? LEFT_MAX : RIGHT_MAX;
+    sep.setAttribute("aria-valuemin", String(min));
+    sep.setAttribute("aria-valuemax", String(max));
+    sep.setAttribute("aria-label", side === "left" ? "Resize the Pinned panel" : "Resize the Needs you panel");
+    sep.addEventListener("keydown", (event) => onSepKey(side, sep, event));
+    sep.addEventListener("pointerdown", (event) => onDrag(side, sep, event));
+    sep.addEventListener("dblclick", () => {
+      kept[side].width = side === "left" ? LEFT_DEFAULT : RIGHT_DEFAULT;
+      save();
+      draw();
+    });
+    aside.append(strip, open, sep);
+    return aside;
+  }
+
+  function ensureBody(): void {
+    if (body !== null) return;
+    parked = panel.parentNode;
+    parkedNext = panel.nextSibling;
+    body = el("div");
+    body.className = "moxi-body";
+    leftAside = sideEl("left");
+    rightAside = sideEl("right");
+    area = el("div");
+    area.className = "moxi-page-area";
+    backdrop = el("div");
+    backdrop.className = "moxi-panel-backdrop";
+    backdrop.hidden = true;
+    body.append(leftAside, area, rightAside);
+    parked?.insertBefore(body, panel);
+    area.append(panel);
+    root.append(backdrop);
+    leftButton.setAttribute("aria-controls", leftAside.id);
+    rightButton.setAttribute("aria-controls", rightAside.id);
+  }
+
+  function releaseBody(): void {
+    if (body === null || parked === null) return;
+    parked.insertBefore(panel, parkedNext);
+    body.remove();
+    backdrop?.remove();
+    body = null;
+    area = null;
+    leftAside = null;
+    rightAside = null;
+    backdrop = null;
+    panel.style.paddingRight = "";
+    root.style.removeProperty("--moxi-side-top");
+  }
+
+  function placeToggle(button: HTMLButtonElement, side: Side, show: boolean): void {
+    if (!show) {
+      button.remove();
+      return;
+    }
+    if (button.isConnected) return;
+    if (side === "left") top.insertBefore(button, top.firstChild);
+    else settings.after(button);
+  }
+
+  function paintSide(aside: HTMLElement, side: Side, pose: PageFrame["left"]["pose"], width: number): void {
+    const strip = aside.querySelector(".moxi-strip") as HTMLElement;
+    const open = aside.querySelector(".moxi-open") as HTMLElement;
+    const sep = aside.querySelector(".moxi-sep") as HTMLElement;
+    const mine = sections.filter((item) => item.side === side);
+    const key = JSON.stringify(mine);
+    if (aside.dataset.sections !== key) {
+      aside.dataset.sections = key;
+      strip.replaceChildren(...mine.map((section, index) => {
+        const button = el("button");
+        button.type = "button";
+        button.className = "moxi-strip-item";
+        button.tabIndex = index === 0 ? 0 : -1;
+        button.setAttribute("aria-label", section.count > 0 ? `${section.title}, ${section.count}` : section.title);
+        if (section.icon !== "") button.append(glyph(section.icon));
+        if (section.count > 0) {
+          const badge = el("span", String(section.count));
+          badge.className = "moxi-strip-count";
+          button.append(badge);
+        }
+        button.addEventListener("click", () => onToggle(side, true));
+        return button;
+      }));
+      open.replaceChildren(...mine.map(sectionBlock));
+    }
+    aside.hidden = pose === "none";
+    aside.dataset.pose = pose;
+    aside.style.width = pose === "none" ? "" : `${width}px`;
+    strip.hidden = pose !== "strip";
+    open.hidden = pose === "strip" || pose === "none";
+    sep.hidden = pose === "strip" || pose === "none";
+    sep.setAttribute("aria-valuenow", String(kept[side].width));
+  }
+
+  function showNeeds(count: number): void {
+    rightCount.replaceChildren();
+    if (count <= 0) {
+      rightCount.hidden = true;
+      return;
+    }
+    rightCount.hidden = false;
+    rightCount.append(diamond(), document.createTextNode(String(count)));
+  }
+
+  function applyReserve(laid: PageFrame, drawn: boolean): void {
+    if (!drawn) {
+      panel.style.paddingRight = "";
+      return;
+    }
+    const reserve = optionsReserve(optionsWidth, laid.right.takes);
+    const extra = columnMoves(laid.pageArea, reserve) ? reserve : 0;
+    panel.style.paddingRight = extra > 0 ? `${32 + extra}px` : "";
+  }
+
+  function publish(laid: PageFrame, home: boolean, rightFilled: boolean): void {
+    setShowsState({
+      home, rightPose: laid.right.pose, optionsOpen: optionsWidth > 0, filter, rightFilled,
+    });
+  }
+
+  function closeOver(): boolean {
+    if (current === null) return false;
+    let changed = false;
+    for (const side of ["left", "right"] as const) {
+      if (current[side].pose !== "over") continue;
+      session[side] = false;
+      if (window.innerWidth >= DOCK_FROM) kept[side].open = false;
+      changed = true;
+    }
+    if (!changed) return false;
+    if (window.innerWidth >= DOCK_FROM) save();
+    draw();
+    return true;
+  }
+
+  function draw(): void {
+    const home = onHome();
+    const fill = {
+      left: home && sections.some((item) => item.side === "left"),
+      right: home && sections.some((item) => item.side === "right"),
+    };
+    const windowPx = window.innerWidth;
+    const laid = layout(windowPx, kept, intent(windowPx, kept, session), fill);
+    current = laid;
+    const drawn = laid.left.pose !== "none" || laid.right.pose !== "none";
+    root.toggleAttribute("data-panels", drawn);
+    if (!drawn) {
+      releaseBody();
+      placeToggle(leftButton, "left", false);
+      placeToggle(rightButton, "right", false);
+      applyReserve(laid, false);
+      publish(laid, home, fill.right);
+      window.dispatchEvent(new CustomEvent(FRAME_EVENT));
+      return;
+    }
+    ensureBody();
+    paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
+    paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
+    if (backdrop !== null) backdrop.hidden = !laid.backdrop;
+    const edge = (band.hidden ? top : band).getBoundingClientRect().bottom;
+    root.style.setProperty("--moxi-side-top", `${edge}px`);
+    placeToggle(leftButton, "left", laid.left.pose !== "none");
+    placeToggle(rightButton, "right", laid.right.pose !== "none");
+    leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
+    rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
+    showNeeds(needs);
+    applyReserve(laid, true);
+    publish(laid, home, fill.right);
+    window.dispatchEvent(new CustomEvent(FRAME_EVENT));
+  }
+
+  bindOpen((section) => {
+    const home = onHome();
+    const rightFilled = sections.some((item) => item.side === "right");
+    if (!canOpen({ home, rightFilled, windowPx: window.innerWidth, optionsOpen: optionsWidth > 0 })) return false;
+    session.right = true;
+    if (window.innerWidth >= DOCK_FROM) {
+      kept.right.open = true;
+      save();
+    }
+    filter = section;
+    draw();
+    rightAside?.focus();
+    return true;
+  });
+
+  root.addEventListener("moxi-panels-options", (event) => {
+    const next = readSide((event as CustomEvent).detail);
+    if (next === optionsWidth) return;
+    optionsWidth = next;
+    if (current !== null) applyReserve(current, root.hasAttribute("data-panels"));
+    const home = onHome();
+    publish(current ?? layout(window.innerWidth, kept, intent(window.innerWidth, kept, session), {
+      left: false, right: false,
+    }), home, sections.some((item) => item.side === "right"));
+  });
+  addEventListener("resize", () => draw());
+  addEventListener(SECTIONS_EVENT, (event) => {
+    const read = readSections((event as CustomEvent).detail);
+    if (read === null) return;
+    sections = read.sections;
+    needs = read.needs;
+    draw();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0) return;
+    if (!closeOver()) return;
+    event.preventDefault();
+  });
+  document.addEventListener("click", (event) => {
+    const target = event.target as Node | null;
+    if (target === null) return;
+    if (leftButton.contains(target) || rightButton.contains(target)) return;
+    if (leftAside?.contains(target) || rightAside?.contains(target)) return;
+    closeOver();
+  });
+  return { draw };
+}
+
 export function boot(deps: ShellDeps): void {
   const root = document.getElementById("moxi-shell") as HTMLElement;
   const top = root.querySelector(".moxi-top") as HTMLElement;
@@ -281,6 +673,7 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
+  const sides = mountPanels(root, top, band, panel, settings);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;
@@ -460,6 +853,7 @@ export function boot(deps: ShellDeps): void {
     band.hidden = !open;
     bandShown = open && narrow.matches;
     button.setAttribute("aria-expanded", String(open));
+    sides.draw();
   };
   /** Whether the band is open at a phone's width, where Escape, a click outside and a
    * focus a person moves outside close it and Tab walks it (`bandTab`). */
@@ -472,6 +866,7 @@ export function boot(deps: ShellDeps): void {
     settle();
     renderBand();
     renderPanel();
+    sides.draw();
   };
 
   // A link marked with its module, the shell's own or one a page draws in its shadow
@@ -617,4 +1012,5 @@ export function boot(deps: ShellDeps): void {
   renderBand();
   void showReview();
   renderPanel();
+  sides.draw();
 }

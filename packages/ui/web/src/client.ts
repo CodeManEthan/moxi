@@ -61,6 +61,7 @@ import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+export { panels } from "./panels.ts";
 import { reviewOf } from "./review-model.ts";
 import { hold, holds } from "./takeover.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
