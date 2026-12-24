@@ -2959,7 +2959,10 @@ def test_a_rate_limited_brief_retries_after_backoff_then_completes(
 
 
 def test_six_rate_limited_attempts_fail_and_hold_the_lane_at_the_cap(
-        usage, brief, tmp_path):
+        usage, brief, tmp_path, monkeypatch):
+    # With re-queueing off: test_requeue.py has it on.
+    monkeypatch.setattr(tick, "_settings",
+                        lambda: {"queue.enabled": True, "queue.requeue_max": 0})
     write_rotation(("c1", HARNESS_B, 1))
     add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
@@ -3087,7 +3090,10 @@ def test_server_overloaded_after_the_brief_retries_from_sixty_seconds(
     assert job.state == "waiting" and retry.detail["delay_s"] == 60
 
 
-def test_a_run_lost_once_continues_and_twice_fails(usage, brief, tmp_path):
+def test_a_run_lost_once_continues_and_twice_fails(usage, brief, tmp_path, monkeypatch):
+    # With re-queueing off: test_requeue.py has it on.
+    monkeypatch.setattr(tick, "_settings",
+                        lambda: {"queue.enabled": True, "queue.requeue_max": 0})
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, lost=True)
     launcher = Launcher()
@@ -4015,7 +4021,10 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
 
 
 def test_a_quota_card_end_wins_over_a_left_hand_off_and_wall_clock(
-        usage, brief, tmp_path):
+        usage, brief, tmp_path, monkeypatch):
+    # With re-queueing off: test_requeue.py has it on.
+    monkeypatch.setattr(tick, "_settings",
+                        lambda: {"queue.enabled": True, "queue.requeue_max": 0})
     write_bounded(600)
     add(brief, tmp_path, "--id", "j")
     run_tick(usage)

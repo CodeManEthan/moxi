@@ -4,8 +4,9 @@ The comms headless adapter writes each answer until the authoritative first turn
 for a wrapped launch.
 Plain headless harnesses report their one turn through their exit status and run log.
 This is the queue's one adapter over both forms: it returns a completed turn, an ordinary
-turn failure, a rate-limited turn failure, or proof that a Claude session contains only
-synthetic API-error replies and no model request.
+turn failure, a rate-limited turn failure, an outage (a server error or a dropped
+connection, read from the harness's own error and never from a tool's output), or proof
+that a Claude session contains only synthetic API-error replies and no model request.
 """
 
 from __future__ import annotations
@@ -44,6 +45,19 @@ _API_ERROR_LINE = re.compile(
     r"rate[- _]?limit(?:ed)?(?:\s+exceeded|\s*[:(.].*)?"
     r")$",
     re.IGNORECASE)
+#: The harness's own error line for an outage that is no rate limit: HTTP 500, 502, 503
+#: or 504, or a server or connection failure in words. A status number counts only after
+#: `http` or an `error:` prefix, so a tool's line that starts with one (`500 passed`) is
+#: no outage.
+_OUTAGE_LINE = re.compile(
+    r"^(?:"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)(?:http(?: status)?\s*)?(?:500|502|503|504)\b.*|"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)?http(?: status)?\s*(?:500|502|503|504)\b.*|"
+    r"(?:(?:api\s+|stream\s+)?error:\s*)?"
+    r"(?:internal server error|service unavailable|bad gateway|connection error|"
+    r"connection reset|stream disconnected)\b.*"
+    r")$",
+    re.IGNORECASE)
 
 #: Harnesses whose sessions reader marks replies made without a model request. Claude
 #: Code is the only one with that record shape today.
@@ -53,7 +67,8 @@ LOOK = object()
 
 @dataclass(frozen=True)
 class Result:
-    """The recorded harness turn: completed, or failed with one-line `error`."""
+    """The recorded harness turn: completed, or failed with one-line `error`; `outage`
+    when that error is an outage that is no rate limit (`is_outage`)."""
 
     completed: bool
     error: str | None = None
@@ -61,6 +76,7 @@ class Result:
     reported: bool = True
     phase: str = "brief"
     brief_completed: bool = False
+    outage: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,20 @@ def is_rate_limited(error: str | None) -> bool:
     return bool(error and _RATE_LIMIT.search(error))
 
 
+def is_outage(error: str | None) -> bool:
+    """Whether the harness's error line `error` is an outage that is no rate limit: HTTP
+    500, 502, 503 or 504 after `http` or an `error:` prefix, an internal server error, a
+    service unavailable, a bad gateway, a connection error or reset, or a disconnected
+    stream."""
+    return bool(error and not is_rate_limited(error) and _OUTAGE_LINE.fullmatch(error))
+
+
+def _failed(error: str, **fields: Any) -> Result:
+    """A failed turn with `error`, read for a rate limit and an outage."""
+    return Result(completed=False, error=error, rate_limited=is_rate_limited(error),
+                  outage=is_outage(error), **fields)
+
+
 def read(request_id: str, *, env: Mapping[str, str] | None = None) -> Result | None:
     """Read an adapter result, or None when none was written or it is unreadable."""
     try:
@@ -105,8 +135,7 @@ def read(request_id: str, *, env: Mapping[str, str] | None = None) -> Result | N
         return None
     which = "brief" if phase == "brief" else "later"
     error = one_line(raw.get("error"), fallback=f"the {which} turn ended {outcome}")
-    return Result(completed=False, error=error, rate_limited=is_rate_limited(error),
-                  reported=True, phase=phase, brief_completed=brief_completed)
+    return _failed(error, reported=True, phase=phase, brief_completed=brief_completed)
 
 
 def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: object,
@@ -131,15 +160,13 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
             return Result(completed=True, brief_completed=True)
         error = _log_error(request_id, failed=True, env=env)
         if error:
-            return Result(completed=False, error=error,
-                          rate_limited=is_rate_limited(error), reported=True)
+            return _failed(error, reported=True)
         return Result(completed=False,
                       error="host stopped before its first turn completed", reported=True)
     failed = status != 0 and not slot
     error = _log_error(request_id, failed=failed, env=env)
     if error:
-        return Result(completed=False, error=error,
-                      rate_limited=is_rate_limited(error), reported=True)
+        return _failed(error, reported=True)
     if not failed:
         return Result(completed=True, brief_completed=True)
     fallback = (f"signal {signal}" if signal else
@@ -300,7 +327,7 @@ def _log_error(request_id: str, *, failed: bool,
         if error:
             return one_line(error)
     for line in reversed(lines):
-        if _API_ERROR_LINE.fullmatch(line):
+        if _API_ERROR_LINE.fullmatch(line) or _OUTAGE_LINE.fullmatch(line):
             return one_line(line)
     return None
 
@@ -392,5 +419,5 @@ def _error_text(value: Any) -> object | None:
 
 
 __all__ = ["RESULT_SUFFIX", "SYNTHETIC_HARNESSES", "Result", "Synthetic", "from_end",
-           "is_rate_limited", "one_line", "read", "result_path", "synthetic_only",
-           "wrapped_headless"]
+           "is_outage", "is_rate_limited", "one_line", "read", "result_path",
+           "synthetic_only", "wrapped_headless"]

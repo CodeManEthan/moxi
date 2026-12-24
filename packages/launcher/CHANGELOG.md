@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A queued job whose run fails for a reason not its work's fault (a quota card, a turn
+  still rate-limited after its retries, an outage in the harness's own error line, a
+  lost run, a round command's exit 75) goes back into the queue by itself, as the same
+  job, with its place and the jobs waiting after it. It waits `queue.requeue_wait_s`
+  (300 seconds, doubled at each later re-queue, at most an hour), and fails after
+  `queue.requeue_max` re-queues (3), its notice saying how many. **This changes what a
+  running queue does once installed:** such jobs that failed before now run again.
+  `queue.requeue_max = 0` turns re-queueing off, quota cards included: such a job fails
+  as before. Three changes hold with 0 too: an outage line in the harness's own error is
+  taken as the turn's error; a round job's failure for a cause not its work's goes to the
+  tender, or to a lead with rounds' line when that line needs a lead or the operator or
+  names the failed job's own step; and a lost or quota-card end at `queue.marked_runs`
+  or the fix job's session cap fails `marked-run-bound` or `session-cap`. `queue release
+  JOB` starts a re-queued job at the next tick; `stage_jobs` rows carry `reason` and
+  `requeues` (interface 16).
 - Interface 15 adds `seat_handoff(key)`, the newest handoff file of a seat and when it
   was written, and `start_skipped(env)`, whether a session's start shows its seat no
   lines of its own (a headless launch, a fork, a session started inside a launch). Both

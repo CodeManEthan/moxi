@@ -49,19 +49,24 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
     assert rows == (
         {"job_id": "waiting", "state": "waiting", "work_dir": "/work/waiting",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
-         "level": None},
+         "level": None,
+         "reason": None, "requeues": 0},
         {"job_id": "held", "state": "held", "work_dir": "/work/held", "round": None,
-         "stage": None, "step": None, "ended_at": None, "level": None},
+         "stage": None, "step": None, "ended_at": None, "level": None,
+         "reason": None, "requeues": 0},
         {"job_id": "running", "state": "running", "work_dir": "/work/running",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None,
-         "level": None},
+         "level": None,
+         "reason": None, "requeues": 0},
         {"job_id": "recent", "state": "failed", "work_dir": "/work/recent",
          "round": "moxi/example", "stage": "B3", "step": "build",
-         "ended_at": AFTER, "level": None},
+         "ended_at": AFTER, "level": None,
+         "reason": None, "requeues": 0},
     )
     assert all(type(row) is dict for row in rows)
     assert all(value is None or isinstance(value, str)
-               for row in rows for value in row.values())
+               for row in rows for key, value in row.items() if key != "requeues")
+    assert all(type(row["requeues"]) is int for row in rows)
 
 
 def test_stage_jobs_compares_cutoffs_as_instants():

@@ -91,6 +91,11 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: The settings keys of a job the queue re-queued (`requeue.py`): how many times, counting
+#: only causes that count, and the earliest time it may run again (UTC). A job with no
+#: `requeues` was re-queued 0 times.
+REQUEUES = "requeues"
+REQUEUE_AT = "requeue_at"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -444,19 +449,27 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     """Each open job, and each job that ended after `ended_since`, in added order.
 
     The rows hold only the fields another module needs to tie a job to a round's work.
-    A job not added for a round's step has None for `round`, `stage` and `step`.
+    A job not added for a round's step has None for `round`, `stage` and `step`. `reason`
+    is the job's reason (None for none), and `requeues` how many times the queue has
+    re-queued it, 0 for a job with none recorded.
     """
-    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at")
+    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
+              "reason", REQUEUES)
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
         "json_extract(settings_json, '$.round_step.stage'), "
-        "json_extract(settings_json, '$.round_step.step'), ended_at "
+        "json_extract(settings_json, '$.round_step.step'), ended_at, reason, "
+        f"json_extract(settings_json, '$.{REQUEUES}') "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
     )
-    return [dict(zip(fields, row)) for row in rows]
+    found = [dict(zip(fields, row)) for row in rows]
+    for one in found:
+        count = one[REQUEUES]
+        one[REQUEUES] = count if isinstance(count, int) else 0
+    return found
 
 
 def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
@@ -1339,6 +1352,10 @@ def event_line(event: QueueEvent) -> str:
     """One event as `log --table queue` prints it."""
     detail = event.detail
     words = detail.get("text") or detail.get("reason") or detail.get("cause") or ""
+    if event.kind == "requeued":
+        words = (f"{words} (re-queue {detail.get('n')} of {detail.get('max')}), runs "
+                 f"from {times.moment(detail['not_before'])}" if detail.get("not_before")
+                 else f"{words} (not counted)")
     if not words and detail:
         words = ", ".join(f"{k} {v}" for k, v in detail.items() if v not in (None, ""))
     job = event.job_id or "-"
@@ -1407,6 +1424,8 @@ __all__ = [
     "NewJob",
     "PICKABLE",
     "QueueEvent",
+    "REQUEUES",
+    "REQUEUE_AT",
     "Ranked",
     "STATES",
     "UNCLASSED",

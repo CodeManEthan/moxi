@@ -2462,8 +2462,11 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     are optional. A time without an offset is refused.
 
     Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
-    `ended_at` and `level`. `round`, `stage`, `step` and `ended_at` are None where the job
-    records no round step or has not ended. `level` is the name of the urgency level the
+    `ended_at` and `level`, and from interface 16 `reason` and `requeues`. `round`,
+    `stage`, `step` and `ended_at` are None where the job records no round step or has
+    not ended. `reason` is the job's reason, None for none: a re-queued job's reads
+    `requeued <cause>` until the tick holds it `requeued-until <time>`. `requeues` is how
+    many times the queue re-queued the job for a reason not its work's fault. `level` is the name of the urgency level the
     queue's walk takes the job at: its build's, the plain level's for a build with none,
     or for a job with no build the level `queue add --level` gave it; None for an ended
     job, a job with no build and no level of its own, and where the levels can't be read
