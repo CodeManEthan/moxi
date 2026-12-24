@@ -8,6 +8,8 @@
   record is read the same way. The profile-open guard tries its reads of the open records
   and `DevToolsActivePort` again for 0.2 seconds in all per call, then once each, as
   before.
+- On Windows a profile's hold file and its accepted and pinned accounts are read again,
+  for up to a second, when the read is refused while the file is being replaced.
 - The command a refused person act prints is the core's `moxi.terminal.pasted_line`, the
   same line as before, except that a word that starts with `=` and holds a `'` is now
   quoted whole for a POSIX shell; before, the line broke at that quote.

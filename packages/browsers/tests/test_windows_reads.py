@@ -1,19 +1,21 @@
 """Reads of a file another process replaces, as Windows refuses them for a moment: the
-supervisor's answer, the open record and `DevToolsActivePort`. The refusal is made here
-by a `read_text` that raises `PermissionError`, with `lock._WINDOWS` set; mini-2 runs the
-real one."""
+supervisor's answer, the open record, `DevToolsActivePort`, the hold file and the accepted
+and pinned accounts. The refusal is made here by a `read_text` that raises
+`PermissionError`, with `lock._WINDOWS` or `files._WINDOWS` set; mini-2 runs the real
+one."""
 
 from __future__ import annotations
 
 import json
 import pathlib
 import time
+import types
 
 import pytest
 
 from moxi import files
 
-from moxi_browsers import guard, launch, lock
+from moxi_browsers import guard, holds, launch, lock, stores
 
 pytestmark = pytest.mark.usefixtures("windows")
 
@@ -188,3 +190,47 @@ def test_the_guard_s_reads_share_one_bound(guarded, make_store, refuse):
     took = time.monotonic() - start
     assert set(counts) == {"work.json", "p1.json", "p2.json", "DevToolsActivePort"}
     assert guard.ENDPOINT_READS_S <= took < 4 * guard.ENDPOINT_READS_S
+
+
+# --- the hold file, the accepted and the pinned accounts ----------------------------------
+
+_KEPT = [
+    (holds.holds_path, {"holds": [{"hold": "h1", "at": "2026-01-01T00:00:00Z"}]},
+     lambda places: [one.hold for one in holds.read_file(places, "work")], ["h1"],
+     holds.HoldFileDamaged),
+    (stores.accounts_path, {"v": 1, "accepted": [{"gaia": "g1"}]},
+     lambda places: [one.gaia for one in stores.accepted(places, "work")], ["g1"],
+     stores.StoreUnreadable),
+    (stores.pins_path, {"v": 1, "pinned": [{"gaia": "g1"}]},
+     lambda places: [one.gaia for one in stores.pinned(places, "work")], ["g1"],
+     stores.StoreUnreadable),
+]
+
+
+@pytest.mark.parametrize("path_of, held, read, want, error", _KEPT,
+                         ids=["holds", "accepted", "pinned"])
+def test_a_kept_file_refused_while_it_is_replaced_is_read(
+        tmp_path, refuse, monkeypatch, path_of, held, read, want, error):
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    places = types.SimpleNamespace(state_dir=tmp_path)
+    path = path_of(places, "work")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(held), encoding="utf-8")
+    counts = refuse(lambda one: one == path, 2)
+    assert read(places) == want
+    assert counts == {path.name: 2}
+
+
+@pytest.mark.parametrize("path_of, held, read, want, error", _KEPT,
+                         ids=["holds", "accepted", "pinned"])
+def test_a_kept_file_that_stays_refused_is_never_read_as_empty(
+        tmp_path, refuse, monkeypatch, path_of, held, read, want, error):
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.05)
+    places = types.SimpleNamespace(state_dir=tmp_path)
+    path = path_of(places, "work")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(held), encoding="utf-8")
+    refuse(lambda one: one == path)
+    with pytest.raises(error):
+        read(places)
