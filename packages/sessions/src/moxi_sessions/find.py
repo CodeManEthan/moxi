@@ -39,6 +39,10 @@ read, with the reason; never read as none) and `unsupported` (sessions cannot fi
 harness's subagents, with the reason: Pi). A
 listing says nothing about whether a subagent is still running.
 
+**A Copilot helper** has no file of its own: its lines are in its session's file, so its
+source is that file with its `agentId` as `agent_id`. `sources`, `find` and `corpus` give
+a Copilot session's main source only; `subagents` lists its helpers.
+
 A listing entry from `sources` or `subagents` carries the file's size when it was listed;
 a read of the entry stops there, so the listing and the records read under it agree.
 
@@ -78,13 +82,14 @@ from typing import Any
 from moxi.archives import WAIT_S, first_holding
 from moxi.config import ConfigError
 
-from . import antigravity, archives, claude, cloud, codex, cowork, grok, muse, pi
+from . import antigravity, archives, claude, cloud, codex, copilot, cowork, grok, muse, pi
 from .errors import Unreadable
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
-                    UNKNOWN)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+                    PI, UNKNOWN)
 from .source import (ARCHIVE, CLOUD, COWORK, CUT, LIVE, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
                      Header, Source, check_cut, claude_header, codex_head, codex_header,
-                     configured_cut, grok_header, muse_header, opencode_header, pi_header,
+                     configured_cut, copilot_header, grok_header, muse_header,
+                     opencode_header, pi_header,
                      plain_unpack, root as default_root, root_kind,
                      roots as harness_roots, sessions_root_of, sidecar_labels,
                      simple_header)
@@ -337,9 +342,21 @@ def _probe_pi(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     return Probe(str(root), HIT if hits else MISS, hits, held_in=held_in)
 
 
+def _probe_copilot(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
+    """Copilot's `<session id>/events.jsonl` under the root; a session folder with no such
+    file yet (Copilot writes it at its first flush) is a miss."""
+    path = root / session_id / copilot.EVENTS_FILE
+    try:
+        found = path.is_file()
+    except OSError as exc:
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
+    hits = (Hit(Source(COPILOT, str(path), session_id)),) if found else ()
+    return Probe(str(root), HIT if found else MISS, hits, held_in=held_in)
+
+
 _PROBES = {CLAUDE: _probe_claude, CODEX: _probe_codex, OPENCODE: _probe_opencode,
            MUSE: _probe_muse, GROK: _probe_grok, ANTIGRAVITY: _probe_antigravity,
-           PI: _probe_pi}
+           PI: _probe_pi, COPILOT: _probe_copilot}
 
 
 def _probe_one(harness: str, target: HarnessRoot, session_id: str) -> Probe:
@@ -1080,12 +1097,55 @@ def _pi_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
     return out
 
 
+def _copilot_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Each session's `<session id>/events.jsonl` under the root as `main`, the source of
+    its main agent; a session folder with no such file yet gives nothing. Its helpers'
+    lines are in the same file, and `subagents` lists them. The stat of `workspace.yaml`,
+    which holds the session's title, is the entry's `sidecar_stat`."""
+    out = []
+    for session_dir in walk.entries(root):
+        if not (_is_dir(session_dir) and claude.SAFE_ID_RE.match(session_dir.name)):
+            continue
+        events = Path(session_dir.path) / copilot.EVENTS_FILE
+        try:
+            st = events.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(events), exc.strerror or str(exc)))
+            continue
+        if not stat_mod.S_ISREG(st.st_mode):
+            continue
+        session_id = session_dir.name
+        if session_id in walk.shadow:
+            walk.shadowed += 1
+            walk.shadowed_ids.add(session_id)
+            continue
+        walk.held.add(session_id)
+        if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+            continue
+        workspace = events.with_name("workspace.yaml")
+        try:
+            side = workspace.stat()
+            sidecar_stat = (side.st_dev, side.st_ino, side.st_size, side.st_mtime_ns)
+        except FileNotFoundError:
+            sidecar_stat = None
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(workspace), exc.strerror or str(exc)))
+            sidecar_stat = None
+        source = Source(COPILOT, str(events), session_id)
+        header = walk.header(source, st.st_size, copilot_header) if heads else None
+        out.append(_listed(source, "main", walk, st, header=header,
+                           sidecar_stat=sidecar_stat))
+    return out
+
+
 #: The source reader each harness uses; the public function owns their different call
 #: signatures.
 SOURCE_READERS = {CLAUDE: _claude_sources, CODEX: _codex_sources,
                   OPENCODE: _opencode_sources, MUSE: _muse_sources,
                   GROK: _grok_sources, ANTIGRAVITY: _antigravity_sources,
-                  PI: _pi_sources}
+                  PI: _pi_sources, COPILOT: _copilot_sources}
 
 
 def _cowork_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
@@ -1163,6 +1223,7 @@ def sources(harness: str, *, root: str | Path | None = None,
       conversation's tracking files name marked `subagent` with its `parent_id`.
     * Pi: each session file (`<time>_<id>.jsonl`), under a `--<cwd>--` folder or flat in
       the root, by path.
+    * Copilot: each session's `<session id>/events.jsonl`, as its main agent's source.
 
     `root` is the projects root, Cowork root, sessions root or database; a path matching
     one of `roots(harness)` is read by that root's kind, and any other path as a plain
@@ -1221,7 +1282,8 @@ def sources(harness: str, *, root: str | Path | None = None,
     elif reader is _codex_sources:
         imports = codex.read_imports(codex.imports_path(path))
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
-    elif reader in (_muse_sources, _grok_sources, _antigravity_sources, _pi_sources):
+    elif reader in (_muse_sources, _grok_sources, _antigravity_sources, _pi_sources,
+                    _copilot_sources):
         entries = reader(path, walk, heads=heads)
     else:  # held by the table walk test
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1354,7 +1416,7 @@ def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
                    else _claude_sources(path, walk, heads=heads))
     elif harness == CODEX:
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
-    elif harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    elif harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
         entries = SOURCE_READERS[harness](path, walk, heads=heads)
     else:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -1496,7 +1558,8 @@ class Subagent:
     harness did not say; a Codex label is `UNKNOWN` where Codex wrote nothing for it, and
     None where it wrote a null. An Antigravity label is `UNKNOWN`, since its tracking
     files are not read, but for `parent_agent_id` when the parent is itself a subagent's
-    entry.
+    entry. A Copilot label is `UNKNOWN` where its `subagent.started` line says nothing,
+    and its `spawn_depth` is `UNKNOWN`: Copilot writes none.
 
     `plugin_steered` is Claude Code's alone: True for a subagent a plugin started, as its
     sidecar's `pluginSteered` says, False where the sidecar says `false`. An entry where
@@ -1543,8 +1606,9 @@ class SubagentListing:
     why). `unreadable_parts` holds `(path, reason)` for a part of the place that could not
     be read while the rest was: a Claude directory that could not be listed, a Codex
     child thread the parent names whose rollout could not be found or read (its thread id
-    in place of a path), or an Antigravity child whose transcript could not be (its
-    conversation id) or a tracking entry that names none. `header` is the parent's
+    in place of a path), an Antigravity child whose transcript could not be (its
+    conversation id) or a tracking entry that names none, or a Copilot helper whose parent
+    can't be told (its agent id) or a start line that can't be read (`line <n>`). `header` is the parent's
     OpenCode header, read in the same snapshot as the listing, else None. Iterating gives
     the entries.
     """
@@ -1887,6 +1951,41 @@ def _muse_subagents(source: Source, bound: int | None) -> SubagentListing:
     return _listing_of(source, entries, parts)
 
 
+def _copilot_subagents(source: Source, bound: int | None) -> SubagentListing:
+    """The helpers the agent `source` names started, from the `subagent.started` lines of
+    its session's file up to `bound`: each one whose start's `toolCallId` is a call of
+    that agent. A helper whose parent can't be told, and a start line that can't be read
+    or names no helper, is named in `unreadable_parts` of every listing of the file."""
+    path = Path(source.path)
+    try:
+        size = os.stat(path).st_size
+        end = size if bound is None else min(size, bound)
+        helpers = copilot.helper_starts(path, end)
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the session file cannot be read: {exc.strerror or exc}")
+    session_id = source.session_id or path.parent.name
+    entries = []
+    parts: list[tuple[str, str]] = [(f"line {line}", why) for line, why in helpers.unread]
+    for start in helpers.started:
+        known_parent, parent = helpers.parent(start)
+        if not known_parent:
+            why = ("its subagent.started line names no toolCallId" if start.call_id is None
+                   else f"no agent's tool.execution_start has its toolCallId "
+                        f"{start.call_id}")
+            parts.append((start.agent_id, f"its parent can't be told: {why}"))
+            continue
+        if parent != source.agent_id or start.agent_id == source.agent_id:
+            continue
+        entries.append(Subagent(
+            agent_id=start.agent_id,
+            source=Source(COPILOT, str(path), session_id, start.agent_id), size=end,
+            agent_type=start.agent_type if start.agent_type is not None else UNKNOWN,
+            description=start.description if start.description is not None else UNKNOWN,
+            tool_use_id=start.call_id, spawn_depth=UNKNOWN, parent_agent_id=parent))
+    return _listing_of(source, entries, parts)
+
+
 def _listing_of(source: Source, entries: list[Subagent],
                 parts: list[tuple[str, str]]) -> SubagentListing:
     if entries:
@@ -1942,10 +2041,18 @@ def subagents(source: Any) -> SubagentListing:
       line binds, is named in `unreadable_parts`. Muse's own reminder observers are not
       helpers and are not listed. A helper's own listing is `none`: Muse gives a
       helper no tool that starts one.
+    * Copilot: the helpers the session's file starts (`copilot.helper_starts`), each one
+      whose `subagent.started` names a call of the agent the source names: its source is
+      the same file with the helper's `agentId`, labelled from that line (`agentType`,
+      `agentDescription`, its `toolCallId` as `tool_use_id`, its parent as
+      `parent_agent_id`, None under the main agent). A helper whose parent can't be told
+      (no agent's `tool.execution_start` has its `toolCallId`), and a start line that
+      can't be read or names no helper, is named in `unreadable_parts` of every listing
+      of the file. A file with no helper is `none`.
 
     How deep a listing goes differs by harness. Claude Code's listing of a session holds
     every agent of the session, one a subagent spawned included. A Codex listing, like
-    OpenCode's and Antigravity's, holds the direct children only; a nested spawn is listed by calling
+    OpenCode's, Antigravity's and Copilot's, holds the direct children only; a nested spawn is listed by calling
     `subagents()` on the child's entry, so a caller that wants the whole tree recurses.
 
     While a cut list is configured, the session's file is read only as its entry holds
@@ -1966,7 +2073,8 @@ def subagents(source: Any) -> SubagentListing:
         return _cut_subagents(cut, source)
     source, bound = plain_unpack(source)
     reader = SUBAGENT_READERS[source.harness]
-    if reader in (_codex_subagents, _claude_subagents, _muse_subagents):
+    if reader in (_codex_subagents, _claude_subagents, _muse_subagents,
+                  _copilot_subagents):
         return reader(source, bound)
     return reader(source)
 
@@ -2027,7 +2135,7 @@ def _cut_subagents(cut: ConfiguredCut, item: Any) -> SubagentListing:
 SUBAGENT_READERS = {CLAUDE: _claude_subagents, CODEX: _codex_subagents,
                     OPENCODE: _opencode_subagents, MUSE: _muse_subagents,
                     GROK: _grok_subagents, ANTIGRAVITY: _antigravity_subagents,
-                    PI: _no_subagents}
+                    PI: _no_subagents, COPILOT: _copilot_subagents}
 
 
 # --- session_of ----------------------------------------------------------------------------
@@ -2089,6 +2197,8 @@ def session_of(harness: str, root: str | os.PathLike,
         return match.group(1).lower() if match else None
     if harness == PI:
         return pi.session_id_of(parts[-1]) if len(parts) <= 2 else None
+    if harness == COPILOT:
+        return parts[0] if claude.SAFE_ID_RE.match(parts[0]) else None
     if harness == MUSE:
         return _muse_session(parts)
     held_in = root_kind(harness, root_path)

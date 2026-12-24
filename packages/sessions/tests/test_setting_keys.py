@@ -72,7 +72,8 @@ def test_the_guard_names_the_settings_it_reads():
         ],
     }, left_out={"transcript-read": {
         **dict.fromkeys(("antigravity.sessions", "claude.archives", "claude.projects",
-                         "codex.archives", "codex.sessions", "cowork.desktop_dirs",
+                         "codex.archives", "codex.sessions", "copilot.sessions",
+                         "cowork.desktop_dirs",
                          "grok.sessions", "muse.sessions", "opencode.database", "pi.root"),
                         PLACE),
         "cowork.enabled": "it adds Claude Desktop's folders on the user's machine as roots, "
