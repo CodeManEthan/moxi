@@ -11,7 +11,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from conftest import LAUNCHES, wait_for_queue, wait_until
+from conftest import (LAUNCHES, StartFails, WrapperHandle, startup_failure_logged,
+                      wait_for_queue, wait_until)
 from fake_turns import FakeSession, fake_find
 
 import moxi_turns
@@ -964,3 +965,19 @@ def test_a_request_policy_answers_sends_no_notice_and_one_that_waits_sends_one(
     assert waits.wait_ended(timeout_s=10).outcome == "answer"
     [notice] = [item["text"] for item in lead.queue]
     assert "permission prompt: Run deployment check" in notice
+
+
+@pytest.mark.parametrize(("harness", "shown"), [("antigravity", "Antigravity"),
+                                               ("opencode", "OpenCode")])
+def test_an_acp_adapter_startup_failure_names_its_own_harness(caplog, harness, shown):
+    from moxi_comms.adapters import word
+
+    cause = RuntimeError("the daemon refused the bind")
+    said = []
+    adapter = StartFails(cause, harness=harness)
+    code = acp.serve(adapter, WrapperHandle(),
+                     say=lambda kind, why="": said.append((kind, why)))
+    assert code == moxi_exit.ERROR
+    assert said == [(word.FAILED, str(cause))]
+    assert startup_failure_logged(caplog, adapter) == [
+        f"the {shown} adapter for planner@proj-a failed during startup: {cause}"]

@@ -149,9 +149,8 @@ export interface ModuleView {
   mounted: boolean;
   export_error: string | null;
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
-                      home_as?: "main" | "row" | "facts" | null; about?: "session" | "harness" | null;
-                      order?: number | null }>;
-  refused: Array<{ name: string; reason: string }>;
+                      home_as?: HomeAs | null; about?: unknown; order?: number | null }>;
+  refused: Array<{ name: string; reason: string; title?: string | null; home_as?: string | null }>;
   /** The installed modules its distribution requires outright. */
   requires: string[];
   /** Its extras, each with the sentence that says what it brings and whether it is
@@ -175,30 +174,50 @@ export function homeBlocks(modules: readonly ModuleView[]): Array<{ module: stri
   return out;
 }
 
+/** Where a home block sits on Home. */
+export type HomeAs = "main" | "row" | "facts" | Section;
+
+/** The desk's sections, in the order Home draws them under the main spot. */
+export const SECTIONS = ["agents", "projects", "tools", "log"] as const;
+export type Section = (typeof SECTIONS)[number];
+
+/** A kind of key Home joins facts by. */
+export type About = "session" | "harness";
+
 /** A component with a seat on Home. */
 export interface HomeSeat {
   module: string;
   name: string;
   title: string;
   order: number;
-  /** What a facts component reports about, or the kind of thing a row takes facts about;
-   * null for none. */
-  about: "session" | "harness" | null;
+  /** Where it sits. */
+  as: HomeAs;
+  /** What a facts component reports about, or the kinds of thing a row or a section takes
+   * facts about; empty for none. */
+  about: About[];
 }
 
 /** The order a seat reads as when it names none. */
 const SEAT_ORDER = 500;
 
-function seats(modules: readonly ModuleView[], seat: "main" | "row" | "facts"): HomeSeat[] {
+/** The kinds of `about`, a word or a list of words, that are kinds of key. */
+function abouts(value: unknown): About[] {
+  const words = Array.isArray(value) ? value : [value];
+  return words.filter((word, at): word is About =>
+    (word === "session" || word === "harness") && words.indexOf(word) === at);
+}
+
+function seats(modules: readonly ModuleView[], wanted: readonly HomeAs[]): HomeSeat[] {
   const out: HomeSeat[] = [];
   for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of mod.components) {
-      if (!comp.home || comp.place !== "block" || comp.home_as !== seat) continue;
-      const about = comp.about === "session" || comp.about === "harness" ? comp.about : null;
-      if (seat === "facts" && about === null) continue;
+      const as = comp.home_as;
+      if (!comp.home || comp.place !== "block" || as == null || !wanted.includes(as)) continue;
+      const about = as === "main" ? [] : abouts(comp.about);
+      if (as === "facts" && about.length === 0) continue;
       out.push({ module: mod.name, name: comp.name, title: comp.title,
-                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER, about: seat === "main" ? null : about });
+                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER, as, about });
     }
   }
   const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -208,20 +227,34 @@ function seats(modules: readonly ModuleView[], seat: "main" | "row" | "facts"): 
 /** Home's row components, of present modules, in their fixed places: by `order`, then
  * module, then name. */
 export function homeRows(modules: readonly ModuleView[]): HomeSeat[] {
-  return seats(modules, "row");
+  return seats(modules, ["row"]);
+}
+
+/** The components of the desk's sections, of present modules, in the same order as
+ * `homeRows`; each says its section in `as`. */
+export function homeSections(modules: readonly ModuleView[]): HomeSeat[] {
+  return seats(modules, SECTIONS);
+}
+
+/** The row and section components of present modules that the shell refused, each with
+ * the title it declared, else its module's name. */
+export function refusedSeats(modules: readonly ModuleView[]): Array<{ key: string; module: string; title: string }> {
+  return modules.filter((mod) => mod.state === "present").flatMap((mod) => mod.refused
+    .filter((item) => item.home_as === "row" || (SECTIONS as readonly unknown[]).includes(item.home_as))
+    .map((item) => ({ key: `${mod.name}.${item.name}`, module: mod.name, title: item.title || mod.name })));
 }
 
 /** Home's facts components, of present modules, each with what it reports about: by
  * `order`, then module, then name, so the first of two that report one field of one key
  * is the one whose fact counts. */
 export function homeFacts(modules: readonly ModuleView[]): HomeSeat[] {
-  return seats(modules, "facts");
+  return seats(modules, ["facts"]);
 }
 
 /** The piece for Home's one main spot: the main piece with the lowest `order` among
  * present modules, ties by module name; null when none announces one. */
 export function mainPiece(modules: readonly ModuleView[]): HomeSeat | null {
-  return seats(modules, "main")[0] ?? null;
+  return seats(modules, ["main"])[0] ?? null;
 }
 
 /** One doctor row, as `/m/ui/api/doctor` gives it. */

@@ -197,6 +197,20 @@ def test_a_repo_with_no_origin_says_why(project):
     assert found["origin_why"].endswith("has no origin remote")
 
 
+def test_an_origin_git_can_t_read_is_not_called_missing(project, monkeypatch):
+    git_repo, _path = project
+    monkeypatch.setattr(step_launch, "ORIGIN_TIMEOUT_S", 0)
+    slow = api.stage_build(ROUND, "B1")
+    monkeypatch.undo()
+    shutil.rmtree(Path(git_repo.root) / ".git", onexc=_writable_and_retry)
+    outside = api.stage_build(ROUND, "B1")
+
+    for found, words in ((slow, "git gave no answer in 0 seconds"), (outside, "")):
+        assert found["origin"] is None
+        assert found["origin_why"].startswith(
+            f"git could not read the origin of {git_repo.root}: {words}")
+
+
 def test_its_states_are_named_in_one_place():
     assert step_launch.STAGE_STATES == (
         "building", "empty", "gone", "merged", "unclear", "finished", "dropped",

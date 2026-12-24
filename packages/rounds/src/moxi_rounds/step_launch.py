@@ -37,7 +37,7 @@ from . import (board, brake, builds, check_line, check_places, checking, cloud_c
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError
 
 
 def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
@@ -472,6 +472,8 @@ STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, build
                 NO_SUCH_STAGE, UNREADABLE)
 #: How long `git remote get-url origin` may take, in seconds.
 ORIGIN_TIMEOUT_S = 5.0
+#: The exit code of `git remote get-url` for a remote the repo doesn't have.
+_NO_SUCH_REMOTE = 2
 
 
 def _open_dirs(state, build) -> tuple[str | None, str | None]:
@@ -555,24 +557,18 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
 
 def _origin(repo: str | None) -> tuple[str | None, str | None]:
     """The `origin` URL of project `repo`'s root, or None and why."""
-    import subprocess
-
-    from moxi import proc
-
     if repo is None:
         return None, "the stage names no repo"
     try:
         _key, root = folders.root(repo)
     except RoundsError as exc:
         return None, exc.reason
-    argv = ["git", "-C", str(root), "remote", "get-url", "origin"]
-    try:
-        done = proc.run(argv, timeout_s=ORIGIN_TIMEOUT_S, env=git_env(), stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"git could not read the origin of {root}: {exc}"
-    url = (done.stdout or "").strip()
-    if done.returncode != 0 or not url:
+    answer = Git(root).answer("remote", "get-url", "origin", timeout_s=ORIGIN_TIMEOUT_S)
+    url = answer.shown.strip()
+    if answer.code == _NO_SUCH_REMOTE or (answer.ok and not url):
         return None, f"{root} has no origin remote"
+    if not answer.ok:
+        return None, f"git could not read the origin of {root}: {answer.said}"
     return url, None
 
 
