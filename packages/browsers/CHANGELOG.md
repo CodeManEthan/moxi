@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When an account a profile's pins don't name ends an open of it, at an agent's next
+  `open`, the open's separate display is cleaned and the audit gets the `close` line, with
+  the reason, that every other close writes.
 - An agent's person act (`add`, `retire`, `clear`, `open --person`, `close` of another's
   open, `record-network`, `repair-audit`, `shim`) asks the person through the launcher's
   shared approval, when the launcher (interface 12) and comms are installed: the command
