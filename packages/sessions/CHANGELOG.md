@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A session page's live chat that turns can't read says "Moxi can't read this chat right
+  now." under "No live chat yet.", where it said nothing more before, until a later read
+  brings the chat.
 - An entry of a list of sessions (`cut_list`) whose file changed or is gone is refused as
   "changed since it was listed" (a copy's refusal: "gone since it was listed"), in place
   of "since the snapshot", so a read in a seat no longer speaks of a snapshot.

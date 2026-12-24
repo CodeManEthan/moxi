@@ -1490,6 +1490,9 @@ On the phone the title arrives redacted, as in the list of agents, so the id sho
 
 A main session's page puts turns' live chat before sessions' stored transcript. Chat
 items stay in creation order when a later update changes a tool call or interaction.
+When turns can't read the chat and none is shown yet, the section says "Moxi can't read
+this chat right now." under "No live chat yet."; a later read that brings the chat clears
+it.
 The composer has Send. While a turn is open, it also has Next turn, Interrupt and Cancel;
 Send steers when the session offers `steer`, Next turn queues the message, and Interrupt
 cancels before it queues. A session that offers `turn-end` also has Release for its
