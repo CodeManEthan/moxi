@@ -1718,13 +1718,13 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     `ask_again` records one request and ends, and is refused beside either of them.
 
     `first` puts the run's tickets ahead of every other waiting check of its build's
-    level and rank, as `moxi rounds line --first` does, and in the line of the checks that
-    wait to be sent to the cloud, whose tickets carry no level, ahead of every other, where
-    the cloud is in the project's list; any other check that takes no place here is not
-    changed by it.
+    level and rank, as `moxi rounds line --first` does, and so in the line of the checks
+    that wait to be sent to the cloud where rounds sends them (`cloud_send`); any other
+    check that takes no place here is not changed by it.
 
     Each ticket the run takes carries its build's urgency level and rank as the round's
-    log has them then (`_LevelWatch`). The check of a parked build, one whose level runs
+    log has them then (`_LevelWatch`), its ticket in the line of the checks that wait to
+    be sent to the cloud too. The check of a parked build, one whose level runs
     `never`, is refused at the start, before anything runs, is pushed or is asked for;
     with `if_due` a run recorded at the tip still answers first. A run that waits in the
     line reads the level again at most every `LEVEL_READ_S`: parked meanwhile, it leaves
@@ -1851,7 +1851,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         return cloud_send.Checked(
             name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
             stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, among_places=True,
-            **more)
+            level=watch, **more)
 
     if cloud_listed:
         from . import cloud_place, cloud_send
@@ -1908,7 +1908,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed}
+        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed,
+                    "first": first, "level": watch}
                    if sends
                    else {"quiet_gate": gate})
         try:

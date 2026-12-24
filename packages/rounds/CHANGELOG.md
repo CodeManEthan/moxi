@@ -37,6 +37,19 @@
   for a stage with no open build that a park mark covers, and None for a stage whose
   build finished, as the list reads it. The index is derived again.
 
+- `moxi rounds check --first` with no other check in a line now says to run
+  `moxi rounds line --first ROUND STAGE` once it waits in one, in place of
+  `moxi rounds prioritize`, which no longer exists.
+- A queued check that recorded its verdict and never claimed its step no longer ends
+  "no result" with what waits behind it held: `launch_results` answers its job's mark
+  with the first verdict of that round, step and stage stamped with the run's own id,
+  `claimed` still None.
+- A check that waits to be sent to a cloud session carries its build's urgency level and
+  rank, so an urgent build no longer waits behind plain ones for the project's turn to
+  send; its ticket moves when the level changes while it waits, and leaves the line while
+  the build is parked. `moxi rounds check --first` now counts there in a project with
+  `check_by = "cloud"` and no `check_places` too. A ticket with no level stands at the
+  plain level.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

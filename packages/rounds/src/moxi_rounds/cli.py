@@ -2664,9 +2664,8 @@ def _declare_check(verbs) -> None:
                         help="put this run ahead of every other waiting check in this "
                              "machine's check line among tickets of its own level and "
                              "rank, its pre-check parts too, as moxi rounds line --first "
-                             "does, and of those that wait to be sent to the cloud where "
-                             "the project's check_places names it; a running check is not "
-                             "changed")
+                             "does, and of those that wait to be sent to a cloud "
+                             "session; a running check is not changed")
     _writes(parser)
 
 

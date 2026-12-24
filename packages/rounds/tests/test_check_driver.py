@@ -208,7 +208,7 @@ def test_first_says_so_where_the_other_check_holds_no_ticket(listed, holder):
     assert check(first=True, say=on_line("--first raised nothing", other.stdin.close,
                                          said)).passed
     [line] = [one for one in said if one.startswith("--first")]
-    assert line.endswith(f"moxi rounds prioritize {ROUND} B1")
+    assert line.endswith(f"moxi rounds line --first {ROUND} B1")
 
 
 # -- a run nobody drives -----------------------------------------------------------------------
