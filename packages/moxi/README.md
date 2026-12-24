@@ -13,7 +13,7 @@ module is off and quiet.
 ## Modules
 
 This package is the core: names, paths, one config file per module, module discovery,
-and the `moxi` command. Every other module is its own package, installed with
+the GitHub repository a git remote names (`moxi.github`), and the `moxi` command. Every other module is its own package, installed with
 `moxi install <module>`. The repository's README lists every package with its PyPI name
 and what it does:
 [github.com/CodeManEthan/moxi](https://github.com/CodeManEthan/moxi#packages).
@@ -108,7 +108,12 @@ commands:
   install`; name it in your own uv settings, and write a path in them in full.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
-  unless `--purge` is given (`--yes` answers its questions).
+  unless `--purge` is given (`--yes` answers its questions). In a uv tool environment it
+  first checks that it can remove the package: uv on PATH, a uv new enough for the call,
+  and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
+  changed and says what to fix. If removing the package fails all the same, the module
+  stays installed without its teardown's work, units and skills, and
+  `moxi install <module>` sets them up again.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
@@ -481,8 +486,8 @@ uv tool install moxi
 moxi install <module>
 ```
 
-`moxi install comms`, for example, installs comms with turns, which it requires, runs
-their setup, and asks about comms' optional extras.
+`moxi install memory`, for example, installs memory with turns, sessions and secrets,
+which it requires, runs their setup, and asks about memory's optional extras.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as

@@ -27,7 +27,7 @@ offers the extra. The repository's README, at
 
 | `moxi ui` | what it does |
 |---|---|
-| `open [--print] [--no-browser]` | makes sure a shell of yours holds the port, then opens the browser on a one-use sign-in link, good for 30 seconds; `--print` prints the link instead, for an SSH forward or a browser elsewhere |
+| `open [--print] [--no-browser]` | makes sure a shell of yours holds the port, then opens the browser on a one-use sign-in link, good for 5 minutes; `--print` prints the link instead, for an SSH forward or a browser elsewhere |
 | `serve` | runs the shell in the foreground until stopped |
 | `status [--json]` | whether the shell runs, its listener, and each page server's state |
 | `stop` | stops the shell; under its socket unit the next connection starts it again |
@@ -182,16 +182,27 @@ Home, at `/m/ui/`, shows one main piece and a row per module with something to r
 `/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
 the main piece reads which one and opens on that session, name or project. Any other
 `box` path is not Home. A module takes a seat there by announcing a component with
-`home_as` (`"main"`, `"row"` or `"facts"`)
-and an `order`; a row component reports its line with a `moxi-home-row` event and Home
-draws it. The report may also carry `items`, what needs the user, and `figures`, the row's
-counts and meters, and a row that draws them declares the `needs-drawn` attribute. A
-facts component draws nothing: it reports facts about sessions or harnesses with a
-`moxi-home-facts` event, and Home hands them, by key, to the rows that declare the same
-`about`. A main piece that opens a panel at the window's right edge sends
+`home_as` (`"main"`, `"row"`, `"facts"`, or a section of the desk: `"agents"`,
+`"projects"`, `"tools"` or `"log"`) and an `order`; a row component reports its line with a
+`moxi-home-row` event and Home draws it. The report may also carry `items`, what needs the
+user, `figures`, the row's counts and meters, `also`, a line about what it holds that isn't
+counted, and `unread`, when it couldn't read what it reports from. A facts component draws
+nothing: it reports facts about sessions or harnesses with a `moxi-home-facts` event, and
+Home hands them, by key, to the rows and sections whose `about` names that kind. On the
+desk, once a `tools` component is installed, Home is the desk layout: a count line of what
+runs and what needs the user, whose button opens the counted items in place, then the main
+piece and the sections; the phone, and a desk without one, keep the rows. A main piece that opens a panel at the window's right edge sends
 `moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
 has the fields, how rows are ordered and opened, the items and figures, the facts join,
-the `needs` and `order` scales and the side panel's event.
+the desk layout and its count line, the `needs` and `order` scales and the side panel's event.
+
+Home can also hold a panel on the left, Pinned, and one on the right, Needs you. A side
+is drawn while a section fills it. With no section installed, Home keeps the layout it
+has today. With one, each side opens and closes to a 44 px strip, and the page's column
+centres in the room the sides leave. `panels` in `/m/ui/client.js` answers whether the
+right side is showing a section and opens it there.
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/panels.md)
+has the widths, what is kept, and the call.
 
 ## The row of a list
 
@@ -206,6 +217,61 @@ list rather than hiding it with `hidden`, so the last shown row draws no divider
 the list's own bottom edge.
 [docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
+
+## A table whose rows open
+
+With `layout="table"`, `<moxi-ui-row>` is a row of a dense table: one line per row in
+aligned columns, a chevron at the right end that is the row's one control, the problem
+line under a row in trouble, and what the row opens under it. To a reader, by eye or by
+screen reader, it is one table with one control per row; a cell holds whatever the page
+puts in it.
+
+```html
+<section class="moxi-section" aria-labelledby="runs">
+  <div class="moxi-section-head"><h2 id="runs"><moxi-ui-icon name="session"></moxi-ui-icon> Runs</h2></div>
+  <div class="moxi-box">
+    <div class="moxi-table" role="table" aria-labelledby="runs"
+         style="--moxi-row-columns: minmax(0, 2fr) minmax(0, 2fr) 80px">
+      <div class="moxi-labels" role="row">
+        <div role="columnheader">Name</div><div role="columnheader">State</div>
+        <div role="columnheader" class="moxi-num">Count</div>
+        <div role="columnheader"><span class="moxi-visually-hidden">Open</span></div>
+      </div>
+      <moxi-ui-row layout="table" toggles name="atlas" note="The last read failed.">
+        <div slot="cell" role="cell">atlas</div>
+        <div slot="cell" role="cell" data-label="State"><span class="moxi-state">
+          <moxi-ui-mark plain state="running"></moxi-ui-mark> working</span></div>
+        <div slot="cell" role="cell" class="moxi-num" data-label="Count">12</div>
+        <p>What the row opens.</p>
+      </moxi-ui-row>
+    </div>
+  </div>
+</section>
+```
+
+- **The cells are the page's.** Each child with `slot="cell"` and `role="cell"` is one
+  column, in order; an empty one is still there. They stay in the page's own shadow root,
+  so its styles and `kitStyles` reach them. The row reads only `name` (for the chevron's
+  name), `note`, `toggles` and `open`; the two-line form's other attributes and act slots
+  draw nothing in it.
+- **The columns** are `--moxi-row-columns`, set on the table, which each row and the label
+  row read; each row is a grid of its own, so give each column a fixed length or
+  `minmax(0, <n>fr)`, never a size taken from its content. The row and the label row add
+  the chevron's 36 px column. Under 960 px, a container query on the box sets fewer columns
+  and hides the cells and labels that go, lowest priority first.
+- **One control.** With `toggles`, the chevron is a button named `Open <name>` or
+  `Close <name>`, the row's only tab stop and the only element with `aria-expanded`. It and
+  a click on the line send `moxi-row-toggle`; a click that starts on a link, button or
+  field in a cell, or ends a text selection, sends nothing. The page sets `open`.
+- **The card.** At 720 px and under the label row is not drawn and each row stacks into a
+  card, a cell a line, with the chevron at the right of the first. A cell whose value says
+  nothing without its column's name carries that name in `data-label`: `kitStyles` prints
+  it before the cell's content on the card. The page sets it; the row knows nothing of it.
+- **Marks.** A cell's state is a plain mark and its word (below), and a row waiting on
+  the person gets the amber diamond beside its heavier words (`.moxi-need`).
+
+A table whose rows don't open is a plain `<table class="moxi-table">`, which `kitStyles`
+draws in the same look; it keeps its own markup, sort buttons and phone form.
 
 ## The rail of steps
 
@@ -223,6 +289,45 @@ accessible name. A small rail is a picture for a card, and a vertical one stacks
 for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
+
+A mark also stands alone before a state word in a row: `<moxi-ui-mark plain
+state="...">` draws its state's shape alone, inline, about 8 px in an 11 px box, with no
+button, line, word or count, hidden from assistive tech since the word beside it says
+the state. A row's states are `running` (a filled dot in a soft ring), `scheduled` (a
+ring round a dot), `idle` (a ring), `held` (two bars) and `off` (a dashed ring), and a
+step's `done`, `yours` and `failed`, which keep their green, amber and red. Only those
+three take a colour, so a row's state reads in greyscale too.
+
+## Empty states and notices
+
+`<moxi-ui-empty icon="service" line="No services yet" detail="...">` is what a section
+with nothing in it draws, in the section's place: one box on `--moxi-bg-sunken` with the
+section's icon in a 40 px ring, the bold line saying what is empty, the dim line saying
+what shows here and when, and the page's act if it puts one in the `act` slot; with none,
+no act is drawn. It is for empty data only: a missing module or fact still draws nothing.
+
+`<moxi-ui-notice kind="failure" summary="..." cause="..." more="Show the 3 reads">` is one
+framed line for a failure: the problem icon in `--moxi-state-failed`, the bold summary, the
+dim cause and fix, and what the page puts in the `detail` slot folded behind the `more`
+button (it reads "Hide ..." while open), beside Copy, which copies the detail's text, each
+child of a slotted element a line. `kind="waiting"` draws the amber diamond instead. The box
+is neutral; only that mark takes a colour. Tell reads that fail for one cause once: one
+notice, their list in its detail.
+
+## kitStyles
+
+`kitStyles`, exported from `/m/ui/client.js`, is a stylesheet a page adds to its own shadow
+root (first in a Lit page's `static styles`, or in `adoptedStyleSheets`). It draws what no
+element draws, only through the theme's tokens: `.moxi-page` (the 1200 px column),
+`.moxi-header` with `.moxi-title` (24 px), `.moxi-summary` and `.moxi-header-acts`;
+`.moxi-toolbar`; `.moxi-section` with `.moxi-section-head`, `.moxi-note` and
+`.moxi-section-acts`, and `.moxi-box`, the box its content sits in, which clips nothing
+and is the size container for its table's container queries; `.moxi-table`, `.moxi-labels`
+and `.moxi-group` (a group's heading row), `.moxi-num`, `.moxi-state` and `.moxi-need`;
+`.moxi-chip` (with `.moxi-count` or `.moxi-waiting`), `.moxi-button` (with `.moxi-primary`,
+`.moxi-quiet` or `.moxi-small`), `.moxi-tile`, `.moxi-link` and `.moxi-visually-hidden`.
+The kit page (`/m/fixture/kit` in ui's tests) draws a boxed table with every mark, an empty
+section and both notices with it.
 
 ## A list with a reading pane
 
@@ -749,7 +854,11 @@ the shell adds its own.
 
 The shell starts each module's page server on the first request for its page, as
 `python -P -m moxi_ui.loopback.serve <module>`, and reads every module's route table with
-`python -P -m moxi_ui.loopback.export <module>...`. Both run on loopback, ui's
+`python -P -m moxi_ui.loopback.export <module>...`. It knows the modules from `moxi
+modules --json`, which has 10 seconds a run, and 30 for each run until one has listed the
+modules: the first after a cold start can take 20 seconds on a loaded Windows machine.
+Until then, a request for a module's address answers 503 with `{"error": "listing",
+"module": <name>}` and `Retry-After: 2` rather than 404. Both run on loopback, ui's
 page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
@@ -768,6 +877,9 @@ place), except a fetch started by another module's script already in the page, s
 a Home row reading its own module on a timer: the check tells those apart by the call
 stack that started each fetch. A fetch from an element of another module that the
 component placed itself still counts.
+
+A test shell's start waits, up to its `start_timeout`, until the shell has listed its
+modules without an error, and raises `ShellError` with that error when it hasn't.
 
 `TestShell(kept=…)`, and the `kept` key of `ui_shell_options`, writes a doctor run to ui's
 `checks.json` before the shell starts, so Home's Health row and the Modules page read a run

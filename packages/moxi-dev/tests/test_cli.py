@@ -56,8 +56,18 @@ def test_contract_checks_a_module_dir_from_the_shell(tmp_path):
 
 
 def test_python_m_moxi_dev_is_the_command(tmp_path):
-    """The scope's inner starts the check as `python -m moxi_dev check`."""
-    proc = subprocess.run([sys.executable, "-m", "moxi_dev", "--help"], capture_output=True,
-                          text=True, timeout=60, cwd=tmp_path)
+    """The scope's inner starts the check as `python -P -m moxi_dev check`."""
+    proc = subprocess.run([sys.executable, "-P", "-m", "moxi_dev", "--help"],
+                          capture_output=True, text=True, timeout=60, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "cap" in proc.stdout and "check" in proc.stdout
+
+
+def test_the_command_loads_the_core_first_on_windows(tmp_path):
+    """On Windows every verb runs with the core loaded, also one that starts `git` before
+    it imports the core; elsewhere the command imports only what its verb needs."""
+    shown = subprocess.run([sys.executable, "-P", "-c",
+                            "import sys, moxi_dev.cli; print('moxi' in sys.modules)"],
+                           capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout.strip() == str(sys.platform == "win32")

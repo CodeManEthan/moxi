@@ -13,6 +13,10 @@
 // whatever it opened shows. A quiet mark, a wide mark and every mark of a small rail are
 // no button and send nothing.
 //
+// A mark flagged `plain` is no cell of a rail: it draws its state's shape alone, inline, in
+// an 11 px box, for a row's state cell, where the state word stands beside it. It is no
+// button, draws no line, word or count, and is hidden from assistive tech.
+//
 // A mark flagged `moving` draws a pulsing ring round its marker, and one flagged `stalled`
 // a still dashed ring with a pause sign; with the reduced-motion setting the moving ring
 // is drawn still and solid.
@@ -21,7 +25,9 @@
 // top of the mark's stylesheet, each set from its own token in the theme. Nothing else
 // here names one.
 
-import { HERE, isMarkKey, MARK_ATTRIBUTES, MARK_EVENT, markName, motionOf, railLine, RAIL_ATTRIBUTES, stateOf } from "./rail-model.ts";
+import {
+  HERE, isMarkKey, MARK_ATTRIBUTES, MARK_EVENT, markForm, markName, motionOf, railLine, RAIL_ATTRIBUTES, stateOf,
+} from "./rail-model.ts";
 import type { CellLine, MarkState, Motion, Stretch } from "./rail-model.ts";
 
 const RAIL = "moxi-ui-rail";
@@ -39,6 +45,7 @@ const MARK_CSS = `
   width: var(--moxi-rail-cell, 56px); height: 34px; font-size: 11px; color: var(--moxi-text);
 }
 :host([wide]) { width: var(--moxi-rail-label, 132px); }
+:host([plain]) { display: inline-flex; vertical-align: -1px; width: auto; height: auto; line-height: 0; }
 :host(:state(small)) { display: inline-flex; align-items: center; width: auto; height: 11px; }
 :host(:state(vertical)) { width: auto; height: auto; }
 :host([hidden]) { display: none; }
@@ -83,6 +90,13 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .p-todo { fill: var(--moxi-bg); stroke: var(--moxi-border-strong); stroke-width: 1.2; }
 .p-child { fill: var(--moxi-bg); stroke: var(--moxi-text-dim); stroke-width: 1.3; }
 .p-child-dot { fill: var(--moxi-text-dim); }
+.p-running { fill: var(--moxi-text); }
+.p-running-ring { fill: none; stroke: var(--moxi-bg-hover); stroke-width: 2.4; }
+.p-scheduled { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; }
+.p-scheduled-dot { fill: var(--moxi-text); }
+.p-idle { fill: none; stroke: var(--moxi-text-dim); stroke-width: 1.5; }
+.p-held { fill: var(--moxi-text-dim); }
+.p-off { fill: none; stroke: var(--moxi-text-faint); stroke-width: 1.4; stroke-dasharray: 1.4 1.6; }
 
 /* The motion drawn round a marker: a pulsing ring while it moves, a still dashed ring and
    a pause sign while it is stalled. With reduced motion the moving ring holds still. */
@@ -103,6 +117,10 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .wide-in { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding-right: 6px;
            overflow: hidden; white-space: nowrap; font-size: 13px; color: var(--moxi-text-dim);
            background: var(--moxi-rail-bg, var(--moxi-bg)); }
+
+/* A plain mark: the shape alone, 11 px, inline. */
+.plain { display: inline-flex; }
+.plain svg { display: block; width: 11px; height: 11px; overflow: visible; }
 
 /* A small rail: 11 px markers, a 7 px stretch of line before each, nothing else. */
 .small .before, .small .after { position: static; flex: none; width: 7px; border-top-width: 1px; }
@@ -143,7 +161,7 @@ const RAIL_CSS = `
 
 /** The shapes of each state's marker, drawn in a 16 by 16 box: an element, its
  * attributes, and the class that colours it. */
-const SHAPES: Readonly<Record<MarkState, ReadonlyArray<readonly [string, Record<string, string>, string]>>> = {
+export const SHAPES: Readonly<Record<MarkState, ReadonlyArray<readonly [string, Record<string, string>, string]>>> = {
   done: [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-done"]],
   none: [["rect", { x: "4", y: "7", width: "8", height: "2", rx: "1" }, "p-none"]],
   yours: [["path", { d: "M8 1.5 14.5 8 8 14.5 1.5 8Z" }, "p-yours"]],
@@ -154,6 +172,14 @@ const SHAPES: Readonly<Record<MarkState, ReadonlyArray<readonly [string, Record<
   todo: [["circle", { cx: "8", cy: "8", r: "3.4" }, "p-todo"]],
   child: [["rect", { x: "3", y: "3", width: "10", height: "10", rx: "2" }, "p-child"],
           ["circle", { cx: "8", cy: "8", r: "1.8" }, "p-child-dot"]],
+  running: [["circle", { cx: "8", cy: "8", r: "6.6" }, "p-running-ring"],
+            ["circle", { cx: "8", cy: "8", r: "4.4" }, "p-running"]],
+  scheduled: [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-scheduled"],
+              ["circle", { cx: "8", cy: "8", r: "2" }, "p-scheduled-dot"]],
+  idle: [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-idle"]],
+  held: [["rect", { x: "3.6", y: "2.8", width: "3", height: "10.4", rx: "1" }, "p-held"],
+         ["rect", { x: "9.4", y: "2.8", width: "3", height: "10.4", rx: "1" }, "p-held"]],
+  off: [["circle", { cx: "8", cy: "8", r: "5.5" }, "p-off"]],
 };
 
 /** What each motion draws round its marker, in the marker's 16 by 16 box: the ring, past
@@ -297,6 +323,10 @@ export function defineRail(): void {
       };
       const wide = this.hasAttribute("wide");
       const state = wide ? null : stateOf(get("state"));
+      if (this.hasAttribute("plain")) {
+        this.#renderPlain(state);
+        return;
+      }
       const motion = state === null ? null : motionOf((name) => this.hasAttribute(name));
       this.#setStates(small, vertical);
 
@@ -307,6 +337,7 @@ export function defineRail(): void {
       if (vertical) classes.push("vertical");
       if (this.hasAttribute("open")) classes.push("open");
       this.#cell.className = classes.join(" ");
+      this.#cell.removeAttribute("aria-hidden");
       this.#before.className = stretchClass("before", line.before);
       this.#after.className = stretchClass("after", line.after);
       this.#before.hidden = line.before === null;
@@ -318,7 +349,7 @@ export function defineRail(): void {
       if (state === null) {
         this.#mk = null;
       } else {
-        const pressable = !small && !this.hasAttribute("quiet");
+        const pressable = markForm((name) => this.hasAttribute(name), small) === "button";
         const tag = pressable ? "button" : "span";
         if (this.#mk === null || this.#mk.localName !== tag) {
           this.#mk = document.createElement(tag);
@@ -369,6 +400,16 @@ export function defineRail(): void {
       // Put back only what changed, so a focused marker keeps the focus.
       const now = [...this.#cell.childNodes];
       if (now.length !== parts.length || parts.some((node, i) => now[i] !== node)) this.#cell.replaceChildren(...parts);
+    }
+
+    /** A plain mark: its state's shape alone, no motion, hidden from assistive tech, or
+     * nothing for a mark with no state. */
+    #renderPlain(state: MarkState | null): void {
+      this.#setStates(false, false);
+      this.#mk = null;
+      this.#cell.className = state === null ? "plain" : `plain s-${state}`;
+      this.#cell.setAttribute("aria-hidden", "true");
+      this.#cell.replaceChildren(...(state === null ? [] : [shape(state, null)]));
     }
   }
 

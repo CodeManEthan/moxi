@@ -2529,7 +2529,7 @@ class Endpoint:
     def chat(self, since: int = 0) -> dict[str, Any]:
         """Read an ACP host's in-memory chat after ``since``."""
         read = getattr(self.harness, "chat", None)
-        return read(since) if read is not None else {"items": [], "cursor": 0}
+        return read(since) if read is not None else {"items": [], "cursor": 0, "more": False}
 
     def options(self) -> list[dict[str, Any]]:
         read = getattr(self.harness, "options", None)

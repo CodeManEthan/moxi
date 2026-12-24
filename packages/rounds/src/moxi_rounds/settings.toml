@@ -417,7 +417,7 @@ line = "Globs of ignored files rounds may remove with a build's worktree. Any ot
 [defaults.batches_at_once]
 type = "int"
 default = 1
-doc = "How many batches a project's merge queue may run at once by stacking each new batch on the newest candidate. A whole number, at least 1. At 1, batches run one at a time. Source groups rebuilt from an ended batch run by their own rule and do not count against this limit."
+doc = "How many batches a project's merge queue may run at once by stacking each new batch on the newest candidate. A whole number, at least 1. At 1, batches run one at a time. Source groups rebuilt from an ended batch run by their own rule and do not count against this limit. While a carry's check runs, a new batch is built on the commit the target will be at once the batches before it have landed, and the limit counts only the batches whose deciding jobs still run: one that reads green, or is red past its rerun with its failures listed, does not count, though it may still hold CI runners for jobs that gate nothing."
 read = "use"
 label = "Merge-queue batches that may run at once"
 line = "At least 1. At 1, batches run one at a time."

@@ -10,11 +10,11 @@ Run from the repository's root as
 [--ignore PATH]` to print what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check under a memory
 cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
-the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
-check` with the same arguments. A bad worker count or figure stops it there. Where no
-scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux, CI, no systemd user manager
-with the memory controller) the steps run in place, and the summary's memory field says
-why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
+the scope and watches it, and the steps below run in the scope, as
+`python -P -m moxi_dev check` with the same arguments. A bad worker count or figure
+stops it there. Where no scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux,
+CI, no systemd user manager with the memory controller) the steps run in place, and
+the summary's memory field says why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
 caller started sweeps what test runs left (`moxi_dev.temp.sweep`): quietly when the
 check printed its own summary, else with its line before the outer's summary or its
 signal. Which cap the outer starts follows `moxi_dev.scope.choose`: the skip rules hold
@@ -62,6 +62,10 @@ package name stops it there, before any step runs. Then, in order:
    Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
    source formats a moment through the core or ui formatter, or carries an `MX7`
    reason or a matching pending row.
+   Then the starts step (`moxi_dev.starts`): every shipped Python file starts a helper
+   Python with `-P` or `-I`, so it runs the same from every folder, and makes no process
+   pool, or carries an `MX8` reason. Each hit is printed as `path:line: starts: ...`, with
+   the fix.
    Then the read step (`moxi_dev.reads`): no package names another member it doesn't
    declare. Every member's `.py` files are read for a dynamic import, a module-level
    `pytest_plugins`, a `moxi.modules` load, a child's script, another member's folder
@@ -238,8 +242,8 @@ package name stops it there, before any step runs. Then, in order:
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
    none`), the lock, tag, reference, name, Ruff, release, pronoun, machine-text,
-   shown-time, stamp, web, sync and lint results, each package's tests and seconds (and
-   `without its browser tests` where
+   shown-time, read, stamp, web, sync, starts and lint results, each package's tests and
+   seconds (and `without its browser tests` where
    Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
@@ -258,8 +262,8 @@ package name stops it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, release, pronoun, machine-text, shown-time and read
-steps all run even when one before them failed, as do each package's lint and each package's
+The tags, references, names, Ruff, release, pronoun, machine-text, shown-time, starts and
+read steps all run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
 check stops before the packages' steps`, and when a package's lint failed it stops before
@@ -339,12 +343,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
-from moxi import config, proc
+from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs,
-               ruff_check, scope, stamp, temp, times)
+from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, reads, refs,
+               ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -697,12 +701,26 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
     return [package for package in packages if package.dist in picked]
 
 
-def _git(root: Path, *args: str) -> str:
-    # git writes paths in UTF-8 on every system; Windows's locale encoding is another.
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
-    if proc.returncode != 0:
-        raise CheckError(f"git {' '.join(args)}: {proc.stderr.strip()}")
-    return proc.stdout
+class GitError(CheckError):
+    """A git call that wasn't `ok`; `answer` says whether git said no, found no repository
+    or gave no answer."""
+
+    def __init__(self, message: str, answer: git.Answer) -> None:
+        super().__init__(message)
+        self.answer = answer
+
+
+def _git(root: Path, *args: str, tell_no_repo: bool = False) -> str:
+    def refusal(answer: git.Answer) -> GitError:
+        return GitError(f"git {' '.join(args)}: {gitcalls.words(answer)}", answer)
+
+    return gitcalls.read(root, *args, refusal=refusal, tell_no_repo=tell_no_repo).text
+
+
+def checkout_top(root: Path) -> Path:
+    """The top of the git checkout `root` is in. GitError when git names none, its
+    answer's state `NO_REPO` when `root` is in no repository."""
+    return Path(_git(root, "rev-parse", "--show-toplevel", tell_no_repo=True).strip())
 
 
 def _names(output: str) -> list[str]:
@@ -713,7 +731,9 @@ def fork_point(root: Path, base: str = "main") -> str:
     """The commit where HEAD left `base`."""
     try:
         return _git(root, "merge-base", base, "HEAD").strip()
-    except CheckError as exc:
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
 
@@ -722,7 +742,9 @@ def target_commit(root: Path, base: str = "main") -> str | None:
     """The commit at the tip of `base`, or None when it names no commit here."""
     try:
         return _git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip()
-    except CheckError:
+    except GitError as exc:
+        if not exc.answer.answered:
+            raise
         return None
 
 
@@ -865,6 +887,7 @@ STATIC_STEPS = (
     "pronouns",
     "machine",
     "times",
+    "starts",
     "reads",
 )
 
@@ -946,7 +969,7 @@ def chromium_probe(python: Path, env: Mapping[str, str]) -> str | None:
     """Start and close Playwright's Chromium with `python`: None when it starts, else
     one line saying why it can't."""
     try:
-        done = subprocess.run([str(python), "-c", CHROMIUM_PROBE], env=dict(env),
+        done = subprocess.run([str(python), "-P", "-c", CHROMIUM_PROBE], env=dict(env),
                               capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return "it did not start within 120 s"
@@ -971,6 +994,7 @@ class Result:
     pronouns: str = "not run"
     machine: str = "not run"
     shown_times: str = "not run"
+    starts: str = "not run"
     reads: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
@@ -1064,7 +1088,7 @@ class Result:
                 f"release {self.release} | pronouns {self.pronouns} | "
                 f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
-                f"web {self.web} | sync {self.sync} | "
+                f"web {self.web} | sync {self.sync} | starts {self.starts} | "
                 f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
@@ -1404,6 +1428,7 @@ class _Steps:
             "refs": self.references,
             "release": self.release,
             "ruff": self.ruff,
+            "starts": self.starts,
             "tags": self.tags,
             "times": self.times,
         }
@@ -1631,7 +1656,7 @@ class _Steps:
 
         try:
             hits = tags.scan(self.root)
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the tag check could not list the files ({exc})") from exc
         for hit in hits:
             print(f"moxi-dev check: {hit}", flush=True)
@@ -1644,18 +1669,19 @@ class _Steps:
         here is older than the base."""
         if self.target is not None:
             tip = target_commit(self.root, self.target)
-            left = None
+            left, why = None, "names no commit here"
             if tip is not None:
-                with contextlib.suppress(CheckError):
-                    left = fork_point(self.root, tip)
-            if tip is None:
-                why = "names no commit here"
-            elif left is None:
-                why = "shares no history with HEAD here"
-            elif left != fork and _git(self.root, "merge-base", left, fork).strip() == left:
+                try:
+                    left = _git(self.root, "merge-base", tip, "HEAD").strip()
+                except GitError as exc:
+                    if not exc.answer.answered:
+                        raise
+                    why = ("shares no history with HEAD here" if exc.answer.code == 1 else
+                           f"can't be compared with HEAD here ({exc.answer.said})")
+            if left is not None:
+                if left == fork or _git(self.root, "merge-base", left, fork).strip() != left:
+                    return tip, left
                 why = "is older here than --base"
-            else:
-                return tip, left
             print(f"moxi-dev check: --target {self.target} {why}, so CHANGELOG lines are "
                   f"compared with --base {self.base} instead; a release cut on the target "
                   f"since then is not seen", flush=True)
@@ -1714,6 +1740,16 @@ class _Steps:
         for hit in hits:
             print(f"moxi-dev check: {hit}", flush=True)
         self.result.shown_times = "fail" if hits else "pass"
+        return not hits
+
+    def starts(self) -> bool:
+        try:
+            hits = starts.scan(self.root)
+        except OSError as exc:
+            raise CheckError(f"the starts step could not read the tree ({exc})") from exc
+        for hit in hits:
+            print(f"moxi-dev check: {hit}", flush=True)
+        self.result.starts = "fail" if hits else "pass"
         return not hits
 
     def reads(self) -> bool:
@@ -1899,16 +1935,16 @@ def _parser() -> argparse.ArgumentParser:
                              "folder; give it once for each file")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, "
-                             "release, pronoun, machine-text, shown-time and read steps, "
-                             "over the whole repository")
+                             "release, pronoun, machine-text, shown-time, starts and read "
+                             "steps, over the whole repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
     parser.add_argument("--ignore", metavar="PATH", action="append", default=[],
                         help="with --pick, leave this changed path out of the pick, as "
                              "git names it from the root; may be given more than once")
-    parser.add_argument("--only", choices=("refs", "names", "ruff", "pronouns", "machine",
-                                           "times", "lint"),
+    parser.add_argument("--only", choices=("refs", "names", "ruff", "pronouns",
+                                           "machine", "times", "starts", "lint"),
                         help="run only this whole-tree code check, or with lint only the "
                              "packages' import rules (import-linter and deptry), after "
                              "syncing the check's environment")
@@ -1953,7 +1989,8 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     """Run one whole-tree code check and print its selected findings."""
     scanner = {"refs": refs.scan, "names": naming.scan, "ruff": ruff_check.scan,
                "pronouns": pronouns.scan,
-               "machine": machine_text.scan, "times": times.scan}[step]
+               "machine": machine_text.scan, "times": times.scan,
+               "starts": starts.scan}[step]
     try:
         hits = scanner(root)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -2071,9 +2108,10 @@ def main(argv: list[str]) -> int:
         if capped is not None:
             return capped
     try:
-        root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-    except CheckError as exc:
-        print(f"moxi-dev check: not in a git checkout ({exc})", file=sys.stderr)
+        root = checkout_top(Path.cwd())
+    except GitError as exc:
+        why = f"not in a git checkout ({exc})" if exc.answer.state == git.NO_REPO else exc
+        print(f"moxi-dev check: {why}", file=sys.stderr)
         result = Result(code=2)
         print(result.line(), flush=True)
         return result.code
@@ -2116,7 +2154,7 @@ def _static_outer(argv: Sequence[str]) -> int | None:
         return None
     cap = proc.Cap(policy.static_max_mib, group=scope.run_group(held), kind="run",
                    name="static")
-    child = proc.spawn([sys.executable, "-m", "moxi_dev", "check", *argv],
+    child = proc.spawn([sys.executable, "-P", "-m", "moxi_dev", "check", *argv],
                        lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=cap)
     if isinstance(child, int):
         raise RuntimeError("a non-detached capped start returned no child")
@@ -2169,7 +2207,7 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     if warning:
         _say(f"moxi-dev check: {warning}")
     outer = scope.Outer(kind="check",
-                        command=[sys.executable, "-m", "moxi_dev", "check", *argv],
+                        command=[sys.executable, "-P", "-m", "moxi_dev", "check", *argv],
                         found=found, host=host, system=system,
                         description=f"moxi-dev check in {root}", plan=plan, say=_say)
     try:

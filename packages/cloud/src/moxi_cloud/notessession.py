@@ -40,7 +40,7 @@ def staging_dir(env=None) -> Path:
 
 
 def _repo_of(path: str) -> str | None:
-    from . import github
+    from moxi import github
     url = git.origin(path)
     return github.repo_of_remote(url) if url else None
 
