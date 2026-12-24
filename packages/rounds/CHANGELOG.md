@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A build report's `[[switch]]` row that changes the `how` of a switch on record, by
+  its id or by the key of an open switch, no longer replaces it unseen. `moxi rounds
+  verdict` still records the verdict, and names the switch with the old and the new
+  text and the `moxi rounds switch ROUND N<n> --how TEXT` that puts the old one back,
+  quoted for the platform's shell; the same text, or a difference in white space alone,
+  says nothing. `moxi rounds show` gives the earlier text and the report under an open
+  switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
+  the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
+
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs
