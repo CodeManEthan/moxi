@@ -14,7 +14,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import connector
-from moxi_comms import chat_redaction, machine_line
+from moxi_comms import chat_redaction, envelope, machine_line
 from moxi_comms.client import DaemonError, DaemonOffline, DaemonTimeout
 from moxi_comms.connector import mail, tools as tools_mod
 from moxi_comms.connector.link import Link
@@ -693,7 +693,8 @@ def test_paging_alone_shows_every_long_text_and_its_question_whole(rig, link, ar
             break
         for mid in shown:
             if mid in ids:
-                whole[mid] = texts[ids.index(mid)] in text
+                framed = "\n".join(envelope.body(texts[ids.index(mid)]))
+                whole[mid] = f"{framed}\nEnd of msg {mid}." in text
     assert whole == dict.fromkeys(ids, True)
 
 

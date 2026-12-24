@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The chat tools' answers set out each message as the session's mail does: in the text
+  of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
+  text is indented two spaces on every line, whatever line breaks it holds, and ends
+  with `End of msg <id>.` at the left margin. Names, tiers and harnesses from the roster,
+  and a quoted ask's first line, stay on one line. The structured value is unchanged.
 - `moxi comms history NAME` and the session's `history` tool read a long record quickly
   for a name with few messages or none: a message that can't be the name's is passed
   over before it is parsed or its author looked up, and only the part of the record the

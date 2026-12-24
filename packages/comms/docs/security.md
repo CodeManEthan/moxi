@@ -170,6 +170,13 @@ U+001C to U+001E, U+0085, U+2028 and U+2029. comms' own lines start at column ze
 and a body can never reach column zero, so a frame line forged inside a body shows up
 indented. The rule a model is taught is that only the left margin is comms speaking.
 
+This covers the chat tools too. In the text part of `check_messages`, `send_and_wait`
+and `send` (the reply, and the late replies and urgent mail put first), each message is a
+heading at the left margin, its text indented two spaces line by line, and `End of msg
+<id>.` at the margin. A sender's name, a roster row's tier and harness, and an ask's first
+line quoted in a note are held to one line. The structured value keeps the text as the
+sender wrote it, with control and format characters removed.
+
 `moxi comms whois` cards are read the same way: a card is its holder's own claim, budgeted
 and rendered in the same envelope, and never a source of authority.
 
