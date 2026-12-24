@@ -56,6 +56,7 @@ def test_install_with_the_loadout_dir_gone_changes_nothing_and_says_what_to_do(l
     assert "moxi config set loadout source DIR" in text
     assert "mount it" in text
     assert f"create an empty {lo / 'loadout.toml'}" in text
+    assert "nothing listed" not in text
 
 
 def test_a_loadout_dir_without_its_manifest_refuses_too(lo):

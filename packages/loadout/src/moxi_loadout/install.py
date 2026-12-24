@@ -142,6 +142,8 @@ class Outcome:
             out.append(STRAYS_HEADING)
             out += [f"  {s.path}" for s in self.strays]
         out += [f"note: {n}" for n in self.notes]
+        if self.code and self.lines and not self.rows:
+            return out  # it stopped before it had rows; a count would read as an empty manifest
         counts: dict[str, int] = {}
         for r in self.rows:
             counts[r.state] = counts.get(r.state, 0) + 1
