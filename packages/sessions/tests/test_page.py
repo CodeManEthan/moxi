@@ -26,7 +26,8 @@ import pytest
 
 from moxi import modules
 from moxi_sessions import page, pagehandlers
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, research_pair
+from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb, helper_run,
+                                   research_pair)
 from moxi_sessions.testing.claude import usage
 
 from conftest import write_config
@@ -208,7 +209,7 @@ def test_the_page_declares_ten_reads_and_one_gateway_read():
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -279,7 +280,7 @@ def test_the_announcement_declares_the_page_the_window_block_and_both_facts():
     assert set(attrs) == {"harness", "session", "agent"}
     assert attrs["harness"] == {"type": "enum",
                                 "values": ["claude", "codex", "opencode", "muse", "grok",
-                                           "antigravity", "pi"],
+                                           "antigravity", "pi", "copilot"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -336,7 +337,8 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     assert body["shape"] == 1 and body["harness"] == "claude"
     assert body["harness_names"] == {
         "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
-        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi"}
+        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity", "pi": "Pi",
+        "copilot": "Copilot CLI"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"
@@ -603,6 +605,27 @@ def test_a_claude_subagent_is_listed_and_opened_under_its_session(roots):
     assert opened["agent"] == "a0190b0000000001" and opened["path"] == str(sub.path)
     assert _texts(opened) == ["look into it", "found it"]
     assert all(r["agent_id"] == "a0190b0000000001" for r in opened["records"])
+
+
+def test_a_copilot_helper_and_its_own_helper_are_listed_and_opened_under_the_session(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot"))
+    session, wrote = helper_run(tmp_path / "copilot" / "session-state")
+    kid, grand = wrote["agents"]["kid"], wrote["agents"]["grand"]
+    body = listing("copilot", session.session_id)
+    assert body["state"] == "listed" and body["unreadable_parts"] == []
+    assert [(e["agent_id"], e["parent_agent_id"], e["route"]) for e in body["entries"]] == [
+        (kid, None, f"copilot/{session.session_id}/{kid}"),
+        (grand, kid, f"copilot/{session.session_id}/{grand}")]
+    assert {e["path"] for e in body["entries"]} == {str(session.path)}
+    assert _texts(window("copilot", session.session_id)) == ["Start the helpers.", "started"]
+    for agent, said in ((kid, ["do kid", "kid done"]), (grand, ["do grand", "grand done"])):
+        opened = window("copilot", session.session_id, f"&agent={agent}")
+        assert opened["agent"] == agent and opened["path"] == str(session.path)
+        assert _texts(opened) == said
+        assert all(r["agent_id"] == agent for r in opened["records"])
+    said = refused("/api/window", f"harness=copilot&session={session.session_id}&agent=a99")
+    assert f"session {session.session_id} has no subagent a99" in said
 
 
 def test_a_subagent_the_session_does_not_hold_is_refused(roots):

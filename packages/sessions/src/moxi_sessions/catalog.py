@@ -23,6 +23,8 @@ details a list shows of one.
   since Grok ties it in the top session's folder).
 * Muse Code: each session, with the number of helpers its file binds that have a file.
 * Pi: each session, with no subagents.
+* Copilot: each session, with its helpers not counted (`subagents` None): their lines are
+  in the session's own file, which a gather doesn't open.
 
 Entries are ordered by their last change, newest first, then by harness and session id
 (`Entry.order`). One gather runs at a time, callers that arrive meanwhile take its result,
@@ -58,7 +60,8 @@ the entry's byte (`_bounded`), and one whose entry no longer checks out reads no
 `Details`. A fact that was not read is None; nothing is filled in for it.
 
 * From the head of the file (`Head`; an OpenCode session's come from its row): `folder`,
-  `started`, `by_program` and, for Claude Code, the name its first lines give.
+  `started`, `by_program` and, for Claude Code, the name its first lines give, for
+  Copilot the name its `workspace.yaml` gives.
   `by_program` is True where a Claude head's `entrypoint` was read and starts with `sdk`,
   False where it was read and does not (a person started the session), and None where
   it was not read and for every Codex and OpenCode session: a session is listed with the
@@ -175,8 +178,8 @@ from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
-                    UNKNOWN, Marker, Message, Request)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+                    PI, UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
 from .source import (ARCHIVE, CLOUD, LIVE, Source, claude_header, claude_named_head, codex_head,
@@ -331,7 +334,8 @@ class Head:
     * `started`: when it started, in epoch seconds.
     * `by_program`: True where a Claude head's `entrypoint` starts with `sdk`, False
       where it is another value, None where it was not read and for the other harnesses.
-    * `name`: the name a Claude file's first lines give the session.
+    * `name`: the name a Claude file's first lines give the session, or a Copilot
+      session's `workspace.yaml` (`copilot.workspace_name`).
     * `spawn`: a Codex rollout's spawn link (`Header.spawn`): None for a thread no thread
       spawned, `UNKNOWN` where line 1 was not read. None for the other harnesses.
     * `dev`, `ino`, `size`: the file the head was read from and its size then; None for an
@@ -375,8 +379,10 @@ class Details:
     * `folder`, `started`, `by_program`: the head's (`Head`).
     * `name`: a name the person or a launcher gave the session in the harness: the newest
       `custom` title marker in the last turn, else the head's name. A title Claude Code
-      made up is not a name. None for Codex, which writes no title, and for OpenCode,
-      whose title does not say who wrote it.
+      made up is not a name. A Copilot session's is the head's: the name its
+      `workspace.yaml` gives, as Copilot names the session, whether Copilot or the person
+      chose it. None for Codex, which writes no title, and for OpenCode, whose title does
+      not say who wrote it.
     * `model`: the newest model the last turn names, Claude Code's `<synthetic>` left out.
     * `activity`: the newest message of the last turn that is a user message with text or
       the model's reply, its text cut to `ACTIVITY_BYTES` bytes at a character boundary.
@@ -508,9 +514,11 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI, COPILOT):
                 header = file_header(source, fh, end)
                 name, spawn, settled = None, None, True
+                if source.harness == COPILOT and isinstance(header.title, str):
+                    name = header.title
             else:
                 raise ValueError(f"{source.harness!r} is not a harness sessions reads")
     except (OSError, Unreadable):
@@ -922,9 +930,9 @@ _AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
 #: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
 #: own the Codex call because it also returns the count of unopened compressed rollouts.
 GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
-             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi"}
+             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi", COPILOT: "copilot"}
 SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
-                 GROK: None, ANTIGRAVITY: None, PI: None}
+                 GROK: None, ANTIGRAVITY: None, PI: None, COPILOT: None}
 
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
@@ -1566,6 +1574,9 @@ class Catalog:
                     root_entries = _antigravity_entries(listing)
                 elif harness in (MUSE, GROK, PI):
                     root_entries = _grok_entries(listing)
+                elif harness == COPILOT:
+                    root_entries = [_entry(listed, None) for listed in listing
+                                    if listed.kind == "main"]
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")
                 # Within one root, newest file wins; across roots, earlier root shadows later.
@@ -1721,6 +1732,8 @@ class Catalog:
         name = None
         if entry.harness == CLAUDE:
             name = self._name(entry) or head.name
+        elif entry.harness == COPILOT:
+            name = head.name
         return Facts(name=name, work_dir=head.work_dir, started=head.started)
 
     # -- the details ------------------------------------------------------------------------
@@ -1919,7 +1932,8 @@ class Catalog:
         kept = self._prompt(entry, program=head.by_program)
         return Details(work_dir=head.work_dir, started=head.started,
                        by_program=head.by_program,
-                       name=(tail.name or head.name) if entry.harness == CLAUDE else None,
+                       name=((tail.name or head.name) if entry.harness == CLAUDE
+                             else head.name if entry.harness == COPILOT else None),
                        model=tail.model, activity=tail.activity,
                        prompt=None if kept is None else kept.prompt,
                        prompts=None if kept is None else kept.prompts)
