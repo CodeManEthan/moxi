@@ -1564,9 +1564,11 @@ def _mark(args, out) -> int:
     from . import marking, questions
 
     if args.hold:
+        # A project's park names no stage; a round's names one.
+        stage = args.id or ("B<n>" if "/" in args.target else None)
+        named = " ".join([args.target, *([stage] if stage else [])])
         raise BadArgument("the mark is now --park",
-                          f"{args.prog} mark {args.target} {args.id or 'B<n>'} --park "
-                          "--record PTR")
+                          f"{args.prog} mark {named} --park --record PTR")
     if args.park or args.release:
         return _mark_park(args, out)
     if any(value is not None for value in (args.kind, args.level, args.rank,

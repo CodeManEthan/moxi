@@ -38,8 +38,9 @@ Beside them, a change of a build's urgency level, by a lead or the operator, wit
   after the guards a commission runs (`kind_guards`), with one `build.level` line. A level
   that asks puts its question first (`level_asks`). A member waiting in the merge queue is
   moved in the same call, with a queue `level` event. A build taken out of the level
-  that never runs starts its repo's lander where none runs (`lander.ensure`), and one
-  whose stage a park mark covers gets the stage's `released` mark in the same write.
+  that never runs starts its repo's lander where none runs (`lander.ensure`). A kind or
+  level that runs, set on a build whose stage a park mark covers, writes the stage's
+  `released` mark in the same write; a rank alone leaves the mark as it is.
 """
 
 from __future__ import annotations
@@ -662,7 +663,9 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         if line is not None:
             entries.append(write.Entry(levels.LEVEL, line, log=write.ROUND))
         runs = None if line is None else line["as_set"].get("runs")
-        if parking == RELEASE or (runs not in (None, on_hold.NEVER) and read["covered"]):
+        moved = kind is not None or level is not None
+        if parking == RELEASE or (moved and runs not in (None, on_hold.NEVER)
+                                  and read["covered"]):
             mark = _park_entry(read["own"], stage, state.RELEASED, record, reason,
                                log=write.ROUND)
             if mark is not None:

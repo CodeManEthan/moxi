@@ -492,8 +492,17 @@ def test_hold_is_refused_naming_park(rounds, capsys):
     err = capsys.readouterr().err
     assert "the mark is now --park" in err
     assert f"moxi rounds mark {ROUND} B1 --park --record PTR" in err
+    mark(ROUND, "--hold", code=2)
+    assert f"moxi rounds mark {ROUND} B<n> --park --record PTR" in capsys.readouterr().err
     mark("proj-a", "--hold", code=2)
     assert not log.project_log(rounds).exists()
+
+    # The line printed for a project is one the verb takes as it is.
+    err = capsys.readouterr().err
+    fix = re.search(r"moxi rounds mark (.*) --park --record PTR", err)
+    assert fix is not None and fix.group(1) == "proj-a"
+    mark(*fix.group(1).split(), "--park")
+    assert held(rounds, "B1") == ("project", PTR)
 
 
 def test_a_stage_parked_by_its_level_reads_so_in_next_the_list_and_show(built, capsys):

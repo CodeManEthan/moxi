@@ -921,7 +921,8 @@ at its kind's level, or, for a build with no kind, at the level it had before th
 (the plain level when it had none), counting an answer the operator gave meanwhile to a
 level question it waited for. A build whose kind gives the level that never runs is
 released only by `--kind` or `--level`. `--level` or `--kind` to a level that runs, on a
-stage a park mark still covers, writes the stage's `released` mark in the same write.
+stage a park mark still covers, writes the stage's `released` mark in the same write;
+`--rank` alone leaves the mark as it is.
 Every mark that takes a build out of the level that never runs starts its repo's lander
 where none runs. A build parked inside a running batch lands with it if the batch reads
 green; `mark` names `moxi rounds finish ROUND B<n> --leave` to take it out now. A stage

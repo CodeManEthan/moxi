@@ -460,6 +460,35 @@ def test_a_level_that_runs_on_a_stage_its_mark_covers_writes_its_released_mark(
     assert parked_marks(round_log)[-1] == ("B1", "released", None, "a reason")
 
 
+def hold_of(round_log, stage: str = "B1"):
+    """What `on_hold.of` reads for `stage`, from the round's log and its project's."""
+    from moxi_rounds import on_hold, state
+
+    project = log.project_log(round_log.parent.parent)
+    return on_hold.of(read_state(round_log),
+                      state.fold(log.read(project)) if project.exists() else None, stage)
+
+
+@pytest.mark.parametrize("whose", ["project", "stage"])
+def test_a_rank_alone_on_a_stage_a_park_mark_covers_leaves_the_mark(
+        ready, round_log, whose):
+    ready()
+    if whose == "project":
+        marking.set_hold("proj-a", held=True, record="comms:66", by="lead")
+    else:
+        log.append(round_log, "stage.parked", {"stage": "B1", "state": "parked",
+                                               "record": "comms:66"}, by="lead")
+    before = parked_marks(round_log)
+    mark(rank="3")
+    assert lines(round_log)[-1]["rank"] == 3
+    assert parked_marks(round_log) == before
+    found = hold_of(round_log)
+    assert (found.whose, found.record) == (whose, "comms:66")
+    mark(rank="2", level="low")
+    assert parked_marks(round_log)[-1] == ("B1", "released", None, "a reason")
+    assert hold_of(round_log) is None
+
+
 def test_a_mark_out_of_the_never_level_starts_the_lander_and_one_in_a_batch_names_leave(
         ready, round_log, capsys, monkeypatch):
     from moxi_rounds import lander

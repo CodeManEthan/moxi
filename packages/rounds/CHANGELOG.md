@@ -8,9 +8,10 @@
   with a line naming `--park`. A stage with an open build is parked by its level (the
   level that never runs), which `on_hold`'s read, `next`, the list and `show` now name
   (`level parked`); its release puts it back at its kind's level, or the level it had
-  before. A mark that takes a build out of that level starts its repo's lander, one on a
-  stage a park mark covers writes the stage's `released` mark, and a build parked in a
-  running batch is told `finish --leave`. `build_levels` gives the level that never runs
+  before. A mark that takes a build out of that level starts its repo's lander, a kind
+  or level that runs on a stage a park mark covers writes the stage's `released` mark (a
+  rank alone leaves the mark), and a build parked in a running batch is told `finish
+  --leave`. `build_levels` gives the level that never runs
   for a stage with no open build that a park mark covers. The index is derived again.
 
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
