@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
+  with the same arguments, results and exceptions. A git in the current folder is never
+  started on Windows, and a background process opens no console window for each one there.
+  The read of `core.sshCommand` before a command that reaches a remote now counts toward
+  that command's time limit, and when git doesn't answer it the command isn't started,
+  where before it went on in ssh's batch mode without the repo's own ssh.
 - The committer no longer stops on a tracked folder replaced by a link, or on a pass with
   tens of thousands of new files. Tracked paths under a folder that is now a link (or a
   junction) leave the pass's index, with nothing on disk touched or followed, so the

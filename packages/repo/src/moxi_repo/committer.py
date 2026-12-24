@@ -1904,7 +1904,7 @@ def _pre_push(trace: Path) -> int | str | None:
         text = trace.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    top, child, out = None, None, None
+    push, child, out = None, None, None
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -1912,15 +1912,15 @@ def _pre_push(trace: Path) -> int | str | None:
             continue
         if not isinstance(event, dict):
             continue
-        # The push writes first; the hook's own git calls write under their own sids.
-        top = top or event.get("sid")
-        if event.get("sid") != top:
-            continue
-        if (event.get("event") == "child_start" and event.get("child_class") == "hook"
+        # Other gits write here too, under their own sids: the read of the user's ssh
+        # before the push, and what the hook runs, a push of its own included. The first
+        # pre-push hook started is the push's.
+        if (child is None and event.get("event") == "child_start"
+                and event.get("child_class") == "hook"
                 and event.get("hook_name") == "pre-push"):
-            child, out = event.get("child_id"), "killed"
-        elif event.get("event") == "child_exit" and child is not None \
-                and event.get("child_id") == child:
+            push, child, out = event.get("sid"), event.get("child_id"), "killed"
+        elif (event.get("event") == "child_exit" and child is not None
+                and (event.get("sid"), event.get("child_id")) == (push, child)):
             code = event.get("code")
             out = code if type(code) is int else None
     return out
