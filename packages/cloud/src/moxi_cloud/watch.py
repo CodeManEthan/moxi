@@ -509,7 +509,8 @@ def start_background(env=None, starter: str = "setup", cwd=None) -> bool:
     """Start the watcher detached (its own session) when none runs."""
     if watcher_running(env):
         return False
-    argv = [sys.executable, "-m", "moxi", "cloud", "watch", "--run", "--starter", starter]
+    argv = [sys.executable, "-P", "-m", "moxi", "cloud", "watch", "--run", "--starter",
+            starter]
     try:
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True,

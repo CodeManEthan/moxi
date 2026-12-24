@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
 - `session_guards.enabled`, off by default: `moxi cloud script` carries your guards
   into cloud sessions, with turns (interface 11), the guards' modules, the settings they
   name, your guard files, turns' `guards.run` and last `moxi turns cloud-hook enable`,
