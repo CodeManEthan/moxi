@@ -73,7 +73,11 @@ A write tool (`touched_files`) whose file is protected is refused.
 Antigravity's shell calls are `run_command` and the text `manage_task`'s `send_input`
 types into a shell already running, read in `sh` and, on Windows, PowerShell too
 (`EITHER_SHELL`). Its MCP calls all go through `call_mcp_tool`, whose server and tool stand
-in its input (`MCP_CALLS`).
+in its input (`MCP_CALLS`); its `Arguments`, an object or a JSON string holding one, is
+judged as the object, and a navigation on a server a profile is associated with whose
+`Arguments` is neither is refused. The agents a `run_workflow` script starts with `agent()`
+are main agents of agy's own, and agy runs Moxi's hook for their calls as for a subagent's,
+so they are judged here like any other.
 
 **A program run by name.** `judge_program(name, args, env=, cwd=)` judges one engine or
 driver run whose words are already split, as the PATH shims (`shim`) see it: the engine
@@ -261,6 +265,9 @@ CONFIG = (PREFIX + "`moxi config {verb} browsers` changes browsers' config, whic
 UNPLACED = (PREFIX + "this call is too long to check whole, and its `{name}` {what} "
             "{word}, which the guard can't place without reading all of it. Run it in "
             "parts.")
+UNREAD_ARGUMENTS = (PREFIX + "the `{key}` of this {what} isn't a JSON object, so the URL it "
+                    "opens can't be checked against profile {profile}'s sites. Give "
+                    "`{key}` as an object.")
 SCRIPT = (PREFIX + "this {name} runs the script {path}, which the guard can't read to "
           "check ({why}). Give the script in the call's own `Script`, or keep it under "
           "{limit} bytes.")
@@ -332,8 +339,19 @@ def decide(call, *, places: Places | None = None, policy=None,
         server, inner, given = (tool_input.get(server_key), tool_input.get(tool_key),
                                 tool_input.get(input_key))
         if not (isinstance(server, str) and isinstance(inner, str)
-                and inner.endswith(NAVIGATE_TOOLS) and isinstance(given, Mapping)):
+                and inner.endswith(NAVIGATE_TOOLS)):
             return None
+        if isinstance(given, str):
+            try:
+                given = json.loads(given)
+            except ValueError:
+                pass
+        if not isinstance(given, Mapping):
+            profile_name = (associations or {}).get(server)
+            if profile_name is None:
+                return None
+            return UNREAD_ARGUMENTS.format(what=f"{server}'s {inner}", key=input_key,
+                                           profile=profile_name)
         return _navigation(f"{server}'s {inner}", given, guarded, associations or {},
                            server=server, inner=inner)
     if (harness, tool) in SCRIPTS:

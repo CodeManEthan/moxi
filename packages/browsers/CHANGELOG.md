@@ -4,8 +4,10 @@
 
 - The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
   into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
-  `write_file` and `call_mcp_tool`, for the main agent and its subagents. An agent on
-  Antigravity may open a profile once turns says its session runs the guard.
+  `write_file` and `call_mcp_tool`, for the main agent, its subagents and the agents a
+  workflow's `agent()` starts. A `call_mcp_tool` whose `Arguments` is a JSON string is
+  judged as the object it holds. An agent on Antigravity may open a profile once turns
+  says its session runs the guard.
 - `moxi browsers shim`, a person act, writes PATH shims for `playwright-cli` and the
   Chrome and Chromium programs on PATH, and prints the line that puts their folder first.
   On Windows each is a copy of the new `moxi-browsers-shim` launcher.

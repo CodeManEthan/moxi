@@ -438,7 +438,8 @@ class AcpHost(Harness):
         """The ids of the guards this session runs, for a harness that runs turns' own hook:
         known only once that hook was heard from the session open now, and on the version
         its guard tool list was read from, since a tool a later version adds may reach no
-        guard; None otherwise."""
+        guard; None otherwise. A profile with no `guard_list_tested` has its version
+        unchecked: its guards are given on any version."""
         if self.guards is None or not isinstance(self.profile.hooks, HookPath):
             return None
         with self._lock:

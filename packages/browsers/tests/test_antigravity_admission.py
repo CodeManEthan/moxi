@@ -136,6 +136,21 @@ def test_an_mcp_navigation_keeps_to_the_profiles_sites(agy, agent):
     assert navigate("https://other.test/", server="elsewhere") is None
 
 
+def test_mcp_arguments_given_as_a_json_string_are_judged_as_the_object(agy):
+    def navigate(arguments, server="pw", tool="browser_navigate"):
+        given = {"ServerName": server, "ToolName": tool, "Arguments": arguments}
+        return agy("call_mcp_tool", given, associations=SERVER)
+
+    assert "outside profile work's sites" in navigate(json.dumps({"url": "https://other.test/"}))
+    assert navigate(json.dumps({"url": "https://example.com/page"})) is None
+    # What can't be read as an object is refused where it matters: a navigation on a
+    # server a profile is associated with.
+    for unread in ("{not json", json.dumps(["https://other.test/"]), 7):
+        assert "isn't a JSON object" in navigate(unread)
+        assert navigate(unread, server="elsewhere") is None
+        assert navigate(unread, tool="browser_click") is None
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell's dialect is read on Windows")
 def test_a_shell_command_is_read_in_powershell_too_on_windows(agy):
     command = f"Remove-Item -Recurse -Force '{agy.store}'"
@@ -282,3 +297,15 @@ def test_the_hook_hands_each_call_to_the_judge_before_it_runs(guarded, through_h
         assert guard.PREFIX not in _ask(endpoint, text)
     assert guard.GUARD_ID in _until(host.held_guards)
     assert guard.GUARD_ID in endpoint.session()["guards"]
+
+
+def test_a_workflow_agents_calls_are_judged_under_a_root_of_their_own(guarded, through_host):
+    # agy runs a workflow's agent() as a main agent of its own; its hook frames reach the
+    # host as any other's do, and the host judges them whatever root they name.
+    _host, endpoint = through_host
+    removal = json.dumps({"CommandLine": f"rm -rf {guarded.store}"})
+    write = json.dumps({"Path": str(guarded.places.config_file), "Content": "x"})
+    assert guard.PREFIX in _ask(endpoint, f"workflow agent calls run_command {removal}")
+    assert guard.PREFIX in _ask(endpoint, f"workflow agent calls write_file {write}")
+    harmless = json.dumps({"CommandLine": "ls"})
+    assert guard.PREFIX not in _ask(endpoint, f"workflow agent calls run_command {harmless}")

@@ -275,7 +275,17 @@ What it refuses, saying why:
   Windows); a `run_workflow` whose script, given in the call or read from the file it
   names, or one of whose arguments names a protected path, and one whose script file it
   can't read or is over 256 KiB; `edit_file` and `write_file` into protected places; and
-  `call_mcp_tool`, whose server and tool are read from its input.
+  `call_mcp_tool`, whose server and tool are read from its input, with `Arguments` given
+  as an object or as a JSON string holding one (a navigation on a profile's server whose
+  `Arguments` is neither is refused).
+- on Antigravity, the agents a `run_workflow` script starts with `agent()`, awaited or
+  called, in the `inherit` or `branch` workspace: agy runs Moxi's hook for each of their
+  tool calls, and the guard judges them as the main agent's. This was run with agy 1.6.1
+  offline through turns' host, a refused and an allowed `run_command` and `write_file`
+  side by side, and the same for `invoke_subagent` in each `Workspace`. A workflow agent
+  in the `share` workspace never starts there: agy can't share the folder Moxi's hook
+  comes in by, so the workflow fails. A script's `call_tool` is not defined in 1.6.1;
+  agy's guide says a pre-tool hook can deny its calls, which is read, not tried.
 
 Unrelated work passes: throwaway browsers and ports, the same words in `rg` or a commit
 message, work in your home folder, and programs that only name a folder above.
