@@ -226,7 +226,7 @@ def test_a_git_that_hangs_ends_the_run_with_that_reason(tmp_path, monkeypatch, c
     assert "not in a git worktree" not in err
 
 
-def test_only_a_folder_without_a_repository_is_said_to_be_outside_git(tmp_path, monkeypatch):
+def test_only_a_place_without_a_repository_is_said_to_be_outside_git(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve()))
     outside_dir = tmp_path / "outside"
     outside_dir.mkdir()
@@ -277,7 +277,7 @@ def test_a_machine_without_git_is_told_to_install_it(tmp_path, monkeypatch):
     assert said.fix == "install git, or use --no-tree"
 
 
-def test_the_directory_decides_the_worktree_not_the_shells_git_dir(tmp_path, monkeypatch):
+def test_the_place_given_decides_the_worktree_not_the_shells_git_dir(tmp_path, monkeypatch):
     repo = committed_repo(tmp_path, ["mine.txt"])
     other = tmp_path / "other"
     subprocess.run(["git", "init", "-q", str(other)], check=True)
