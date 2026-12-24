@@ -312,7 +312,7 @@ def test_an_ignored_file_is_no_progress(tmp_path, monkeypatch):
     assert job.runs[1]["end_work_tree"] == tree(work)
 
 
-def _folder(work: Path) -> dict[str, object]:
+def _what_is_seen(work: Path) -> dict[str, object]:
     """What a person or a build sees of `work`: its files, index, refs and status."""
     git_dir = Path(git(work, "rev-parse", "--absolute-git-dir"))
     return {"files": sorted((str(p.relative_to(work)), p.read_bytes())
@@ -335,9 +335,9 @@ def test_reading_the_work_tree_changes_nothing_but_adds_objects(tmp_path, monkey
     git(work, "add", "--", "staged.txt")
     (work / "staged.txt").write_bytes(b"staged, then changed\n")
     (work / "untracked.txt").write_bytes(b"untracked\n")
-    before = _folder(work)
+    before = _what_is_seen(work)
     found = tick.work_tree(str(work))
-    assert _folder(work) == before
+    assert _what_is_seen(work) == before
     assert list(temp.iterdir()) == []
     listed = git(work, "ls-tree", "-r", "--name-only", found).split("\n")
     assert listed == ["staged.txt", "start.txt", "untracked.txt"]
