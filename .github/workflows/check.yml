@@ -143,7 +143,7 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.base }}
           # The packages whose check drives a browser, in the workspace's order.
-          CHROMIUM: sessions turns cache comms usage moxi-dev launcher repo projects services ui loadout connector rounds statusline
+          CHROMIUM: sessions turns cache comms usage moxi-dev launcher repo projects services ui loadout connector rounds statusline browsers
           # The packages whose suites take longest, slowest first: the scoped matrix lists
           # them first.
           SCOPED_FIRST: rounds comms repo turns launcher
