@@ -49,6 +49,10 @@ opens a browser, takes a profile's mutex or writes a profile's state.
   every one is; `warn` naming each that isn't, with `moxi browsers record-network`, and
   a web route that can't be recorded, such as a full-tunnel VPN's; `off` with no
   profile.
+- shim: the PATH shims (`shim`). `off` with none written, naming `moxi browsers shim`;
+  `warn` when the shim folder isn't first on this process's PATH, with the line that puts
+  it there, or a shim's program has gone or it runs another install's Moxi, with the
+  command that writes them again; `ok` naming the shims and that a program run by its full path reaches none.
 - places: `ok` naming the account's config, state and data folders; `warn` naming each
   one this process's environment moves, with the fact that browsers doesn't use moved
   folders in this version and refuses acts and opens until the variables are unset.
@@ -381,6 +385,38 @@ def check_guard(places: Places, policy) -> Row:
                "on Codex not started by Moxi's launcher, can't open a profile")
 
 
+def check_shim(places: Places, policy) -> Row:
+    from . import shim
+
+    shim_dir = shim.shims_dir(places)
+    try:
+        mine = sorted(one for one in shim_dir.iterdir() if shim.ours(one))
+    except OSError:
+        mine = []
+    if not mine:
+        return Row(MODULE, "shim", "off", "no PATH shims are written",
+                   f"moxi browsers shim writes them: {PERSON_RUNS}")
+    names = sorted(one.stem if one.suffix.lower() == ".exe" else one.name for one in mine)
+    gone = [name for name in names if shim.real_program(name, shim_dir) is None]
+    stale = [one.name for one in mine if not shim.current(one)]
+    if gone or stale:
+        what = "; ".join(part for part in (
+            f"no program past the shim folder for {', '.join(gone)}" if gone else "",
+            f"{', '.join(stale)} no longer runs this install's Moxi" if stale else "")
+            if part)
+        return Row(MODULE, "shim", "warn", what,
+                   f"moxi browsers shim writes them again: {PERSON_RUNS}")
+    if not shim.first_on_path(shim_dir):
+        where, line = shim.path_lines(shim_dir)[0]
+        return Row(MODULE, "shim", "warn",
+                   f"the shims ({', '.join(names)}) are written, but {shim_dir} isn't first "
+                   "on this process's PATH, so they check nothing here",
+                   f"add to {where}: {line}")
+    return Row(MODULE, "shim", "ok",
+               f"{shim_dir} is first on PATH, with shims for {', '.join(names)}; a "
+               "program run by its full path reaches none")
+
+
 def check_places(places: Places, policy) -> Row:
     found = moved(places)
     if found:
@@ -405,6 +441,7 @@ CHECKS = (
     ("guard", check_guard),
     ("open", check_open),
     ("network", check_network),
+    ("shim", check_shim),
     ("places", check_places),
 )
 
@@ -420,6 +457,7 @@ __all__ = [
     "check_open",
     "check_places",
     "check_profiles",
+    "check_shim",
     "check_stores",
     "rows",
 ]

@@ -761,10 +761,19 @@ ALTER TABLE declarations_new RENAME TO declarations;
 CREATE INDEX declarations_created_at ON declarations(created_at);
 """
 
+# Version 16: who a module's request tells of its answer (`allow_asker`, None for nobody)
+# and which sessions were shown it, since when (`allow_shown`, JSON). A request recorded
+# before keeps both NULL and is read as before: its declarer is told, and a typed yes
+# counts from when it was asked.
+SCHEMA_16 = """
+ALTER TABLE declarations ADD COLUMN allow_asker TEXT;
+ALTER TABLE declarations ADD COLUMN allow_shown TEXT;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13, SCHEMA_14, SCHEMA_15)
+                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -2530,8 +2539,11 @@ class Declaration:
     of the quote found; why no request reached the user; and, on a row of kind `change`
     (`CHANGE_KIND`), the change's steps as JSON. On a row of kind `request`
     (`REQUEST_KIND`), the module that asks, its digest of the act, the words the user is
-    asked and the act's command as JSON. A change or request row's `request_id` is its own
-    id once the change is made or the request used."""
+    asked and the act's command as JSON; who is told of its answer (`allow_asker`, None
+    for nobody) and the sessions shown it, as JSON of `session:ID` and `by:NAME` to the
+    time (`allow_shown`), both NULL on a request recorded before they were kept. A change
+    or request row's `request_id` is its own id once the change is made or the request
+    used."""
 
     declaration_id: str
     created_at: str
@@ -2563,6 +2575,8 @@ class Declaration:
     allow_digest: str | None = None
     allow_question: str | None = None
     allow_command: str | None = None
+    allow_asker: str | None = None
+    allow_shown: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -2648,15 +2662,15 @@ def declarations_asked(conn: sqlite3.Connection) -> list[Declaration]:
         "ORDER BY created_at, rowid")]
 
 
-def requests_open(conn: sqlite3.Connection, *, by: str, module: str,
+def requests_open(conn: sqlite3.Connection, *, module: str,
                   digest: str) -> list[Declaration]:
-    """The unused request rows (`REQUEST_KIND`) of `by` for `module` and `digest` that
-    wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
+    """The unused request rows (`REQUEST_KIND`) for `module` and `digest`, whoever asked,
+    that wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
     return [_declaration(values) for values in conn.execute(
-        f"{_SELECT_DECLARATION} WHERE kind = ? AND actor = ? AND allow_module = ? "
+        f"{_SELECT_DECLARATION} WHERE kind = ? AND allow_module = ? "
         "AND allow_digest = ? AND request_id IS NULL "
         "AND allow IN ('asked', 'untold', 'allowed') ORDER BY created_at DESC, rowid DESC",
-        (REQUEST_KIND, by, module, digest))]
+        (REQUEST_KIND, module, digest))]
 
 
 def note_once(conn: sqlite3.Connection, kind: str, key: str) -> bool:

@@ -14,6 +14,9 @@
   reads `a chat app, through the connector`, and the `connector` extra's words, the
   `[connector] identity`, `identities` and `words.from` labels and lines, the bind's log
   line, the README's "In chat apps" section and the docs say chat apps too.
+- `moxi comms acp` no longer waits for a name another session holds and starts its
+  agent without it: the bind's refusal ends the launch with 3 and the daemon's words,
+  and no ACP host starts, as the Codex, OpenCode and terminal wrappers already do.
 - With a connector that offers provider interface 11, each other chat app signed in to
   the connector acts as a comms name of its own: `chatgpt-app`, `gemini-app`,
   `grok-app` or `other-app`, or the name its code or key gives with `--identity`. Such a

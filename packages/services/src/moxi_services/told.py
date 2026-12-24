@@ -126,26 +126,74 @@ def _kind(kind: str) -> str:
     return "timer" if kind == "timer" else "daemon"
 
 
+def within() -> str:
+    """How soon after a yes the watch acts, in words: its own interval (`watch.EVERY`)."""
+    from .watch import EVERY
+
+    units_of = {"s": "second", "m": "minute", "h": "hour"}
+    number, unit = EVERY[:-1], units_of.get(EVERY[-1:])
+    if not number.isdigit() or unit is None:
+        return EVERY
+    return f"{number} {unit}{'' if number == '1' else 's'}"
+
+
+def ask_end(asks: str, arg: str) -> str:
+    """The last lines of a message the launcher sends as its ask, for what it asks
+    (`store.ASKS`)."""
+    if asks == store.ASK_ON:
+        return ("It stays off until you approve the new version. Answer yes to this "
+                "message and Moxi turns it on exactly as shown here, within "
+                f"{within()} of your answer. If you say no or don't answer, it stays off.")
+    if asks == store.ASK_REPLACE:
+        return ("The old version keeps running until you approve the new one. Answer yes "
+                "to this message and Moxi starts the new version exactly as shown here, "
+                f"within {within()} of your answer. If you say no or don't answer, the old "
+                "version goes on.")
+    return ("Answer yes to this message to approve it as it is. A yes changes nothing "
+            "about what runs. If you say no or don't answer, it keeps running without "
+            f"your approval. To turn it off: `moxi services disable {arg}`.")
+
+
+def asks_of(kind: str, *, was_on: bool, held: bool) -> str | None:
+    """What a message about a changed row asks (`store.ASKS`), or None: a timer Moxi
+    turned off asks to turn this version on, and an adopted daemon whose new version is
+    held back to start it in place of the old one. A row that was off already, and a
+    daemon whose new version is not held, ask nothing."""
+    if kind == "daemon":
+        return store.ASK_REPLACE if held else None
+    return store.ASK_ON if was_on else None
+
+
 def changed(ident: str, arg: str, kind: str, *, given: str | None, before: Sequence[str],
             after: Sequence[str], code: str | None, was_on: bool,
-            daemon_kept: str | None = None) -> tuple[str, str]:
+            daemon_kept: str | None = None, asks: str | None = None) -> tuple[str, str]:
     """A row the operator approved changed. `was_on` says whether services turned it off
     (else it was off already). `daemon_kept` is said of a daemon whose running process is
-    kept: what happens to its new version."""
+    kept: what happens to its new version. With `asks` the text is the launcher's ask of
+    it, which ends with `ask_end` in place of the ways and the code."""
     noun = _kind(kind)
     if daemon_kept is not None:
         head = (f"{ident}, a daemon you approved on {_moment(given)}, changed. Its approval "
                 f"has ended. {daemon_kept}")
+        if asks is not None:
+            head = (f"{ident}, a daemon you approved on {_moment(given)}, changed. Its "
+                    "approval has ended.")
     elif was_on:
         head = (f"Moxi turned off {ident}, a {noun} you approved on {_moment(given)}, "
                 f"because it changed. It stays off until you approve the new version.")
+        if asks is not None:
+            head = (f"Moxi turned off {ident}, a {noun} you approved on {_moment(given)}, "
+                    "because it changed.")
     else:
         head = (f"{ident}, a {noun} you approved on {_moment(given)}, changed while it was "
                 f"off already. Its approval has ended, and it stays off until you approve "
                 f"the new version.")
     body = ["Before:", _indented(before) if before else "  (not on record)",
             "Now:", _indented(after) if after else "  (it can't be read)"]
-    return (f"{ident} changed and is no longer approved",
+    subject = f"{ident} changed and is no longer approved"
+    if asks is not None:
+        return subject, "\n".join([head, *body, ask_end(asks, arg)])
+    return (subject,
             _finish(head, *body, f"You can approve it {approve_way(arg)}.",
                     code_line(code, arg)))
 
@@ -175,11 +223,17 @@ def off_outside(ident: str, arg: str, kind: str, *, given: str | None) -> tuple[
 
 
 def unapproved(ident: str, arg: str, kind: str, *, block: Sequence[str],
-               code: str | None, ended: bool = False) -> tuple[str, str]:
+               code: str | None, ended: bool = False,
+               ask: bool = False) -> tuple[str, str]:
     """A row found running, or registered while running, that the operator never
-    approved, or whose last approval has `ended`."""
+    approved, or whose last approval has `ended`. With `ask` the text is the launcher's
+    ask to approve it as it is."""
     why = ("its approval has ended, so it runs without one" if ended
            else "you never approved it")
+    if ask:
+        return (f"{ident} is running without approval",
+                "\n".join([f"{ident} is running and {why}. It runs:", _indented(block),
+                           "Moxi left it running.", ask_end(store.ASK_APPROVE, arg)]))
     return (f"{ident} is running without approval",
             _finish(f"{ident} is running and {why}. It runs:",
                     _indented(block),
@@ -187,6 +241,23 @@ def unapproved(ident: str, arg: str, kind: str, *, block: Sequence[str],
                     f"{approve_way(arg)}, or turn it off with "
                     f"`moxi services disable {arg}`.",
                     code_line(code, arg)))
+
+
+def still_off(ident: str, why: Sequence[str]) -> tuple[str, str]:
+    """The operator's yes to the watch's message is recorded, and turning the row on
+    failed."""
+    said = [line for line in why if line] or ["the supervisor gave no reason"]
+    return (f"{ident} is approved and still off",
+            _finish(f"Your approval of {ident} is recorded, but turning it on failed, so it "
+                    "is still off:", _indented(said)))
+
+
+def with_line(text: str, line: str) -> str:
+    """`text` with `line` before its last sentence (`NOT_AN_APPROVAL`)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == NOT_AN_APPROVAL:
+        return "\n".join([*lines[:-1], line, NOT_AN_APPROVAL])
+    return "\n".join([*lines, line])
 
 
 def removed(ident: str, kind: str, *, given: str | None, block: Sequence[str],
@@ -252,11 +323,13 @@ def agent_of(conn, row: str) -> str | None:
 
 
 def owe(conn, subject: str, text: str, about: Sequence[str], *,
-        agent: str | None = None) -> str:
-    """Record a message, owed, in the caller's transaction. Returns its id."""
+        agent: str | None = None, asks: tuple[str, str, str] | None = None) -> str:
+    """Record a message, owed, in the caller's transaction. `asks` is what it asks, the
+    id of the request it was written with and the launcher's words for that ask.
+    Returns its id."""
     ident = new_id()
     store.insert_message(conn, ident=ident, subject=subject, text=text,
-                         about=list(about), agent=agent)
+                         about=list(about), agent=agent, asks=asks)
     return ident
 
 
@@ -332,16 +405,41 @@ def _identity() -> str | None:
     return found or None
 
 
+def inside_session() -> bool:
+    """Whether this run is inside an agent's session (`moxi.terminal.agent`), where comms
+    refuses every send under a send-only name. A test that fails says no, and comms
+    decides."""
+    import moxi.terminal
+
+    try:
+        return moxi.terminal.agent() is not None
+    except Exception:  # noqa: BLE001 - comms refuses what it can't place
+        return False
+
+
+#: The line a delivery inside a session says.
+INSIDE = ("services: a run inside a session sends nothing, so what is owed stays owed "
+          "for the next run outside every session")
+
+
 def deliver(*, comms=LOAD, identity: Callable[[], str | None] | None = None,
-            ring: bool = True) -> Delivered:
+            ring: bool = True, launcher=LOAD) -> Delivered:
     """Deliver what is owed (the order in the module doc). Never raises for a delivery
     that failed: what didn't go stays owed for the next run. Takes no lock but the ring's,
-    which it doesn't wait for."""
+    which it doesn't wait for, and the asking's (`asking.ask_messages`). A run inside a
+    session sends nothing and counts no try."""
+    from . import asking
+
     done = Delivered()
     try:
         if not store.is_told_store_at():
             return done
+        if inside_session():
+            done.said.append(INSIDE)
+            return done
         _join()
+        held = asking.ask_messages(done.said,
+                                   api=... if launcher is LOAD else launcher)
         api = _comms() if comms is LOAD else comms
         if api is None:
             done.said.append("comms is not available, so what is owed stays owed")
@@ -355,6 +453,8 @@ def deliver(*, comms=LOAD, identity: Callable[[], str | None] | None = None,
                                  "owed stays owed")
             else:
                 for message in owed:
+                    if message.id in held:
+                        continue
                     if _try(api, message, to=who, head=KEY_HEAD, agent=False):
                         _set_if(message.id, OWED, state=MAILED, mailed=store.now())
                         done.mailed.append(message.id)
@@ -373,7 +473,9 @@ def deliver(*, comms=LOAD, identity: Callable[[], str | None] | None = None,
 
 def _join() -> None:
     def change(conn):
-        owed = [m for m in store.messages_of(conn) if m.state == OWED and m.try_n is None]
+        # A message whose ask was tried is decided, and is never joined.
+        owed = [m for m in store.messages_of(conn)
+                if m.state == OWED and m.try_n is None and m.ask_state is None]
         if len(owed) < 2:
             return
         subject, text = joined([m.text for m in owed])
@@ -382,6 +484,8 @@ def _join() -> None:
         parent = owe(conn, subject, text, about,
                      agent=agents.pop() if len(agents) == 1 else None)
         for m in owed:
+            if m.asks is not None:
+                store.set_message(conn, m.id, ask_state=store.ASK_MAIL)
             store.set_message(conn, m.id, state=JOINED, joined_to=parent,
                               # A child's own copy to its agent is left to go.
                               agent=m.agent if len(agents) != 1 or m.agent is None
@@ -528,6 +632,7 @@ __all__ = [
     "Delivered",
     "FAILED_WAIT_S",
     "HEARD",
+    "INSIDE",
     "JOINED",
     "KEY_HEAD",
     "LOAD",
@@ -546,11 +651,14 @@ __all__ = [
     "about_json",
     "agent_of",
     "approve_way",
+    "ask_end",
+    "asks_of",
     "changed",
     "code_line",
     "daemon_kept",
     "deliver",
     "found",
+    "inside_session",
     "joined",
     "key",
     "mark_heard",
@@ -560,8 +668,11 @@ __all__ = [
     "owe",
     "removed",
     "ring_lock_path",
+    "still_off",
     "unapproved",
     "unheard",
     "watch_back",
+    "with_line",
+    "within",
     # keep-sorted end
 ]
