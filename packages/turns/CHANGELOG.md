@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
+  line, that OpenCode's own work goes on and that Release ends the turn: `session/cancel`
+  ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The
+  line is a `moxi` chat item with `event` `goes-on`, given once a turn, at its first Cancel.
+  A turn a prompt began, OpenCode 1 and every other harness are cancelled as before. A
+  profile says this with its new field `cancel_spares_own_work`.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can
