@@ -584,7 +584,8 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
             head = read_head(getattr(call, "cwd", None), head_by - time.monotonic())
             agent.commits.before_call(getattr(call, "tool_use_id", None), head)
             if reading is not None:
-                reading["committed"] = agent.commits.record_head(head)
+                reading["committed"] = agent.commits.record_head(head, head_by)
+                reading["by"] = head_by
     return reading
 
 
@@ -865,7 +866,8 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         agent.estimate = kept
         if reading["committed"]:
             agent.commits.latch({"scope": scope.name, "hard": hard, "growth": growth,
-                                 "root": agent.handoff_root, ESTIMATE_KEY: kept})
+                                 "root": agent.handoff_root, ESTIMATE_KEY: kept},
+                                reading["by"])
         return _wrap_up(call, r, growth, current, scope=scope,
                         handoff_root=agent.handoff_root, estimate=kept)
     if unread is not None:

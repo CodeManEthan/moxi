@@ -708,7 +708,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
         if watch is not None and cause is None:
             head = read_head(getattr(call, "cwd", None), head_by - time.monotonic())
             watch.before_call(getattr(call, "tool_use_id", None), head)
-    if cause is None and watch is not None and watch.record_head(head):
+    if cause is None and watch is not None and watch.record_head(head, head_by):
         tokens, limit, model, kept = watch.crossing
         cause = (warn_mark, tokens, limit, model, time.time(), kept)
     if cause is None:
@@ -889,7 +889,9 @@ class CommitWatch:
     the other's read, and what the file holds stands. `make` is called before a write to
     make the file's folder. A file that can't be read or doesn't hold what it should
     counts as none, and one that can't be written leaves the watch in memory (each logged
-    once).
+    once), as does a lock another process holds: the wait for it takes at most half of the
+    time left until `by`, the monotonic time a write's caller gives (`HEAD_READ_S` from now
+    when None).
 
     `start` names the run's warn mark, which the file names too, and takes what the file
     holds. `latch` keeps there what a run was latched with at a commit (`latched`), for a
@@ -965,7 +967,7 @@ class CommitWatch:
             self.pending, self.after = [], []
             self.crossed, self.crossing = False, None
 
-    def record_head(self, head: tuple[str, str] | None) -> bool:
+    def record_head(self, head: tuple[str, str] | None, by: float | None = None) -> bool:
         """Take `head`, the read before this call, fixing the baselines when the
         crossing's calls first show and a git directory's baseline at its first read;
         return whether `head` is a commit past its git directory's baseline. For None it
@@ -973,7 +975,7 @@ class CommitWatch:
         if head is None:
             return False
         if self.path is not None and self._has_news(head):
-            self._keep(lambda: self._settle(head))
+            self._keep(lambda: self._settle(head), by)
         else:
             self._settle(head)
         if self.baselines is None:
@@ -981,13 +983,13 @@ class CommitWatch:
         git_dir, commit = head
         return self.baselines[git_dir] != commit
 
-    def latch(self, held: dict) -> None:
+    def latch(self, held: dict, by: float | None = None) -> None:
         """Keep `held`, what the run is latched with at a commit; the first kept stands."""
         def take() -> None:
             self.latched = self.latched or held
 
         if self.path is not None:
-            self._keep(take)
+            self._keep(take, by)
         else:
             take()
 
@@ -1013,8 +1015,10 @@ class CommitWatch:
             return True
         return not self.kept and bool(self.known or self.heads)
 
-    def _keep(self, settle) -> None:
+    def _keep(self, settle, by: float | None) -> None:
         """Call `settle` with what the file holds taken, and write the outcome there."""
+        import time
+
         settled = []
 
         def write(old: bytes | None) -> bytes:
@@ -1025,11 +1029,18 @@ class CommitWatch:
 
         self.kept = True
         try:
-            from moxi.files import update
+            from moxi.files import atomic_write, lock
 
             if self.make is not None:
                 self.make()
-            update(self.path, write)
+            left = HEAD_READ_S if by is None else by - time.monotonic()
+            with lock(f"{self.path}.lock", timeout_s=max(0.0, left / 2)):
+                try:
+                    with open(self.path, "rb") as fh:
+                        old = fh.read()
+                except FileNotFoundError:
+                    old = None
+                atomic_write(self.path, write(old))
         except Exception:  # noqa: BLE001 - what the next process misses, this one judges by
             _warn("heads-write", f"the commit switch could not write {self.path}; it goes "
                                  "on in memory", exc_info=True)

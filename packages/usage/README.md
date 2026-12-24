@@ -1018,7 +1018,8 @@ commit was a lander's or another agent's. With no warn mark stamped the switch d
 nothing. The reads and the baselines are kept beside the latch, in
 `STATE/usage/stop/<harness>-<session_id>.heads`, so they hold when a call is judged by a
 process of its own and when a session is resumed; the doctor's `marks` row deletes the
-file with the old latches. Where it can't be read or written the switch goes on in memory.
+file with the old latches. Where it can't be read or written, or another process holds its
+lock for longer than a part of the check's time, the switch goes on in memory.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`

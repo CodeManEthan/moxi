@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1752,7 +1753,7 @@ def test_the_file_drops_the_reads_of_requests_under_the_mark_and_writes_no_more_
                                                          [COMMIT_MODEL, None])
     from moxi import files
 
-    monkeypatch.setattr(files, "update", lambda *a, **k: pytest.fail("it wrote"))
+    monkeypatch.setattr(files, "atomic_write", lambda *a, **k: pytest.fail("it wrote"))
     run.request(crossing_tokens() + 500, "call_y")
     assert alone(repo, run, "call_y") is None
 
@@ -1761,9 +1762,9 @@ def test_a_process_that_lives_on_writes_its_first_read_and_the_baselines_only(
         repo, monkeypatch):
     from moxi import files
 
-    writes, real = [], files.update
-    monkeypatch.setattr(files, "update",
-                        lambda path, fn, **k: writes.append(path) or real(path, fn, **k))
+    writes, real = [], files.atomic_write
+    monkeypatch.setattr(files, "atomic_write",
+                        lambda path, *a, **k: writes.append(path) or real(path, *a, **k))
     run = ClaudeRun()
     for n in range(3):
         run.request(41_000, f"call_{n}")
@@ -1822,6 +1823,77 @@ def test_a_file_that_cannot_be_read_or_written_leaves_the_call_judged(
         run.request(crossing_tokens() + 500, "call_y")
         assert judged(repo, run, "call_y") is not None    # in memory it goes on
     assert "goes on in memory" in caplog.text
+
+
+@pytest.fixture()
+def held_lock():
+    """`held_lock(path)` has another process hold the lock of the file `path` until the
+    test ends, 20 s at most."""
+    import subprocess
+    import sys
+
+    code = ("import sys, time\nfrom moxi.files import lock\nwith lock(sys.argv[1]):\n"
+            "    print('held', flush=True)\n    time.sleep(20)\n")
+    holders = []
+
+    def hold(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c", code, f"{path}.lock"],
+                                  stdout=subprocess.PIPE, text=True)
+        holders.append(holder)
+        assert holder.stdout.readline().strip() == "held"
+
+    yield hold
+    for holder in holders:
+        holder.kill()
+        holder.communicate()
+
+
+def test_a_lock_another_process_holds_leaves_the_switch_in_memory(
+        repo, held_lock, monkeypatch, caplog):
+    run = ClaudeRun()
+    held_lock(stop.heads_file("claude", SESSION))
+    git_dir, _ = stop.read_head(repo.work)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, *a: (git_dir, git(cwd, "rev-parse",
+                                                                        "HEAD")))
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    run.request(crossing_tokens(), "call_x")
+    began = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert judged(repo, run, "call_x") is None
+    assert time.monotonic() - began < 10
+    assert "goes on in memory" in caplog.text and kept(run) is None
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is not None
+
+
+def test_a_lock_another_process_holds_leaves_the_hard_mark_decided_in_time(
+        repo, held_lock, monkeypatch):
+    run = CodexRun()
+    held_lock(stop.heads_file("codex", SESSION))
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    began = time.monotonic()
+    run.calls("call_x")                                   # its count is not written yet
+    judged(repo, run, "call_x")
+    run.count(settles_at("1.5x"))
+    assert judged(repo, run, "call_y") is not None
+    assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("left,most", [(2.0, 1.0), (0.0, 0.0), (-1.0, 0.0)])
+def test_the_wait_for_the_files_lock_takes_half_of_the_time_left_at_most(
+        tmp_path, monkeypatch, left, most):
+    from moxi import files
+
+    waits, real = [], files.lock
+    monkeypatch.setattr(files, "lock", lambda path, *, timeout_s: waits.append(timeout_s)
+                        or real(path, timeout_s=timeout_s))
+    made = watch(tmp_path / "s.heads", "x", START, shows=("x", CROSSED))
+    assert made.record_head(START, time.monotonic() + left) is False
+    made.latch({"growth": 1}, time.monotonic() + left)
+    assert len(waits) == 2 and all(0 <= wait <= most for wait in waits)
+    assert stop.CommitWatch(tmp_path / "s.heads", mark="1x").latched == {"growth": 1}
 
 
 def test_two_sessions_share_no_baseline(repo):
