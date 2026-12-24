@@ -12,7 +12,9 @@
   `<name>.copy-2.<ext>`. The doctor's `notes watcher` row warns whenever a note has waited
   two minutes, and at once of anything that keeps one back, such as a refused push or a
   held file. The environment script's last step removes the watcher's work trees; print
-  and paste the script again to get it.
+  and paste the script again to get it. This replaces what the two entries on the notes
+  watcher below say about the id in a clone's git config, a clone on another branch and a
+  commit made by hand.
 - In a cloud session, the notes watcher keeps saving: every change to your notes goes to
   the session's one `notes-cloud/<id>` branch, where each save could end on a branch of
   its own or not be made at all. A push that failed is tried again about every minute
