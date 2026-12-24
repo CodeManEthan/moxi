@@ -1,0 +1,23 @@
+{
+  "tip": "285c8de83b74109b3eb8acba55d4bffdf2d2c41b",
+  "base": "84b0181b6eb9477526ca29402d796223a0e47676",
+  "command": "uv run --locked moxi-dev check --base 84b0181b6eb9477526ca29402d796223a0e47676",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "turns": "passed",
+    "moxi-dev": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 36,
+    "turns": 29,
+    "moxi-dev": 16,
+    "ui": 24
+  },
+  "duration_s": 2243,
+  "notes": "All static steps and four suites passed; browser tests ran (Playwright chromium 1243 symlinked as 1248). git 2.43.0 (git-core PPA blocked), older than 2.54, so repo ran in fallback mode; nothing failed."
+}
