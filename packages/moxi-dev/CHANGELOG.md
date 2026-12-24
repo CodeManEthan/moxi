@@ -10,6 +10,12 @@
   archive.ubuntu.com and security.ubuntu.com), and the log names the host each try uses.
   The packages are still checked with the sources' Ubuntu keyring; the limits and the
   12-minute window are as before.
+- `moxi-dev check` no longer runs the `renames` step, so `--static` and the full check
+  no longer read the whole tree against the identifier table; the summary line has no
+  `renames` field, and `--only renames` is a usage error. A pre-check record that holds
+  a `static:renames` part still reads, and the part is not asked for.
+- `moxi-dev`'s `rename` verb is gone, and the package no longer ships the identifier
+  table.
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
   would stand under a version already released on the branch it lands on: it merges each
   CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines
@@ -26,8 +32,6 @@
   `pytest-<N>` whose `.lock` names a process that runs, and any path inside it, since
   pytest empties the folder it is given. A test run that a test of that same run starts
   inside the run's own folder is let through.
-- The renames step lets each reading of the tree go before it builds the next, so a
-  tree with a rename left to apply holds one reading at a time instead of two or three.
 - `moxi-dev timed show` names the error and the location of the same exception, the
   last of a chain (`raise ... from ...`, or an error raised while handling another),
   where it used to pair the first exception's error with the last one's line.
