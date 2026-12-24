@@ -349,7 +349,7 @@ def _holders(top_dir: Path) -> list[str]:
 
 
 @pytest.fixture
-def only_git(tmp_path, monkeypatch):
+def only_git(fenced, tmp_path, monkeypatch):
     """`only_git(code)`: the only git on PATH is a stand-in that runs the Python `code`;
     with None there is no git."""
     bin_dir = tmp_path / "bin"
