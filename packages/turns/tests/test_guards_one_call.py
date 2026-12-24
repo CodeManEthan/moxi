@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import threading
 import types
@@ -148,3 +149,41 @@ def test_the_log_names_the_guard_whose_modules_still_load_at_the_wall(
                 worker.join(5)
     assert out.getvalue() == ""                         # both guards allow on an error
     assert "the modules of mod.g's judge were still loading" in caplog.text
+
+
+#: The modules a check of a plain call loads, by package: each guards file and what it
+#: imports at its top. A guard that needs more imports it in its judge, or names it in
+#: `LOADS_FIRST`.
+PLAIN_CALL = {
+    "moxi": "_guard _guard_impl _harness_rows _mark _win accounts config exit files "
+            "harnesses modules names owned paths proc",
+    "moxi_browsers": "engines guard guards lock module places records stores urls",
+    "moxi_cloud": "github guards module settings triggers",
+    "moxi_launcher": "declare_guard guards queue_foreground scope_leave starters wake",
+    "moxi_memory": "guards snapshot_guard",
+    "moxi_notes": "guards homeguard",
+    "moxi_rounds": "errors events flows folders guards log paths places settings watching",
+    "moxi_services": "guards prompt_approval schedule",
+    "moxi_sessions": "guards module readguard",
+    "moxi_turns": "codex_env config guards guards.plain_shell guards.question guards.run "
+                  "guards.seen guards.shell guards_ping hooks hooks.wire module run_limit "
+                  "tool_list",
+    "moxi_usage": "ceiling guards mark stop",
+}
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_check_of_a_plain_call_loads_these_modules_only(turns_env, harness):
+    code = ("import json, sys\nfrom moxi_turns import guards_ping\n"
+            "guards_ping.main(sys.argv[1:])\n"
+            "print(json.dumps([n for n in sys.modules if n.startswith('moxi')]))\n")
+    call = {"session_id": "s", "tool_name": "Bash" if harness == "codex" else "bash",
+            "tool_input": {"command": "ls"}, "tool_use_id": "c", "cwd": str(turns_env)}
+    for _ in range(2):                                  # the first writes the record too
+        done = subprocess.run(
+            [sys.executable, "-c", code, "--guards-only", "--harness", harness],
+            input=json.dumps(call), capture_output=True, text=True, timeout=60, check=True)
+    pinned = {f"{package}.{name}" for package, names in PLAIN_CALL.items()
+              for name in names.split()} | set(PLAIN_CALL)
+    more = set(json.loads(done.stdout.splitlines()[-1])) - pinned
+    assert not more, f"a plain call now loads {sorted(more)}"
