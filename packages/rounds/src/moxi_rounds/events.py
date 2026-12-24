@@ -454,6 +454,14 @@ TYPES = _types(
     # act's id and the agent whose own record held the act's call result, its id as
     # that record names it, None for the session's main loop.
     EventType("act.agent", ("act", "agent"), required=("act",)),
+    # The lead answered a stage's done-when line, where the step that would answer it
+    # is skipped or absent: the stage, yes or wait, what was run and seen, the pointer,
+    # the tip the answer was given at and its merge-base with the target. A wait also
+    # names until and the waiting item's id.
+    EventType("done_when.answered",
+              ("stage", "answer", "ran", "saw", "until", "wait", "record", "head",
+               "merge_base"),
+              required=("stage", "answer", "ran", "saw", "record", "head")),
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),

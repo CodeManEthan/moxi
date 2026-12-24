@@ -19,15 +19,23 @@ block gives it (`gained`), which the freezing records in what it added.
   `done-when` (`STEP`), whose argv is its `done_run`, a command step's placeholders
   filled (`entry`). `moxi rounds check` runs it right after the stage's check passes
   at the tip (`checking.check`), and `moxi rounds check ROUND B<n> --step done-when`
-  runs it alone. Yes is exit 0 at the tip.
+  runs it alone. Yes is exit 0 at the tip. Where that step is skipped, the lead answers.
 - `CHECK`, the tests form on a stage with neither `touches` nor `systems`: the check
-  step, which finish's gate 3 holds. Nothing more is asked.
+  step, which finish's gate 3 holds while the step is there. Where it is skipped, or
+  the repo declares no check, the lead answers.
 - `CHECKER`, any other line: the checker, in the build report's `[done_when]` table
   (`report_unmet`), `answer` yes, no or wait, with what it `ran` and `saw`, and `until`
   for a wait. A wait is one more waiting item of the build, `B<n>.W<k>`, its text the
-  `until` line (`fields`).
+  `until` line (`fields`). Where the flow has no `verify-build` step, or it is skipped
+  for the stage, the lead answers.
 
-Finish's gate 12 (`gate`) refuses while the line is unanswered at the tip by its owner.
+The lead's answer is `moxi rounds mark ROUND B<n> --done-when yes|wait` (`answer`): one
+`done_when.answered` event. It counts at the tip it was given at, and after it by the
+rule a verification counts by (`findings.since_uncovered`). A skip takes away who
+answers, never the question. An answer given before the skip stands while the step,
+read with the skip left out, is done.
+
+Finish's gate 12 (`gate`) refuses a landing whose line nobody answered.
 
 **The round's line.** A round of two or more build stages has one done-when line of its
 own, the block's top `done_when`, recorded with the version; the newest version that
@@ -49,10 +57,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 
 from . import builds, design_block, findings, flows, questions, report_block, skips
 from . import state as states
-from .errors import Problem, Unmet
+from .errors import BadArgument, NoLog, NoRound, Problem, Refused, RoundsError, Unmet
 
 #: The key of a done-when line, a stage's and the round's.
 KEY = "done_when"
@@ -74,6 +83,10 @@ NO = report_block.ANSWER_NO
 WAIT = report_block.ANSWER_WAIT
 #: The answers that meet a line.
 MEETS = (YES, WAIT)
+#: The event of the lead's answer, where the owner's step is skipped or absent.
+ANSWERED = "done_when.answered"
+
+_STAGE = re.compile(r"B[1-9][0-9]*")
 
 #: The keys of a freezing's `added` that record a changed line: a stage's, by stage
 #: and key, and the round's.
@@ -393,34 +406,59 @@ def fields(state: states.State, block: report_block.ReportBlock, listed: list | 
            build) -> dict:
     """What a verdict's event holds of a report's `[done_when]`: `done_when`, the
     answer; for a build report's wait, `waits` too, the report's own waiting items and
-    the wait as one more, `W<k>` the next id free in the stage, or the one an earlier
-    report of the build gave the same `until`. Empty for a report with no table."""
+    the wait as one more, its id from `wait_id`. Empty for a report with no table."""
     said = block.done_when
     if said is None:
         return {}
     stored = _stored(said)
-    if block.kind != report_block.BUILD or said.answer != WAIT:
+    if block.kind != report_block.BUILD or said.answer != WAIT or build is None:
         return {KEY: stored}
-    wait_id = next((one.get("wait") for one in reversed(_answers(state, build))
-                    if one.get("until") == said.until and one.get("wait")), None)
     listed = list(listed or ())
-    if wait_id is None:
-        used = findings.taken(state, block.stage) | {one["id"] for one in listed}
-        number = 1
-        while f"W{number}" in used:
-            number += 1
-        wait_id = f"W{number}"
-    stored["wait"] = wait_id
-    if not any(one.get("id") == wait_id for one in listed):
-        listed.append({"id": wait_id, "text": said.until})
+    given = wait_id(state, build, said.until, listed)
+    stored["wait"] = given
+    if not any(one.get("id") == given for one in listed):
+        listed.append({"id": given, "text": said.until})
     return {KEY: stored, "waits": listed}
 
 
-def _answers(state: states.State, build) -> list[dict]:
-    """The answers the build reports of `build` gave, oldest first."""
-    return [one.done_when for one in findings.verdicts_of(state, build)
-            if findings.step_of(one) == findings.VERIFY_BUILD
-            and isinstance(one.done_when, dict)]
+def _earlier(state: states.State, build) -> list[dict]:
+    """The answers of `build`, oldest first: a build report's `[done_when]` and the
+    lead's marks."""
+    found = []
+    for one in findings.verdicts_of(state, build):
+        if (findings.step_of(one) == findings.VERIFY_BUILD
+                and isinstance(one.done_when, dict)):
+            found.append((one.n or 0, one.done_when))
+    for event in state.history:
+        if (event.get("type") == ANSWERED and event.get("stage") == build.stage
+                and findings.within(state, build, event.get("n"))):
+            found.append((event.get("n") or 0, event))
+    found.sort(key=lambda pair: pair[0])
+    return [one for _n, one in found]
+
+
+def wait_id(state: states.State, build, until: str, listed) -> str:
+    """The waiting-item id of a done-when `until` of `build`: the one an earlier answer
+    of the build gave the same `until`, else the next `W<k>` free in the stage.
+    `listed` is the ids the report in hand already uses."""
+    for one in reversed(_earlier(state, build)):
+        if one.get("until") == until and one.get("wait"):
+            return str(one["wait"])
+    used = findings.taken(state, build.stage) | {
+        one["id"] for one in (listed or ())
+        if isinstance(one, dict) and isinstance(one.get("id"), str)}
+    number = 1
+    while f"W{number}" in used:
+        number += 1
+    return f"W{number}"
+
+
+def lead_answer(state: states.State, build) -> dict | None:
+    """The lead's newest answer for `build`, as its event; None where none was given."""
+    if build is None:
+        return None
+    found = [one for one in _earlier(state, build) if one.get("type") == ANSWERED]
+    return found[-1] if found else None
 
 
 def build_answer(state: states.State, build) -> dict | None:
@@ -434,44 +472,96 @@ def build_answer(state: states.State, build) -> dict | None:
 
 # -- finish's gate 12 --------------------------------------------------------------------
 
+def _owner_fix(who: str, name: str, stage_id: str) -> str:
+    """The command that has the owner of `who` answer the line of `stage_id`."""
+    if who == RUN:
+        return f"moxi rounds check {name} {stage_id} --step {STEP}"
+    if who == CHECK:
+        return f"moxi rounds check {name} {stage_id}"
+    return f"moxi rounds verdict {name} <your report>"
+
+
+def _lead_fix(name: str, stage_id: str) -> str:
+    return (f"moxi rounds mark {name} {stage_id} --done-when yes --ran TEXT --saw TEXT "
+            "--record PTR")
+
+
 def gate(state: states.State, stage_id: str, *, name: str, tip: str | None,
          every: Mapping) -> Unmet | None:
     """What gate 12 of `finish` finds unmet for the stage, None when its line is
-    answered at the tip by its owner, or it has none, or its owner is the check (gate
-    3 holds that) or a checker the flow does not ask (no `verify-build` step, or one
-    skipped for the stage). `every` is what `steps.one` takes beside the step."""
-    from . import builds, checking, steps
+    answered at the tip, or it has none.
+
+    Where the owner's step is there and not skipped, that owner answers: code, the
+    check (gate 3 holds the tests form) or the checker. Where the step is skipped or
+    absent, an answer given before the skip stands while the step, skip left out, reads
+    done; otherwise the lead answers, and a landing with no answer is refused. `every`
+    is what `steps.one` takes beside the step."""
+    from . import builds, steps
 
     stage = of_stage(state, stage_id)
     who = owner(stage)
-    short = "none" if tip is None else tip[:12]
-    line = f"{stage_id}'s done-when line ({stage.done_when!r})" if stage else ""
-    if who == RUN:
-        found = steps.one(state, STEP, stage_id, **every)
-        if found is None or found.settled:
-            return None
-        run = checking.newest(state, stage_id, STEP)
-        if run is None:
-            said = "its done_run has no run"
-        elif run.get("commit") != tip:
-            said = f"its done_run ran at {str(run.get('commit'))[:12]}, not at the tip"
-        elif run.get("exit_code") != 0:
-            code = run.get("exit_code")
-            said = (f"its done_run said no at the tip: exit "
-                    f"{'none, ended at its time limit' if code is None else code}")
-        else:
-            said = "its done_run's newest run is not of the command it names now"
-        return Unmet(f"{line} is not answered at {short}: the owner is code, and {said}",
-                     f"moxi rounds check {name} {stage_id} --step {STEP}")
-    if who != CHECKER:
+    if who is None:
         return None
+    short = "none" if tip is None else tip[:12]
+    line = f"{stage_id}'s done-when line ({stage.done_when!r})"
+    step_name = {RUN: STEP, CHECK: "check", CHECKER: findings.VERIFY_BUILD}[who]
+    found = steps.one(state, step_name, stage_id, **every)
+    if found is not None and found.state != steps.SKIPPED:
+        if who == CHECK:
+            return None
+        if who == RUN:
+            return _by_code(state, stage_id, name=name, tip=tip, line=line, short=short,
+                            every=every)
+        return _by_checker(state, stage_id, name=name, line=line, short=short, every=every)
+    bare = steps.one(state, step_name, stage_id, ignore_skip=True, **every)
+    if (bare is not None and bare.state == steps.DONE
+            and _bare_meets(state, stage_id, who)):
+        return None
+    build = builds.current(state, stage_id)
+    said = "no answer is recorded" if build is None else _lead_said(
+        state, build, tip=tip, every=every)
+    if said is None:
+        return None
+    return Unmet(f"{line} is not answered at {short}: the owner is the lead, since "
+                 f"{_because(who, found, stage)}, and {said}",
+                 _lead_fix(name, stage_id))
+
+
+def _by_code(state: states.State, stage_id: str, *, name: str, tip: str | None,
+             line: str, short: str, every: Mapping) -> Unmet | None:
+    """What a `done_run` whose step is there and not skipped leaves unmet."""
+    from . import checking, steps
+
+    found = steps.one(state, STEP, stage_id, **every)
+    if found is None or found.settled:
+        return None
+    run = checking.newest(state, stage_id, STEP)
+    if run is None:
+        said = "its done_run has no run"
+    elif run.get("commit") != tip:
+        said = f"its done_run ran at {str(run.get('commit'))[:12]}, not at the tip"
+    elif run.get("exit_code") != 0:
+        code = run.get("exit_code")
+        said = (f"its done_run said no at the tip: exit "
+                f"{'none, ended at its time limit' if code is None else code}")
+    else:
+        said = "its done_run's newest run is not of the command it names now"
+    return Unmet(f"{line} is not answered at {short}: the owner is code, and {said}",
+                 _owner_fix(RUN, name, stage_id))
+
+
+def _by_checker(state: states.State, stage_id: str, *, name: str, line: str,
+                short: str, every: Mapping) -> Unmet | None:
+    """What a checker's line whose step is there and not skipped leaves unmet."""
+    from . import builds, steps
+
     verifying = steps.one(state, findings.VERIFY_BUILD, stage_id, **every)
     if verifying is None or verifying.state == steps.SKIPPED:
         return None
     build = builds.current(state, stage_id)
     answer = None if build is None else build_answer(state, build)
     fix = (f"the checker answers it in [done_when] of a build report read at the tip: "
-           f"moxi rounds verdict {name} <your report>")
+           f"{_owner_fix(CHECKER, name, stage_id)}")
     if answer is None:
         said = "the newest report of the build gives no answer"
     elif answer.get("answer") not in MEETS:
@@ -481,8 +571,224 @@ def gate(state: states.State, stage_id: str, *, name: str, tip: str | None,
     else:
         return None
     return Unmet(f"{line} is not answered at {short}: the owner is the checker, and "
-                 f"{said}",
-                 fix)
+                 f"{said}", fix)
+
+
+def _bare_meets(state: states.State, stage_id: str, who: str) -> bool:
+    """Whether a step that reads done with its skip left out answered the line: a check
+    or a `done_run` that passed there, or a verification that counts there with a yes
+    or a wait."""
+    if who != CHECKER:
+        return True
+    build = builds.current(state, stage_id)
+    answer = None if build is None else build_answer(state, build)
+    return answer is not None and answer.get("answer") in MEETS
+
+
+def _because(who: str, found, stage) -> str:
+    """Why the lead owns the line: the owner's step is skipped, or the stage has none."""
+    skipped = found is not None and found.state == "skipped"
+    if who == CHECKER:
+        return (f"the verification of {stage.id} is skipped" if skipped
+                else "the flow has no verify-build step")
+    if who == CHECK:
+        return (f"the check of {stage.id} is skipped" if skipped
+                else f"{stage.repo} declares no check")
+    return (f"the done-when step of {stage.id} is skipped" if skipped
+            else "the flow has no done-when step")
+
+
+def _lead_said(state: states.State, build, *, tip: str | None,
+               every: Mapping) -> str | None:
+    """Why the lead's newest answer does not count at `tip`, None when it does, and
+    `no answer is recorded` where none was given."""
+    answer = lead_answer(state, build)
+    if answer is None:
+        return "no answer is recorded"
+    if answer.get("answer") not in MEETS:
+        return f"the lead answered {answer.get('answer')}"
+    head = answer.get("head")
+    if isinstance(head, str) and tip is not None and head == tip:
+        return None
+    seen = (every.get("seen") or {}).get(build.stage)
+    pair = None if seen is None else seen.answered
+    if pair is None:
+        since, covered = None, ()
+    else:
+        since, covered = pair
+    return findings.since_uncovered(state, build, tip=tip, head=head, since=since,
+                                    covered=covered, whose="the lead's answer")
+
+
+# -- the lead's answer -------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Answered:
+    """A stage after the lead's answer: the round's `name`, the `stage`, the `answer`
+    (`yes` or `wait`), the `head` it was given at, and the `event` written. `failed`
+    pairs each after-append callback that raised with what it raised."""
+
+    name: str
+    stage: str
+    answer: str
+    head: str
+    event: dict
+    failed: tuple = ()
+
+
+def answer(target: str, stage: str, given: str, *, ran: str | None, saw: str | None,
+           record: str | None, until: str | None = None, by: str, settings=None,
+           wait_s: float | None = None, at: str | None = None) -> Answered:
+    """Record the lead's answer to the done-when line of `stage` of the round `target`.
+
+    `given` is `yes` or `wait`. A `wait` names `until`. Raises `BadArgument` for `no`,
+    a missing `--ran`, `--saw` or `--record`, a wait without `--until`, or `--until`
+    with a yes; `UnknownProject`, `NoFolder` or `NoRound` for a round that can't be
+    found; and `Refused` where the stage has no line or no open build, the round has
+    ended, the owner's step is there and not skipped, or `by` is the build's own
+    builder. A refusal leaves the log as it was."""
+    from . import ending, folders, open_builds, pointers, step_workers, write
+    from . import settings as own
+    from .gitreads import Git
+
+    if wait_s is None:
+        wait_s = write.WAIT_S
+    if given == NO:
+        raise BadArgument(
+            "a done-when answer of no is not recorded: a build whose line isn't met "
+            "isn't ready", "fix the build, or have the operator drop it")
+    if given not in (YES, WAIT):
+        raise BadArgument(f"{given!r} is not a done-when answer",
+                          'give --done-when yes, or --done-when wait with --until')
+    blank = [flag for flag, text in (("--ran", ran), ("--saw", saw), ("--record", record))
+             if text is None or not str(text).strip()]
+    if blank:
+        raise BadArgument(
+            f"a done-when answer needs {', '.join(blank)}",
+            f"moxi rounds mark {target} {stage} --done-when {given} --ran TEXT "
+            "--saw TEXT --record PTR")
+    if given == WAIT and (until is None or not str(until).strip()):
+        raise BadArgument("a wait names what it waits for, in --until",
+                          "pass --until TEXT, one line")
+    if given == YES and until is not None:
+        raise BadArgument("--until goes with --done-when wait", "leave --until out")
+    if _STAGE.fullmatch(stage or "") is None:
+        raise BadArgument(f"{stage!r} is not a stage",
+                          "name the stage, B<n>")
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    shown = f"moxi rounds show {name}"
+    again = _lead_fix(name, stage)
+
+    def open_build(state: states.State):
+        build = builds.current(state, stage)
+        return None if build is None or build.ended is not None else build
+
+    def held(view):
+        recorded = of_stage(view.state, stage)
+        if owner(recorded) is None:
+            return Unmet(f"{stage} has no done-when line on record", shown)
+        if open_build(view.state) is None:
+            build = builds.current(view.state, stage)
+            how = ("was never commissioned" if build is None
+                   else f"has no open build: its last one is {build.ended}")
+            return Unmet(f"{stage} of {name} {how}, so there is no build to answer",
+                         shown)
+        return None
+
+    def step_gone(view):
+        recorded = of_stage(view.state, stage)
+        who = owner(recorded)
+        if who is None or open_build(view.state) is None:
+            return None
+        from . import checking, steps
+
+        step_name = {RUN: STEP, CHECK: "check", CHECKER: findings.VERIFY_BUILD}[who]
+        # With no seen, a check step reads as present. A repo that declares no check
+        # has none, which is what lets the lead answer a tests line.
+        seen = None
+        if who == CHECK:
+            words = checking.declared(settings, recorded.repo)
+            seen = {stage: steps.Seen(
+                check=None if words is None else tuple(words))}
+        found = steps.one(view.state, step_name, stage, name=name, seen=seen)
+        if found is None or found.state == steps.SKIPPED:
+            return None
+        words = {RUN: "code", CHECK: "the check", CHECKER: "the checker"}[who]
+        return Unmet(
+            f"{stage}'s done-when line is answered by its owner, {words}, and the "
+            f"{step_name} step is there and not skipped: the lead answers only where "
+            "that step is skipped or absent",
+            _owner_fix(who, name, stage))
+
+    def not_the_builder(view):
+        build = open_build(view.state)
+        if build is None:
+            return None
+        builder = step_workers.build_worker(view.state, build).builder
+        if by != builder:
+            return None
+        return Unmet(
+            f"the mark is by {by}, who built {stage}: the lead answers a done-when "
+            "line, never the build's own builder",
+            f"{again} --as NAME")
+
+    def has_a_pointer(view):
+        return pointers.unmet(record, again, names="where the lead gave the answer")
+
+    def marked(view, result):
+        build = open_build(view.state)
+        head, merge_base = _tip(name, build, settings, git_of=Git,
+                                of_round=open_builds.of_round)
+        fields = {"stage": stage, "answer": given, "ran": ran, "saw": saw,
+                  "record": record, "head": head, "merge_base": merge_base}
+        if given == WAIT:
+            fields["until"] = until
+            fields["wait"] = wait_id(view.state, build, until, ())
+        return write.Entry(ANSWERED, fields)
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[ending.takes_new_work(name, "a mark"), held, step_gone,
+                   not_the_builder, has_a_pointer],
+            event=marked, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    event = written.events[0]
+    return Answered(name=name, stage=stage, answer=given, head=event["head"],
+                    event=event, failed=written.failed)
+
+
+def _tip(name: str, build, settings, *, git_of, of_round) -> tuple[str, str | None]:
+    """The build's tip, read now, and its merge-base with the target as a verdict's
+    is; refused where git cannot give a tip."""
+    from . import folders
+
+    shown = f"moxi rounds show {name}"
+    try:
+        _key, root = folders.root(build.repo)
+        git = git_of(root)
+        now = of_round(name, [build.repo], settings=settings).get(build.stage)
+        if now is None or now.build.n != build.n or now.status is None:
+            why = (now.problem.reason if now is not None and now.problem is not None
+                   else "its state can't be read")
+            raise Refused([Unmet(f"{build.stage} can't be read from git: {why}", shown)])
+        tip = git.branch(build.branch)
+        head = tip if tip is not None else now.status.head
+        if head is None:
+            raise Refused([Unmet(
+                f"{build.stage} has no head to read: its branch {build.branch} is gone "
+                "and git holds no commit of it", shown)])
+        before = now.status.target_before
+        bases = () if before is None else git.merge_bases(head, before)
+        return head, bases[0] if len(bases) == 1 else None
+    except Refused:
+        raise
+    except RoundsError as exc:
+        raise Refused([Unmet(exc.reason, exc.fix or shown)]) from None
 
 
 # -- the round's line --------------------------------------------------------------------
@@ -554,6 +860,8 @@ def shown_line(shown: Mapping | None) -> str | None:
 
 __all__ = [
     # keep-sorted start
+    "ANSWERED",
+    "Answered",
     "CHANGED",
     "CHECK",
     "CHECKER",
@@ -568,6 +876,7 @@ __all__ = [
     "TOUCHES",
     "WAIT",
     "YES",
+    "answer",
     "build_answer",
     "changed",
     "changed_lines",
@@ -581,6 +890,7 @@ __all__ = [
     "is_tests",
     "keeps_its_line",
     "keeps_round_line",
+    "lead_answer",
     "missing",
     "of_stage",
     "owner",
@@ -594,5 +904,6 @@ __all__ = [
     "runs_anywhere",
     "shown_line",
     "tests_problems",
+    "wait_id",
     # keep-sorted end
 ]

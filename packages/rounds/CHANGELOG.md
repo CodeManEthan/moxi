@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
+  records the lead's answer to a stage's done-when line, one `done_when.answered`
+  event, where the step that would answer it is skipped or absent. A `wait` needs
+  `--until` and is a waiting item `B<n>.W<k>` that holds the close; the same `until`
+  later keeps that id, and another `until` is another item. The item may be marked
+  `--misfiled` while the build is open. Finish's gate 12 refuses a landing whose line
+  nobody answered, naming the lead and that command. The answer counts at the tip it
+  was given at, and after it by the same commit rule a verification counts by. `no` is
+  refused: a build whose line is not met is not ready.
+
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.

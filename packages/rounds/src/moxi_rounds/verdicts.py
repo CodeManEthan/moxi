@@ -68,7 +68,8 @@ a later report of the same build may list an item again with the sentence on rec
 and it is the same item (`waits`). The report answers the stage's done-when line in
 `[done_when]` where the checker is its owner, and only there (`done_when.report_unmet`);
 a `wait` is recorded as one more waiting item, `W<k>` the next id free in the stage,
-or the one an earlier report of the build gave the same `until` (`done_when.fields`).
+or the one an earlier answer of the build, a report's or the lead's, gave the same
+`until` (`done_when.fields`).
 Each decision it lists is a record of the round in a question's basic form, and stays on it: a decision listed again keeps its sentence and
 may be as heavy or heavier, never lighter (`decisions`). A report whose model the
 `models` setting places in a weaker tier than the `verify-build` step names for its
@@ -365,6 +366,12 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     # A report restates its lists in full, so an item an earlier report of this build
     # declared may be listed again; its id then names that item and no other.
     declared = {one.id: one for one in waits.of_build(state, build)}
+    # A lead's done-when wait has no report. A later report that lists it back keeps
+    # the id, and one that gives that id a new sentence is refused.
+    for one in waits.of_round(state):
+        if (one.stage == stage and one.report is None and one.raised
+                and findings.within(state, build, one.raised)):
+            declared.setdefault(one.id, one)
     for one in block.waits:
         was = declared.get(one.id)
         if was is not None:

@@ -891,11 +891,14 @@ Who answers the line:
   check already passed at the tip runs it only when it has no run there. A stage without
   `done_run` has no such step. A flow
   that declares its own command step named `done-when` keeps it, and a stage with
-  `done_run` runs its own argv under that name;
+  `done_run` runs its own argv under that name. Where that step is skipped, the lead
+  answers;
 - the tests form on a stage with neither `touches` nor `systems`: the check step, which
-  finish's gate 3 already holds. Nothing more is asked;
+  finish's gate 3 already holds while the step is there. Where the check is skipped, or
+  the repo declares no check, the lead answers;
 - any other line: the checker, in the build report's `[done_when]` (see Verifying a
-  build).
+  build). Where the flow has no `verify-build` step, or it is skipped for the stage,
+  the lead answers.
 
 A round of two or more build stages has a line of its own, the block's top
 `done_when`: `fold` asks for it where the version first declares a build stage and the
@@ -1364,11 +1367,15 @@ only the round's close, as its waiting item.
 Gate 12 reads the owner of the stage's done-when line (see Stages). A `done_run` is met
 by its run at the tip that said yes; else the refusal names code as the owner and
 `moxi rounds check ROUND B<n> --step done-when`. The tests form is the check's, which
-gate 3 holds, so gate 12 passes. A checker's line is met by the newest build report's
-answer, `yes` or `wait`, in a verification that counts at the tip; else the refusal
-names the checker and `moxi rounds verdict ROUND <your report>`. Where the flow has no
-`verify-build`, or the operator skipped it for the stage, nobody is asked, and the gate
-passes, so a build that could land before still lands. A stage with no line passes.
+gate 3 holds while that step is there, so gate 12 passes. A checker's line is met by
+the newest build report's answer, `yes` or `wait`, in a verification that counts at the
+tip; else the refusal names the checker and `moxi rounds verdict ROUND <your report>`.
+Where the owner's step is skipped or absent, an answer given before the skip stands
+while the step, read with the skip left out, is done; otherwise the lead answers, and
+a landing with no answer is refused, naming the lead and `moxi rounds mark ROUND B<n>
+--done-when yes --ran TEXT --saw TEXT --record PTR`. The answer counts at the tip it
+was given at, and after it by the rule a verification counts by. A stage with no line
+passes.
 
 **A build report's `[done_when]`.** Where the stage's line is the checker's, every
 build report of it, a re-check too, answers it:
@@ -1388,8 +1395,8 @@ recorded before the table existed is read again without one. A `wait` is one mor
 waiting item of the build, `B<n>.W<k>` beside the report's own `[[wait]]`s, the next id
 free, its text the `until` line: the build may finish, and the round's close waits
 until `moxi rounds mark ROUND B<n>.W<k> --done --record PTR`. A re-check that restates
-the same `until` adds none. `next --schema build` and `next --schema retro` print the
-table with the rest of the block.
+the same `until`, a lead's included, adds none. `next --schema build` and
+`next --schema retro` print the table with the rest of the block.
 
 Gate 10 reads each other open build of the repo and target that shares commits with
 this one by the two spans, each the commits in `target_before..head`. This build is
