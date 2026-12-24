@@ -1591,6 +1591,27 @@ def test_a_target_that_cant_be_read_is_said_and_the_base_is_used(
             f"--base {fork} instead") in capsys.readouterr().out
 
 
+def test_a_target_git_fails_to_compare_is_said_with_gits_words_and_the_base_is_used(
+        repo, released_since, monkeypatch, capsys):
+    # As where a commit between the two is missing from the repository.
+    fork, target = released_since
+    ask = gitcalls.ask
+
+    def failing(root, *args, **options):
+        if args == ("merge-base", target, "HEAD"):
+            return moxi_git.Answer(("git", *args), moxi_git.FAILED, 128, b"",
+                                   b"error: Could not read it\nfatal: no such commit\n", 600.0)
+        return ask(root, *args, **options)
+
+    monkeypatch.setattr(gitcalls, "ask", failing)
+    assert run_check(repo, Runs(), base=fork, target="main").release == "pass"
+    out = capsys.readouterr().out
+    assert ("moxi-dev check: --target main can't be compared with HEAD here (error: Could not "
+            "read it fatal: no such commit), so CHANGELOG lines are compared with "
+            f"--base {fork} instead") in out
+    assert "shares no history" not in out
+
+
 def test_a_copy_of_the_target_older_than_the_base_is_said_and_not_used(
         repo, released_since, capsys):
     fork, _ = released_since

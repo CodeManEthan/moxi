@@ -1676,22 +1676,19 @@ class _Steps:
         here is older than the base."""
         if self.target is not None:
             tip = target_commit(self.root, self.target)
-            left = None
+            left, why = None, "names no commit here"
             if tip is not None:
                 try:
-                    left = fork_point(self.root, tip)
-                except GitError:                  # git gave no answer, so nothing is known
-                    raise
-                except CheckError:
-                    left = None
-            if tip is None:
-                why = "names no commit here"
-            elif left is None:
-                why = "shares no history with HEAD here"
-            elif left != fork and _git(self.root, "merge-base", left, fork).strip() == left:
+                    left = _git(self.root, "merge-base", tip, "HEAD").strip()
+                except GitError as exc:
+                    if not exc.answer.answered:
+                        raise
+                    why = ("shares no history with HEAD here" if exc.answer.code == 1 else
+                           f"can't be compared with HEAD here ({exc.answer.said})")
+            if left is not None:
+                if left == fork or _git(self.root, "merge-base", left, fork).strip() != left:
+                    return tip, left
                 why = "is older here than --base"
-            else:
-                return tip, left
             print(f"moxi-dev check: --target {self.target} {why}, so CHANGELOG lines are "
                   f"compared with --base {self.base} instead; a release cut on the target "
                   f"since then is not seen", flush=True)
