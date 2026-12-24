@@ -1,12 +1,14 @@
 """The Windows PATH shims, run for real: a shim is a copy of the launcher, a program gets
 the same words through it from cmd, Windows PowerShell and PowerShell 7 as it gets
 without it, whether it is an .exe or an npm-style .cmd with a .ps1 beside it, a
-registered store is refused, the exit code and Ctrl+C pass through, and a shim run in
-its own folder, or beside a program of its name, still reaches the one on PATH."""
+registered store is refused, the exit code and Ctrl+C pass through, the program gets the
+environment the command was given, a shim looks programs up on PATH alone, and a shim run
+in its own folder, or beside a program of its name, still reaches the one on PATH."""
 
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -43,6 +45,17 @@ class Echo {
             text.Append(" ");
         }
         File.AppendAllText(outPath, text.ToString().TrimEnd() + "\n");
+        string envPath = Environment.GetEnvironmentVariable("SHIM_ECHO_ENV");
+        if (envPath != null) {
+            StringBuilder env = new StringBuilder();
+            foreach (System.Collections.DictionaryEntry one in
+                     Environment.GetEnvironmentVariables()) {
+                string pair = one.Key + "=" + one.Value;
+                env.Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)));
+                env.Append("\n");
+            }
+            File.WriteAllText(envPath, env.ToString());
+        }
         if (Environment.GetEnvironmentVariable("SHIM_ECHO_WAIT") != null) {
             Console.CancelKeyPress += delegate { Environment.Exit(42); };
             File.WriteAllText(outPath + ".ready", "");
@@ -188,6 +201,75 @@ def test_the_exit_code_passes_through(lab):
         ran, got = lab("cmd", [f"{name} x", "exit /b %ERRORLEVEL%"], shimmed=True,
                        extra={"SHIM_ECHO_EXIT": "7"})
         assert ran.returncode == 7 and got == [["x"]], ran.stderr
+
+
+def _program_env(lab, dump, extra):
+    """The environment the echo program got when cmd ran it with `extra`, through the
+    shim and without it, each less the PATH its run was given and the mark a Moxi
+    program sets for what it starts (`MOXI_STARTED_BY`)."""
+    paths = (os.pathsep.join([str(lab.shims), *lab.tail]), os.pathsep.join(lab.tail))
+    got = []
+    for shimmed in (True, False):
+        ran, words = lab("cmd", ["chrome x", "exit /b %ERRORLEVEL%"], shimmed=shimmed,
+                         extra={"SHIM_ECHO_ENV": str(dump), **extra})
+        assert ran.returncode == 0 and words == [["x"]], ran.stderr
+        pairs = [base64.b64decode(line).decode("utf-8").split("=", 1)
+                 for line in dump.read_text(encoding="utf-8").split()]
+        env = {key.upper(): value for key, value in pairs}
+        assert env.pop("PATH") == paths[len(got)]
+        env.pop("MOXI_STARTED_BY", None)
+        got.append(env)
+        dump.unlink()
+    return got
+
+
+def test_the_program_gets_the_env_of_the_command(lab, tmp_path):
+    dump = tmp_path / "env.txt"
+    setting = shim._PATH_ALONE.upper()
+    through, plain = _program_env(lab, dump, {"MADEUP_SETTING": "a b;c=d"})
+    assert through == plain and through["MADEUP_SETTING"] == "a b;c=d"
+    assert setting not in through
+    through, plain = _program_env(lab, dump, {setting: "1"})
+    assert through == plain and through[setting] == "1"
+    through, plain = _program_env(lab, dump, {setting: "moxi"})
+    assert setting not in through and plain[setting] == "moxi"
+    assert through == {key: value for key, value in plain.items() if key != setting}
+
+
+_LOOKUP = r"""
+import ctypes, json, os, shutil
+before = shutil.which("madeupprog")
+from moxi_browsers import shim
+shim._path_alone()
+held = ctypes.create_unicode_buffer(64)
+ctypes.windll.kernel32.GetEnvironmentVariableW(shim._PATH_ALONE, held, 64)
+print(json.dumps([before, shutil.which("madeupprog"), held.value,
+                  os.environ.get(shim._PATH_ALONE), os.environ["PATH"]]))
+"""
+
+
+def test_a_shim_looks_a_program_up_on_path_alone(shim_env, tmp_path):
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    (here / "madeupprog.exe").write_bytes(b"")
+    path = os.pathsep.join([str(there), "", str(there)])
+    env = {key: value for key, value in shim_env.items()
+           if key.upper() != shim._PATH_ALONE.upper()}
+    ran = subprocess.run([sys.executable, "-P", "-c", _LOOKUP],
+                         env={**env, "PATH": path, "PATHEXT": ".COM;.EXE;.BAT;.CMD"},
+                         cwd=here, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    before, after, held, seen, left = json.loads(ran.stdout)
+    assert before is not None and (here / before).parent.resolve() == here.resolve()
+    assert after is None and held == "moxi" and seen is None
+    assert left == os.pathsep.join([str(there), str(there)])
+    (there / "madeupprog.exe").write_bytes(b"")
+    ran = subprocess.run([sys.executable, "-P", "-c", _LOOKUP],
+                         env={**env, "PATH": path, "PATHEXT": ".COM;.EXE;.BAT;.CMD"},
+                         cwd=here, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    assert Path(json.loads(ran.stdout)[1]).parent == there
 
 
 def _reaches_only_path(lab, run_dir, monkeypatch):

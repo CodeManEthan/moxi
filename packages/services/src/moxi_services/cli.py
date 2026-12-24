@@ -11,7 +11,8 @@
                            [--doc TEXT]
     moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
-    moxi services start|stop|restart ID...
+    moxi services start ID...
+    moxi services stop|restart ID... [--force]
     moxi services enable ID... | enable ID --approved comms:<id> | enable ID --request RID
     moxi services disable ID...
     moxi services approve|decline|revoke ID
@@ -33,6 +34,17 @@ A verb given several ids acts on each, prints its lines, and exits with the wors
 code: 0 done; 1 an act or a write failed, or the state read after it does not match;
 2 asked wrongly; 3 refused; 75 the store or the core lock stayed busy (try again). A
 failure prints its lines and the command that fixes it to stderr.
+
+`stop` and `restart` of slots' server (`slots/server`) end every session, open slot and
+job in its slots, so before acting on any id they read through slots' API what is in use
+there (`moxi_services.slotsuse`). With nothing in use they go ahead. Otherwise, or when
+the slots can't be read, the operator's own run (`approvals.is_person()`, the test
+`approve` asks under) is told what ends and asked `[y/N]` (the end of the input is a no),
+and after a yes the slots are read again: the act goes ahead only when no more is in use
+than was shown, else the new count is shown and asked again. Every other run is refused
+(exit 3) with nothing stopped, and `--force` goes ahead without reading. With several
+ids, the question or the refusal comes before any of them is acted on; `--force` changes
+nothing for other rows.
 
 `--triggered` adopts a systemd `.service` that another unit's run starts. It takes no
 `--enable`, `--disable`, `--timer`, schedule, `--health` or `--launches-session`, and the
@@ -87,7 +99,7 @@ from collections.abc import Sequence
 import moxi.exit as codes
 from moxi import times
 
-from . import acts, alerts, approvals, rows, state, store
+from . import acts, alerts, approvals, rows, slotsuse, state, store
 from .errors import Refused, ServicesError, Usage
 from .rows import ModuleRow, UserRow
 from .verdict import View, last_run, views
@@ -100,6 +112,11 @@ WATCH_HEALTH = 30.0
 #: is meant to keep running (a row adopted before Windows tasks could be daemons is one).
 AS_TIMER_SHOW = ("judged as a timer, by its schedule and last run; a task meant to keep "
                  "running is adopted without --timer (remove it and add it again)")
+#: What `stop` and `restart` ask before they end what runs in slots' server's slots, what
+#: they say before asking again when more is in use than was shown, and the act's past.
+ENDS_QUESTION = {"stop": "Stop it? [y/N] ", "restart": "Restart it? [y/N] "}
+ENDS_CHANGED = "What is in use in the slots changed while the question stood:"
+ENDS_PAST = {"stop": "stopped", "restart": "restarted"}
 #: Exit codes from least to most severe, for a verb given several ids.
 _SEVERITY = (codes.OK, codes.TEMPFAIL, codes.REFUSED, codes.USAGE, codes.ERROR)
 
@@ -294,6 +311,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                        ("disable", "turn rows off")):
         p = verb(name, verb_help)
         p.add_argument("ids", nargs="+", metavar="ID")
+        if name in ("stop", "restart"):
+            p.add_argument("--force", action="store_true",
+                           help="act on slots' server even when something is in its slots, "
+                                "or they can't be read, without asking")
         if name == "enable":
             p.add_argument("--approved", metavar="comms:<id>",
                            help="the comms message that approves it (one ID only)")
@@ -400,12 +421,62 @@ def _act(args, out) -> int:
         if request is not None and len(args.ids) != 1:
             raise Usage("--request takes exactly one ID", None)
         extra["caller"] = _caller(message, request)
+    if args.verb in ("stop", "restart") and not args.force:
+        declined = _confirm_ends(args, out)
+        if declined is not None:
+            return declined
     found = []
     for ident in args.ids:
         outcome = act(ident, **extra)
         _say(outcome, out)
         found.append(outcome.code)
     return worst(found)
+
+
+def _ends_slots(ids: Sequence[str]) -> bool:
+    """Whether any of `ids` names slots' server. An id that doesn't resolve names none
+    here; its own act says why."""
+    for ident in ids:
+        try:
+            if slotsuse.ends_slots(acts.resolve(ident)):
+                return True
+        except ServicesError:
+            continue
+    return False
+
+
+def _confirm_ends(args, out) -> int | None:
+    """Before a `stop` or `restart` that names slots' server: None to go ahead, or the
+    exit code of a no. It goes ahead when nothing is in use in the slots. Otherwise, and
+    when they can't be read, the operator's own run is told what ends and asked, and
+    after a yes the slots are read again under the page's rule (`slotsuse.refusal`):
+    more in use than was shown, or a count shown that can no longer be read, is said and
+    asked again. Any other run is `Refused` (exit 3), naming `--force`."""
+    if not _ends_slots(args.ids):
+        return None
+    read = slotsuse.read_ends()
+    count = slotsuse.in_use(read)
+    if count == 0:
+        return None
+    verb, past = args.verb, ENDS_PAST[args.verb]
+    if not approvals.is_person():
+        ids = " ".join(args.ids)
+        raise Refused(f"{slotsuse.SLOTS_SERVER}: {slotsuse.what_ends(read)} Nothing was "
+                      f"{past}.",
+                      f"`moxi services {verb} --force {ids}` {verb}s it anyway; the "
+                      "operator's own terminal is asked first")
+    ask = _asking(out)
+    block = [slotsuse.what_ends(read)]
+    while True:
+        if not ask(block, ENDS_QUESTION[verb]):
+            print(f"{slotsuse.SLOTS_SERVER}: nothing {past}", file=sys.stderr)
+            return codes.REFUSED
+        again = slotsuse.read_ends()
+        now = slotsuse.in_use(again)
+        if slotsuse.refusal(now, ends=count, ends_unread=count is None) is None:
+            return None
+        read, count = again, now
+        block = [ENDS_CHANGED, slotsuse.what_ends(read)]
 
 
 def _asking(out):

@@ -49,10 +49,21 @@ a `private-names` list that can't be read) stops the export before it writes any
 folder that holds it, or anywhere in a work tree of its repo (a linked worktree, a bare
 repo's worktree included), so the export never goes to the project's own repo. Where git
 can't say whether the two share a repo, only their folders are compared and a line of the
-result says so. With repo installed, the export folder must be the top of a git work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
+result says so. With
+the push on, before anything is written, each push address of the folder's `origin`
+(`git remote get-url --push --all`) is refused when it is an address of the project's
+own repo, fetch or push. An https form and an ssh form of one address are the same,
+and so are a trailing slash, a trailing `.git` and another case. It is also refused when that
+address reads with no credentials, which is a public repo. The refusal names the
+address without its credentials and what to do. A local path is pushed as before. A
+remote host that could not be asked is written and not pushed, and the next export
+asks again; the result is not ok. `--no-push` writes the files and asks nothing.
+With repo installed, the export folder must be the top of a git
+work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
 commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
 retries, lock and doctor record are repo's. `push=False` writes the files only. Without
-repo, the export writes the files and says to commit and push them.
+repo, the export writes the files and says to commit and push them, except an address
+of the project's own repo, which is still refused.
 
 The export reads the current index generation, read-only, and memory's session table
 beside it; it takes no writer lock. Two exports at once wait on one lock in memory's state
@@ -65,7 +76,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -280,13 +291,165 @@ def _dump(line: dict) -> str:
 
 # -- the export -------------------------------------------------------------------------
 
+#: An scp-form remote: an optional user, the host, then the path after the colon.
+_SCP_FORM = re.compile(r"^(?:[^@\s/]+@)?([A-Za-z0-9._-]+):(?![/\\])(.+)$")
+
+
+@dataclass(frozen=True)
+class _PushPlace:
+    """What an export does with the push addresses of `origin`.
+
+    `refused` is why nothing is written. `held` is why the files are written and
+    nothing is pushed. Both empty means the commit and push go ahead.
+    """
+
+    refused: str | None = None
+    held: str | None = None
+
+
+def _host_path(url: str) -> tuple[str, str] | None:
+    """The host and path of remote address `url`, or None when it names no remote host.
+
+    The user and a password are dropped, and so is an ssh port. A trailing slash and
+    one trailing `.git` are dropped. The host is lower case.
+    """
+    url = url.strip()
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        if scheme.lower() not in ("http", "https", "ssh", "git"):
+            return None
+        authority, slash, path = rest.partition("/")
+        if not slash or not path.strip("/"):
+            return None
+        host = authority.rsplit("@", 1)[-1]
+        if scheme.lower() in ("ssh", "git"):
+            host = host.split(":", 1)[0]
+        if not host:
+            return None
+    else:
+        if url[:1] in ("/", "\\", "~", ".") or re.match(r"^[A-Za-z]:", url):
+            return None
+        found = _SCP_FORM.match(url)
+        if found is None:
+            return None
+        host, path = found.group(1), found.group(2)
+    path = path.strip().strip("/")
+    if path.lower().endswith(".git"):
+        path = path[:-4].rstrip("/")
+    if not host or not path:
+        return None
+    return host.lower(), path
+
+
+def _shown_address(url: str) -> str:
+    """`url` without its credentials, in https form when it names a remote host."""
+    found = _host_path(url)
+    if found is None:
+        return url
+    host, path = found
+    return f"https://{host}/{path}"
+
+
+def _local_key(url: str) -> str | None:
+    """A local path's resolved form, or None when `url` is not a local path."""
+    text = url.strip()
+    if text.lower().startswith("file://"):
+        rest = text[7:]
+        if rest.lower().startswith("localhost/"):
+            rest = "/" + rest.split("/", 1)[1]
+        if not rest.startswith("/"):
+            return None
+        text = rest
+    text = text.rstrip("/\\")
+    if not text:
+        return None
+    if text[:1] not in ("/", "\\", "~", ".") and re.match(r"^[A-Za-z]:", text) is None:
+        return None
+    return os.path.realpath(os.path.expanduser(text))
+
+
+def _same_address(left: str, right: str) -> bool:
+    """Whether `left` and `right` name one repo: https and ssh forms match, and so do
+    a trailing slash, a trailing `.git` and another case of the path's letters, which
+    the large git hosts read as one repo. Two local paths match when they resolve to one
+    path."""
+    a, b = _host_path(left), _host_path(right)
+    if a is not None or b is not None:
+        return (a is not None and b is not None
+                and (a[0], a[1].casefold()) == (b[0], b[1].casefold()))
+    key = _local_key(left)
+    return key is not None and key == _local_key(right)
+
+
+def _git_lines(start: str, *args: str) -> list[str]:
+    """The lines `git -C start args` prints, or none when git can't be run or refuses."""
+    found = git.run(start, *args)
+    if not found.ok:
+        return []
+    return [line.strip() for line in found.text.splitlines() if line.strip()]
+
+
+def _origin_push_urls(out_dir: str) -> list[str]:
+    """Every push address of `origin` in `out_dir`, git's own answer."""
+    return _git_lines(out_dir, "remote", "get-url", "--push", "--all", REMOTE)
+
+
+def _project_urls(root: str) -> list[str]:
+    """Every fetch address and every push address of every remote of `root`."""
+    urls: list[str] = []
+    for name in _git_lines(root, "remote"):
+        urls += _git_lines(root, "remote", "get-url", "--all", name)
+        urls += _git_lines(root, "remote", "get-url", "--push", "--all", name)
+    return urls
+
+
+def _push_place(out_dir: str, root: str, *,
+                reader: Callable[[str], bool | None] | None) -> _PushPlace:
+    """Whether the push addresses of `out_dir`'s `origin` can take this export.
+
+    `reader` is repo's `reads_anonymously`, or None when the export is not asking
+    (repo is not installed). None from `reader` for a remote host holds the push.
+    A local path is not an ask. The reader's own time limit bounds the ask.
+    """
+    urls = _origin_push_urls(out_dir)
+    if not urls:
+        return _PushPlace()
+    own = _project_urls(root)
+    for url in urls:
+        if any(_same_address(url, one) for one in own):
+            shown = _shown_address(url)
+            return _PushPlace(refused=(
+                f"{shown} is an address of the project's own repo; point origin at a "
+                "private export repo of its own, or pass --no-push to write the files "
+                "only"))
+    if reader is None:
+        return _PushPlace()
+    held = None
+    for url in urls:
+        if _host_path(url) is None:
+            continue
+        answer = reader(url)
+        if answer is True:
+            shown = _shown_address(url)
+            return _PushPlace(refused=(
+                f"{shown} reads with no credentials; point origin at a private repo, "
+                "or pass --no-push to write the files only"))
+        if answer is None and held is None:
+            held = (f"{_shown_address(url)} could not be asked whether it reads with "
+                    "no credentials; nothing was pushed, and the next export tries again")
+    return _PushPlace(held=held)
+
+
 def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | None = None,
            push: bool = True, cwd: str | os.PathLike | None = None,
            env: Mapping[str, str] | None = None) -> Exported:
     """Export one project's sessions (see the module's text). `root` is the project's
     root folder, by default the top of the git work tree `cwd` is in; `to` the export
     folder, by default the root's in `export.dirs`; `push=False` writes the files and
-    runs no commit. Never raises for a case it refuses: the refusal is in the result."""
+    runs no commit and asks nothing about `origin`. Never raises for a case it refuses:
+    the refusal is in the result."""
     from moxi import files
     from moxi.config import ConfigError
 
@@ -316,6 +479,14 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
                               f"({top.said}); {how}")
             if not top.ok or _real(top.line) != out_dir:
                 raise Refused(f"{out_dir} is not the top of a git clone; {how}")
+        held = None
+        if push:
+            reader = (repo.api.reads_anonymously if repo is not None and repo.ready
+                      else None)
+            place = _push_place(out_dir, real_root, reader=reader)
+            if place.refused:
+                raise Refused(place.refused)
+            held = place.held
     except Refused as exc:
         return _refused(str(exc))
     except ConfigError as exc:
@@ -329,6 +500,9 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
                         f"tree of the project's repo ({unread}); only their folders were "
                         "compared")
                 done = replace(done, lines=(*done.lines, line))
+            if held:
+                line = f"memory export: not pushed: {held}"
+                return replace(done, ok=False, lines=(*done.lines, line))
             if repo is not None:
                 done = _commit(done, repo)
             return done

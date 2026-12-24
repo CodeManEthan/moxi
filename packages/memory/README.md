@@ -298,7 +298,15 @@ moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory", "~/cod
 
 The export folder is never the project's own checkout, a folder that holds it, or a
 folder anywhere in a work tree of its repo, a linked worktree included (of a bare repo
-too): the export refuses one, so it never goes to the project's own repo.
+too): the export refuses one, so it never goes to the project's own repo. With the
+push on, it also refuses a push address of the folder's `origin` that is an address of
+the project's own repo. The https form and the ssh form of one address are the same,
+and so are a trailing slash, a trailing `.git` and another case of its letters. A public
+repo is refused too: an
+address that reads with no credentials. The refusal names the address without its
+credentials. A local path is pushed as before. A remote host that could not be asked
+is written and not pushed, and the next export asks again. `--no-push` writes the
+files and asks nothing.
 
 Which sessions:
 
@@ -336,8 +344,10 @@ writes anything.
 The commit and push: with repo installed (`moxi install memory --with repo`), the folder
 must be the top of a git clone, and the export ends with one pass of repo's committer,
 which commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its
-line is repo's. `--no-push` writes the files only. Without repo, the export writes the
-files and says to commit and push them. The export repo gets no notes gate. Where notes
+line is repo's. `--no-push` writes the files only and does not ask where `origin`
+points. Without repo, the export writes the files and says to commit and push them,
+except when `origin` is an address of the project's own repo, which is refused before
+anything is written. The export repo gets no notes gate. Where notes
 and repo are both installed you can add notes' gates to it as to any repo, with `moxi repo
 git-hooks add <folder> <piece>`, naming the pieces `moxi repo git-hooks available` lists.
 

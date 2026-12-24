@@ -18,7 +18,11 @@ details a list shows of one.
 * Antigravity: each conversation that no other listed conversation's tracking files name,
   with the number of listed conversations its own name. No transcript is opened for it. A
   child whose parent is not listed is a main session.
-* Muse Code, Grok Build and Pi: each session, with no subagents.
+* Grok Build: each session that no listed session's `subagents` folder ties to it as a
+  helper, with the number of helpers its own folder ties (a helper's helper among them,
+  since Grok ties it in the top session's folder).
+* Muse Code: each session, with the number of helpers its file binds that have a file.
+* Pi: each session, with no subagents.
 
 Entries are ordered by their last change, newest first, then by harness and session id
 (`Entry.order`). One gather runs at a time, callers that arrive meanwhile take its result,
@@ -1397,7 +1401,11 @@ def _antigravity_entries(listing: Listing) -> list[Entry]:
 
 
 def _grok_entries(listing: Listing) -> list[Entry]:
-    return [_entry(listed, 0) for listed in listing if listed.kind == "main"]
+    """The main sessions of a Grok, Muse or Pi listing, each with the number of its
+    helpers the listing holds (`Listed.parent_id`)."""
+    children = Counter(e.parent_id for e in listing if e.kind == "subagent")
+    return [_entry(listed, children[listed.source.session_id])
+            for listed in listing if listed.kind == "main"]
 
 
 class _Flight:

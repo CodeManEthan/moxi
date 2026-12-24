@@ -137,7 +137,7 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
     argv += [machine.host, command]
     if sys.platform == "win32" or shutil.which(machine.ssh[0]) is None:
         return argv
-    return [sys.executable, "-m", "moxi_machines._ssh_session",
+    return [sys.executable, "-P", "-m", "moxi_machines._ssh_session",
             str(SSH_END_GRACE_S), *argv]
 
 

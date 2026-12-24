@@ -4189,7 +4189,8 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
                 known.update(row_.aliases)
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
-            if mode == "acp" and spelling.flag == "--mode" and "--mode" not in help_.others:
+            if mode == "acp" and spelling.flag in ("--mode", "--model") \
+                    and spelling.flag not in help_.others:
                 continue  # turns' ACP host's own flag, not the harness's
             expected.add(spelling.flag)
     shapes = help_flag_shapes(text)
