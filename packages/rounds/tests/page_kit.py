@@ -274,7 +274,7 @@ def under(shell: Any) -> Iterator[None]:
                     and key != "MOXI_ANCHOR_HOME"]:
             del os.environ[key]
         for key, value in shell.env.items():
-            if key == "HOME" or key.startswith("XDG_") or _LOCATOR.fullmatch(key):
+            if key in ("HOME", "USERPROFILE") or key.startswith("XDG_") or _LOCATOR.fullmatch(key):
                 os.environ[key] = value
         yield
     finally:
