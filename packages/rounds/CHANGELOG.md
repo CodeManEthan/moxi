@@ -27,6 +27,11 @@
   `rounds: K not read in time` is gone; a part of the `since` line not read in time says
   so there, and the tender's lines read `queue: not read in time`. The index's read of a
   log hashes it once.
+- The Rounds page says a parked stage is `parked`, with what parks it in the words
+  `next` and the list give: `B1, B3 parked (project's mark, record PTR)`, or `B2
+  parked (level parked, kind backlog, record PTR)` for a build parked by its level. Its
+  history says `park marked` for an old `hold.marked` event as for `stage.parked`. The
+  feed's field keeps its name, `on_hold`.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
