@@ -326,8 +326,8 @@ class _Endpoint:
 
 
 def test_a_session_end_settles_the_report_and_ends_nothing(tmp_path):
-    with open(os.devnull, "wb") as out:
-        harness = ce.ClaudeHarness(out)
+    with open(os.devnull, "wb") as out_fh:
+        harness = ce.ClaudeHarness(out_fh)
         harness.endpoint = _Endpoint()
         assert harness.handle(leg.PATH_SESSION_END, {"reason": "prompt_input_exit"}) == {
             "settled": True}
@@ -337,8 +337,8 @@ def test_a_session_end_settles_the_report_and_ends_nothing(tmp_path):
 
 
 def test_a_guards_only_endpoint_answers_a_session_end_at_once(tmp_path):
-    with open(os.devnull, "wb") as out:
-        only = ce.GuardsOnly(out, env={}, seen_path=tmp_path / "seen.json")
+    with open(os.devnull, "wb") as out_fh:
+        only = ce.GuardsOnly(out_fh, env={}, seen_path=tmp_path / "seen.json")
         try:
             assert only.handle(leg.PATH_SESSION_END, {"reason": "other"}) == {
                 "settled": True}
