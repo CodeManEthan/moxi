@@ -1428,6 +1428,21 @@ def plant(waits, repo, tmp_path, kind: str) -> str:  # noqa: F811 -- repo is a f
     return BOOKED
 
 
+def book(waits, repo, branches) -> list[str]:  # noqa: F811 -- repo is a fixture
+    """Record an unsent request on each of `branches`, then one on `NEXT`, and count a
+    session for each of `branches`, in that order."""
+    tip, base = waits.tree.rev(), repo.rev("main")
+    fields = {"stage": "B1", "commit": tip, "merge_base": base}
+    asked = [log.append(waits.path, cloud_check.REQUESTED, {**fields, "branch": branch},
+                        by="coder") for branch in branches]
+    log.append(waits.path, cloud_check.REQUESTED, {**fields, "branch": NEXT}, by="coder")
+    for branch, one in zip(branches, asked, strict=True):
+        assert cloud_send.Sessions("proj-a").add(
+            branch, wait_s=WAIT_S, at_once=9,
+            request={"round": ROUND, "stage": "B1", "n": one["n"]})
+    return list(branches)
+
+
 def request_state(waits, branch: str) -> str:
     """How the request `branch`'s booking names stands, as the check that gives it away reads it."""
     one = open_check(waits)
@@ -1543,6 +1558,54 @@ def test_a_remote_that_gives_no_answer_keeps_the_booking_and_says_nothing(
 
     assert old in counted_rows()
     assert not any("no route" in line for line in waits.said)
+
+
+def test_a_look_ends_at_a_read_that_fails_and_the_next_starts_after_it(
+        waits, repo, tmp_path, start_set, monkeypatch):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    failing, idle = book(waits, repo, [f"{BOOKED}-a", f"{BOOKED}-b"])
+    reads = []
+    real = cloud_check.read_result
+
+    def read_(*args, **options):
+        reads.append(options["branch"])
+        assert 0 < options["within_s"] <= cloud_send.LOOK_S
+        if options["branch"] == failing:
+            raise cloud_check.ReadFailed(["git", "ls-remote"], "no answer")
+        return real(*args, **options)
+
+    monkeypatch.setattr(cloud_check, "read_result", read_)
+    one = open_check(waits)
+    one._give_idle_bookings(NEXT)
+
+    assert reads == [failing] and set(counted_rows()) == {failing, idle}
+    waits.passed[0] += cloud_send.POLL_S
+    one._give_idle_bookings(NEXT)
+
+    assert reads == [failing, idle, failing] and set(counted_rows()) == {failing}
+    assert not any("no answer" in line for line in waits.said)
+
+
+def test_a_look_gives_the_remote_no_longer_than_its_time(
+        waits, repo, tmp_path, start_set, monkeypatch):  # noqa: F811 -- repo is a fixture
+    start_set(at_once=1)
+    booked = book(waits, repo, [f"{BOOKED}-a", f"{BOOKED}-b", f"{BOOKED}-c"])
+    given = []
+
+    def hangs(argv, cwd, *, ok=(0,), timeout_s=cloud_check.FETCH_TIMEOUT_S):
+        given.append((argv[-1], timeout_s))
+        raise cloud_check.ReadFailed(argv, f"gave no answer in {timeout_s:g} s")
+
+    monkeypatch.setattr(cloud_check, "_git", hangs)
+    one = open_check(waits)
+    for _look in booked:
+        one._give_idle_bookings(NEXT)
+        waits.passed[0] += cloud_send.POLL_S
+
+    assert [ref for ref, _s in given] == [f"refs/heads/{branch}" for branch in booked]
+    assert all(0 < timeout_s <= cloud_send.LOOK_S for _ref, timeout_s in given)
+    assert cloud_send.LOOK_S < check_line.TICKET_STALE_S
+    assert set(counted_rows()) == set(booked)
 
 
 REQUEST_HOLDER = textwrap.dedent("""\

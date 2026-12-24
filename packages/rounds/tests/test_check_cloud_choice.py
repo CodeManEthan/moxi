@@ -21,7 +21,7 @@ from test_check_choice import NOT_READY, packages
 from test_check_driver import build_lock, count  # noqa: F401 -- a fixture
 from test_check_in_cloud import ROUND, configure, events  # noqa: F401 -- configure is a fixture
 from test_check_in_cloud_send import (  # noqa: F401 -- cloud, start_set and waits are fixtures
-    BOOKED, FAILS, HOLDER, LINK, PASSES, WAIT_S, a_run_here, answer, at_sleep, cloud,
+    BOOKED, FAILS, HOLDER, LINK, PASSES, WAIT_S, a_run_here, answer, at_sleep, book, cloud,
     no_remote, plant, start_set, started, the_note, the_turn_is_free, toml, waits)
 from test_check_parked import COMES_BACK, LEAVES, park, refusal, release, set_level
 from test_lane_send import Lane
@@ -489,6 +489,39 @@ def test_a_full_cloud_wait_gives_an_idle_booking_away(place, repo, tmp_path):  #
     place.on_sleep = at_sleep(1, place.answer)
     assert place.run().state == "green"
     assert gave and gave[0] < WAIT_S and nothing_held()
+
+
+def test_a_remote_that_hangs_leaves_the_machines_polled_and_the_ticket_fresh(
+        place, repo, holder, monkeypatch):  # noqa: F811 -- repo is a fixture
+    place.set('["here", "cloud"]', at_once=3)
+    booked = book(place, repo, [f"{BOOKED}-a", f"{BOOKED}-b", f"{BOOKED}-c"])
+    held = holder(checking.lock_file())
+    real, hung, polled = cloud_check._git, [], [place.passed[0]]
+
+    def git(argv, cwd, *, ok=(0,), timeout_s=cloud_check.FETCH_TIMEOUT_S):
+        if not any(branch in one for branch in booked for one in argv):
+            return real(argv, cwd, ok=ok)
+        hung.append((place.passed[0], argv[-1]))
+        place.passed[0] += timeout_s
+        raise cloud_check.ReadFailed(argv, f"gave no answer in {timeout_s:g} s")
+
+    def frees():
+        polled.append(place.passed[0])
+        if place.passed[0] >= 200 and held.returncode is None:
+            held.communicate(timeout=30)
+
+    monkeypatch.setattr(cloud_check, "_git", git)
+    place.on_poll = frees
+    assert place.run().passed and the_run(place)["place"] == "here"
+
+    gaps = [later - earlier for earlier, later in zip(polled, polled[1:])]
+    assert polled[-1] >= 200 and max(gaps) < check_line.TICKET_STALE_S
+    looked = [at for at, _ref in hung]
+    assert len(hung) >= 3 and all(
+        later - earlier >= cloud_send.POLL_S for earlier, later in zip(looked, looked[1:]))
+    assert [ref for _at, ref in hung[:3]] == [f"refs/heads/{branch}" for branch in booked]
+    assert set(cloud_send.Sessions("proj-a").going()) == set(booked)
+    assert not place.cloud.fires and nothing_held()
 
 
 # -- what fits ------------------------------------------------------------------------------

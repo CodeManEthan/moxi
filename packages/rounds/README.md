@@ -5172,7 +5172,10 @@ runs. Without the list, a build outside the cloud's limits runs here and no lane
   no earlier check waits for a place there. A full cloud, a place that goes to an earlier
   check waiting for it, and another check being sent there are not reasons to ask a
   machine named after the cloud. A booking nothing is going for is given away at that
-  wait, and at the wait inside the turn where the project names no machines.
+  wait, and at the wait inside the turn where the project names no machines. One look
+  over the bookings reads the remote for 30 seconds at most, half the time a waiting
+  check's ticket may go untouched, and ends at the first read that fails; that booking
+  stays, and the next look, a poll later, starts at the one after it.
 - A cloud that takes nothing is passed over: the service refuses for now or can't be
   reached, or the push doesn't get through. That is noted for all of the project's checks on
   this machine, with the time to try again: what the service asked for, else 60 seconds.

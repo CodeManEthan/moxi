@@ -6,7 +6,10 @@
   full gives that booking away, at its own polls, once nothing is going for the request:
   it was never sent, or its session has given its result. A booking someone is sending,
   one whose session may still be going, one that can't be read, and one an older rounds
-  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged.
+  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged. One look
+  over the bookings reads the remote for 30 seconds at most and ends at the first read
+  that fails, so a remote that hangs never holds up the machines' polls or lets the
+  check's ticket go stale; the next look starts at the booking after that one.
 - A check whose cloud is full waits in the machines' line, beside the machines named
   ahead of the cloud, and the first free place takes it. A try gives the turn back at
   once when the turn is taken or the cloud is full, and records a request only when a
