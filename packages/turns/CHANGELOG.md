@@ -7,6 +7,9 @@
   question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,
   `spawn_subagent` and `ask_user_question`. Grok's hook names `Shell` and `Task` from the
   next `moxi install turns`. A tool set that brings other names still passes the guards.
+- On Windows, turns' page asks `claude` whether a session started by hand runs with
+  turns, and ends that `claude` and anything it started once the time limit passes.
+  It used to give no answer there.
 - Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
   the guards as the call's `command`, and the session's answer names the guards it runs
   (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy
