@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 13: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 14: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -106,9 +106,19 @@ a notice:
   for the round's own step, made from `moxi rounds next`'s group of it with the
   launcher's queue read, and who must act (`none`, `operator` or `lead`).
 
-A read never writes: no log, no generated file, and not the index either, the one
-exception being `make_step_scratch`, which makes a step's scratch folder and its
-marker and nothing else. Where the
+Interface 14 adds one call for the launcher's queue, which hands rounds the jobs that
+ended so its driver can take the next step of a round from the records alone:
+
+- `drive_due(ended=())`: writes a `drive.ended` for each job that ended, with the
+  `launch` of its run, hands in a build or fix job that ran, and drives its round and
+  the other due ones, up to `drive.per_tick` rounds; gives for each job whether its
+  round was `driven` or `put back`, and why. A claim of a build holds the driver off
+  until an end with the claim's `launch` is handed over, so until the launcher hands
+  ends over the driver goes no further than the first job that claimed.
+
+A read never writes: no log, no generated file, and not the index either, the
+exceptions being `make_step_scratch`, which makes a step's scratch folder and its
+marker and nothing else, and `drive_due`, which is no read but the driver's wake. Where the
 index is behind a log, or there is none, the read works the answer out from the log
 itself and leaves the index as it found it.
 
@@ -122,7 +132,7 @@ command exits with.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 
 from . import export, listing, needs, open_builds, showing, step_scratch, waits
@@ -450,8 +460,10 @@ def next_line(name: str, stage: str | None = None) -> dict:
     the line names no step. `needs` says who must act: `none` only where an open queue
     job carries the step (one waiting behind another counts) or the stage is finished
     with nothing due; `operator` for a question or switch that is the operator's;
-    `lead` for everything else, a queue that can't be read included. `driver` is false.
-    Runs no trial merge and writes nothing.
+    `lead` for everything else, a queue that can't be read included. `driver` is true
+    where the driver queued the step at the build's tip and no job carries it yet, which
+    makes `needs` `none`; where a job's end at that tip spent the driver's key, the line
+    says so and how to free it. Runs no trial merge and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
@@ -459,6 +471,31 @@ def next_line(name: str, stage: str | None = None) -> dict:
     from . import next_step
 
     return next_step.next_line(name, stage)
+
+
+def drive_due(ended: Sequence[Mapping] = ()) -> list[dict]:
+    """The driver's wake from the launcher's queue (interface 14). `ended` holds the
+    queue jobs that ended since the last call, each `{"round", "stage", "step", "job",
+    "state", "run", "launch", "handoff", "started"}`, `launch` the launcher's request id
+    of the run that ended: rounds writes each one's `drive.ended` (with `launch`), hands
+    in a build or fix job that ran from its `handoff` file, and drives its round; then
+    it drives the other due rounds (the sweep's of every open round with a switch on
+    included), up to `drive.per_tick` rounds in all.
+
+    A claim of a build since its commission holds the driver off until the queue run
+    that made it ends: a `drive.ended` of its stage written after the claim, with the
+    claim's `launch`, lets it go. A claim or an end with no `launch` matches nothing, so
+    a claim by hand holds. Until the launcher calls this at each job's end, no end is
+    handed over, and the driver goes no further than the first job that claimed.
+
+    Returns, for each job, `{"job", "run", "round", "answer", "reason"}`: `answer` is
+    `driven` where its round's drive ran to its end in this call, else `put back`, with
+    `reason` `lock` (another process drives it), `per-tick`, or the error, and the round
+    stays due. Writes the round logs and the due set; with every switch off it drives
+    nothing."""
+    from . import driving
+
+    return driving.drive_due(ended)
 
 
 @_one_read
@@ -617,6 +654,7 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "drive_due",
     "launch_results",
     "levels",
     "make_step_scratch",

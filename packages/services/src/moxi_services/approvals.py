@@ -917,10 +917,10 @@ def _switched_by_another(row) -> bool:
     return bool(changes) and changes[-1].get("by") not in (BY_ACTS, BY_PAGE)
 
 
-def switched_since(row, since: str) -> bool:
+def switched_since(row, since: str, *, unread: bool | None = True) -> bool | None:
     """Whether the row's settings switch was changed by something other than `moxi
     services` after `since` (a request's time), as the core's settings history has it.
-    False for a row with no such switch; True where the history can't be read."""
+    False for a row with no such switch; `unread` where the history can't be read."""
     switch = _switch_of(row)
     if switch is None:
         return False
@@ -928,7 +928,7 @@ def switched_since(row, since: str) -> bool:
     try:
         changes = moxi.config.history(*switch, tail=None)
     except (OSError, ValueError):
-        return True
+        return unread
     for change in changes:
         if change.get("by") in (BY_ACTS, BY_PAGE):
             continue
@@ -1154,7 +1154,7 @@ def _end_told(conn, row, why: str, digest: Digest, *, was_on: bool) -> str | Non
         return None
     name = arg(row)
     agent = told.agent_of(conn, row.id)
-    mark = None
+    mark = asked = None
     if why == ENDED_OFF_OUTSIDE:
         subject, text = told.off_outside(row.id, name, row.kind, given=standing.given)
     else:
@@ -1168,12 +1168,16 @@ def _end_told(conn, row, why: str, digest: Digest, *, was_on: bool) -> str | Non
             mark = "to hold back" if holds else None
         elif was_on:
             mark = "to turn off"
-        subject, text = told.changed(
-            row.id, name, kind, given=standing.given,
-            before=approved_lines(ledger, standing), after=list(digest.block),
-            code=None if request is None else request.code, was_on=was_on,
-            daemon_kept=kept)
-    message = told.owe(conn, subject, text, idents, agent=agent)
+        texts = dict(given=standing.given, before=approved_lines(ledger, standing),
+                     after=list(digest.block), was_on=was_on, daemon_kept=kept)
+        subject, text = told.changed(row.id, name, kind,
+                                     code=None if request is None else request.code,
+                                     **texts)
+        asks = told.asks_of(kind, was_on=was_on, held=mark == "to hold back")
+        if asks is not None and request is not None:
+            _, words = told.changed(row.id, name, kind, code=None, asks=asks, **texts)
+            asked = (asks, request.id, words)
+    message = told.owe(conn, subject, text, idents, agent=agent, asks=asked)
     if mark is not None:
         store.set_mark(conn, row.id, mark, message)
     return message

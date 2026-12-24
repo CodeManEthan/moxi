@@ -1721,6 +1721,24 @@ def turns_by(harness: object, target: object = None) -> str:
     return "host" if target == ACP_TARGET else traits(harness).turns
 
 
+def names_by(harness: object, target: object = None) -> str:
+    """How a `harness` launch on `target` gets its comms name: `wrapper` for any launch on
+    the `acp` target, whose name comms' ACP wrapper binds whatever the harness's traits
+    say; otherwise the harness's `traits().identity` (`none`, `own` or `wrapper`)."""
+    return "wrapper" if target == ACP_TARGET else traits(harness).identity
+
+
+def named_on(harness: object) -> tuple[str, ...]:
+    """The launch targets on which a `harness` launch takes a comms name (`names_by`), in
+    the `target` row's order: of those it may run on (`launch_targets`), `acp` only when
+    its catalog has an `acp` mode, as the catalog of every harness turns' ACP host
+    serves does."""
+    has_acp = harness in HARNESSES and ACP_TARGET in load(str(harness)).modes
+    return tuple(target for target in launch_targets(harness)
+                 if (has_acp if target == ACP_TARGET
+                     else names_by(harness, target) != "none"))
+
+
 def linked(harness: object, target: object = None) -> tuple[str, ...] | None:
     """The Moxi modules a `harness` launch on `target` uses: the `links` of the mode that
     takes `target` when that mode names its own, else the file's `links`, which a

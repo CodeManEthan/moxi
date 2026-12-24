@@ -25,6 +25,7 @@ is refused in this version, naming what it still waits for (see Opening a profil
 | `clear NAME [--signed-in-by-hand]` | the person | Lifts the profile's holds; with the flag, also accepts the accounts the copy check found in your own stores, as ones you signed in to by hand. |
 | `audit [NAME] [--since TIME] [--json]` | anyone | The audit's lines, times in your time settings; `--json` keeps them in UTC. |
 | `repair-audit` | the person | Keeps a damaged audit and any damaged hold file, starts a new audit and holds every registered profile for review. |
+| `shim` | the person | Writes the PATH shims and prints the line that puts their folder first on PATH (see below). |
 
 A profile is never a copy of a signed-in store: you sign in to it by hand inside that
 profile, or it stays signed out. `add` and `show` read the store's own files, never its
@@ -303,6 +304,47 @@ judges its calls. A Muse in a terminal window, or one Moxi didn't start, has no 
 its tool calls. Grok and Antigravity sessions are refused until their guards land. `moxi doctor
 browsers` shows the guard's row: off, on with what it covers, or failing when turns isn't
 there or can't load it.
+
+## The PATH shims
+
+`moxi browsers shim` writes small files named `playwright-cli`, `chrome`, `chromium`,
+`chromium-browser`, `google-chrome` and `google-chrome-stable` into the `shims` folder of
+browsers' data folder, one for each of those programs that is on your PATH now. A program
+that isn't there gets none, so no shim claims a browser you don't have; one you install
+later needs `moxi browsers shim` again. The command says what it wrote and what it left
+out, and prints the line that puts the folder first on PATH: for your shell's profile on
+Linux and macOS, and on Windows for PowerShell's `$PROFILE` or your user PATH. On
+Windows the user PATH comes after the machine PATH, so a program on the machine PATH still
+comes before the shims, and `moxi doctor browsers` shows it. It edits no profile file and
+no PATH itself. It is a person act; an agent's call changes nothing.
+
+Each shim runs the browser's own program, found in the folders PATH names past the shim
+folder, and never in the current folder unless PATH names it, after the
+guard's own launch and driver rules judge the run: a launch of a registered profile's
+store, its default store, or a debugging port another session holds, and a driver whose
+words, `PLAYWRIGHT_MCP_USER_DATA_DIR`, `PLAYWRIGHT_MCP_CDP_ENDPOINT`,
+`PLAYWRIGHT_MCP_CONFIG` or config file (`--config`, `.playwright/cli.config.json` in the
+working folder or in your home) names one, are refused with exit 3, naming
+`moxi browsers open NAME URL` (`--person` for you). It judges everyone, you too, since a
+store opened past the verb breaks the one-session rule, and it works whether the guard is
+on or not. When it can't check, say because the config doesn't read, it says so in one
+line and runs the program. A program that has gone since exits 127. On Linux and macOS
+the shim becomes the program, so its pid, terminal and signals stay; on Windows it waits
+for it and passes its exit code on. `moxi browsers open` never runs a shim: it starts the
+browser by its absolute path. `moxi doctor browsers` shows whether the shims are first on
+PATH.
+
+On Linux and macOS each shim is a small `sh` script. On Windows it is a copy of the
+`moxi-browsers-shim.exe` launcher that comes with browsers, named `chrome.exe` and so on:
+`cmd`, Windows PowerShell and PowerShell 7 hand it the words as they hand them to any
+program, and no shell reads them again on the way, so an address with `&` or `%` arrives
+as typed. A real program that is a `.cmd`, as npm's `playwright-cli` is, gets each word
+in double quotes through `cmd.exe`, so that it receives the words the shim got. Ctrl+C
+reaches the program, and its exit code comes back.
+
+**What the shims miss.** A program run by its full path, or under another name, reaches
+none: they are a speed bump, not a wall. A batch file of the real program's own that uses
+a word outside `%*` may read it again, as it would without the shim.
 
 ## Displays
 

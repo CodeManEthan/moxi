@@ -80,6 +80,9 @@ from .errors import (BadArgument, BadBlock, NoLog, NoRound, Refused, RoundsError
 EVENT = "stage.start_set"
 #: The round setting that turns the self-start on.
 SETTING = "start_when_ready"
+#: The driver's switch: on, the line told for a stage with no brief given ahead says what
+#: the driver takes from its hand-in.
+DRIVE = "drive"
 
 #: The first word of each tell's key.
 STARTED = "started"
@@ -300,6 +303,16 @@ def after_finish(name: str, stage: str, *, by: str, settings=None, comms=telling
              if one[0] == name or any(need == written.casefold()
                                       for other in one[1].state.stages
                                       for written in other.needs)]
+    return _run(names, by=by, settings=settings, comms=comms, env=env, say=say,
+                reader=reader)
+
+
+def start_round(name: str, *, by: str, settings=None, comms=telling.LOAD, env=None,
+                say: Callable[[str], None] | None = None,
+                reader: needs.Reader | None = None) -> list[Start]:
+    """Start every stage that reads ready in the open round `name` alone, where the
+    self-start is on for its project. The rest are `after_finish`'s."""
+    names = [one for one in _rounds(settings=settings) if one[0] == name]
     return _run(names, by=by, settings=settings, comms=comms, env=env, say=say,
                 reader=reader)
 
@@ -525,6 +538,13 @@ def _carry(ctx: _Context, ahead: Given | None, *, build: str, scratch: Path,
         line = (f"{ctx.name} {ctx.stage} is commissioned and ready to start: its "
                 f"commission block is in {block_file}; start its builder, or queue it "
                 f"with mark --step build --queued --brief")
+        if own.round_setting(ctx.settings, ctx.name.partition("/")[0], DRIVE) is True:
+            line = (f"{ctx.name} {ctx.stage} is commissioned and ready to build: its "
+                    f"commission block is in {block_file}; the driver writes no build "
+                    "brief. Write its slices and queue it with mark --step build "
+                    "--queued --brief F, or start its builder (and claim it); the driver "
+                    "takes it from its hand-in: first verification, fixes, re-checks, "
+                    "landing")
         _tell(ctx, (STARTED, ctx.name, ctx.stage, build), line)
         return Start(ctx.name, ctx.stage, READY, line, lead=ctx.lead, build=build,
                      block=block_file)
@@ -631,4 +651,4 @@ def _tell(ctx: _Context, key: tuple[str, ...], text: str) -> None:
 __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "COMMISSION", "BRIEF",
            "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
            "GONE", "Given", "SetStart", "Start", "given", "set_start", "is_on",
-           "start_ready", "after_finish", "code_of"]
+           "start_ready", "start_round", "after_finish", "code_of"]

@@ -166,14 +166,14 @@ def _ended_pid() -> int:
     return child.pid
 
 
-def _named_launch(conn):
-    store.insert(conn, request_id="r-1", by="ada", harness="antigravity", target="acp",
+def _named_launch(conn, *, rid="r-1"):
+    store.insert(conn, request_id=rid, by="ada", harness="antigravity", target="acp",
                  cwd="/work", values={"mode": "acp", "identity": "agy-probe"},
                  argv=list(WRAPPER), env={}, posture="go", brief="go",
                  identity="agy-probe", scope=None)
     composition = SimpleNamespace(first="go", harness="antigravity", target="acp",
                                   argv=WRAPPER, values={"identity": "agy-probe"})
-    return targets.Launch(conn=conn, request_id="r-1", composition=composition,
+    return targets.Launch(conn=conn, request_id=rid, composition=composition,
                           argv=WRAPPER, command="moxi", env={}, cwd="/work")
 
 
@@ -231,6 +231,95 @@ def test_a_bound_name_goes_on_to_the_first_turn(monkeypatch, conn):
     monkeypatch.setattr(first, "send", send)
     got = targets.get("acp").start(_named_launch(conn))
     assert sent == ["r-1"] and got.exit_code == exits.OK
+
+
+class _HostTurns:
+    """turns as the bind wait reads it: `find` names a session only for the hosts in
+    `hosts`, by whichever lookup `first.host_where` gives on this system."""
+
+    def __init__(self, *hosts):
+        self.hosts, self.looked = set(hosts), []
+
+    def find(self, **where):
+        (pid,) = where.values()
+        self.looked.append(pid)
+        return SimpleNamespace(session_id=f"ses-{pid}") if pid in self.hosts else None
+
+
+def test_two_launches_of_one_name_give_exactly_one_a_first_turn(monkeypatch, conn):
+    """Two launches of one free name at the same moment: one wrapper binds and becomes
+    its host; the other's bind is refused and it ends with 3. comms says `held` to both
+    while the second still runs, and no holder has an id yet, so only turns' finding the
+    launch's own host makes the hold its own: the first gets its first turn, the second
+    ends `IDENTITY_TAKEN` and gets none."""
+    bound_pid, refused_pid = 4101, 4102
+    pids = {"r-a": bound_pid, "r-b": refused_pid}
+    # The refused wrapper still runs at the first look, then ends.
+    looks = {bound_pid: 0, refused_pid: 0}
+
+    def alive(ident):
+        looks[ident.pid] += 1
+        return ident.pid == bound_pid or looks[ident.pid] < 3
+
+    def under_waiter(launch, _argv, _output):
+        pid = pids[launch.request_id]
+        store.set_state(launch.conn, launch.request_id, "started", pid=pid,
+                        pid_started=1.0)
+        if pid == refused_pid:
+            store.add_event(launch.conn, waiter.ENDED, waiter.ended_detail(3),
+                            request_id=launch.request_id)
+        return pid
+
+    turns = _HostTurns(bound_pid)
+    sent = []
+
+    def send(conn_, rid, **_kw):
+        sent.append(rid)
+        return SimpleNamespace(outcome="sent", exit_code=exits.OK, reason=None,
+                               line=lambda: "first turn sent")
+
+    monkeypatch.setattr(targets.proc, "alive", alive)
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_end_process", lambda _pid: None)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    monkeypatch.setattr(targets, "_comms", lambda: SimpleNamespace(
+        identity_state=lambda name, scope=None: SimpleNamespace(
+            qualified="agy-probe", state="held",
+            holder=SimpleNamespace(adapter="antigravity", session_id=None),
+            module=None, reason=None, registered=False),
+        ENDS_ON_BIND_TIMEOUT=frozenset(), BIND_WAIT=15.0))
+    monkeypatch.setattr(targets, "BIND_POLL_S", 0.0)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: turns)
+    monkeypatch.setattr(first, "send", send)
+    got = {rid: targets.get("acp").start(_named_launch(conn, rid=rid)) for rid in pids}
+    assert sent == ["r-a"]
+    assert (got["r-a"].state, got["r-a"].exit_code) == ("started", exits.OK)
+    assert (got["r-b"].state, got["r-b"].reason, got["r-b"].exit_code) == (
+        "failed", targets.IDENTITY_TAKEN, exits.REFUSED)
+    assert refused_pid in turns.looked, "the refused launch looked for its own host"
+
+
+def test_an_acp_launch_turns_cannot_reach_counts_a_hold_as_before(monkeypatch, conn):
+    """With no turns to look for the host in, the bind wait takes comms' hold as the
+    launch's, as on any other target; the launch then ends for want of turns."""
+    def under_waiter(launch, _argv, _output):
+        store.set_state(launch.conn, launch.request_id, "started", pid=4242,
+                        pid_started=1.0)
+        return 4242
+
+    ended = []
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_end_process", ended.append)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    monkeypatch.setattr(targets.proc, "alive", lambda ident: True)
+    monkeypatch.setattr(targets, "_comms", lambda: SimpleNamespace(
+        identity_state=lambda name, scope=None: SimpleNamespace(
+            qualified="agy-probe", state="held", holder=None, module=None, reason=None,
+            registered=False),
+        ENDS_ON_BIND_TIMEOUT=frozenset(), BIND_WAIT=15.0))
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: None)
+    got = targets.get("acp").start(_named_launch(conn))
+    assert (got.state, got.reason) == ("failed", first.NO_TURNS) and ended == [4242]
 
 
 def test_the_acp_wrapper_is_known_by_its_own_words():
