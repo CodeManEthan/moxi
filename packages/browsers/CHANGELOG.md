@@ -15,6 +15,16 @@
   quoted whole for a POSIX shell; before, the line broke at that quote.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Programs start with the environment the command was given.
+- `moxi doctor browsers` gives an `accounts` row: a `warn` when agents' opens are set
+  up and this computer has more than one person's account, since an agent's open browser
+  has its DevTools port on the loopback address; `ok` when the accounts can't be counted,
+  and no row otherwise. The README says not to let agents open a signed-in profile on a
+  computer other people have accounts on.
+- A profile's `agents` list decides which agents open it: when it names any, an agent's
+  open is refused, with a refused `open` line in the audit, unless the comms name comms
+  proves for its session is on it; a session with no proven name matches none. An empty
+  list lets any agent, and the person's own open isn't held to it. A second open in the
+  same session is held to the list as it stands then.
 - The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
   edit_file calls, the text bash_input and powershell_input type into a running shell,
   and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
