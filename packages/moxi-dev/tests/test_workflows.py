@@ -392,6 +392,27 @@ def but_needs_and_if(block: str) -> str:
     return "\n".join(lines)
 
 
+#: ci.yml's rounds-windows limit and its `rest` leg's bound: the leg outgrew the hour
+#: that queue.yml's twin keeps.
+ROUNDS_WINDOWS_ROOM = {"limit": "120", "rest": "6840"}
+
+
+def but_comments(block: str) -> str:
+    """A job's block without its comment lines."""
+    return "\n".join(line for line in block.split("\n")
+                     if not line.lstrip().startswith("#"))
+
+
+def but_rest_s_room(block: str) -> str:
+    """ci.yml's rounds-windows block as queue.yml's twin has it, its comments left out:
+    the hour's limit and the hour's bound for `rest` put back."""
+    out = but_comments(block)
+    out = out.replace(f"    timeout-minutes: {ROUNDS_WINDOWS_ROOM['limit']}\n",
+                      "    timeout-minutes: 60\n", 1)
+    return out.replace(f'MOXI_TEST_SUITE_BOUND_S: "{ROUNDS_WINDOWS_ROOM["rest"]}"',
+                       'MOXI_TEST_SUITE_BOUND_S: "3240"', 1)
+
+
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
     for key in ("pick", "web", "browser", EVERY_PART):
@@ -401,7 +422,10 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     # jobs that decide its landing.
     for key in SYSTEM_JOBS:
         assert queue[key] != ci[key], key
-        assert but_needs_and_if(queue[key]) == but_needs_and_if(ci[key]), key
+        mine, twin = queue[key], ci[key]
+        if key == "rounds-windows":
+            mine, twin = but_comments(mine), but_rest_s_room(twin)
+        assert but_needs_and_if(mine) == but_needs_and_if(twin), key
     # web needs no pick and runs on all three systems.
     assert "needs:" not in ci["web"]
     assert "        os: [ubuntu-latest, macos-latest, windows-latest]" in ci["web"]
@@ -1664,7 +1688,8 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     other = ci["other"]
     for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
-        assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
+        if job != "rounds-windows":
+            assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
         assert needs_of(block) == needs_of(other) == ["pick"]
         assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
@@ -1705,6 +1730,25 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
             bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "?(\d+)"?$', step,
                               re.MULTILINE)
             assert bound is not None and int(bound.group(1)) <= limit
+
+
+def test_rounds_windows_rest_leg_has_room_past_the_hour_in_the_full_run_alone():
+    # The full run's `rest` leg was cut at the hour three times from 2026-12-22, its
+    # tests at 64 % after 50 minutes; with all of them and the setup it needs about 87.
+    ci, queue = jobs("ci.yml")["rounds-windows"], jobs("queue.yml")["rounds-windows"]
+    assert setting(ci, "timeout-minutes") == ROUNDS_WINDOWS_ROOM["limit"]
+    assert int(ROUNDS_WINDOWS_ROOM["limit"]) >= 110
+    assert setting(queue, "timeout-minutes") == "60"
+    for name, block in (("ci.yml", ci), ("queue.yml", queue)):
+        bounds = {}
+        for step in steps(block):
+            leg = re.search(r"^        if: matrix\.leg == '(\w+)'$", step, re.MULTILINE)
+            bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', step,
+                              re.MULTILINE)
+            if leg and bound:
+                bounds[leg.group(1)] = bound.group(1)
+        rest = ROUNDS_WINDOWS_ROOM["rest"] if name == "ci.yml" else "3240"
+        assert bounds == {"first": "3240", "second": "3240", "rest": rest}, name
 
 
 def test_the_linux_job_has_room_for_a_whole_run():
