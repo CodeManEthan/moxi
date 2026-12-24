@@ -29,6 +29,24 @@
   switch so changed (`how before: ...   replaced by: ...`), and `--json` gives it as
   the switch's `how_replaced`, until `moxi rounds switch` states `how` again.
 
+- The merge queue's carry makes a batch's merge onto the moved target once and keeps
+  it (a `carry merge` record): after a machine's end of its check, a lander that ended,
+  a check line that wasn't clear or a carry worktree that wasn't ready, the next attempt
+  checks that same commit and merges nothing. The path rule is still asked at every
+  attempt, with that pass's settings. A `carry merge` between failed CI reads keeps
+  their count.
+- While a carry's check runs, the merge queue builds and pushes the next batch on the
+  commit the target will be at once the batches before it have landed (their place):
+  the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
+  then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
+  nothing stacks. A batch on the carried batch's stack that has no place and is sure
+  to end (failures listed, a refused path rule, a failed merge) ends at once and its
+  members are built on the merge. A batch whose base can no longer reach the target
+  ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
+  merge compares at that merge after a later move of the target too.
+- `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's
+  merge rather than its candidate, and while a carry's check runs its stack line counts
+  the batches whose deciding jobs still run, which is what the cap counts then.
 - `moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT --record PTR`
   records the lead's answer to a stage's done-when line, one `done_when.answered`
   event, where the step that would answer it is skipped or absent. A `wait` needs
