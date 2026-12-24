@@ -22,13 +22,13 @@ const row = (harness, id, extra = {}) => ({
 const report = (rows) => ({ since: NOW - 86_400, until: null, tz: "UTC", filters: [], rows, total: {}, index: {},
                             unpriced_models: [], rules: [], top: TOP, skip: 0, count: rows.length, more: 0 });
 
-test("the read asks for the newest started sessions of the last day, at most 200", () => {
+test("the read asks for the newest started sessions of the last day, at most 500", () => {
   assert.deepEqual([HOME_FACTS_EVENT, READ_EVERY_MS, RECENT_HOURS, TOP, LABEL],
-                   ["moxi-home-facts", 60_000, 24, 200, "context"]);
+                   ["moxi-home-facts", 60_000, 24, 500, "context"]);
   const url = new URL(sessionsPath(NOW), "http://usage.invalid/");
   assert.equal(url.pathname, "/api/sessions");
   assert.deepEqual(Object.fromEntries(url.searchParams),
-                   { since: "2026-12-23T19:00:00.000Z", sort: "started", top: "200" });
+                   { since: "2026-12-23T19:00:00.000Z", sort: "started", top: "500" });
 });
 
 test("a session's fact is its context over its window, its 1x mark the tick, keyed by its claim", () => {

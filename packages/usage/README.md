@@ -1959,7 +1959,7 @@ pass.
 usage's `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)
 tells Home how full each recent session's context is. It draws nothing. It sends what
 ui's `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for
-each session with a request in the last 24 hours (`/api/sessions`, the 200 started last),
+each session with a request in the last 24 hours (`/api/sessions`, the 500 started last),
 keyed by the session's claim, `<harness>/<session id>`, with one figure, `context`: the
 newest request's whole prompt in tokens over its window, and the session's own 1x
 restart-point mark as its `tick`:

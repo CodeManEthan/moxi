@@ -26,7 +26,7 @@ export const READ_EVERY_MS = 60_000;
 /** How far back the read looks for a session's requests, in hours. */
 export const RECENT_HOURS = 24;
 /** The most sessions one read asks for. */
-export const TOP = 200;
+export const TOP = 500;
 /** The figure's label. */
 export const LABEL = "context";
 
