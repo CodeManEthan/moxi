@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi rounds check --first` with no other check in a line now says to run
+  `moxi rounds line --first ROUND STAGE` once it waits in one, in place of
+  `moxi rounds prioritize`, which no longer exists.
 - A queued check that recorded its verdict and never claimed its step no longer ends
   "no result" with what waits behind it held: `launch_results` answers its job's mark
   with the first verdict of that round, step and stage stamped with the run's own id,
