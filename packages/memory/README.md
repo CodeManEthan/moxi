@@ -1321,6 +1321,7 @@ trigger = "none"
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
 | launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
+| projects | `projects` (`moxi-projects`) | the connector's `Recent sessions` section lists the project a chat's identifier names beside the chat's own sessions | the section lists the chat's own sessions only |
 | repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer, and a snapshot clones each repo it freezes | an export writes its files and you commit and push them; a snapshot freezes no repo |
 
 Two sessions share an identity only when comms' qualified names are the same, so
@@ -1558,6 +1559,25 @@ seconds and then refuses `busy`, and a call still running at 20 seconds refuses
 is missing, broken or too old to say who wrote each message; the `memory search` row
 says which), `busy`, `timeout`, and `not-started` for a call before the host has
 started the provider, which the host never makes.
+
+**Recent sessions.** On a connector that offers interface 6, memory gives `startup` a
+section, `Recent sessions`, keyed by the call's identifier: the list a session on this
+machine gets at its start, read from the session table alone. At most 4 lines, 2 of the
+identifier's own sessions (`yours: <session id>, <time>`, from any project) and 2 of its
+project's (`<project>: <session id>, <time>, <agent or harness>`), the other half filling
+up when one has fewer. Each id is one `read_session` opens. The project is the one the
+projects module gives for the identifier: the project of that key, else the only project
+that names it as lead or associated agent, labelled as its root folder is; with no such
+project, two that name it, or without the `projects` extra, the section lists the chat's
+own sessions only. Scratch, fork and unsettled sessions are left out, as from the start
+lists. A chat has no session in the table, so none is left out, and a chat that calls
+`startup` again after its first session was stored sees that session too.
+Every line passes the chat redaction, the project's and agent's names included. The state
+store is opened read-only, each step capped as the start lists' are, so a locked or slow
+store never holds `startup`. The section shows nothing (`off`) with no store, a store
+another version of memory wrote, one that doesn't answer in time, the redaction unable to
+run, or nothing to list. It stands after every other section, so a full `startup` drops
+it first.
 
 **Status.** `moxi connector status` and `moxi doctor connector` show a `memory search`
 row (the index's generation and rows, with a warning while it fills, at an old schema,

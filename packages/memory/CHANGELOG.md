@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- memory's connector provider gives `startup` a `Recent sessions` section, keyed by the
+  call's identifier, on a connector that offers interface 6: at most 4 lines from the
+  session table, 2 of the identifier's own recent sessions and 2 of its project's, the
+  other half filling up when one has fewer, each with the id `read_session` opens and
+  redacted. Its project is the projects module's project of that key, else the only one
+  that names it as lead or associated agent, reached through the new optional `projects`
+  extra; without it, or with two projects naming it, the section lists the chat's own
+  sessions. It stands after every other section, so it is the first `startup` cuts for
+  length. The state store is opened read-only with the start lists' caps; the section is
+  `off` with no store, a store another version wrote, a store that doesn't answer in time,
+  redaction off, or nothing to show. An older connector serves the tools without it.
 - A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
   `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
   or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was

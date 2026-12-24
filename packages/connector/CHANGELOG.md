@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The README's table of `startup` sections names memory's `Recent sessions`, and the test
+  that no text tells a chat to file a handoff reads memory's section texts too.
 - `startup`'s `session` description, the README and `docs/security.md` say that where
   sessions' copying of cloud sessions is on, Moxi also copies the chat's session
   transcript to the user's machine, and the transcript of the chat before it, and that a
