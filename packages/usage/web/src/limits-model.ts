@@ -188,15 +188,17 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   return { row, harness: source.harness, observed, full, resets, notReported, place };
 }
 
-/** A row's reset ahead of schedule in words, or null. */
+/** A row's reset ahead of schedule in words, or null. When its two times fall on
+ * different days in the shown zone, both name their day, today's as `today 18:01`. */
 export function earlyWords(source: Window, today: string | null, clock: Clock): string | null {
   const early = source.unscheduled_reset;
   if (!early) return null;
   const seen = seconds(early.observed_at);
   const scheduled = seconds(early.scheduled_reset_at);
   if (seen === null || scheduled === null) return null;
-  return `reset early ${whenWord(seen, today, clock)} from ${percentWords(early.before_percent)} used, `
-    + `ahead of ${whenWord(scheduled, today, clock)}`;
+  const named = clock.day(seen) !== clock.day(scheduled);
+  return `reset early ${whenWord(seen, today, clock, named)} from ${percentWords(early.before_percent)} used, `
+    + `ahead of ${whenWord(scheduled, today, clock, named)}`;
 }
 
 const soonest = (rows: Drawn[]): number =>
