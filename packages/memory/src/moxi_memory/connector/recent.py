@@ -22,7 +22,8 @@ came from.
   dropped and counted.
 * The state store is opened read-only, and every step has the start listener's cap
   (`listener.ROW_WAIT` to open, `listener.QUERY_WAIT` for each query and for the projects
-  lookup), so a slow or locked store never holds `startup`, whose wait is 1.5 seconds.
+  lookup). That is five waits of 0.25 seconds, 1.25 seconds at worst, under the 1.5 that
+  `startup` waits; past those, `startup` shows the section as late.
 * The reading is `off`, showing nothing, before the provider has started, while the
   redaction can't run, with no store, with a store another version of memory wrote, with
   a store that didn't answer in time, and with no rows to show.
