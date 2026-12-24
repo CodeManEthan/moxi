@@ -562,11 +562,23 @@ harness's own cleanup. `retention()`
 - Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
   unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
   many days.
+- Pi: no setting deletes sessions by age; Pi deletes a session only when you delete it in
+  its session picker.
+- Antigravity: sessions reads no retention setting for it.
+
+Claude Code and Codex can have several accounts in the core `accounts` list, and
+sessions reads each one's transcripts, so each config folder gets its own answer: your
+environment's first, then each configured account's, each naming its folder, and a folder
+listed twice once. An account folder that doesn't exist or can't be read says so, which
+is not the same as a folder with no settings file (the default days). With one account
+the answer reads as it always has.
 
 sessions' setup prints these lines at install, and `moxi doctor sessions` shows them in its
-`retention` row, which warns when Codex compresses rollouts, a settings file can't be
-read, or `cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting: to keep Claude Code's transcripts longer, raise
-`cleanupPeriodDays` yourself.
+`retention` row, which warns when any answer does: Codex compresses rollouts, a settings
+file can't be read, a configured account's folder doesn't exist or can't be read, or
+`cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting:
+to keep Claude Code's transcripts longer, raise `cleanupPeriodDays` yourself, in each
+account's folder.
 
 When `/api/shells` first reads an ended Claude Code shell, it copies the last 4,096 bytes
 of the shell's output file into sessions' private `shell-tails.jsonl`. The file rolls at

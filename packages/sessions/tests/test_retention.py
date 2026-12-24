@@ -45,7 +45,7 @@ def codex_config(home, text: str) -> str:
 
 def test_one_answer_per_harness_in_order(home):
     assert [item.harness for item in retention()] == [
-        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"]
     assert "except an ended Claude Code shell's kept output tail" in kept.HEAD
 
 
@@ -210,7 +210,7 @@ def test_the_doctor_row_is_ok_with_each_harness_said(home):
     assert row.detail.startswith("Claude Code: cleanupPeriodDays 36500 days; Codex: no age "
                                  "limit, compression not set (off)")
     assert row.detail.endswith("Grok Build: cleanup not set, sessions kept; "
-                               "Antigravity: no setting read")
+                               "Antigravity: no setting read; Pi: no age limit")
     assert [r for r in doctor.rows() if r.name == "retention"] == [row]
 
 
@@ -230,3 +230,158 @@ def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
     assert out[1:1 + len(expected)] == expected
     assert len(out) == 1 + len(expected) + 1
     assert "cowork.enabled" in out[-1]
+
+
+# --- every account sessions reads -------------------------------------------------------------
+
+@pytest.fixture
+def listing(home, own_config):
+    """Core accounts written with `configure`, under the test's own config."""
+    from moxi_sessions import archives
+
+    archives.forget()
+    yield home
+    archives.forget()
+
+
+def account(account_id: str, home, *, harness: str = "claude", default: bool = False) -> dict:
+    return {"id": account_id, "harness": harness, "name": account_id.title(),
+            "home": str(home), "default": default}
+
+
+def configure(*rows: dict) -> None:
+    from moxi import config as core_config
+
+    core_config.set_value("moxi", "accounts", list(rows), by="test")
+
+
+def settings_in(config_dir, data) -> str:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    path = config_dir / "settings.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def answers(harness: str) -> list[kept.Retention]:
+    return [item for item in retention() if item.harness == harness]
+
+
+def test_two_claude_config_dirs_with_different_days_are_each_said(listing):
+    own, work = listing / ".claude", listing / "claude-work"
+    settings_in(own, {"cleanupPeriodDays": 365})
+    work_file = settings_in(work, {"model": "x"})
+    configure(account("own", "default", default=True), account("work", work))
+    first, second = answers("claude")
+    assert first.file == str(own / "settings.json") and first.value == 365
+    assert second.file == work_file and second.value is None and not second.warn
+    assert first.brief == f"Claude Code ({own}): cleanupPeriodDays 365 days"
+    assert second.brief == f"Claude Code ({work}): cleanupPeriodDays not set, 30 days"
+    assert second.lines[0] == (f"Claude Code ({work}): cleanupPeriodDays is not set in "
+                               f"{work_file}: 30 days. Claude Code deletes transcripts "
+                               "older than that.")
+    assert f"raise cleanupPeriodDays in {work_file}" in second.lines[1]
+    row = doctor.retention_row()
+    assert row.state == "ok"
+    assert row.detail.startswith(f"{first.brief}; {second.brief}; Codex: no age limit")
+    said = kept.lines()
+    assert first.lines[0] in said and second.lines[0] in said
+
+
+def test_a_config_dir_listed_twice_is_said_once(listing):
+    settings_in(listing / ".claude", {"cleanupPeriodDays": 60})
+    configure(account("own", listing / ".claude"))
+    (item,) = answers("claude")
+    assert item.brief == "Claude Code: cleanupPeriodDays 60 days"
+
+
+def test_one_account_alone_reads_as_without_the_list(listing):
+    settings_in(listing / ".claude", {"cleanupPeriodDays": 60})
+    before = retention()
+    configure(account("own", "default"))
+    assert retention() == before
+    assert [item.brief for item in before[:2]] == [
+        "Claude Code: cleanupPeriodDays 60 days",
+        "Codex: no age limit, compression not set (off), archive holds no rollout"]
+
+
+def test_a_second_codex_home_is_its_own_answer(listing):
+    (listing / ".codex").mkdir()
+    other = listing / "codex-other"
+    day = other / "archived_sessions" / "2026" / "11" / "01"
+    day.mkdir(parents=True)
+    (day / "rollout-2026-11-01T10-00-00-thread.jsonl").write_text("{}\n")
+    (other / "config.toml").write_text("[features]\nlocal_thread_store_compression = true\n",
+                                       encoding="utf-8")
+    configure(account("codex-own", "default", harness="codex", default=True),
+              account("codex-other", other, harness="codex"))
+    first, second = answers("codex")
+    assert first.archive == str(listing / ".codex" / "archived_sessions") and not first.warn
+    assert second.archive == str(other / "archived_sessions") and second.archived == 1
+    assert second.warn and second.brief == (f"Codex ({other}): compression on, new rollouts "
+                                            "can't be read")
+    assert second.lines[0] == f"Codex ({other}): no setting deletes rollouts by age."
+    assert doctor.retention_row().state == "warn"
+
+
+def test_a_missing_account_dir_says_so_and_warns(listing):
+    gone = listing / "claude-gone"
+    configure(account("own", "default", default=True), account("gone", gone))
+    first, second = answers("claude")
+    assert not first.warn and first.value is None
+    assert second.warn and second.value is None
+    assert second.reason == f"{gone} doesn't exist"
+    assert second.lines == (f"Claude Code ({gone}): the account's folder {gone} doesn't "
+                            "exist, so its setting is not known.",)
+    assert second.brief == f"Claude Code ({gone}): folder doesn't exist"
+    row = doctor.retention_row()
+    assert row.state == "warn" and second.brief in row.detail
+
+
+def test_an_empty_account_dir_is_the_default_days_not_a_gone_one(listing):
+    empty = listing / "claude-empty"
+    empty.mkdir()
+    configure(account("own", "default", default=True), account("empty", empty))
+    second = answers("claude")[1]
+    assert not second.warn and second.reason is None
+    assert second.brief == f"Claude Code ({empty}): cleanupPeriodDays not set, 30 days"
+
+
+def test_the_environments_own_dir_gone_says_so_without_a_warning(listing):
+    work = listing / "claude-work"
+    settings_in(work, {"cleanupPeriodDays": 90})
+    configure(account("own", "default", default=True), account("work", work))
+    first, second = answers("claude")
+    assert first.brief == f"Claude Code ({listing / '.claude'}): folder doesn't exist"
+    assert not first.warn and second.value == 90
+
+
+def test_an_accounts_list_that_cannot_be_read_reads_as_the_environments_alone(listing):
+    other = listing / "claude-other"
+    settings_in(other, {"cleanupPeriodDays": 5})
+    # Two rows of one harness and no default: the core refuses the setting.
+    configure(account("a", listing / ".claude"), account("b", other))
+    (item,) = answers("claude")
+    assert item.file == str(listing / ".claude" / "settings.json")
+    assert item.brief == "Claude Code: cleanupPeriodDays not set, 30 days"
+
+
+def test_the_archive_dirs_are_named_once_per_harness(listing, own_config):
+    from conftest import write_config
+
+    arch = str(listing / "arch" / "claude-1")
+    write_config(own_config, f'[claude]\narchives = ["{arch}"]\n')
+    work = listing / "claude-work"
+    work.mkdir()
+    configure(account("own", "default", default=True), account("work", work))
+    first, second = answers("claude")
+    assert first.archive_dirs == (arch,) and second.archive_dirs == ()
+    said = kept.lines()
+    assert sum(1 for line in said if "archive folder" in line and arch in line) == 1
+
+
+def test_pi_says_it_deletes_no_session_by_age(home):
+    item = by_harness()["pi"]
+    assert item.file is None and item.key is None and not item.warn
+    assert item.lines == ("Pi: no setting deletes sessions by age; Pi deletes a session "
+                          "only when you delete it in its session picker.",)
+    assert item.brief == "Pi: no age limit"
