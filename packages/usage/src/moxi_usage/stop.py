@@ -42,7 +42,9 @@ latches. So a commit made by a call of the crossing request latches at the next 
 whether the guard reads that request at that call or one call later, and the calls of one
 request share one baseline. Any git directory latches, not only the worktree's: a commit
 in another repository between two of the run's calls there latches, whoever made it. A
-`HEAD` that can't be read latches nothing.
+`HEAD` that can't be read latches nothing. The reads and the baselines are also kept in
+`STATE/usage/stop/<harness>-<session_id>.heads`, so they hold from one process to the
+next; the sweep that deletes the latches deletes it.
 
 With no latch it allows. Latched, it allows only:
 
@@ -134,6 +136,11 @@ STATE_DIR = "stop"
 SCHEMA = 1
 #: The latch's key for what an estimated mark rested on.
 ESTIMATE_KEY = "estimate"
+#: What the commit switch keeps for the next process ends in this, its schema, and the
+#: most `HEAD` reads it holds.
+HEADS_SUFFIX = ".heads"
+HEADS_SCHEMA = 1
+HEADS_KEPT = 64
 #: The prefix of comms' MCP tools in a Claude session (`mcp__<server>__<tool>`).
 COMMS_TOOL_PREFIX = "mcp__comms__"
 #: The tools a stopped session may call: they load a skill or a tool's schema and act on
@@ -182,6 +189,13 @@ def latch_file(harness: str, session_id: str, env=None):
     if harness not in SESSIONS or not safe_id(session_id):
         return None
     return state_dir(env) / f"{harness}-{session_id}.json"
+
+
+def heads_file(harness: str, session_id: str, env=None):
+    """Where the session's commit switch keeps its reads, beside its latch, or None when
+    the id can't name a file."""
+    path = latch_file(harness, session_id, env)
+    return None if path is None else path.with_name(f"{harness}-{session_id}{HEADS_SUFFIX}")
 
 
 def read_latch(path) -> dict | None:
@@ -675,7 +689,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     warn_mark = selected(session_env)[0]
     watch, head = None, None
     if warn_mark is not None and has_commit_switch(session_env):
-        watch = reader.commits = reader.commits or CommitWatch()
+        watch = reader.commits = reader.commits or CommitWatch(
+            heads_file(call.harness, call.session_id, env))
         head = read_head(getattr(call, "cwd", None))
         watch.before_call(getattr(call, "tool_use_id", None), head)
     source = _record_source(reader, call)
@@ -686,6 +701,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
 
     kinds = ("marker", "request") + (("tool_call",) if watch is not None else ())
     batch = sessions.records_since(source, reader.cursor, kinds=kinds)
+    # One table for the whole batch: a price or window that changes counts at the next call.
+    table = _table(env) if batch.records else None
     if batch.reset:
         reader.cursor = None
         reader.fold = thresholds.Fold()
@@ -701,8 +718,6 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             continue
         if record.kind == "tool_call":
             if watch is not None and record.agent_id is None:
-    # One table for the whole batch: a price or window that changes counts at the next call.
-    table = _table(env) if batch.records else None
                 watch.call(record.call_id)
             continue
         if record.kind == "request":
@@ -781,6 +796,19 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
     return cause
 
 
+def _table(env):
+    """The model table in effect, or None while usage's config can't be read: each point
+    then asks for it and says why it has no mark."""
+    from moxi.config import ConfigError
+
+    from .models import table
+
+    try:
+        return table(env)
+    except ConfigError:
+        return None
+
+
 def _unworked(point, mark_name: str) -> str:
     """Why `point`'s mark `mark_name` has no tokens."""
     return (f"the {mark_name} mark for {point.model or 'an unnamed model'} can't be worked "
@@ -796,19 +824,6 @@ def has_commit_switch(session_env) -> bool:
 def read_head(cwd) -> tuple[str, str] | None:
     """(git directory, commit) of the worktree the absolute folder `cwd` is in, from `git
     rev-parse --absolute-git-dir HEAD` run there by the core's `moxi.git.run`, ended at
-def _table(env):
-    """The model table in effect, or None while usage's config can't be read: each point
-    then asks for it and says why it has no mark."""
-    from moxi.config import ConfigError
-
-    from .models import table
-
-    try:
-        return table(env)
-    except ConfigError:
-        return None
-
-
     once at `HEAD_READ_S`; None when it can't be read, whatever the reason. The folder
     decides the repository, not a `GIT_DIR` in this process's environment."""
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
@@ -840,11 +855,22 @@ class CommitWatch:
     then the reads of the calls each request made are dropped. `record_head` fixes one
     baseline per git directory: the first read in that directory before a call of the
     crossing request or a later one, else the first read there it is given. It answers
-    whether the current read is a different commit from its git directory's baseline."""
+    whether the current read is a different commit from its git directory's baseline.
 
-    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baselines")
+    With a `path` the reads, and once fixed the baselines and the crossing, are also kept
+    in that file, which a new watch starts from. A process writes it at its first call
+    before the baselines are fixed, when it fixes them, and at a git directory's first
+    read after that; else it goes on in memory. Each write is made under the file's lock
+    and before the call it judges runs, so of two processes at once the later one finds
+    the other's read, and what the file holds stands. `make` is called before a write to
+    make the file's folder. A file that can't be read or doesn't hold what it should
+    counts as none, and one that can't be written leaves the watch in memory (each logged
+    once)."""
 
-    def __init__(self):
+    __slots__ = ("heads", "pending", "crossed", "crossing", "after", "baselines", "path",
+                 "make", "known", "kept")
+
+    def __init__(self, path=None, make=None):
         self.heads: dict[str, tuple[str, str] | None] = {}
         self.pending: list[str] = []
         self.crossed = False
@@ -852,6 +878,13 @@ class CommitWatch:
         self.after: list[str] = []
         #: git directory -> its baseline commit; None until the crossing's calls show.
         self.baselines: dict[str, str] | None = None
+        self.path, self.make = path, make
+        #: The calls whose reads the file held when this watch last read or wrote it.
+        self.known: set[str] = set()
+        #: Whether this watch has written the file, or tried to.
+        self.kept = False
+        if path is not None:
+            self._merge(self._load())
 
     def before_call(self, call_id, head: tuple[str, str] | None) -> None:
         """Keep the read made before the call `call_id` (the first, if judged twice)."""
@@ -887,11 +920,20 @@ class CommitWatch:
         """Take `head`, the read before this call, fixing the baselines when the
         crossing's calls first show and a git directory's baseline at its first read;
         return whether `head` is a commit past its git directory's baseline."""
-        if not self.crossed:
+        if self.path is not None and self._has_news(head):
+            self._keep(head)
+        else:
+            self._settle(head)
+        if self.baselines is None or head is None:
             return False
+        git_dir, commit = head
+        return self.baselines[git_dir] != commit
+
+    def _settle(self, head: tuple[str, str] | None) -> None:
+        """Fix what the reads so far fix (`record_head`)."""
         if self.baselines is None:
-            if not self.after:
-                return False
+            if not self.crossed or not self.after:
+                return
             self.baselines = {}
             for call_id in self.after:
                 read = self.heads.get(call_id)
@@ -899,10 +941,111 @@ class CommitWatch:
                     self.baselines.setdefault(read[0], read[1])
             self.heads.clear()
             self.after = []
-        if head is None:
-            return False
-        git_dir, commit = head
-        return self.baselines.setdefault(git_dir, commit) != commit
+        if head is not None:
+            self.baselines.setdefault(head[0], head[1])
+
+    def _has_news(self, head: tuple[str, str] | None) -> bool:
+        """Whether the next process needs more than the file holds."""
+        if self.baselines is not None:
+            return head is not None and head[0] not in self.baselines
+        if self.crossed and self.after:
+            return True
+        return not self.kept and (bool(self.known) or any(self.heads.values()))
+
+    def _keep(self, head: tuple[str, str] | None) -> None:
+        """`_settle` with what the file holds, and write the outcome there."""
+        settled = []
+
+        def write(old: bytes | None) -> bytes:
+            self._merge(None if old is None else self._parsed(old))
+            self._settle(head)
+            settled.append(True)
+            return self._bytes()
+
+        self.kept = True
+        try:
+            from moxi.files import update
+
+            if self.make is not None:
+                self.make()
+            update(self.path, write)
+        except Exception:  # noqa: BLE001 - what the next process misses, this one judges by
+            _warn("heads-write", f"the commit switch could not write {self.path}; it goes "
+                                 "on in memory", exc_info=True)
+        if not settled:
+            self._settle(head)
+
+    def _load(self) -> dict | None:
+        """The file's content, or None when there is none to go by."""
+        try:
+            with open(self.path, "rb") as fh:
+                return self._parsed(fh.read())
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            _warn("heads", f"the commit switch can't read {self.path}: {exc}")
+            return None
+
+    def _parsed(self, raw: bytes) -> dict | None:
+        found = _heads_doc(raw)
+        if found is None:
+            _warn("heads", f"{self.path} doesn't hold the commit switch's reads; it starts "
+                           "again from this call")
+        return found
+
+    def _merge(self, found: dict | None) -> None:
+        """Take what the file holds over what this watch does, but for the reads this
+        watch has dropped since it last met them there."""
+        if found is None:
+            return
+        if found["baselines"] is not None:
+            self.baselines = {**(self.baselines or {}), **found["baselines"]}
+            self.crossed, self.crossing = True, found["crossing"]
+            self.heads.clear()
+            self.pending, self.after = [], []
+            return
+        for call_id, head in found["heads"].items():
+            if call_id not in self.known:
+                self.known.add(call_id)
+                self.heads[call_id] = head
+
+    def _bytes(self) -> bytes:
+        import json
+
+        heads = [(call_id, head) for call_id, head in self.heads.items() if head is not None]
+        heads = dict(heads[-HEADS_KEPT:])
+        self.known = set(heads)
+        body = {"schema": HEADS_SCHEMA, "heads": heads, "baselines": self.baselines,
+                "crossing": None if self.baselines is None else self.crossing}
+        return (json.dumps(body) + "\n").encode("utf-8")
+
+
+def _heads_doc(raw: bytes) -> dict | None:
+    """The commit switch's file as `heads`, `baselines` and `crossing`, or None when it
+    isn't one."""
+    import json
+
+    try:
+        doc = json.loads(raw)
+        if doc["schema"] != HEADS_SCHEMA:
+            return None
+        heads = {call_id: (git_dir, commit)
+                 for call_id, (git_dir, commit) in doc["heads"].items()}
+        baselines, crossing = doc["baselines"], None
+        if baselines is not None:
+            baselines = dict(baselines)
+            tokens, threshold, model, estimate = (*doc["crossing"], None)[:4]
+            if not (_positive_int(tokens) and _positive_int(threshold)
+                    and isinstance(model, str | None) and isinstance(estimate, dict | None)):
+                return None
+            crossing = (tokens, threshold, model, estimate)
+        words = [word for head in heads.values() for word in head]
+        words += [] if baselines is None else baselines.values()
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
+        return None
+    if not all(isinstance(word, str) for word in words):
+        return None
+    return {"heads": heads, "baselines": baselines, "crossing": crossing}
 
 
 def _record_source(reader: _RecordReader, call):

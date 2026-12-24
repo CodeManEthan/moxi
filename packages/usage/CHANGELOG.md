@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The commit switch, the stop's and a ceiling scope's, keeps its `HEAD` reads and baselines
+  on disk: in `STATE/usage/stop/<harness>-<session_id>.heads`, and in `heads` beside an
+  agent's markers. The sweeps that delete latches and markers delete them. A run without
+  the switch gets no file.
 - The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
   file), so a check that is a process of its own loads it before the judge's time starts.
 - The stop reads the model table once for each call it judges, not once for each request

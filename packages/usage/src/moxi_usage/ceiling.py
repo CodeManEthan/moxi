@@ -39,8 +39,8 @@ refusal end with the sentence that says so, and the hard marker keeps what the m
 rested on under `ESTIMATE_KEY`, so a later refusal says the same.
 
 **Markers** are files under `STATE/usage/ceiling/<session_id>/<agent_id>/`, `warn-<n>`
-and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`. Making
-an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
+and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`, and
+`heads` where a scope's commit switch is on. Making an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
 
 **What raises.** A judge that can't check a call raises, and None means it looked. The
 judge raises when usage's config doesn't read; when the session's or the agent's record
@@ -75,6 +75,9 @@ SWITCH = "ceiling.enabled"
 STATE_DIR = "ceiling"
 #: The marker kinds.
 WARN, HARD = "warn", "hard"
+#: The file beside the markers that keeps a scope's commit switch's reads
+#: (`moxi_usage.stop.CommitWatch`).
+HEADS = "heads"
 #: A scope's marker's key for what an estimated mark rested on.
 ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
@@ -326,9 +329,6 @@ def reset() -> None:
 
 # --- the judge --------------------------------------------------------------------------
 
-def judge(call):
-    """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`. Raises
-    what `decide` raises, logged once per kind."""
 def load_first(call) -> None:
     """Import what `judge` imports as it judges `call`, by the call and the scopes, for a
     process that judges one call and ends (turns' `LOADS_FIRST`). It reads usage's config
@@ -345,6 +345,9 @@ def load_first(call) -> None:
                  commits=any(scope.stop_at_commit for scope in r.scopes))
 
 
+def judge(call):
+    """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`. Raises
+    what `decide` raises, logged once per kind."""
     try:
         return decide(call)
     except Unchecked:
@@ -526,7 +529,9 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                    else not agent.scope_checked):
         from .stop import CommitWatch, read_head
 
-        watch = agent.commits = agent.commits or CommitWatch()
+        watch = agent.commits = agent.commits or CommitWatch(
+            None if where is None else os.path.join(where, HEADS),
+            lambda: _make_dir(where, r, env=env))
         head = read_head(getattr(call, "cwd", None))
         watch.before_call(getattr(call, "tool_use_id", None), head)
     source = agent.source
@@ -929,6 +934,24 @@ def _hard_doc(where, hard: int) -> dict | None:
     return doc if _count(growth) and growth >= hard else None
 
 
+def _make_dir(where, r: Rules, *, now: float | None = None, env=None) -> None:
+    """Make the agent's marker directory `where` unless it is there, sweeping old ones
+    first."""
+    if os.path.isdir(where):
+        return
+    from moxi import files
+
+    if now is None:
+        import time
+
+        now = time.time()
+    try:
+        sweep(now=now, max_age_days=r.max_age_days, env=env)
+    except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
+        _fail("sweep", "the worker ceiling's sweep of old markers failed")
+    files.private_dir(where)
+
+
 def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,
           env=None) -> bool | None:
     """Make the marker `<kind>-<threshold>` in `where` unless it is there; True only for
@@ -939,12 +962,7 @@ def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,
     from moxi import files
 
     try:
-        if not os.path.isdir(where):
-            try:
-                sweep(now=now, max_age_days=r.max_age_days, env=env)
-            except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
-                _fail("sweep", "the worker ceiling's sweep of old markers failed")
-            files.private_dir(where)
+        _make_dir(where, r, now=now, env=env)
         made = []
 
         def create(old: bytes | None) -> bytes:

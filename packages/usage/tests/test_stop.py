@@ -1689,6 +1689,219 @@ def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
     assert stop.latched(run.harness, SESSION)["mark"] == "1x"
 
 
+# --- the commit switch, a process for each call ------------------------------------------
+
+def alone(where, run, call_id, **kwargs):
+    """`judged` as a process of its own judges it: nothing is held in memory."""
+    stop.reset()
+    return judged(where, run, call_id, **kwargs)
+
+
+def kept(run):
+    """What the run's switch keeps on disk, None for no file."""
+    path = stop.heads_file(run.harness, SESSION)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_each_call_in_its_own_process_latches_at_the_first_commit_past_the_mark(repo, make):
+    run = make()
+    run.request(41_000, "call_a")
+    assert alone(repo, run, "call_a") is None
+    commit(repo.work)                                     # under the mark: no matter
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is None
+    commit(repo.work)                                     # call_y commits
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert alone(repo, run, "call_z") is not None
+    held = stop.latched(run.harness, SESSION)
+    assert (held["mark"], held["tokens"]) == ("1x", crossing_tokens())
+
+
+def test_a_process_for_each_call_keeps_the_read_before_a_crossing_shown_late(repo):
+    run = CodexRun()
+    run.calls("call_x")                                   # its count is not written yet
+    assert alone(repo, run, "call_x") is None
+    assert list(kept(run)["heads"]) == ["call_x"]
+    commit(repo.work)
+    run.count(crossing_tokens())
+    run.calls("call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+def test_the_file_drops_the_reads_of_requests_under_the_mark_and_writes_no_more_once_fixed(
+        repo, monkeypatch):
+    run = CodexRun()
+    for n in range(3):
+        run.calls(f"call_{n}")                            # judged before its count comes
+        assert alone(repo, run, f"call_{n}") is None
+        assert list(kept(run)["heads"]) == [f"call_{n}"]
+        run.count(41_000)
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    git_dir, head = stop.read_head(repo.work)
+    got = kept(run)
+    assert (got["heads"], got["baselines"]) == ({}, {git_dir: head})
+    assert (got["crossing"][0], got["crossing"][2:]) == (crossing_tokens(),
+                                                         [COMMIT_MODEL, None])
+    from moxi import files
+
+    monkeypatch.setattr(files, "update", lambda *a, **k: pytest.fail("it wrote"))
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is None
+
+
+def test_a_process_that_lives_on_writes_its_first_read_and_the_baselines_only(
+        repo, monkeypatch):
+    from moxi import files
+
+    writes, real = [], files.update
+    monkeypatch.setattr(files, "update",
+                        lambda path, fn, **k: writes.append(path) or real(path, fn, **k))
+    run = ClaudeRun()
+    for n in range(3):
+        run.request(41_000, f"call_{n}")
+        assert judged(repo, run, f"call_{n}") is None
+    assert len(writes) == 0                               # each request was shown already
+    for n in range(3):
+        run.request(crossing_tokens() + n, f"call_x{n}")
+        assert judged(repo, run, f"call_x{n}") is None
+    assert writes == [stop.heads_file("claude", SESSION)]
+    commit(repo.work)                                     # the host ends; a resume goes on
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+def test_without_the_switch_nothing_is_kept_on_disk(repo):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x", env=commit_env(repo, switch_on=False)) is None
+    assert not stop.state_dir().exists()
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"{", b"[]", b"\xff\xfe", b'{"schema": 2, "heads": {}, "baselines": null}',
+    b'{"schema": 1, "heads": {"a": 5}, "baselines": null, "crossing": null}',
+    b'{"schema": 1, "heads": {"a": [1, 2]}, "baselines": null, "crossing": null}',
+    b'{"schema": 1, "heads": {}, "baselines": {"/g": 1}, "crossing": [1, 1, "m", null]}',
+    b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": null}',
+    b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": ["a", 1, "m", null]}',
+    b"[" * 100_000,
+])
+def test_a_damaged_file_counts_as_none_and_the_switch_starts_again(repo, caplog, content):
+    run = ClaudeRun()
+    path = stop.heads_file("claude", SESSION)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    run.request(crossing_tokens(), "call_x")
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert alone(repo, run, "call_x") is None
+    assert "doesn't hold the commit switch's reads" in caplog.text
+    assert kept(run)["baselines"]
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+def test_a_file_that_cannot_be_read_or_written_leaves_the_call_judged(
+        repo, monkeypatch, caplog):
+    run = ClaudeRun()
+    stop.heads_file("claude", SESSION).mkdir(parents=True)   # a folder in its place
+    run.request(crossing_tokens(), "call_x")
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert judged(repo, run, "call_x") is None
+        commit(repo.work)
+        run.request(crossing_tokens() + 500, "call_y")
+        assert judged(repo, run, "call_y") is not None    # in memory it goes on
+    assert "goes on in memory" in caplog.text
+
+
+def test_two_sessions_share_no_baseline(repo):
+    other = "0190b000-0000-7000-8000-0000000004d2"
+    assert len({stop.heads_file(harness, sid) for harness in ("claude", "codex")
+                for sid in (SESSION, other)}) == 4
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    commit(repo.work)
+    stop.reset()
+    again = SimpleNamespace(harness="claude", session_id=other, agent_id=None, tool="Grep",
+                            tool_use_id="call_x", input={"pattern": "x"}, cwd=repo.work,
+                            record_path=run.path, env=commit_env(repo), prompts=())
+    assert stop.decide(again) is None                     # its own first read is the new one
+
+
+START, NEXT = ("/g", "a" * 40), ("/g", "b" * 40)
+CROSSED = (90, 80, "m", None)
+
+
+def watch(path, call_id, head, *, shows=()):
+    """One process's watch after it read `head` before `call_id` and then the record,
+    which shows `shows`: a call's id, or the crossing."""
+    made = stop.CommitWatch(path)
+    made.before_call(call_id, head)
+    for shown in shows:
+        made.request(shown) if isinstance(shown, tuple) else made.call(shown)
+    return made
+
+
+def test_two_processes_at_once_share_the_first_read(tmp_path):
+    path = tmp_path / "s.heads"
+    first = watch(path, "x1", START)                         # both start with no file
+    second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
+    assert first.record_head(START) is False                 # x1 runs, and commits
+    assert second.record_head(NEXT) is True                 # by x1's read, met at the write
+    assert stop.CommitWatch(path).baselines == {"/g": START[1]}
+
+
+def test_two_processes_at_once_that_both_fix_keep_the_first_baseline(tmp_path):
+    path = tmp_path / "s.heads"
+    first = watch(path, "x1", START, shows=("x1", "x2", CROSSED))
+    second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
+    assert first.record_head(START) is False
+    assert second.record_head(NEXT) is True
+    assert stop.CommitWatch(path).baselines == {"/g": START[1]}
+
+
+def test_a_read_another_process_dropped_does_not_come_back_as_a_baseline(tmp_path):
+    path = tmp_path / "s.heads"
+    assert watch(path, "a", START).record_head(START) is False
+    late = watch(path, "x", NEXT, shows=("a", None))        # `a`'s request was under the mark
+    late.request(None)
+    late.record_head(NEXT)
+    assert set(json.loads(path.read_bytes())["heads"]) == {"x"}
+
+
+def test_a_record_read_again_from_its_start_keeps_the_baselines_on_disk(tmp_path):
+    path = tmp_path / "s.heads"
+    made = watch(path, "x", START, shows=("x", CROSSED))
+    assert made.record_head(START) is False
+    made = stop.CommitWatch(path)
+    made.restart()
+    assert (made.crossed, made.crossing) == (True, CROSSED)
+    assert made.record_head(NEXT) is True
+
+
+def test_the_file_holds_the_newest_reads_only(tmp_path):
+    path = tmp_path / "s.heads"
+    for n in range(stop.HEADS_KEPT + 5):                  # calls the record never shows
+        watch(path, f"c{n}", START).record_head(START)
+    heads = list(json.loads(path.read_bytes())["heads"])
+    assert (len(heads), heads[-1]) == (stop.HEADS_KEPT, f"c{stop.HEADS_KEPT + 4}")
+
+
+def test_the_sweep_deletes_an_old_file_and_counts_latches_only(repo):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    path = stop.heads_file("claude", SESSION)
+    os.utime(path, (NOW, NOW))
+    assert stop.sweep(now=NOW + 8 * 86400, max_age_days=7) == (0, [])
+    assert not path.exists()
+
+
 def test_has_commit_switch_is_on_only_for_the_stamped_value():
     assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "1"}) is True
     assert stop.has_commit_switch({stop.STOP_AT_COMMIT_ENV: "0"}) is False
@@ -2159,9 +2372,7 @@ def test_a_session_not_past_its_mark_stays_none_on_each_harness(where, harness):
     assert stop.judge(made) is None
 
 
-def test_the_commit_switch_does_not_act_in_a_new_process_and_raises_nothing(where):
-    """A check made by a new process can't compare `HEAD` with an earlier call's: the
-    rule simply doesn't act there."""
+def test_the_commit_switch_outside_a_repository_raises_and_keeps_nothing(where):
     transcript = marked_record(request_at=warn_at() + 1)
     env = {**marked_env(where), "MOXI_USAGE_STOP_AT_COMMIT": "1"}
     for _ in range(2):
@@ -2169,6 +2380,7 @@ def test_the_commit_switch_does_not_act_in_a_new_process_and_raises_nothing(wher
         assert stop.judge(call(where, env=env, record_path=str(transcript.path),
                                turns_call=True)) is None
     assert stop.latched("claude", SESSION) is None
+    assert not stop.heads_file("claude", SESSION).exists()
 
 
 # --- a refusal already earned stands --------------------------------------------------------

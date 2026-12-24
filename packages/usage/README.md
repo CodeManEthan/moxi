@@ -1008,7 +1008,10 @@ repository a baseline of its own. So a commit there latches too, whoever made it
 calls past the warn mark run in the same other repository (the main checkout, a notes
 repository) and its `HEAD` moves between them, the second call latches, even when the
 commit was a lander's or another agent's. With no warn mark stamped the switch does
-nothing.
+nothing. The reads and the baselines are kept beside the latch, in
+`STATE/usage/stop/<harness>-<session_id>.heads`, so they hold when a call is judged by a
+process of its own and when a session is resumed; the doctor's `marks` row deletes the
+file with the old latches. Where it can't be read or written the switch goes on in memory.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`
@@ -1093,8 +1096,7 @@ unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
-with no request yet and the wrap-up calls are let through as before, and the commit
-switch, which compares `HEAD` with an earlier call's, doesn't act in a new process.
+with no request yet and the wrap-up calls are let through as before.
 
 ## The worker ceiling
 
@@ -1134,7 +1136,8 @@ token-growth rule. Each row has a distinct `name`, a `match` regular expression 
 from the start of each line in the agent's first prompt, `warn_at` and `stop_at` as
 restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
 `stop_at_commit` (default false), which latches the agent at its first commit after its
-`warn_at`, read from its own record as the stop reads a run's. A matching
+`warn_at`, read from its own record as the stop reads a run's, with the `HEAD` reads kept
+in `heads` beside the agent's markers. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
 window. On a model the table can't price both marks are estimates, as the stop's are,
 and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.

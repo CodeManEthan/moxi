@@ -426,6 +426,48 @@ def test_a_scope_with_the_switch_and_no_commit_latches_nothing(tmp_path, worktre
     assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
 
 
+def test_a_scopes_commit_switch_holds_with_a_process_for_each_call(tmp_path, worktree):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    crossing = scope_at("1x")
+    heads = ceiling.marker_dir(SESSION, AGENT) / ceiling.HEADS
+
+    def alone(call_id, tokens):
+        ceiling.reset()                                   # each call its own process
+        return ceiling.judge(scoped_call(a, call_id, tokens, worktree))
+
+    assert isinstance(alone("toolu_x", crossing), turns.Allow)
+    assert json.loads(heads.read_text(encoding="utf-8"))["baselines"]
+    assert not isinstance(alone("toolu_y", crossing + 100), turns.Deny)
+    git(worktree, "commit", "-q", "--allow-empty", "-m", "slice")
+    assert isinstance(alone("toolu_z", crossing + 200), turns.Deny)
+    assert list(heads.parent.glob("hard-*"))
+
+
+@pytest.mark.parametrize("scope", [True, False])
+def test_an_agent_with_no_switched_scope_keeps_no_heads(tmp_path, worktree, scope):
+    write_config(scope_config(default=True, at_commit=None if scope else True))
+    a = scoped(tmp_path, prompt=None if scope else "look")
+    ceiling.judge(scoped_call(a, "toolu_x", 90_000, worktree))
+    assert not (ceiling.marker_dir(SESSION, AGENT) / ceiling.HEADS).exists()
+
+
+def test_a_scopes_heads_are_its_agents_own_and_making_them_sweeps_old_agents(
+        tmp_path, worktree):
+    old = ceiling.marker_dir(SESSION, "a0190b0000000old")
+    old.mkdir(parents=True)
+    os.utime(old, (0, 0))
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(at_commit=True))
+    a = scoped(root)
+    ceiling.judge(scoped_call(a, "toolu_x", scope_at("1x"), worktree))
+    assert (ceiling.marker_dir(SESSION, AGENT) / ceiling.HEADS).is_file()
+    assert not old.exists()
+
+
 def test_an_unmatched_agent_reads_no_head_under_a_switched_scope(tmp_path, monkeypatch):
     from moxi_usage import stop
 
