@@ -209,6 +209,63 @@ def test_a_leftover_found_while_readying_the_carry_waits_without_an_event(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
+def _installs(configure, tmp_path, *, code: str) -> Path:
+    """Configure `generated_files` whose first command runs `code` with a log outside
+    the repo as its argument, and whose second would fail if it ran; the log."""
+    log = tmp_path / "install.log"
+    first = shlex.join([sys.executable, "-c", code, str(log)])
+    second = shlex.join([sys.executable, "-c", "import sys; sys.exit(9)"])
+    configure_with(configure, extra=(f"generated_files = {{ paths = [\"out/*\"], "
+                                     f"commands = [{json.dumps(first)}, "
+                                     f"{json.dumps(second)}] }}"))
+    return log
+
+
+LOG_CWD = ("import pathlib, sys; "
+           "open(sys.argv[1], 'a', encoding='utf-8').write(str(pathlib.Path.cwd()) + '\\n')")
+
+
+def test_the_carry_installs_by_the_first_generated_command_before_its_check(
+        repo, ready, fake, configure, lander_pass, tmp_path):
+    log = _installs(configure, tmp_path, code=LOG_CWD)
+    ready()
+    through(fake, lander_pass)
+    repo.commit("hand.txt", "a hand commit on main")
+
+    through(fake, lander_pass)
+
+    place = batching.carry_place_of(settings.load(), "proj-a")
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [Path(one) for one in log.read_text(encoding="utf-8").splitlines()] == [place]
+    assert (rebuilding.git_dir(place) / rebuilding.INSTALLED_FILE).exists()
+    assert len(fake.checks) == 1
+
+
+def test_a_failed_install_holds_the_carry_and_keeps_the_batch_and_its_run(
+        repo, ready, fake, configure, lander_pass, tmp_path):
+    gate = tmp_path / "install-works"
+    code = (LOG_CWD + "; sys.exit(0 if pathlib.Path(" + repr(str(gate)) + ").exists() "
+            "else 6)")
+    log = _installs(configure, tmp_path, code=code)
+    ready()
+    through(fake, lander_pass)
+    batch = queue().running()
+    repo.commit("hand.txt", "a hand commit on main")
+
+    said = through(fake, lander_pass)
+
+    assert any("the first command of generated_files could not install in" in line
+               and "exited 6" in line and "the check starts at a later pass" in line
+               for line in said)
+    assert queue().running().id == batch.id and queue().running().candidate == batch.candidate
+    assert carry_events() == [] and fake.checks == []
+
+    gate.write_text("", encoding="utf-8")
+    through(fake, lander_pass)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert len(log.read_text(encoding="utf-8").splitlines()) >= 2
+
+
 def test_a_rewritten_target_ends_the_batch_with_no_check(repo, ready, fake, lander_pass):
     ready()
     through(fake, lander_pass)

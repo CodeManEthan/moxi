@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The lander's carry and local check worktrees run the first of a project's
+  `generated_files.commands` before a check when the commit's lockfiles differ from the
+  ones it last ran with there, so a batch that changes web files is no longer refused
+  for a worktree with nothing installed. An install that fails holds the check to a
+  later pass and keeps the batch and its run.
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest

@@ -144,7 +144,11 @@ The check of the merge (`check_plan`) starts at the carry's own step (`start_car
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
 the carry is about to move. It runs in the background (`queue_ci.QueueCi.start_check`) in
 a worktree of its own, `CARRY_PLACE`, reset at `K` (`checkout --force --detach`, `git
-clean -fdq`), the run's tag in that worktree's git folder. One check runs per repo, and
+clean -fdq`), the run's tag in that worktree's git folder. In a repo with
+`generated_files` its first command runs there first when the lockfiles at `K` are not
+the ones it last ran with (`rebuilding.install`), as it does in the local check's
+worktree; one that fails is said, and the check starts at a later pass, the batch and its
+run kept. One check runs per repo, and
 it enters the check line only when nothing else of this lander is in it (`clear_line`):
 a newer batch's local check gives way to it. The
 first step of every later pass (`resolve_carry`), before the message retries, reads it,
@@ -4748,8 +4752,11 @@ class _Pass:
 
     def ready_check_place(self, place: Path, commit: str, what: str) -> bool:
         """The worktree at `place` (the carry's, or the local check's), made when missing,
-        detached at `commit` with nothing git doesn't ignore; False, said, while a process
-        `what` left there can't be ended."""
+        detached at `commit` with nothing git doesn't ignore, and, in a project with
+        `generated_files`, what its first command installs there for the lockfiles at
+        `commit` (`rebuilding.install`). False, said, while a process `what` left there
+        can't be ended, or when the install fails: the fault is the lander's place, not
+        the batch's, so the check starts at a later pass."""
         if places.worktree_git_dir(place) is None:
             git = QueueGit(self.root)
             git.run_git("worktree", "prune")
@@ -4764,6 +4771,15 @@ class _Pass:
         there = QueueGit(place)
         there.run_git("checkout", "--quiet", "--force", "--detach", commit)
         there.run_git("clean", "-fdq")
+        generated_files = own.generated_files(self.settings, self.repo)
+        if generated_files is None:
+            return True
+        why, _output = rebuilding.install(place, generated_files)
+        if why is not None:
+            self.say(f"lander of {self.repo}: the first command of generated_files could "
+                     f"not install in {place} at {commit[:12]}: {why}; the check starts at "
+                     "a later pass")
+            return False
         return True
 
     def side_ignored(self, paths, base: str, head: str) -> list[str]:
