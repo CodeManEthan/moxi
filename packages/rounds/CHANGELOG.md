@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
+  block; a hand-off with no `state:` line gives way to the build report, else to the
+  end's own state.
 - `drive_due` hands in each build or fix job that ran, also when its run left no
   hand-off file: then from the build report, when it holds a `## Hand-in` section
   written after the run started, else from the end's own state with nothing left or

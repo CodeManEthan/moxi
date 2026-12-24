@@ -12,10 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import (notice_needs, queue, queue_store, round_drive, round_step, store,
-                           tick)
+from moxi_launcher import (api, notice_needs, queue, queue_store, round_drive, round_step,
+                           step_result, store, tick)
 from test_queued_check import CheckDue
-from test_round_step import Rounds
+from test_round_step import Rounds, land_row
+from test_step_result import Results
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
 LEAD = "the-lead"
@@ -236,6 +237,101 @@ def test_a_requeue_and_a_queue_release_set_no_mark(brief, tmp_path, rounds, driv
     assert released.state == "continuing"
     assert queue_store.DRIVE_OWED not in released.settings
     assert held("b") == []
+
+
+class AllPutBack(dict):
+    """`Driver.answers` putting back every job for `per-tick`, counting no try."""
+
+    def get(self, key, default=None):
+        return {"answer": "put back", "reason": round_drive.PER_TICK}
+
+
+def assert_marked_and_held(job_id: str, state: str, run: int,
+                           launch: str | None) -> queue_store.Job:
+    job = find(job_id)
+    mark = job.settings[queue_store.DRIVE_OWED]
+    assert (job.state, mark["state"], mark["run"], mark["launch"]) == (state, state, run,
+                                                                     launch)
+    assert held(job_id), "the end write held no notice"
+    assert all(n.detail[queue_store.DRIVE_END] == state for n in held(job_id)
+               if not n.detail.get(queue_store.KEEPS_CLASS))
+    assert connected(queue_store.untold, job.seq) == []
+    return job
+
+
+def test_a_failed_launch_ends_the_job_through_fail_marked_and_held(
+        brief, tmp_path, rounds, check, driver):
+    job = running(brief, tmp_path, rounds, check, driver)
+    conn = store.connect()
+    try:
+        store.set_state(conn, job.request_id, "failed", reason="spawn-failed",
+                        leaving=("started",))
+    finally:
+        conn.close()
+    driver.answers = AllPutBack()
+    run_tick(rounds, check, driver)
+    ended = assert_marked_and_held("b", "failed", 1, job.request_id)
+    assert ended.reason == "spawn-failed"
+
+
+def test_a_command_that_cant_be_found_ends_through_fail_command_marked_and_held(
+        rounds, check, driver):
+    rounds.rows = [land_row(command=("moxi-no-such-command-for-a-test", "finish"))]
+    driver.answers = AllPutBack()
+    for _ in range(3):
+        run_tick(rounds, check, driver)
+        pulled = [j for j in connected(queue_store.jobs) if j.is_command]
+        if pulled and pulled[0].state == "failed":
+            break
+    [job] = pulled
+    ended = assert_marked_and_held(job.job_id, "failed", 1, job.request_id)
+    assert ended.reason == "not-found"
+
+
+def test_a_hand_off_ends_its_source_removed_marked_and_held(tmp_path, rounds, driver):
+    fixed = tmp_path / "fix.md"
+    name = "p/r"
+    fixed.write_text(f"Brief for round {name}, stage B2, role fix; lead the-lead; round "
+                     f"folder {tmp_path / 'round'}.\n\nFix it.\n")
+
+    def asked(job_id: str, **flags) -> queue.Asked:
+        return queue.Asked(brief_file=str(fixed), caller_cwd=str(tmp_path), job_id=job_id,
+                           round="p/r", stage="B2", step="fix", harness="claude", **flags)
+
+    queue.add(asked("old-fix"))
+    conn = store.connect()
+    try:
+        old = queue_store.update(conn, find("old-fix").seq, state="continuing",
+                                 runs=[{"n": 1, "request_id": "r1"}])
+    finally:
+        conn.close()
+    assert queue_store.DRIVE_OWED not in old.settings
+    handoff = tick.handoff_path(old, old.last_run)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: left\n\nContinue the fix.\n")
+    queue.add(asked("new-fix", handoff_of="old-fix"))
+    ended = assert_marked_and_held("old-fix", "removed", 2, None)
+    assert ended.reason == "handed-off"
+
+
+def test_a_result_recorded_between_runs_ends_through_end_waiting_marked_and_held(
+        brief, tmp_path, rounds, driver):
+    job = add_build(brief, tmp_path)
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="running",
+                           runs=[{"n": 1, "request_id": "r1", "started_at": at(0)}],
+                           request_id="r1")
+        queue_store.update(conn, job.seq, state="waiting")
+    finally:
+        conn.close()
+    assert queue_store.DRIVE_OWED not in find("b").settings
+    results = Results()
+    results.claim("r1", verdict="publishable", step="build", stage="B2")
+    lines = connected(step_result.follow, results, at=T0)
+    assert lines == [f"b: done ({step_result.RECORDED}, waiting before)"]
+    ended = assert_marked_and_held("b", "done", 2, None)
+    assert ended.reason == step_result.RECORDED
 
 
 def test_continuing_from_a_run_is_an_end_and_a_second_end_replaces_the_mark(
@@ -552,6 +648,61 @@ def test_the_tenth_try_releases_every_held_notice_to_the_lead_with_why(brief, tm
     assert notice.detail[queue_store.NEEDS] == "lead"
     assert notice.detail[notice_needs.NEEDS_WHY] == late.why
     assert queue_store.DRIVE_OWED not in find("b").settings
+
+
+def test_a_release_raising_each_time_at_the_tenth_try_ends_the_tick_keeping_the_mark(
+        brief, tmp_path, rounds, driver, monkeypatch):
+    marked(brief, tmp_path)
+    driver.answers["b"] = {"answer": "put back", "reason": "lock"}
+    for n in range(9):
+        assert connected(round_drive.drive, driver, at=at(61 * n)) == []
+    driver.answers.clear()
+    calls = []
+
+    def raising(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("store locked")
+
+    monkeypatch.setattr(queue_store, "release_drive", raising)
+    conn = store.connect()
+    try:
+        owed = round_drive.drive(conn, driver, at=at(61 * 9))
+        lines = round_drive.release(conn, owed, driver, at=at(61 * 9))
+    finally:
+        conn.close()
+    assert len(calls) == 2
+    assert lines == ["b: its end's drive is not recorded yet: store locked"] * 2
+    assert tries() == round_drive.TRIES
+    assert queue_store.DRIVE_OWED in find("b").settings
+    assert len(held("b")) == 1
+
+
+# -- the notices a reader sees ----------------------------------------------------------
+
+
+def test_a_held_failed_end_is_not_among_the_queue_notices_until_its_release(
+        brief, tmp_path, rounds, driver):
+    job = add_build(brief, tmp_path)
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="running",
+                           runs=[{"n": 1, "request_id": "r1", "started_at": at(0)}],
+                           request_id="r1")
+        queue_store.update(
+            conn, job.seq, state="failed",
+            events=[queue_store.NewEvent("notice", {"to": [LEAD], "text": "b ended failed.",
+                                                    "needs": "tender"})])
+    finally:
+        conn.close()
+    since = "2000-01-01T00:00:00Z"
+    [notice] = held("b")
+    assert notice.detail[queue_store.NEEDS] == "tender"
+    assert api.queue_notices(since) == ()
+    assert api.queue_notices(since, needs="tender") == ()
+    driver.said = {"needs": "lead", "line": "next: moxi rounds next p/r", "step": None}
+    drive_and_release(driver)
+    [shown] = api.queue_notices(since)
+    assert (shown["job_id"], shown["needs"], shown["told"]) == ("b", "lead", None)
 
 
 # -- rounds absent, at 13, at 14 --------------------------------------------------------

@@ -2505,7 +2505,8 @@ def queue_notices(since: str, *, needs: str | None = None, timeout_s: float = 1.
     records, None where it records none or the notice has no job. `needs` is `"lead"`,
     `"tender"`, `"nothing"` or `"unclassed"`; a notice once told to the queue owner alone
     reads `"tender"`. `told` is the notice's told record (`state`, and `why`, `owner` and
-    `copies` where written), None while it is untold.
+    `copies` where written), None while it is untold. A notice still held for the drive
+    of its round is left out until the tick releases it with its settled class.
 
     Read-only, as `stage_jobs`: an empty tuple with no launch log or a schema before the
     queue; `Busy`, `moxi.store.StoreTooNew` and other read errors as there.

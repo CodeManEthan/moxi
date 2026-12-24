@@ -716,6 +716,35 @@ def test_an_end_with_a_hand_off_file_hands_in_that_file(built, comms, tmp_path, 
                                                          hand_in.HAND_OFF)
 
 
+def test_a_hand_off_with_no_state_line_gives_way_to_the_report_written_after_the_start(
+        built, comms, tmp_path, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    handoff = tmp_path / "1.md"
+    handoff.write_text("The slice is built and committed.\n", encoding="utf-8")
+    (built / "b1-build.md").write_text("# B1\n\n## Hand-in\n\nstate: done\nowed: a deploy\n",
+                                       encoding="utf-8")
+
+    driving.drive_due([_build_end(state="done", handoff=str(handoff))], comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["owed"], one["block"]) == ("done", "a deploy", hand_in.REPORT)
+
+
+def test_a_hand_off_with_no_state_line_and_no_report_hands_in_the_end_state(
+        built, comms, tmp_path, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    claimed(built, "req-build")
+    handoff = tmp_path / "1.md"
+    handoff.write_text("The slice is built and committed.\n", encoding="utf-8")
+
+    driving.drive_due([_build_end(state="done", handoff=str(handoff))], comms=comms)
+
+    [one] = events(built, hand_in.HANDED_IN)
+    assert (one["state"], one["left"], one["owed"], one["block"], one["file"]) == (
+        "done", "", "", hand_in.NONE, None)
+
+
 def test_an_end_with_no_hand_off_hands_in_the_report_written_after_the_start(
         built, comms, monkeypatch):
     stand_in(monkeypatch, Launcher())

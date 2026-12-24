@@ -139,7 +139,9 @@ def put_back(conn, job: queue_store.Job, mark: Mapping[str, Any], *, counts: boo
 def release(conn, owed: Sequence[Owed], api: Any, *, at: str | None = None) -> list[str]:
     """Record the drive of each job in `owed` and release its held notices, classed by
     `next_line` from `api` (rounds' read API; None: none) read once for the job; the
-    tick's lines. A release a lock or an error stops is put back, counting a try."""
+    tick's lines. A release a lock or an error stops is put back, counting a try; one
+    that reaches `TRIES` so is released to its lead at once, and one of those stopped
+    again keeps its mark for the next tick."""
     from . import tick
 
     lines: list[str] = []
@@ -165,7 +167,7 @@ def release(conn, owed: Sequence[Owed], api: Any, *, at: str | None = None) -> l
             except Exception:  # noqa: BLE001 -- the mark stays: the next tick tries again
                 late = None
             lines.append(f"{job.job_id}: its end's drive is not recorded yet: {words}")
-            if late is not None:
+            if late is not None and one.why is None:
                 lines += release(conn, [late], api, at=at)
             continue
         if done is not None and one.why is not None:

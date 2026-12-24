@@ -758,14 +758,15 @@ def record_ended(ended: Mapping, *, settings) -> bool:
 
 def _hand_in(ended: Mapping, *, settings) -> None:
     """The hand-in of a build or fix job that ran, the first of: its run's hand-off
-    file; the round's build report when it holds a `## Hand-in` section and was written
-    after the run started; else the end's own state (`done`, `failed`, `left` for
-    `continuing`) with no block. A removed job made no pass, and hands in nothing."""
+    file, when it can be read and holds a block; the round's build report when it holds
+    a `## Hand-in` section and was written after the run started; else the end's own
+    state (`done`, `failed`, `left` for `continuing`) with no block. A removed job made
+    no pass, and hands in nothing."""
     if ended.get("step") not in (steps.BUILD, steps.FIX) or not ended.get("started") \
             or ended.get("state") == "removed":
         return
     name, stage = str(ended["round"]), str(ended["stage"])
-    file: str | None = str(ended.get("handoff") or "") or None
+    file = _handoff_with_block(ended.get("handoff"))
     state = None
     if file is None:
         file = _report_after(name, stage, ended.get("started"), settings=settings)
@@ -780,6 +781,18 @@ def _hand_in(ended: Mapping, *, settings) -> None:
         raise
     except RoundsError:
         return
+
+
+def _handoff_with_block(handoff: object) -> str | None:
+    """The run's hand-off file `handoff`, when it can be read and holds a block; else
+    None."""
+    if not handoff:
+        return None
+    try:
+        text = Path(str(handoff)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return str(handoff) if hand_in.parse(text) is not None else None
 
 
 def _report_after(name: str, stage: str, started: object, *, settings) -> str | None:

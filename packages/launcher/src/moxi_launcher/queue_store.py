@@ -477,14 +477,16 @@ def notices_since(conn: sqlite3.Connection, since: str) -> list[dict[str, Any]]:
     records: `id`, `at`, `job_id`, `round`, `stage`, `step`, `needs` (`needs_of`, with
     `NEEDS_NOTHING` as `"nothing"`), `to`, `text` and `told` (its told record, None while
     untold). A notice with no job, or whose job records no round step, has None for
-    `round`, `stage` and `step`."""
+    `round`, `stage` and `step`. A notice still held for the drive is left out: its
+    class is not settled until its release, which tells it."""
     rows = conn.execute(
         "SELECT e.id, e.at, e.job_seq, e.job_id, e.kind, e.detail_json, e.once_key, "
         "e.told, e.step_key, json_extract(j.settings_json, '$.round_step.round'), "
         "json_extract(j.settings_json, '$.round_step.stage'), "
         "json_extract(j.settings_json, '$.round_step.step') "
         "FROM queue_events e LEFT JOIN queue_jobs j ON j.seq = e.job_seq "
-        "WHERE e.kind = 'notice' AND e.at > ? ORDER BY e.at, e.id", (since,))
+        "WHERE e.kind = 'notice' AND e.at > ? AND " + _not_held("e")
+        + " ORDER BY e.at, e.id", (since,))
     found = []
     for values in rows:
         event = _event(values[:9])
@@ -640,7 +642,14 @@ def events_log(conn: sqlite3.Connection, *, limit: int | None = None,
 
 
 #: The test that leaves out a notice held for the drive (`HELD`).
-_NOT_HELD = "json_extract(detail_json, '$.held') IS NOT 'drive'"
+def _not_held(table: str = "") -> str:
+    """The test that a notice is not held for the drive, its event table named `table`
+    where given."""
+    column = f"{table}.detail_json" if table else "detail_json"
+    return f"json_extract({column}, '$.held') IS NOT 'drive'"
+
+
+_NOT_HELD = _not_held()
 
 
 def untold(conn: sqlite3.Connection, seq: int | None = None) -> list[QueueEvent]:

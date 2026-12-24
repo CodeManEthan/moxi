@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `queue_notices` leaves out a notice still held for its round's drive, until the tick
+  releases it with its settled class. A release that raises again at the tenth try
+  keeps the job's mark for the next tick.
 - A job carrying a round step hands its end to rounds before its notices are told. The
   write that ends it marks it `drive_owed` and holds that write's notices; each tick
   hands rounds every marked end through `drive_due` (interface 14), with no ends too,
