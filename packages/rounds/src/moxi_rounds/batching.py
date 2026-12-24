@@ -33,7 +33,9 @@ another member is tried once more at the base `B` (not one past its time limit),
 that goes through there waits for the next batch, uncounted. With members failed and none
 merged, the merges of up to `MERGE_TRIALS_MAX` other waiting members are tried at `B`,
 those not tried in this streak of failed passes first, each dropped, until one goes
-through; a trial counts against nobody. Then, with a merge through: exit 1 with
+through; a trial counts against nobody. A merge past its time limit, with none through,
+makes no trials: each one would wait up to an hour before the stop is told. Then, with
+a merge through: exit 1 with
 `MERGE_HEAD` there is a hook's refusal, ejected with its output; past the time limit, the
 member is held at once (`hold`, `cause: merge`, written before the cleanup the killed
 git's `index.lock` may stop); any other failure is a `merge failed` event, held at the
@@ -169,9 +171,13 @@ fails with no conflict obeys the build's table: it is judged only once another m
 through at `H` in the pass, the batch's other members first, then trials of other waiting
 members. A hook's refusal then ends the carry; a merge past its time limit is held and
 ends it; any other failure is a `carry merge failed` run of the batch, with the head, and
-at the third at that head the member is held and the carry ends. With none through, the
+at the third at that head the member is held and the carry ends. A failure only on top
+of the others, which then merges alone, is the same event with `only_on_top` set, counted
+for itself: the batch and its green run stay until the third, and then the carry ends
+without holding the member. With none through, the
 pass fails at `merge` and the batch, its green run and the batches beside it stay as they
-are. A trial is never kept as the carry's merge. The merge is made once and recorded
+are. A trial is never kept as the carry's merge. A merge past its time limit with none
+through makes no trials. The merge is made once and recorded
 (`carry merge`, before its check starts), and every later attempt onto the same `H` uses
 that commit while git has it (`kept_merge`): after a `carry wait`, a lander that ended, a
 check line that wasn't clear or a carry worktree that wasn't ready, `K` is the same
@@ -551,7 +557,9 @@ CARRY_CHECK, CARRY_CHECK_ENDED = "carry check", "carry check ended"
 #: batch goes (`_Pass.kept_merge`).
 CARRY_MERGE = "carry merge"
 #: A carry's merge of a member that failed with no conflict while another merge went
-#: through at the same head, counted per batch, head and member until it is held.
+#: through at the same head, counted per batch, head and member. One of the member's
+#: own is held at the third; one only on top of the others is counted apart and held
+#: by nobody.
 CARRY_MERGE_FAILED = "carry merge failed"
 #: Why a `carry check ended` the next lander records ended.
 LANDER_ENDED_WHY = "the lander that started it ended"
@@ -2074,8 +2082,10 @@ class _Pass:
         (`carry_rule`) is asked for the batch onto the place before it, then the batch is
         merged there (`merge_onto`) and the merge recorded (`carry merge`). A batch on the
         carried batch's stack that has no place and is sure to end (listed failures, a
-        refused rule, a merge that fails) is ended now as `the target moved`, and its
-        members wait for the next batch. Without `merge` (no member waits) only those
+        refused rule, or a merge `merge_onto` ends: a conflict, a hook's refusal, a
+        member put aside, or a third failure only on top) is ended now as `the target
+        moved`, and its members wait for the next batch. A failure still being counted
+        leaves the batch. Without `merge` (no member waits) only those
         with listed failures are ended. None when nothing may be built on: a batch off
         that stack has no place, or the lander's worktree is left for the next pass."""
         held = carrying(self.carry_place)
@@ -2105,10 +2115,11 @@ class _Pass:
         return None
 
     def merge_ahead(self, batch: queue_file.Batch, onto: str) -> bool:
-        """Merge `batch` onto `onto`, the place of the batch before it, and record it
-        (`carry merge`); or end it as `the target moved` when the carry's path rule
-        refuses it or the merge fails, recording why. False when the
-        rule can't be read or the lander's worktree is left for the next pass."""
+        """Merge `batch` onto `onto`, the place of the batch before it, by the same
+        table as `merge_onto`, and record it (`carry merge`). End it as `the target
+        moved` when the carry's path rule refuses it or `merge_onto` says the carry
+        ends, recording why. False when the rule can't be read, the worktree is left
+        for the next pass, or a failure is still being counted, so the batch stays."""
         try:
             common, why = self.carry_rule(batch, onto)
         except GitError:
@@ -2886,7 +2897,7 @@ class _Pass:
                          "merges; it is built at the next pass")
                 self.fail_at(MERGE_STEP, "the batch's candidate moved in its trial merges")
                 return
-            proved, kept = done
+            proved, kept, _alone, _conflicted = done
             if proved:
                 for member, tried in kept:
                     self.judge_merge(member, tried, main)
@@ -2971,16 +2982,25 @@ class _Pass:
     def merges_at_base(self, there: QueueGit, main: str, branch: str,
                        failed: list[tuple[queue_file.Member, str, _Merge, bool]],
                        generated_files, *, proved: bool, skip: set
-                       ) -> tuple[bool, list[tuple[queue_file.Member, _Merge]]] | None:
-        """Whether a merge went through at the batch's base `main`, and the failed
-        merges to judge, each at that base: `failed` holds each member, its merge
-        message, its merge and whether it was tried at that base. One that failed on top
-        of another member is
-        tried once more there (not one past its time limit), and one that goes through
-        or conflicts there stays in line, uncounted. With no merge through, other
-        waiting members are tried there (`trial_merges`). Every result is dropped and
-        the worktree is back on `branch`. None when the worktree can't be used."""
+                       ) -> tuple[
+                           bool,
+                           list[tuple[queue_file.Member, _Merge]],
+                           list[tuple[queue_file.Member, _Merge]],
+                           list[tuple[queue_file.Member, _Merge]]] | None:
+        """Whether a merge went through at the batch's base `main`, the failed merges
+        to judge, those that failed on top and then merged alone, and those whose retry
+        conflicted. `failed` holds each member, its merge message, its merge and whether
+        it was tried at that base. One that failed on top of another member is tried
+        once more there (not one past its time limit). One that goes through or conflicts
+        there is not judged: a build leaves it for the next batch, and a carry counts a
+        merge that goes through (`alone`) or ends on a conflict (`conflicted`). With no
+        merge through, other waiting members are tried there (`trial_merges`), except
+        after a merge past its time limit, which makes no trials. Every result is
+        dropped and the worktree is back on `branch`. None when the worktree can't be
+        used."""
         kept: list[tuple[queue_file.Member, _Merge]] = []
+        alone: list[tuple[queue_file.Member, _Merge]] = []
+        conflicted: list[tuple[queue_file.Member, _Merge]] = []
         moved = False
         for member, message, tried, at_base in failed:
             if at_base or tried.timed_out:
@@ -2994,12 +3014,17 @@ class _Pass:
                 return None
             if again.merged:
                 proved = True
-            if again.failed:
-                kept.append((member, again))
-            else:
+                alone.append((member, tried))
                 self.say(f"lander of {self.repo}: {member.name} {member.stage} merges at "
                          f"the base {main[:12]}; it waits for the next batch")
-        if not proved and kept:
+            elif again.failed:
+                kept.append((member, again))
+            else:
+                conflicted.append((member, again))
+                self.say(f"lander of {self.repo}: {member.name} {member.stage} conflicts "
+                         f"at the base {main[:12]}; it waits for the next batch")
+        if (not proved and kept
+                and not any(one.timed_out for _member, one in kept)):
             if not moved:
                 there.run_git("checkout", "--quiet", "--force", "--detach", main)
                 moved = True
@@ -3010,7 +3035,7 @@ class _Pass:
         if moved:
             there.run_git("checkout", "--quiet", "--force", branch)
             there.run_git("clean", "-fdq")
-        return proved, kept
+        return proved, kept, alone, conflicted
 
     def trial_merges(self, there: QueueGit, skip: set) -> bool | None:
         """Try the merges of other waiting members at the worktree's head, one by one,
@@ -5714,7 +5739,10 @@ class _Pass:
         trials of other waiting members (`merges_at_base`), whose results are dropped.
         Then a hook's refusal ends the carry, a merge past its time limit is held and
         ends it, and any other failure is a `carry merge failed` run of the batch, held
-        and ending the carry at the `MERGE_FAILS_MAX`th at that head. With none through,
+        and ending the carry at the `MERGE_FAILS_MAX`th at that head. One that fails
+        only on top of the others and then merges alone is counted apart (`only_on_top`):
+        the batch stays until the third, which ends the carry and holds nobody. A
+        conflict on the retry at the head ends the carry. With none through,
         the pass fails at `merge` and the batch stays as it is. The merge, or None and
         why the carry ends; two Nones when the batch stays for the next pass; and the
         paths each rebuild staged, by member (`<round> <stage>`)."""
@@ -5775,39 +5803,56 @@ class _Pass:
                                          for name, stage, _tip in batch.members})
         if done is None:
             return None, None, rebuilt
-        proved, kept = done
-        if len(kept) < len(failed):
-            alone = next(member for member, _message, _tried, _at in failed
-                         if all(member is not one for one, _ in kept))
-            return None, (f"the merge of {alone.name} {alone.stage} fails only on top "
-                          f"of the batch's other members at {head[:12]}"), rebuilt
+        proved, kept, alone, conflicted = done
+        if conflicted:
+            member, tried = conflicted[0]
+            return None, (f"merging {member.name} {member.stage} conflicted on "
+                          + ", ".join(sorted(tried.conflicts))
+                          + _rebuild_said(tried.rebuild_failed)), rebuilt
+        why = None
+        for member, tried in alone:
+            why = self.judge_carry_merge(
+                batch, member, tried, head, only_on_top=True) or why
+        if why is not None:
+            return None, why, rebuilt
         if not proved:
             self.merge_stop(head, kept)
             return None, None, rebuilt
-        why = None
         for member, tried in kept:
             why = self.judge_carry_merge(batch, member, tried, head) or why
         return None, why, rebuilt
 
     def judge_carry_merge(self, batch: queue_file.Batch, member: queue_file.Member,
-                          tried: _Merge, head: str) -> str | None:
+                          tried: _Merge, head: str, *, only_on_top: bool = False
+                          ) -> str | None:
         """Judge a member's failed merge onto `head` in a carry of `batch` once another
-        merge went through there: why the carry ends (a hook's refusal; the member held,
-        past its time limit or at the `MERGE_FAILS_MAX`th `carry merge failed` of the
-        batch at that head), else None while the failure is counted."""
-        if tried.refused:
+        merge went through there: why the carry ends, else None while the failure is
+        counted. A hook's refusal, a merge past its time limit, or the
+        `MERGE_FAILS_MAX`th own failure holds the member and ends the carry. A failure
+        only on top (`only_on_top`: it then merged alone) is counted for itself and
+        never holds the member; at the third the carry ends."""
+        if not only_on_top and tried.refused:
             first = (tried.output.splitlines() or ["no output"])[0]
             return f"a commit hook refused the merge of {member.name} {member.stage}: {first}"
-        if tried.timed_out:
+        if not only_on_top and tried.timed_out:
             self.merge_held(member, tried, head)
             return self.carry_held_why(member)
         count = 1 + sum(1 for one in batch.runs
                         if one.get("kind") == CARRY_MERGE_FAILED and one.get("head") == head
                         and one.get(write.ROUND) == member.name
-                        and one.get("stage") == member.stage)
+                        and one.get("stage") == member.stage
+                        and (one.get("only_on_top") is True) == only_on_top)
         self.run_event(batch, CARRY_MERGE_FAILED, head=head,
                        **{write.ROUND: member.name}, stage=member.stage, tip=member.tip,
-                       code=tried.code, output=tried.output)
+                       code=tried.code, output=tried.output, only_on_top=only_on_top)
+        if only_on_top:
+            self.say(f"lander of {self.repo}: batch {batch.id}: {member.name} "
+                     f"{member.stage}'s merge fails only on top of the others at "
+                     f"{head[:12]} ({count} in a row): {_git_words(tried.output)}")
+            if count < MERGE_FAILS_MAX:
+                return None
+            return (f"the merge of {member.name} {member.stage} fails only on top "
+                    f"of the batch's other members at {head[:12]}")
         self.say(f"lander of {self.repo}: batch {batch.id}: {member.name} {member.stage}'s "
                  f"merge onto {head[:12]} failed while another went through ({count} in "
                  f"a row): {_git_words(tried.output)}")

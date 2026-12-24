@@ -10,14 +10,16 @@
   rounds' state directory (`pass_record`), rebuildable. At the third failed pass in a row
   comms' queue owner and the project's director are told once (with neither, the leads of
   the waiting rounds), and again once when the failed step goes through or nothing waits
-  any more. A busy round lock or an install update counts nothing. The doctor's queue row
+  any more. A pass counted at `ended` ends when a later pass gets through `pass`. A busy
+  round lock or an install update counts nothing. The doctor's queue row
   warns with the count, its old words for a bad queue line ("the lander stops at it") now
   say each pass fails at it, and `moxi rounds queue` prints a `failing:` line.
 - A merge that fails with no conflict blames a build only once another build's merge went
   through at the same head in the same pass. Every member is tried first, each failed
   merge aborted and the worktree cleaned; one that failed on top of another is tried again
   at the batch's base; with none through, up to 5 other waiting members are tried there
-  and dropped. Then a hook's refusal (exit 1 with `MERGE_HEAD`) ejects as before, a merge
+  and dropped. A merge past its time limit with none through makes no trials. Then a
+  hook's refusal (exit 1 with `MERGE_HEAD`) ejects as before, a merge
   past its time limit is held at once, and any other failure is a new queue event `merge
   failed`, held at the third in a row with the `hold` event and `cause: merge`. With none
   through, the pass fails at `merge`, nobody leaves, and the stop goes to the leads of
@@ -25,8 +27,11 @@
   a hook that failed for every build (signing broken, say) ejected each build in turn.
 - A carry's merge follows the same table at the head it merges onto. A failure still being
   counted is a new run event of the batch, `carry merge failed`, with the head, counted per
-  head and member and held at the third; the count of failed CI reads passes over it. With
-  none through, the pass fails at `merge` and the batch and its green run stay.
+  head and member and held at the third. A failure only on top of the others, which then
+  merges alone, is that event with `only_on_top` set and is counted for itself: the batch
+  and its green run stay until the third, which ends the carry and holds nobody. The count
+  of failed CI reads passes over the event. With none through, the pass fails at `merge`
+  and the batch and its green run stay.
 - A round that can't be read (no log, a log that can't be read, git failing to read the
   branch) keeps its member in line, where before it left: no batch with it moves on or
   lands in that pass. Beside a round that was read it counts as a `merge failed` of its
@@ -78,8 +83,10 @@
   the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
   then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
   nothing stacks. A batch on the carried batch's stack that has no place and is sure
-  to end (failures listed, a refused path rule, a failed merge) ends at once and its
-  members are built on the merge. A batch whose base can no longer reach the target
+  to end (failures listed, a refused path rule, or a merge that ends the carry: a
+  conflict, a hook's refusal, a member put aside, or a third failure only on top) ends
+  at once and its members are built on the merge. A failure still being counted leaves
+  the batch. A batch whose base can no longer reach the target
   ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
   merge compares at that merge after a later move of the target too.
 - `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's

@@ -2861,7 +2861,8 @@ in rounds' state directory: how many passes in a row failed, at which step, sinc
 the last words, and whether and to whom it was told. The file is rebuildable; lost, it
 starts at 0. A pass that met only a busy round lock or an install update changes nothing.
 The streak ends when a pass gets through the step that failed, not when it merely had no
-cause to try it; when nothing waits any more, the record is cleared. At the third failed
+cause to try it. A pass counted at `ended` ends when a later pass gets through `pass`,
+since no pass's through set holds `ended`. When nothing waits any more, the record is cleared. At the third failed
 pass in a row the lander tells comms' queue owner and the project's `director` once, or,
 with neither set, the lead of each round with a member waiting; a stop at `merge` goes to
 the leads of the builds whose merge failed too, and one on a merge past its time limit is
@@ -2956,8 +2957,10 @@ waiting members, and a trial is never kept as the carry's merge. A hook's refusa
 another merge went through ends the carry, and so does a merge put aside by the table.
 Any other failure is a `carry merge failed` run of the batch, with the head, the member
 and git's words, counted per head and member; the batch stays for the next pass, and at
-the third in a row the member is held and the carry ends. A member that fails only on top
-of the batch's other members ends the carry, and the batch is rebuilt. With no merge
+the third in a row the member is held and the carry ends. A failure only on top of the
+batch's other members, which then merges alone, is the same event with `only_on_top` set
+and is counted for itself: the batch and its green run stay until the third, and then
+the carry ends without holding the member. With no merge
 through, the pass fails at the step `merge`, and the batch, its green run and the batches
 beside it stay as they are. The count of a batch's failed CI reads passes over `carry
 merge failed`.
@@ -3012,7 +3015,8 @@ conflicts there it waits for the next batch, uncounted. With members failed and 
 merged, the lander tries the merges of up to 5 other waiting members at that head, those
 not tried in this streak of failed passes first, and drops each result until one goes
 through; a trial counts against nobody and is told to nobody, and the batch's candidate is
-the same commit after the trials as before them. Then:
+the same commit after the trials as before them. A merge past its time limit with none
+through makes no trials: each one would wait up to an hour before the stop is told. Then:
 
 | Another merge went through | The member's merge | What is done |
 |---|---|---|
@@ -3061,8 +3065,10 @@ candidate when it was built on the place before it, else its merge onto that pla
 lander makes that merge ahead, once, by the carry's path rule, and records it as a
 `carry merge`; when the batch's own carry comes, the target is at that place, and the
 carry checks that same commit. A batch on the carried batch's stack that has no place
-and is sure to end, because its failures are listed, the path rule refuses it or the
-merge fails, ends at once as moved, and its members are taken for the new batch. A
+and is sure to end, because its failures are listed, the path rule refuses it, or the
+merge ends the carry (a conflict, a hook's refusal, a member put aside, or a third
+failure only on top), ends at once as moved, and its members are taken for the new batch.
+A failure still being counted leaves the batch. A
 batch off that stack with no place keeps the pass from building, since it may still
 land where it stands. The cap then counts only the batches whose deciding jobs still
 run: one that reads green, or is red past its rerun with its failures listed, does not

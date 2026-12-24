@@ -126,6 +126,20 @@ def test_a_pass_that_never_ended_counts_one_when_the_next_begins(fenced):
     assert record.going is True
 
 
+def test_a_good_pass_after_a_killed_one_clears_the_count(fenced):
+    comms = Comms(owner="queue-owner")
+    teller = telling(comms)
+    pass_record.begin(LOOP, telling=teller)
+    record = pass_record.begin(LOOP, telling=teller)
+    assert (record.failed, record.step) == (1, pass_record.ENDED_STEP)
+    record = pass_record.end(LOOP, through={"config", "merge", "pass", "read"},
+                             telling=teller)
+    assert record.failed == 0 and record.step is None
+    fail(teller)
+    record = fail(teller)
+    assert record.failed == 2 and record.step == "merge" and not comms.told
+
+
 def test_a_pass_that_only_met_a_busy_lock_changes_nothing(fenced):
     teller = telling(Comms())
     fail(teller)

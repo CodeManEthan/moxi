@@ -55,7 +55,8 @@ file again after the lock's release. The lander never pauses the queue for it. A
 third failed pass in a row the queue owner and the project's director are told once
 (`batching.pass_telling`), and once when the failed step goes through again. A pass
 that only met a busy round lock or an install update changes nothing, and a pass a
-killed lander never ended counts one. When nothing keeps the lander, its record is
+killed lander never ended counts one, and a later pass that gets through the step
+pass ends that streak. When nothing keeps the lander, its record is
 cleared. For its
 whole run it keeps the queue file's parsed events (`queue_file.kept`), so each pass
 parses only what was appended since the last one.

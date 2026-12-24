@@ -14,8 +14,10 @@ begins. A pass that only met a busy round lock or an install update ends with
 `end(..., counts=False)`, which changes nothing but the mark of a pass under way.
 
 **The streak** of failed passes ends when a pass gets through the step that failed last
-and fails nowhere, not when a pass merely had no cause to try that step. When the loop
-has nothing left to do, `clear` empties the record.
+and fails nowhere, not when a pass merely had no cause to try that step. A pass that
+never ended is counted at `ENDED_STEP`; the pass itself is what failed, so a later pass
+that gets through the step pass ends that streak. When the loop has nothing left to
+do, `clear` empties the record.
 
 **Telling** (`Telling`). At the `TELL_AT`th failed pass in a row the agent in charge is
 told once: comms' queue owner with the names the loop names beside it (`Telling.named`:
@@ -212,7 +214,8 @@ def end(loop: str, *, failed: tuple[str, str] | None = None,
         telling: Telling | None = None, env=None,
         clock: Callable[[], float] = time.time) -> Record:
     """End a pass of `loop`. `failed` is `(step, words)` of the step it failed at, None
-    when it failed at none; `through` the steps it got through. A failed pass's stop is
+    when it failed at none; `through` the steps it got through. A streak counted at
+    `ENDED_STEP` ends when `through` holds the step pass. A failed pass's stop is
     told to `also` beside the loop's names, and at once when `at_once`; `tried` is kept
     with the streak. A pass with `counts` False (it only met a busy round lock or an
     install update) changes nothing but the mark of a pass under way. The record as
@@ -225,7 +228,7 @@ def end(loop: str, *, failed: tuple[str, str] | None = None,
             _count(record, failed[0], failed[1], clock=clock)
             record.tried = list(dict.fromkeys([*record.tried, *tried]))
             _tell_stop(record, telling, also=also, at_once=at_once)
-        elif record.failed and record.step in through:
+        elif record.failed and _cleared(record.step, through):
             _close(record, telling, text=_runs_text(record, telling))
     _send_ended(record, telling)
     _retry_owed(record, telling, before)
@@ -246,6 +249,17 @@ def clear(loop: str, *, telling: Telling | None = None, env=None) -> Record:
     _retry_owed(record, telling, before)
     write(record, env)
     return record
+
+
+def _cleared(step: str | None, through: frozenset[str] | set[str]) -> bool:
+    """Whether `through` holds the step the streak failed at. A pass counted at
+    `ENDED_STEP` never has that step in a later pass's through set; getting through
+    the step pass is what ends it."""
+    if step is None:
+        return False
+    if step in through:
+        return True
+    return step == ENDED_STEP and "pass" in through
 
 
 def _count(record: Record, step: str, words: str, *, clock) -> None:
