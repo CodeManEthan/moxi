@@ -7,6 +7,7 @@ with no kind is what it was before kinds."""
 
 from __future__ import annotations
 
+import shlex
 import shutil
 
 import pytest
@@ -134,6 +135,18 @@ def test_the_guards_run_only_once_the_stage_may_be_commissioned(repo, declare, r
 
 
 def test_the_refusal_repeats_the_flags_quoted(repo, declare, round_log):
+    declare(round_log)
+    repo.git("branch", "work-b1")
+    with pytest.raises(Refused) as caught:
+        commission(kind="work", rank="4", unblocks='the "old" one', reason="it's red; $HOME")
+    [again] = [one.fix for one in caught.value.unmet if one.fix.endswith(" --existing")]
+    assert shlex.split(again) == [
+        "moxi", "rounds", "commission", ROUND, "B1", "--builder", "coder", "--kind", "work",
+        "--rank", "4", "--unblocks", 'the "old" one', "--reason", "it's red; $HOME",
+        "--existing"]
+
+
+def test_a_refusal_the_same_command_cant_cure_repeats_none(repo, declare, round_log):
     declare(round_log)
     with pytest.raises(Refused) as caught:
         commission(kind="red-main", reason="it's red")
