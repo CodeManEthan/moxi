@@ -68,7 +68,7 @@ import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from 
 import type { Address } from "./address.ts";
 
 import {
-  actsOf, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm, runningFact, SHELL, SHELL_RESTART, slotsConfirm,
+  actsOf, APPROVED_OFF, approvalActs, jobSaid, phoneActs, phoneRoute, phoneSheet, removeConfirm, runningFact, SHELL, SHELL_RESTART, slotsConfirm,
   STOP_LASTS, transportSaid, usageConfirm, warned,
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
@@ -80,8 +80,8 @@ import {
   WHAT_A_SERVICE_IS, YOURS,
 } from "./list-model.ts";
 import type { ListShape, PageState, RowView } from "./list-model.ts";
-import { footLinks, openedLines } from "./opened-model.ts";
-import type { Line, One, Opened } from "./opened-model.ts";
+import { approving, footLinks, openedLines } from "./opened-model.ts";
+import type { Approve, Line, One, Opened } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
@@ -210,6 +210,8 @@ const STYLES = css`
   .det .cf button.btn.wn { color: var(--moxi-danger); border-color: var(--moxi-danger); }
   .det .cf button.lnk { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); }
   .det .cf button.btn:hover:not(:disabled), .det .cf button.lnk:hover:not(:disabled) { background: none; }
+  /* The block a press approves, whole, as the operator is asked it. */
+  .det pre.blk { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 84px; font-size: 13px; }
   @media (max-width: 480px) {
     .det .r { grid-template-columns: minmax(0, 1fr); }
@@ -288,7 +290,7 @@ function mintJob(): string {
 }
 
 /** Acts whose foot button is in the text colour; the rest are dim. */
-const PLAIN_ACTS: ReadonlySet<string> = new Set(["start", "stop", "restart", "run"]);
+const PLAIN_ACTS: ReadonlySet<string> = new Set(["approve", "decline", "start", "stop", "restart", "run"]);
 
 export class ServicesPage extends LitElement {
   static styles = STYLES;
@@ -772,6 +774,10 @@ export class ServicesPage extends LitElement {
     if (job.where === SHELL && a.body.act === "restart" && status?.state !== "failed" && status?.state !== "refused") {
       this.#reloadWhenBack(Date.now() + RELOAD_FOR_MS);
     }
+    if (status?.state === "done" && a.name === "approve" && this.#rows?.value?.rows
+      .find((one) => one.id === job.where)?.flag === false) {
+      this.#told = { where: job.where, said: { tone: "muted", lines: [APPROVED_OFF] } };
+    }
     if (said !== null) {
       this.#ended = { where: job.where, heavy: said.heavy,
                       lines: (status?.lines ?? []).filter((line): line is string => line !== null),
@@ -940,7 +946,8 @@ export class ServicesPage extends LitElement {
     // The closed row's one act; on the phone only where it runs acts.
     const closed = acts && !open ? this.#actsOf(row).closed : null;
     return html`<div class="item" data-id=${row.id} data-cause=${row.verdict.cause ?? ""} data-verdict=${row.verdict.state}
-        data-weight=${item.weight} data-kind=${row.kind} data-open=${open ? "true" : "false"}>
+        data-weight=${item.weight} data-kind=${row.kind} data-open=${open ? "true" : "false"}
+        data-approval=${row.approval?.state ?? nothing}>
       <moxi-ui-row name=${item.name} where=${item.where ?? nothing} fact=${own ? nothing : fact}
         ?fact-heavy=${item.weight === "heavy" && doing === null} lead=${item.line ?? nothing} ?toggles=${opens} ?open=${open}
         @moxi-row-toggle=${() => this.#toggle(row.id)}>
@@ -970,6 +977,7 @@ export class ServicesPage extends LitElement {
     return html`<div class="det" data-part="opened">
       ${lines.map((line) => line.label === "Details" ? this.#details(line)
         : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}` : this.#line(line))}
+      ${answered ? this.#approvePart(row, reads.one.value?.approve ?? null) : nothing}
       ${answered ? this.#foot(row) : nothing}
       ${this.#asking?.where === row.id && !this.#phone ? this.#confirmPart(row, this.#asking) : nothing}
       ${answered && links.length ? html`<div class="links" data-part="links">${links.map((link) =>
@@ -1017,6 +1025,25 @@ export class ServicesPage extends LitElement {
       <div class="btns"><button type="button" class="btn ${confirm.warn ? "wn" : ""}" data-action="go" ?disabled=${this.#busy}
           @click=${() => void this.#send(row, act, confirm.sends)}>${confirm.go}</button>
         <button type="button" class="lnk" data-action="keep" @click=${keep}>${confirm.keep}</button></div>
+    </div>`;
+  }
+
+  /** The opened row's approval part, once its read has answered: the block a press
+   * approves, whole, with its code, then Approve and Decline (on the phone only where it
+   * runs acts); or why there is no Approve. */
+  #approvePart(row: Row, approve: Approve | null) {
+    const shown = approving(row, approve);
+    if (shown === null) return nothing;
+    const acts = this.#phone && !gatewayActs() ? [] : approvalActs(row, approve);
+    return html`<div class="ap" data-part="approve">
+      ${shown.block !== null ? html`<div class="r" data-line="Asked"><span class="k">Asked</span><div class="f">
+        <pre class="blk" data-line="block">${shown.block.join("\n")}</pre>${shown.code !== null
+          ? html`<p class="d" data-line="code">Code ${shown.code}</p>` : nothing}</div></div>` : nothing}
+      ${shown.note !== null ? html`<div class="r" data-line="approve-note"><span class="k"></span><div class="f">
+        <p class="d" data-line="note">${shown.note}</p></div></div>` : nothing}
+      ${shown.command !== null ? this.#line({ label: "", text: null, mono: shown.command, copy: true }) : nothing}
+      ${acts.length ? html`<div class="foot" data-part="approve-acts">${acts.map((a) => this.#button(row, a, "foot"))}</div>`
+        : nothing}
     </div>`;
   }
 

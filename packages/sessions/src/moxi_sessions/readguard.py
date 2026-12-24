@@ -26,19 +26,25 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   by its `path`, and `Grep` and `Glob` as Claude Code's.
 - Muse's `read_file` by its `path`, and `search` by each of its `paths` (or a `path`), or
   the call's working directory when it names none.
-- Grok's `read_file` by its `target_file`; `grep` by its `path` and `list_dir` by its
-  `target_directory`, or the call's working directory when they name none (a `grep`'s
-  `glob` filters names and is not joined).
+- Grok's, in the tool sets its agent type picks: `read_file` by its `target_file` and by
+  the codex set's `file_path`, `hashline_read` by its `target_file` and `Read` by its
+  `path`; `grep`, `hashline_grep`, `Grep` and `grep_files` by their `path`, `list_dir` by
+  its `target_directory` and by the codex set's `dir_path`, and `Glob` by its
+  `target_directory`, or the call's working directory when they name none (a call that
+  names both of its fields is read by both, a `glob` or `include` filters names and is not
+  joined, and a `Glob`'s `glob_pattern` is joined to its folder up to its first wildcard).
+  A set that brings other names is not judged by them.
 - Antigravity's `read_file` by its `Path`. One with no `Path` that can be read (missing,
   empty or no string) can't be checked, so the judge raises (below).
 - A shell command (Claude Code's `Bash`, Codex's shell tool, which Codex's hooks also
   name `Bash`, Copilot's `Bash`, Muse's `bash`, `monitor` and the text `bash_input` types,
-  Grok's `run_terminal_command` and `monitor`, Antigravity's `run_command` (its `command`,
-  which turns adds, else its `CommandLine`) and Pi's `bash`, read as `sh`, and Pi's and
+  Grok's `run_terminal_command`, `monitor` and `Shell`, Antigravity's `run_command` (its
+  `command`, which turns adds, else its `CommandLine`) and Pi's `bash`, read as `sh`, and Pi's and
   Muse's `powershell` and the text Muse's `powershell_input` types, read in turns'
   PowerShell dialect; Copilot's `Bash`, Grok's and Antigravity's shell tools are read in
-  both on Windows, since their names don't say which shell runs them, and Muse's in the
-  folder their `workdir` names), by the paths turns'
+  both on Windows, since their names don't say which shell runs them, Muse's in the
+  folder their `workdir` names and Grok's `Shell` in the one its `working_directory`
+  names), by the paths turns'
   shell-path reader (`shell_paths`) finds in its words, redirects, substitutions and the
   scripts it hands a shell. A command is refused
   for a path as its word writes it, and for one its text settles: a variable assigned in
@@ -107,7 +113,7 @@ there. Beside the guard's own calls it reads every file a write call touches as 
 `write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
 the transcript-read guard does not judge. With `reach` it also gives each root at or under
 a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's
-`search`, Grok's `grep` and `list_dir`, and every shell word), and a shell command searches its working folder too. Paths and roots
+`search`, Grok's searches, and every shell word), and a shell command searches its working folder too. Paths and roots
 are compared as written and by their real paths, and on Windows and macOS in any case. A
 shell command passes as an escape only for the verbs its caller names, never by this
 guard's setting. With `strict` it reads a call for a guard that must fail closed
@@ -149,7 +155,9 @@ SWITCH = "guard.transcript_read"
 CALLS = {"antigravity": ("read_file", "run_command"),
          "claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
          "copilot": ("Bash", "Glob", "Grep", "Read"),
-         "grok": ("grep", "list_dir", "monitor", "read_file", "run_terminal_command"),
+         "grok": ("Glob", "Grep", "Read", "Shell", "grep", "grep_files", "hashline_grep",
+                  "hashline_read", "list_dir", "monitor", "read_file",
+                  "run_terminal_command"),
          "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input",
                   "read_file", "search"),
          "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
@@ -165,14 +173,15 @@ DEPTH = 3
 #: `command` is read in (`_shell_dialects` adds one on Windows).
 SHELLS = {"antigravity": {"run_command": "sh"},
           "claude": {"Bash": "sh"}, "codex": {"Bash": "sh"}, "copilot": {"Bash": "sh"},
-          "grok": {"monitor": "sh", "run_terminal_command": "sh"},
+          "grok": {"Shell": "sh", "monitor": "sh", "run_terminal_command": "sh"},
           "muse": {"bash": "sh", "bash_input": "sh", "monitor": "sh",
                    "powershell": "powershell", "powershell_input": "powershell"},
           "pi": {"bash": "sh", "powershell": "powershell"}}
 #: The shell tools whose name doesn't say which shell runs them on Windows, so their
 #: command is read in PowerShell's dialect there too, by this guard and the strict reading.
 _EITHER_SHELL = frozenset({("antigravity", "run_command"), ("copilot", "Bash"),
-                          ("grok", "monitor"), ("grok", "run_terminal_command")})
+                          ("grok", "Shell"), ("grok", "monitor"),
+                          ("grok", "run_terminal_command")})
 #: The turns interface whose `shell_paths` and `glob_links` read a shell command.
 SHELL_INTERFACE = 9
 
@@ -550,25 +559,55 @@ def _muse_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | Non
 
 def _grok_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None
                 ) -> Iterator[tuple[str, str, bool]]:
-    """What a Grok call of a tool that is no shell names: `read_file` its `target_file`;
-    `grep` its `path` and `list_dir` its `target_directory`, or the working directory when
-    they name none. A `grep`'s `glob` filters names and is not joined."""
-    if tool == "read_file":
-        path = _path(tool_input.get("target_file"), cwd, home)
-        if path is not None:
-            yield "this read_file names", path, False
-    elif tool in _GROK_SEARCHES:
-        key, what = _GROK_SEARCHES[tool]
-        given = tool_input.get(key)
-        path = _path(given, cwd, home) if given else cwd
-        if path is not None:
-            yield what, path, True
+    """What a Grok call of a tool that is no shell names, in the tool sets Grok's agent
+    type picks: `read_file` its `target_file` and its `file_path`, `hashline_read` its
+    `target_file` and `Read` its `path`; `grep`, `hashline_grep`, `Grep` and `grep_files`
+    their `path`, `list_dir` its `target_directory` and its `dir_path`, and `Glob` its
+    `target_directory`, or the working directory when they name none. A call that names
+    both of its fields is read by both. A `Glob`'s `glob_pattern` is also joined to its
+    folder, up to its first wildcard, since Grok searches for it at any depth below. A
+    `glob` or `include` filters names and is not joined."""
+    if tool in _GROK_READS:
+        key, what = _GROK_READS[tool]
+        for field in (key, *_GROK_CODEX_FIELDS.get(tool, ())):
+            path = _path(tool_input.get(field), cwd, home)
+            if path is not None:
+                yield what, path, False
+    elif tool in _GROK_SEARCHES or tool in _GROK_SET_SEARCHES:
+        key, what = _GROK_SEARCHES.get(tool) or _GROK_SET_SEARCHES[tool]
+        fields = (key, *_GROK_CODEX_FIELDS.get(tool, ()))
+        named = [tool_input[field] for field in fields if tool_input.get(field)]
+        for path in [_path(given, cwd, home) for given in named] if named else [cwd]:
+            if path is not None:
+                yield what, path, True
+            pattern = tool_input.get("glob_pattern") if tool == "Glob" else None
+            joined = _path(pattern, path, home) if pattern else None
+            if joined is not None and joined != path:
+                yield what, joined, True
 
 
+#: Grok's tools that read the one file they name: the key of its path and what a refusal
+#: calls the call. `Read` is the cursor set's, `hashline_read` the hashline set's.
+_GROK_READS = {"Read": ("path", "this Read names"),
+               "hashline_read": ("target_file", "this hashline_read names"),
+               "read_file": ("target_file", "this read_file names")}
 #: Grok's tools that reach below the path they name: the key of that path and what a
-#: refusal calls the call.
+#: refusal calls the call. The strict reading (`moxi_sessions.strictread`) reads these
+#: two by their fields.
 _GROK_SEARCHES = {"grep": ("path", "this grep searches"),
                   "list_dir": ("target_directory", "this list_dir lists")}
+#: The same for the searches of Grok's other tool sets: the cursor set's `Grep` and
+#: `Glob`, the hashline set's `hashline_grep` and the codex set's `grep_files`. The strict
+#: reading reads them by their input, as any tool it doesn't name.
+_GROK_SET_SEARCHES = {"Glob": ("target_directory", "this Glob searches"),
+                      "Grep": ("path", "this Grep searches"),
+                      "grep_files": ("path", "this grep_files searches"),
+                      "hashline_grep": ("path", "this hashline_grep searches")}
+#: The other field each of these takes in the codex set, read as well as its own: that
+#: set's `read_file` names its file by `file_path` and its `list_dir` its folder by
+#: `dir_path`. The strict reading reads only the fields above.
+_GROK_CODEX_FIELDS = {"list_dir": ("dir_path",),
+                      "read_file": ("file_path",)}
 
 
 class _NoPath(ValueError):
@@ -645,7 +684,7 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
 def _shell_dialects(harness: str, tool: str) -> tuple[str, ...]:
     """The dialects a shell tool's command is read in, none for any other tool: the one
     `SHELLS` gives, and on Windows PowerShell's too for Copilot's `Bash`, Grok's
-    `run_terminal_command` and `monitor` and Antigravity's `run_command`
+    `run_terminal_command`, `monitor` and `Shell` and Antigravity's `run_command`
     (`_EITHER_SHELL`), since their names don't say which shell runs them there."""
     dialect = SHELLS.get(harness, {}).get(tool)
     if dialect is None:
@@ -661,13 +700,16 @@ def _shells(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
     is read in, each `~` in it placed in `home`, the guard's shared home, since a shell
     expands its own; None for any other tool. A Muse command is read in the folder its
     `workdir` names, else the working directory (`bash_input` and `powershell_input` text
-    reaches the guard as `command`). An Antigravity `run_command` that comes without the
-    `command` turns adds is read by its own `CommandLine`."""
+    reaches the guard as `command`), and a Grok `Shell` command in the folder its
+    `working_directory` names, else the working directory. An Antigravity `run_command`
+    that comes without the `command` turns adds is read by its own `CommandLine`."""
     dialects = _shell_dialects(harness, tool)
     if not dialects:
         return None
     if harness == "muse":
         cwd = _path(tool_input.get("workdir"), cwd, home) or cwd
+    elif harness == "grok" and tool == "Shell":
+        cwd = _path(tool_input.get("working_directory"), cwd, home) or cwd
     shell_paths = _turns(SHELL_INTERFACE).shell_paths
     return tuple(shell_paths(_shell_command(harness, tool_input), dialect=dialect, cwd=cwd,
                              home=home, windows=_WINDOWS) for dialect in dialects)

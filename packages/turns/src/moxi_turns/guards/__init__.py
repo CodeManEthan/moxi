@@ -1062,7 +1062,8 @@ def _schema_of(module: str):
     from moxi import config as moxi_config
     from moxi import modules
 
-    found = modules.load(module)
+    # The announcement alone: a switch is read without importing the module's API.
+    found = modules.announced(module)
     if found.state != modules.PRESENT:
         raise LookupError(f"module {module} is {found.state}")
     return moxi_config.schema_for(found)
@@ -1148,7 +1149,7 @@ GUARDS = (
     Guard(name="removal",
           calls={"antigravity": ("run_command",),
                  "claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
-                 "grok": ("run_terminal_command", "monitor"),
+                 "grok": ("run_terminal_command", "monitor", "Shell"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
@@ -1169,14 +1170,14 @@ GUARDS = (
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
                  "copilot": ("Agent",),
-                 "grok": ("spawn_subagent",),
+                 "grok": ("spawn_subagent", "Task"),
                  "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode",
           calls={"antigravity": ("ask_question",), "claude": ("AskUserQuestion",),
-                 "copilot": ("AskUserQuestion",), "grok": ("ask_user_question",)},
+                 "copilot": ("AskUserQuestion",), "grok": ("ask_user_question", "AskQuestion")},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "

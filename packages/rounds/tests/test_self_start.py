@@ -22,6 +22,9 @@ ROUND = "proj-a/a-round"
 OTHER = "proj-a/b-round"
 PTR = "comms:1234567"
 LEAD = "lead-1"
+#: Who parks a build the self-start commissioned to the lead: a builder parks no build of
+#: its own by name.
+OPERATOR = "operator"
 ON = "[defaults]\nstart_when_ready = true\n"
 
 
@@ -484,7 +487,7 @@ def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
     with pytest.raises(Killed):
         start(comms)
     [made] = events(own_dir, "build.commissioned")
-    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=OPERATOR)
     before = log.round_log(own_dir).read_bytes()
 
     [held] = starting.start_ready(by="timer", comms=comms)
@@ -515,7 +518,7 @@ def test_a_hold_marked_after_the_pass_read_stops_a_start_taken_up_again(
 
     def raced(state, stage_id):
         found = real(state, stage_id)
-        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        marking.set_hold(target, stage, held=True, record=PTR, by=OPERATOR)
         return found
 
     monkeypatch.setattr(starting, "_cut_off", raced)
@@ -613,7 +616,7 @@ def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
     real_mark = step_workers.mark
 
     def raced(*args, **kwargs):
-        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        marking.set_hold(target, stage, held=True, record=PTR, by=OPERATOR)
         return real_mark(*args, **kwargs)
 
     monkeypatch.setattr(step_workers, "mark", raced)
@@ -631,7 +634,7 @@ def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
     assert comms.told == {}
 
     monkeypatch.setattr(step_workers, "mark", real_mark)
-    marking.set_hold(target, stage, held=False, record=PTR, by=LEAD)
+    marking.set_hold(target, stage, held=False, record=PTR, by=OPERATOR)
     [queued] = starting.start_ready(by="timer", comms=comms)
 
     assert queued.outcome == starting.QUEUED

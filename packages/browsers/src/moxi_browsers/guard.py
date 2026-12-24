@@ -47,7 +47,9 @@ its command word before any option value is read:
   substitution, a relative word after a `cd`) is refused, as is an `xargs` removal, copy
   or move; a relative word with no `cd` before it is placed in the call's folder.
 - Inline code (`python -c`, `node -e`, `perl -e`, `ruby -e`) whose text names a protected
-  path is refused.
+  path is refused. So is an Antigravity `run_workflow` whose script, given in the call or
+  read from the file it names (up to `CONFIG_MAX_BYTES`), or one of whose arguments,
+  names one; a script file it can't read, or one larger, is refused.
 - An engine launch (`ENGINE_NAMES`, an engine's usual binary or its configured path,
   `open -a`, `Start-Process`, `cmd start`) naming a registered store, or giving a known
   endpoint's port, is refused, as is one with no `--user-data-dir` whose engine's own store
@@ -70,6 +72,15 @@ A write tool (`touched_files`, and Grok's `write` and `search_replace` by their
 `file_path`) whose file is protected is refused. Grok's shell tools are read in `sh`, and
 on Windows in PowerShell too.
 
+Antigravity's shell calls are `run_command` and the text `manage_task`'s `send_input`
+types into a shell already running, read in `sh` and, on Windows, PowerShell too
+(`EITHER_SHELL`). Its MCP calls all go through `call_mcp_tool`, whose server and tool stand
+in its input (`MCP_CALLS`); its `Arguments`, an object or a JSON string holding one, is
+judged as the object, and a navigation on a server a profile is associated with whose
+`Arguments` is neither is refused. The agents a `run_workflow` script starts with `agent()`
+are main agents of agy's own, and agy runs Moxi's hook for their calls as for a subagent's,
+so they are judged here like any other.
+
 **A program run by name.** `judge_program(name, args, env=, cwd=)` judges one engine or
 driver run whose words are already split, as the PATH shims (`shim`) see it: the engine
 launch and driver rules above, with no shell between and no turns needed, plus what only
@@ -83,7 +94,10 @@ command; unknown programs given a folder above; archives unpacked above state (`
 b.tar -C ~`); an entirely unresolved word in a call read whole; names `xargs` reads from
 a file (`xargs -a FILE`, `xargs rm < FILE`); MCP navigation for a server no association
 names; text typed into a program a Codex shell let open; code a loader variable or a
-namespace wrapper loads before the verb's checks run; calls that bypass turns; and any
+namespace wrapper loads before the verb's checks run; text typed into a running
+Antigravity shell in pieces, each judged alone, so a line split across two `send_input`
+calls passes; what a `run_workflow` script does that its text doesn't name, a library
+workflow it imports, and its file changed after the check; calls that bypass turns; and any
 call the judge can't check, which turns lets through (`on_error = "allow"`).
 
 **What raises.** `decide` raises when it can't check: the account has no home, the config
@@ -121,28 +135,47 @@ LOGGER = "moxi.browsers"
 SHELL_INTERFACE = 9
 SESSION_GUARDS_INTERFACE = 13
 #: The harnesses the guard covers, in the order rows name them.
-COVERED = ("claude", "codex", "grok", "opencode", "pi")
+COVERED = ("antigravity", "claude", "codex", "grok", "muse", "opencode", "pi")
 #: The harnesses of `COVERED` whose calls the guard judges but from whose sessions `ready`
 #: still refuses an agent's open, since it can't tell those sessions run only the tools
 #: it judges.
-JUDGED_ONLY = ("grok",)
+JUDGED_ONLY = ("grok", "muse")
 #: The tools it covers, per harness: patterns in turns' form.
 CALLS = {
+    "antigravity": ("call_mcp_tool", "edit_file", "manage_task", "run_command", "run_workflow",
+                    "write_file"),
     "claude": ("Bash", "Edit", "MultiEdit", "NotebookEdit", "Write",
                "mcp__*__browser_navigate", "mcp__*__browser_tabs"),
     "codex": ("Bash", "apply_patch", "*browser_navigate", "*browser_tabs"),
     "grok": ("monitor", "run_terminal_command", "search_replace", "use_tool", "write",
              "*browser_navigate", "*browser_tabs"),
+    "muse": ("bash", "bash_input", "edit_file", "mcp__*__browser_navigate",
+             "mcp__*__browser_tabs", "monitor", "powershell", "powershell_input",
+             "write_file"),
     "opencode": ("bash", "edit", "write", "*browser_navigate", "*browser_tabs"),
     "pi": ("bash", "edit", "powershell", "write",
            "mcp__*__browser_navigate", "mcp__*__browser_tabs"),
 }
 #: The tools of `CALLS` that run a shell command, per harness. OpenCode's shell tool is
 #: `bash` on 1.x and `shell` on 2.x.
-SHELLS = {"claude": ("Bash",), "codex": ("Bash",), "grok": ("monitor", "run_terminal_command"),
+SHELLS = {"antigravity": ("manage_task", "run_command"), "claude": ("Bash",),
+          "codex": ("Bash",), "grok": ("monitor", "run_terminal_command"),
+          "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input"),
           "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
-#: The dialects a Grok shell call is read in on Windows, where its shell may be either.
-GROK_WINDOWS_DIALECTS = ("sh", "powershell")
+#: The dialect each shell tool's text is read in on every system, for the harnesses whose
+#: tool names say which shell runs them; turns' `call_dialects` reads the others. Muse's
+#: `bash_input` and `powershell_input` type text into a running shell, which turns hands
+#: on as `command`.
+DIALECTS = {"muse": {"bash": "sh", "bash_input": "sh", "monitor": "sh",
+                     "powershell": "powershell", "powershell_input": "powershell"}}
+#: The shell tools whose name doesn't say which shell runs them on Windows, read there in
+#: PowerShell's dialect as well as `sh`'s.
+EITHER_SHELL = frozenset({
+    ("antigravity", "manage_task"),
+    ("antigravity", "run_command"),
+    ("grok", "monitor"),
+    ("grok", "run_terminal_command"),
+})
 #: Grok's tools that write a file, named by their `file_path`: `search_replace` with an
 #: empty `old_string` makes one.
 GROK_WRITES = ("search_replace", "write")
@@ -154,6 +187,14 @@ GROK_MCP = "use_tool"
 GROK_VERSION_WAIT_S = 10.0
 #: What `ready` tells the person to run when turns' Grok hook is missing or out of date.
 GROK_FIX = "the person runs `moxi install turns`"
+#: The harnesses whose MCP calls go through one tool that names the server and the tool in
+#: its input, with the fields that hold each and the tool's own input.
+MCP_CALLS = {("antigravity", "call_mcp_tool"): ("ServerName", "ToolName", "Arguments")}
+#: The tools that run a script, with the fields that hold its text, the path of its file
+#: and its arguments.
+SCRIPTS = {("antigravity", "run_workflow"): ("Script", "ScriptPath", "Args")}
+#: The harnesses whose `ready` asks turns which guards the session runs.
+SESSION_GUARDS = {"antigravity": "Antigravity", "claude": "Claude"}
 #: The ends of an MCP tool's name that navigate a browser.
 NAVIGATE_TOOLS = ("browser_navigate", "browser_tabs")
 #: How many entries of the protected folders a removing `find`'s name filters are tested
@@ -259,6 +300,12 @@ CONFIG = (PREFIX + "`moxi config {verb} browsers` changes browsers' config, whic
 UNPLACED = (PREFIX + "this call is too long to check whole, and its `{name}` {what} "
             "{word}, which the guard can't place without reading all of it. Run it in "
             "parts.")
+UNREAD_ARGUMENTS = (PREFIX + "the `{key}` of this {what} isn't a JSON object, so the URL it "
+                    "opens can't be checked against profile {profile}'s sites. Give "
+                    "`{key}` as an object.")
+SCRIPT = (PREFIX + "this {name} runs the script {path}, which the guard can't read to "
+          "check ({why}). Give the script in the call's own `Script`, or keep it under "
+          "{limit} bytes.")
 TOO_LARGE = (PREFIX + "this {name} can remove under {root}, {kind}, which is too large "
              "to check against its name filters. Search a folder that leaves it out.")
 
@@ -321,6 +368,29 @@ def decide(call, *, places: Places | None = None, policy=None,
     guarded = Guarded(places, policy)
     cwd = _absolute(getattr(call, "cwd", None))
     home = str(places.home)
+    session = getattr(call, "session_id", None)
+    if (harness, tool) in MCP_CALLS:
+        server_key, tool_key, input_key = MCP_CALLS[harness, tool]
+        server, inner, given = (tool_input.get(server_key), tool_input.get(tool_key),
+                                tool_input.get(input_key))
+        if not (isinstance(server, str) and isinstance(inner, str)
+                and inner.endswith(NAVIGATE_TOOLS)):
+            return None
+        if isinstance(given, str):
+            try:
+                given = json.loads(given)
+            except ValueError:
+                pass
+        if not isinstance(given, Mapping):
+            profile_name = (associations or {}).get(server)
+            if profile_name is None:
+                return None
+            return UNREAD_ARGUMENTS.format(what=f"{server}'s {inner}", key=input_key,
+                                           profile=profile_name)
+        return _navigation(f"{server}'s {inner}", given, guarded, associations or {},
+                           server=server, inner=inner)
+    if (harness, tool) in SCRIPTS:
+        return _script(tool, tool_input, SCRIPTS[harness, tool], guarded, session, home, cwd)
     if harness == "grok" and (tool == GROK_MCP or tool.endswith(NAVIGATE_TOOLS)) \
             and "tool_name" in tool_input:
         inner, inner_input = tool_input.get("tool_name"), tool_input.get("tool_input")
@@ -333,14 +403,19 @@ def decide(call, *, places: Places | None = None, policy=None,
     if harness == "grok" and tool == GROK_MCP:
         return None
     if tool in SHELLS.get(harness, ()):
-        command = tool_input.get("command")
+        command = _command_of(harness, tool, tool_input)
+        if command is None:
+            return None
         if isinstance(command, (list, tuple)):
             dialects = ("sh",)
-        elif harness == "grok" and sys.platform == "win32":
-            dialects = GROK_WINDOWS_DIALECTS
+        elif (own := DIALECTS.get(harness, {}).get(tool)) is not None:
+            dialects = (own,)
+        elif (harness, tool) in EITHER_SHELL and sys.platform == "win32":
+            dialects = ("sh", "powershell")
         else:
             dialects = _turns_shell().call_dialects(call, sys.platform)
-        session = getattr(call, "session_id", None)
+        if harness == "muse":
+            cwd = _joined(tool_input.get("workdir"), cwd, home) or cwd
         for dialect in dialects:
             reason = _shell(command, dialect, cwd, home, guarded, session)
             if reason is not None:
@@ -357,6 +432,20 @@ def decide(call, *, places: Places | None = None, policy=None,
         hit = guarded.inside(path)
         if hit is not None:
             return _protected_reason(f"this {tool} writes", path, hit)
+    return None
+
+
+def _command_of(harness: str, tool: str, tool_input: Mapping) -> object:
+    """The shell text a call runs: its `command`, or for Antigravity the field turns adds it
+    from, `run_command`'s `CommandLine` or the `Input` `manage_task` types into a running
+    shell; None for a `manage_task` that types nothing."""
+    command = tool_input.get("command")
+    if command is not None or harness != "antigravity":
+        return command
+    if tool == "run_command":
+        return tool_input.get("CommandLine")
+    if tool_input.get("Action") == "send_input" and isinstance(tool_input.get("Input"), str):
+        return tool_input["Input"]
     return None
 
 
@@ -1005,20 +1094,53 @@ def _inline(one: _Command, guarded: Guarded, session: str | None, home: str) -> 
     if not code:
         return False
     for text in code:
-        for root in guarded.roots:
-            for form in _texts(root.path, home):
-                if form and _text_names(text, form):
-                    raise _Refused(_protected_reason(f"the inline code of `{name}` names",
-                                                     root.path, root))
-        if any(form in text for form in CONNECT_FORMS):
-            for found in _ENDPOINT.finditer(text):
-                _endpoint(int(found.group(1)), guarded, session,
-                          f"the inline code of `{name}` attaches to")
+        _code(text, f"the inline code of `{name}`", guarded, session, home)
     return True
 
 
+def _code(text: str, what: str, guarded: Guarded, session: str | None, home: str) -> None:
+    """Refuses code text that names a protected path or attaches to a held endpoint."""
+    for root in guarded.roots:
+        for form in _texts(root.path, home):
+            if form and _text_names(text, form):
+                raise _Refused(_protected_reason(f"{what} names", root.path, root))
+    if any(form in text for form in CONNECT_FORMS):
+        for found in _ENDPOINT.finditer(text):
+            _endpoint(int(found.group(1)), guarded, session, f"{what} attaches to")
+
+
+def _script(tool: str, tool_input: Mapping, fields: tuple[str, str, str], guarded: Guarded,
+            session: str | None, home: str, cwd: str | None) -> str | None:
+    """A script tool's call judged as inline code: its text, the file it names, read up to
+    `CONFIG_MAX_BYTES`, and each string of its arguments. A file it can't read refuses."""
+    text_key, path_key, args_key = fields
+    texts = [text] if isinstance(text := tool_input.get(text_key), str) else []
+    named = tool_input.get(path_key)
+    if isinstance(named, str) and named:
+        path = _joined(named, cwd, home) or named
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(CONFIG_MAX_BYTES + 1)
+        except OSError as exc:
+            return SCRIPT.format(name=tool, path=path, why=exc.strerror or type(exc).__name__,
+                                 limit=CONFIG_MAX_BYTES)
+        if len(data) > CONFIG_MAX_BYTES:
+            return SCRIPT.format(name=tool, path=path, why="it is too large",
+                                 limit=CONFIG_MAX_BYTES)
+        texts.append(data.decode("utf-8", errors="replace"))
+    texts += _strings(tool_input.get(args_key))
+    try:
+        for text in texts:
+            _code(text, f"the script of `{tool}`", guarded, session, home)
+    except _Refused as exc:
+        return exc.reason
+    return None
+
+
 def _texts(path: str, home: str) -> set[str]:
-    out = {path, path.replace("\\", "/")}
+    """The forms code text may name `path` in: as it is, with `/` for `\\`, with each `\\`
+    doubled as a string literal escapes it, and from `~` or `$HOME`."""
+    out = {path, path.replace("\\", "/"), path.replace("\\", "\\\\")}
     for prefix in (home, home.replace("\\", "/")):
         if prefix and _key(path).startswith(_key(prefix) + _key(os.sep)):
             rest = path[len(prefix):].lstrip("\\/")
@@ -1685,13 +1807,17 @@ def _protected_reason(what: str, path: str, root: Root) -> str:
 # --- navigation ----------------------------------------------------------------------------
 
 def _navigation(tool: str, tool_input: Mapping, guarded: Guarded,
-                associations: Mapping[str, str]) -> str | None:
+                associations: Mapping[str, str], *, server: str | None = None,
+                inner: str | None = None) -> str | None:
+    """`tool` names the call in a refusal; `server` and `inner` are the MCP server and its
+    tool where the harness gives them apart, else both are read from `tool`."""
     url = tool_input.get("url")
     if not isinstance(url, str) or not url:
         return None
-    if tool.endswith("browser_tabs") and tool_input.get("action") != "new":
+    if (inner or tool).endswith("browser_tabs") and tool_input.get("action") != "new":
         return None
-    server = _server(tool)
+    if server is None:
+        server = _server(tool)
     profile_name = associations.get(server)
     if profile_name is None:
         return None
@@ -1753,11 +1879,14 @@ def ready(places: Places, session) -> str:
                     "session the launcher starts")
     if harness == "grok":
         return _grok_route()
-    if harness == "claude":
+    if harness == "muse":
+        return _muse_ready()
+    if harness in SESSION_GUARDS:
+        title = SESSION_GUARDS[harness]
         turns = _turns(SESSION_GUARDS_INTERFACE)
         session_obj = turns.find(pid=os.getpid())
         if session_obj is None:
-            return "turns finds no Claude session above this process"
+            return f"turns finds no {title} session above this process"
         try:
             running = session_obj.guards
         finally:
@@ -1765,11 +1894,15 @@ def ready(places: Places, session) -> str:
                 session_obj.close()
             except Exception:  # noqa: BLE001, S110 - the answer is read already
                 pass
+        if running is None and harness == "antigravity":
+            return ("turns can't say which guards this Antigravity session runs: Moxi's "
+                    "hook hasn't been heard from this session, or agy isn't the version "
+                    "turns read its tools from; start a new session from Moxi's launcher")
         if running is None:
-            return ("turns can't say which guards this Claude session runs; start a new "
+            return (f"turns can't say which guards this {title} session runs; start a new "
                     "session or clear this one")
         if GUARD_ID not in running:
-            return ("this Claude session started before the profile-open guard was on; "
+            return (f"this {title} session started before the profile-open guard was on; "
                     "start a new session or clear this one")
     return ""
 
@@ -1823,6 +1956,37 @@ def _grok_version(program: str, profile) -> str | None:
         return None
     found = re.search(r"\b(\d+\.\d+\.\d+)\b", done.stdout or done.stderr or "")
     return found.group(1) if done.returncode == 0 and found else None
+
+
+def _muse_ready() -> str:
+    """"" when this Muse session's calls are known to reach the guard, else what is
+    missing. Its calls reach a guard only through turns' hooks, which Moxi's ACP host
+    places for the guards on when it starts the session; a Muse in a terminal window, or
+    one Moxi didn't start, has none at its tool calls."""
+    turns = _turns(SESSION_GUARDS_INTERFACE)
+    session_obj = turns.find(pid=os.getpid())
+    if session_obj is None:
+        return "turns finds no Muse session above this process"
+    try:
+        hooked = "guards" in session_obj.capabilities
+        running = session_obj.guards
+    finally:
+        try:
+            session_obj.close()
+        except Exception:  # noqa: BLE001, S110 - the answer is read already
+            pass
+    if not hooked:
+        return ("this Muse session has no turns hooks at its tool calls, so they reach no "
+                "guard; open a profile from a Muse session Moxi's launcher starts over ACP")
+    if running is None:
+        return ("turns can't say which guards this Muse session runs: Moxi's hook hasn't "
+                "been heard from this session, so browsers can't tell that its calls reach "
+                "the profile-open guard; start a new session from Moxi's launcher")
+    if GUARD_ID not in running:
+        return ("this Muse session started before the profile-open guard was on; start a "
+                "new session")
+    return ("turns doesn't say which Muse version this session runs, so browsers can't tell "
+            "it is one whose tool names turns has tested")
 
 
 def guard_state(env: Mapping[str, str] | None = None):
@@ -1933,6 +2097,7 @@ def _fail(kind: str, message: str) -> None:
 __all__ = [
     "CALLS",
     "COVERED",
+    "DIALECTS",
     "GUARD_ID",
     "GUARD_NAME",
     "LOADER_VARIABLES",

@@ -21,12 +21,15 @@ The third changes a ruling's index, not the ruling:
   is taken on a round that closed or was dropped, and on a ruling replaced or taken
   back. Empty tags take the ruling's tags away.
 
-The fourth says that work waits on purpose, and carries the pointer to the ruling that
-says so:
+The fourth parks work, which then waits on purpose, and carries the pointer to where that
+was said or the reason in words:
 
-- `set_hold(target, stage, held=..., record=..., by=...)` puts a stage of a round, or
-  every stage of a project, on hold, or takes the hold off, with one `hold.marked` event
-  in the round's log or the project's. `on_hold` says whose mark wins and reads it.
+- `set_hold(target, stage, held=..., record=..., reason=..., by=...)` parks a stage of a
+  round, or every stage of a project, or releases it, with one `stage.parked` event in
+  the round's log or the project's. A stage with an open build is parked by its level
+  instead: the build is set at the level that never runs (`set_level`), and released to
+  the level it had or its kind gives, with the stage's `released` mark in the same
+  write. `on_hold` says whose mark wins and reads it.
 
 Beside them, a change of a build's urgency level, by a lead or the operator, with a reason:
 
@@ -34,7 +37,10 @@ Beside them, a change of a build's urgency level, by a lead or the operator, wit
   kind of the stage's open build and the level it gives, or the level alone, or the rank,
   after the guards a commission runs (`kind_guards`), with one `build.level` line. A level
   that asks puts its question first (`level_asks`). A member waiting in the merge queue is
-  moved in the same call, with a queue `level` event.
+  moved in the same call, with a queue `level` event. A build taken out of the level
+  that never runs starts its repo's lander where none runs (`lander.ensure`). A kind or
+  level that runs, set on a build whose stage a park mark covers, writes the stage's
+  `released` mark in the same write; a rank alone leaves the mark as it is.
 """
 
 from __future__ import annotations
@@ -42,10 +48,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (builds, corrections, ending, folders, kind_guards, level_asks, levels,
-               pointers, questions, stages, state, tagging, write)
+from . import (builds, checking, corrections, ending, folders, kind_guards, level_asks,
+               levels, on_hold, pointers, queue_file, queue_log, questions, stages, state,
+               tagging, write)
+from . import log
 from . import settings as own
-from .errors import BadArgument, NoLog, NoRound, Unmet
+from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
 
 
 @dataclass(frozen=True)
@@ -276,52 +284,62 @@ def tag(target: str, ruling_id: str, tags: str | list[str] | tuple[str, ...], *,
 
 @dataclass(frozen=True)
 class HoldSet:
-    """A hold after `set_hold`: the `name` of the round or project whose log holds it, the
-    `stage` it marks (None for a project), the `mark` that stands now, and the `event`
-    written, None when the mark stood already and nothing was written. `failed` pairs
-    each after-append callback that raised with what it raised."""
+    """A mark after `set_hold`: the `name` of the round or project whose log holds it, the
+    `stage` it marks (None for a project), the `mark` that stands now (None for a stage
+    with none, parked by its level), and the `event` written, None when the mark stood
+    already and nothing was written. For a stage with an open build, `level` is what
+    `set_level` did to it. `failed` pairs each after-append callback that raised with
+    what it raised."""
 
     name: str
     stage: str | None
-    mark: state.HoldMark
+    mark: state.HoldMark | None
     event: dict | None
     failed: tuple[tuple[Callable, Exception], ...] = ()
+    level: LevelSet | None = None
 
 
-def set_hold(target: str, stage_id: str | None = None, *, held: bool, record: str | None,
-             by: str, settings=None, wait_s: float = write.WAIT_S,
-             at: str | None = None) -> HoldSet:
-    """Put the stage `stage_id` of the round `target` on hold, or with no stage every
-    stage of the project `target`; with `held` false, take the hold off. `record` is the
-    pointer to the ruling that says so.
+def set_hold(target: str, stage_id: str | None = None, *, held: bool,
+             record: str | None = None, reason: str | None = None, by: str,
+             settings=None, wait_s: float = write.WAIT_S, at: str | None = None,
+             env=None) -> HoldSet:
+    """Park the stage `stage_id` of the round `target`, or with no stage every stage of
+    the project `target`; with `held` false, release it. `record` is the pointer to
+    where that was said and `reason` why in words; one of them is needed. A stage with
+    an open build is parked by its level, `set_level` to the configured level that never
+    runs, and released from it to the level it had before (its kind's level, where it
+    has a kind), the stage's `released` mark written with it.
 
     Raises `BadArgument` for a round with no stage or a project with one, and for an id
     that is not a stage's; `UnknownProject`, `NoFolder` or `NoRound` for a log that can't
-    be found; and `Refused` when the round has ended, the stage is not of its plan, or
-    the pointer is missing or has no known shape. A mark that stands already, with that
-    pointer, is returned with no event, and nothing is written.
+    be found; and `Refused` when the round has ended, the stage is not of its plan, both
+    the pointer and the reason are missing, the pointer has no known shape, or what
+    `set_level` refuses. A mark that stands already, with that pointer and reason, is
+    returned with no event, and nothing is written.
     """
     if not isinstance(target, str) or not target.strip():
-        raise BadArgument("nothing says what is put on hold or released",
+        raise BadArgument("nothing says what is parked or released",
                           "name the round, as <project>/<slug>, and its stage, B<n>, or "
                           "the project, by its key, for every stage of it")
     project, slug = folders.split(target) if "/" in target else (target, None)
-    flag = "--hold" if held else "--release"
+    flag = "--park" if held else "--release"
     if slug is not None and not questions.STAGE.fullmatch(stage_id or ""):
         raise BadArgument(
             f"{stage_id!r} is not a stage's id" if stage_id
-            else f"{target} is a round, and a hold is of one stage or of a project",
+            else f"{target} is a round, and a park is of one stage or of a project",
             f"moxi rounds mark {target} B<n> {flag} --record PTR, B<n> the stage")
     if slug is None and stage_id is not None:
-        raise BadArgument(f"{target} is a project, and a hold of it is of every stage",
+        raise BadArgument(f"{target} is a project, and a park of it is of every stage",
                           f"moxi rounds mark {target} {flag} --record PTR, or name the "
                           "stage's round, as <project>/<slug>")
+    reason = reason if reason is not None and str(reason).strip() else None
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = home.project if slug is None else f"{home.project}/{slug}"
     wanted = state.HELD if held else state.RELEASED
     again = " ".join(["moxi rounds mark", name, *([stage_id] if stage_id else []), flag,
                       "--record PTR"])
+    by_level: list[bool] = [False]
 
     def in_the_plan(view):
         if slug is None or stages.state_of(view.state, stage_id) not in (
@@ -331,34 +349,124 @@ def set_hold(target: str, stage_id: str | None = None, *, held: bool, record: st
                      f"moxi rounds show {name}")
 
     def has_a_pointer(view):
-        names = "the ruling that says so"
-        if record is None:
-            return Unmet(f"a hold is put on and taken off with a pointer to {names}; PTR "
-                         f"below is one token: {pointers.SHAPES}", again)
-        return pointers.unmet(record, again, names=names)
+        return _pointer_or_reason(record, reason, again)
 
     def marked(view, result):
+        if slug is not None and levels.open_build(view.state, stage_id) is not None and (
+                held or on_hold.by_level(view.state, stage_id) is not None):
+            by_level[0] = True
+            return None
         stands = (view.project_state if slug is None
                   else view.state).hold_marks.get(stage_id)
-        if (stands is not None and stands.state == wanted
-                and pointers.same(stands.record, record)):
-            return None
-        return write.Entry(
-            "hold.marked", {**({} if stage_id is None else {"stage": stage_id}),
-                            "state": wanted, "record": record},
-            log=write.PROJECT if slug is None else write.ROUND)
+        return _park_entry(stands, stage_id, wanted, record, reason,
+                           log=write.PROJECT if slug is None else write.ROUND)
 
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
             gates=[ending.takes_new_work(name, "a mark"), in_the_plan, has_a_pointer],
-            event=marked, wait_s=wait_s, at=at)
+            event=marked, wait_s=wait_s, at=at, env=env)
     except NoLog:
         raise NoRound(name) from None
+    if by_level[0]:
+        done = set_level(name, stage_id, by=by, parking=PARK if held else RELEASE,
+                         reason=reason, record=record, settings=settings, wait_s=wait_s,
+                         at=at, env=env)
+        after = state.fold(log.read_round(written.where.round_log))
+        return HoldSet(name=name, stage=stage_id, mark=after.hold_marks.get(stage_id),
+                       event=done.event, failed=done.failed, level=done)
     after = state.fold(written.project_events if slug is None else written.round_events)
     return HoldSet(name=name, stage=stage_id, mark=after.hold_marks[stage_id],
                    event=written.events[0] if written.events else None,
                    failed=written.failed)
+
+
+#: How `set_level` is asked to park a build, or release it.
+PARK = "park"
+RELEASE = "release"
+
+
+def _pointer_or_reason(record: str | None, reason: str | None, again: str) -> Unmet | None:
+    """Refuses a park or a release with neither a pointer nor a reason, or with a pointer
+    of no known shape."""
+    names = "where it was said"
+    if record is None:
+        if reason is not None:
+            return None
+        return Unmet(f"a park and a release need a pointer to {names}, or --reason TEXT; "
+                     f"PTR below is one token: {pointers.SHAPES}", again)
+    return pointers.unmet(record, again, names=names)
+
+
+def _park_entry(stands: state.HoldMark | None, stage_id: str | None, wanted: str,
+                record: str | None, reason: str | None, *, log: str) -> write.Entry | None:
+    """The `stage.parked` line that gives the stage, or a project with no stage, the
+    mark `wanted`; None when that mark stands already with this pointer and reason."""
+    if (stands is not None and stands.state == wanted
+            and pointers.same(stands.record, record) and stands.reason == reason):
+        return None
+    fields = {**({} if stage_id is None else {"stage": stage_id}),
+              "state": state.PARKED if wanted == state.HELD else state.RELEASED}
+    for key, value in (("record", record), ("reason", reason)):
+        if value is not None:
+            fields[key] = value
+    return write.Entry("stage.parked", fields, log=log)
+
+
+def _never(configured: tuple[levels.Level, ...]) -> levels.Level:
+    """The configured level that never runs; the config's check holds exactly one."""
+    return next(one for one in configured if one.runs == on_hold.NEVER)
+
+
+def _before_park(state_now: state.State, stage: str, build: builds.Build,
+                 configured: tuple[levels.Level, ...], rank: int) -> dict:
+    """The level line's `level`, `as_set` and `agreed` or `asked` the stage's open build
+    had before it was parked, at `rank`: its newest level line at a level that runs,
+    with the operator's answer given since to a question it waited for; with none, the
+    plain level, keeping an urgent mark's place in the merge queue."""
+    earlier = None
+    for event in state_now.history:
+        if (event.get("type") == levels.LEVEL and event.get("stage") == stage
+                and event["n"] > build.n
+                and (event.get("as_set") or {}).get("runs") != on_hold.NEVER):
+            earlier = event
+    if earlier is None:
+        middle = levels.plain(configured)
+        fields = {"level": middle.name, "as_set": level_asks.as_set(configured, middle),
+                  "rank": rank}
+        if any(event.get("type") == queue_log.URGENT and event.get("stage") == stage
+               and event["n"] > build.n for event in state_now.history):
+            fields["as_set"]["keeps_urgent_place"] = True
+        return fields
+    fields = {"level": earlier.get("level"), "as_set": dict(earlier.get("as_set") or {}),
+              "rank": rank}
+    for key in ("agreed", "asked"):
+        if earlier.get(key) is not None:
+            fields[key] = earlier[key]
+    return _answered_since(state_now, fields, configured)
+
+
+def _answered_since(state_now: state.State, fields: dict,
+                    configured: tuple[levels.Level, ...]) -> dict:
+    """`fields` of a level line that waited for the operator's answer (`asked`) with
+    the answer given since, as `level_asks.answered` would have set it: the level asked
+    on a yes, the one `below` gives on a no, `agreed` the ruling. Unchanged while the
+    answer is out."""
+    asked = fields.get("asked")
+    question = None if asked is None else questions.find(state_now, asked)
+    if not level_asks.is_level_question(question):
+        return fields
+    ruling = next((one for one in reversed(state_now.rulings) if one.rules == asked
+                   and one.chose in (level_asks.YES, level_asks.NO)
+                   and corrections.stands(one)), None)
+    name = str(question.about)[len(level_asks.ABOUT):]
+    level = next((one for one in configured if one.name == name), None)
+    if ruling is None or level is None:
+        return fields
+    given = level if ruling.chose == level_asks.YES else levels.below(configured)
+    kept = {key: value for key, value in fields.items() if key != "asked"}
+    return {**kept, "level": given.name, "as_set": level_asks.as_set(configured, given),
+            "agreed": ruling.id}
 
 
 @dataclass(frozen=True)
@@ -378,27 +486,39 @@ class LevelSet:
     why: str | None = None
     queue: str | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
+    #: For a build parked inside a running batch, the command that takes it out now.
+    leave: str | None = None
+    #: The repo whose lander this call started, taking the build out of the level that
+    #: never runs; None when it started none.
+    lander: str | None = None
 
 
 def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
               level: str | None = None, rank=None, unblocks: str | None = None,
               reason: str | None = None, record: str | None = None, settings=None,
               wait_s: float = write.WAIT_S, at: str | None = None,
-              env=None) -> LevelSet:
+              env=None, parking: str | None = None) -> LevelSet:
     """Set the kind (and the level it gives), the level, or the rank of the open build of
     `stage` in the round `target`, with `reason`, and `record` where it was given.
+    `parking` `PARK` sets the configured level that never runs, and `RELEASE` takes the
+    build from it to its kind's level, or with no kind configured the level it had
+    before, writing the stage's `released` mark too; either takes a pointer or a reason.
 
     Raises `BadArgument` for flags that don't go together, and `Refused` for a round that
     ended, a stage with no open build, an unknown kind or level, a guard of the kind that
-    doesn't hold, a missing reason, the build's own builder as `by`, or a bad rank or
-    pointer. A level that asks, with no yes on record for the round and level, puts one
-    question for the round and level, or names the open one."""
+    doesn't hold, a missing reason, the build's own builder as `by`, a bad rank or
+    pointer, or a release of a build whose kind gives the level that never runs. A level
+    that asks, with no yes on record for the round and level, puts one question for the
+    round and level, or names the open one."""
+    if parking is not None and (kind is not None or level is not None or rank is not None):
+        raise BadArgument("--park and --release are a mark of their own",
+                          "give --park or --release, with --record PTR or --reason TEXT")
     if kind is not None and level is not None:
         raise BadArgument("--kind sets the level its kind gives, and --level sets one",
                           "give --kind, or --level")
     if unblocks is not None and kind is None:
         raise BadArgument("--unblocks names what a kind unblocks", "give it with --kind")
-    if kind is None and level is None and rank is None:
+    if kind is None and level is None and rank is None and parking is None:
         raise BadArgument("nothing says what to change",
                           f"moxi rounds mark {target} {stage} --kind KIND | --level LEVEL "
                           "| --rank N --reason TEXT")
@@ -413,6 +533,9 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
     configured = levels.configured(settings)
     flags = (f" --kind {kind}" if kind else "") + (f" --level {level}" if level else "")
     again = f"moxi rounds mark {name} {stage}{flags} --reason TEXT"
+    if parking is not None:
+        again = f"moxi rounds mark {name} {stage} --{parking} --record PTR"
+    never = _never(configured)
     read: dict = {}
 
     def gate(view):
@@ -425,7 +548,28 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                          f"moxi rounds commission {name} {stage}")
         unmet = []
         found_kind = None
-        if kind is not None:
+        now = levels.recorded(view.state, stage)
+        restore = None
+        if parking is not None:
+            missing = _pointer_or_reason(record, reason, again)
+            if missing is not None and record is None:
+                unmet.append(missing)
+            else:
+                unmet += kind_guards.change(stage, state=view.state,
+                                            reason=reason or record, by=by)
+            known = kind_guards.configured(settings).get((now or {}).get("kind") or "")
+            if parking == RELEASE and known is not None:
+                given = next((one for one in configured if one.name == known.level), None)
+                if given is not None and given.runs == on_hold.NEVER:
+                    unmet.append(Unmet(
+                        f"kind {known.name} gives {given.name}; release it with --kind "
+                        "KIND or --level LEVEL",
+                        f"moxi rounds mark {name} {stage} --kind KIND | --level LEVEL "
+                        "--reason TEXT"))
+            elif parking == RELEASE:
+                restore = _before_park(view.state, stage, build, configured,
+                                       (now or {}).get("rank", 0))
+        elif kind is not None:
             unmet += kind_guards.refusals(
                 kind, name=name, state=view.state, stage=stage, unblocks=unblocks,
                 rank_value=rank, is_change=True, reason=reason, by=by,
@@ -440,13 +584,14 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
             bad = pointers.unmet(record, f"{again} --record PTR")
             if bad is not None:
                 unmet.append(bad)
-        now = levels.recorded(view.state, stage)
-        wanted = (level if level is not None
+        wanted = (never.name if parking == PARK
+                  else restore["level"] if restore is not None
+                  else level if level is not None
                   else found_kind.level if found_kind is not None
                   else now.get("level") if now is not None
                   else levels.plain(configured).name)
         target_level = next((one for one in configured if one.name == wanted), None)
-        if target_level is None:
+        if target_level is None and restore is None:
             listed = ", ".join(one.name + (f": {one.doc}" if one.doc else "")
                                for one in configured)
             unmet.append(Unmet(f"no level {wanted}; the levels are: {listed}",
@@ -456,6 +601,9 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         kept_kind = kind if kind is not None else (now or {}).get("kind")
         if found_kind is None and kept_kind is not None:
             found_kind = kind_guards.configured(settings).get(kept_kind)
+        if parking == RELEASE and restore is None:
+            target_level = next(one for one in configured
+                                if one.name == found_kind.level)
         new_rank = (int(str(rank).strip()) if rank is not None
                     else found_kind.rank if kind is not None and found_kind is not None
                     else (now or {}).get("rank", 0))
@@ -468,10 +616,19 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                            ("reason", reason), ("record", record)):
             if value is not None:
                 base[key] = value
-        read.update(build=build, kind=kept_kind, placed=level_asks.placed(
-            view.state, stage, level=target_level, configured=configured,
-            kind=found_kind, rank=new_rank, base=base, reason=reason,
-            settings=settings, env=env, rank_only=kind is None and level is None))
+        was_never = ((now or {}).get("as_set") or {}).get("runs") == on_hold.NEVER
+        if restore is not None:
+            placed = level_asks.Placed({**base, **restore})
+        elif parking == PARK and was_never:
+            placed = level_asks.Placed(None, why="it is parked already")
+        else:
+            placed = level_asks.placed(
+                view.state, stage, level=target_level, configured=configured,
+                kind=found_kind, rank=new_rank, base=base, reason=reason,
+                settings=settings, env=env,
+                rank_only=kind is None and level is None and parking is None)
+        read.update(build=build, kind=kept_kind, placed=placed, was_never=was_never,
+                    covered=_covered(view, stage), own=view.state.hold_marks.get(stage))
         return None
 
     def act(view):
@@ -489,16 +646,30 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
         line = None if placed.fields is None else dict(placed.fields)
         if line is not None and asked_id is not None:
             line["asked"] = asked_id
+        leave = None
+        if (line is not None and line["as_set"].get("runs") == on_hold.NEVER
+                and checking.queued(settings, build.repo)):
+            member = queue_file.read(build.repo, env).member(name, stage)
+            if member is not None and member.state == queue_file.IN_BATCH:
+                leave = f"moxi rounds finish {name} {stage} --leave"
         said = None if line is None else level_asks.move_waiting(
             name, line, repo=build.repo, by=by, settings=settings, configured=configured,
             env=env)
-        return line, put, asked_id, said
+        return line, put, asked_id, said, leave
 
     def event(_view, result):
-        line, put, _asked, _said = result
+        line, put = result[0], result[1]
         entries = [] if put is None else [put]
         if line is not None:
             entries.append(write.Entry(levels.LEVEL, line, log=write.ROUND))
+        runs = None if line is None else line["as_set"].get("runs")
+        moved = kind is not None or level is not None
+        if parking == RELEASE or (moved and runs not in (None, on_hold.NEVER)
+                                  and read["covered"]):
+            mark = _park_entry(read["own"], stage, state.RELEASED, record, reason,
+                               log=write.ROUND)
+            if mark is not None:
+                entries.append(mark)
         return entries or None
 
     try:
@@ -507,11 +678,30 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
                                act=act, event=event, wait_s=wait_s, at=at, env=env)
     except NoLog:
         raise NoRound(name) from None
-    line, put, asked_id, said = written.result
+    line, put, asked_id, said, leave = written.result
+    failed, started = written.failed, None
+    repo = read["build"].repo
+    if (read["was_never"] and line is not None
+            and line["as_set"].get("runs") != on_hold.NEVER
+            and checking.queued(settings, repo)):
+        from . import lander
+
+        try:
+            started = repo if lander.ensure(repo, env=env) is not None else None
+        except (OSError, RoundsError) as exc:
+            failed = (*failed, (lander.ensure, exc))
     return LevelSet(name=name, stage=stage, event=line,
                     level=None if line is None else line["level"], question=asked_id,
                     asked=put is not None, why=read["placed"].why, queue=said,
-                    failed=written.failed)
+                    failed=failed, leave=leave, lander=started)
+
+
+def _covered(view, stage: str) -> bool:
+    """Whether a park mark covers the stage: its own, or its project's while it has none
+    of its own."""
+    own = view.state.hold_marks.get(stage)
+    mark = own if own is not None else view.project_state.hold_marks.get(None)
+    return mark is not None and mark.state == state.HELD
 
 
 __all__ = [
@@ -519,6 +709,8 @@ __all__ = [
     "HoldSet",
     "LevelSet",
     "Marked",
+    "PARK",
+    "RELEASE",
     "Tagged",
     "reopen",
     "set_hold",

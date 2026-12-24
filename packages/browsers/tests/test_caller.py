@@ -309,3 +309,33 @@ def test_a_detached_process_whose_parents_no_longer_lead_to_a_session_is_unplace
     assert done.returncode == 0, done.stderr
     answer = json.loads(done.stdout.strip().splitlines()[-1])
     assert answer == {"detached": True, "found": "Unplaced", "reason": caller.NO_SESSION}
+
+
+def test_the_comms_name_is_comms_answer_or_empty(loaded):
+    asked = loaded(SimpleNamespace(caller_identity=lambda: "agent-x"))
+    assert caller.comms_name() == "agent-x"
+    assert asked == [("comms", caller.COMMS_INTERFACE)]
+    loaded(state=modules.ABSENT, reason="not installed")
+    assert caller.comms_api() is None and caller.comms_name() == ""
+    loaded(SimpleNamespace())
+    assert caller.comms_name() == ""
+
+    def fails():
+        raise RuntimeError("no claim")
+
+    loaded(SimpleNamespace(caller_identity=fails))
+    assert caller.comms_name() == ""
+    loaded(SimpleNamespace(caller_identity=lambda: None))
+    assert caller.comms_name() == ""
+
+
+def test_a_comms_name_with_no_answer_in_time_is_empty(loaded, monkeypatch):
+    stop = threading.Event()
+    monkeypatch.setattr(caller, "COMMS_S", 0.2)
+    loaded(SimpleNamespace(caller_identity=lambda: stop.wait(10) and "late"))
+    began = time.monotonic()
+    try:
+        assert caller.comms_name() == ""
+        assert time.monotonic() - began < 5.0
+    finally:
+        stop.set()

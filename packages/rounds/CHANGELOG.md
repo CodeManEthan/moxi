@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `moxi rounds rule ROUND ... --build-kind KIND` records the kind of build a round's
+  work is, as `build_kind` on `ruling.recorded` and `state.Ruling`; the newest such
+  ruling that stands is the round's kind (`level_asks.round_kind`: the kind, the ruling,
+  the level its work goes in at and the ruling that agreed to it). The kind's guards
+  that need no build run first. A kind whose level asks puts its level question for the
+  round in the same append. Words of the new `defaults.hurry_words` setting in the
+  ruling's words (`--said`, the ask included) or its sentence, beside a kind at the plain
+  level or lower, put a hurry question (`kind:decision`) offering the levels above with
+  what each costs; its answer sets the round's level, and choosing a level that asks is
+  a yes to it.
+  Refused on a project, with `--standing`, an act, a decision, a switch, an answer to a
+  level or hurry question, and on an ended round.
+- `moxi rounds mark ROUND B<n>|PROJECT --park|--release` parks a stage or a project, or
+  releases it, with `--record PTR` or `--reason TEXT`, as the new `stage.parked` log
+  event; a `hold.marked` line already in a log reads the same, and `--hold` is refused
+  with a line naming `--park`. A stage with an open build is parked by its level (the
+  level that never runs), which `on_hold`'s read, `next`, the list and `show` now name
+  (`level parked`); its release puts it back at its kind's level, or the level it had
+  before. A mark that takes a build out of that level starts its repo's lander, a kind
+  or level that runs on a stage a park mark covers writes the stage's `released` mark (a
+  rank alone leaves the mark), and a build parked in a running batch is told `finish
+  --leave`. `build_levels` gives the level that never runs
+  for a stage with no open build that a park mark covers, and None for a stage whose
+  build finished, as the list reads it. The index is derived again.
+
 - A driver: rounds runs the steps of a build that need no judgment by itself, through
   the verbs that own them, as `next` names them. With the new `defaults.drive` on (off
   as shipped) it writes the check brief and queues `verify-build` once the newest
@@ -36,6 +61,10 @@
   with `rounds` on its `start.order`, which ships without it. New keys `start_lines.max`
   (8) and `start_lines.rounds` (5). `moxi rounds list --lead NAME` keeps the rounds
   listing to one lead's rounds.
+- A check that starts on this machine because a lane named ahead of it ran out of its
+  time to answer now always says why the lane was passed over: its run's `passed_over`
+  names the lane with "gave no answer from its check lock", also where the time ran
+  out between the lane's read and the next look at the clock.
 - `moxi rounds hand-in ROUND B<n> FILE [--job ID [--run N]]` records a build or fix
   pass's hand-in (`build.handed_in`): the block of a hand-off file or of a report's last
   `## Hand-in` section (`state:`, then optional `left:` and `owed:`), and the count of

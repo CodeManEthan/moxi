@@ -770,10 +770,17 @@ ALTER TABLE declarations ADD COLUMN allow_asker TEXT;
 ALTER TABLE declarations ADD COLUMN allow_shown TEXT;
 """
 
+# Version 17: the parts of a module's request whose words go out in several messages
+# (`allow_parts`, JSON): the door they went to, how many there are, and the message id
+# of each part comms took. NULL on every other row, and on every row made before.
+SCHEMA_17 = """
+ALTER TABLE declarations ADD COLUMN allow_parts TEXT;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16)
+                          SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16, SCHEMA_17)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -2541,7 +2548,9 @@ class Declaration:
     (`REQUEST_KIND`), the module that asks, its digest of the act, the words the user is
     asked and the act's command as JSON; who is told of its answer (`allow_asker`, None
     for nobody) and the sessions shown it, as JSON of `session:ID` and `by:NAME` to the
-    time (`allow_shown`), both NULL on a request recorded before they were kept. A change
+    time (`allow_shown`), both NULL on a request recorded before they were kept; and, for
+    words longer than one message takes, the parts sent (`allow_parts`, JSON of `door`,
+    `n` and `taken`, part number to message id), NULL on any other row. A change
     or request row's `request_id` is its own id once the change is made or the request
     used."""
 
@@ -2577,6 +2586,7 @@ class Declaration:
     allow_command: str | None = None
     allow_asker: str | None = None
     allow_shown: str | None = None
+    allow_parts: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

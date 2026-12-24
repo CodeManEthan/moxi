@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The guards' Grok rows also name the tools of the `cursor` tool set, which Grok's agent
+  type can pick: the removal guard covers its `Shell`, no-nested-agents its `Task` and
+  question mode its `AskQuestion`, beside Grok's own `run_terminal_command`,
+  `spawn_subagent` and `ask_user_question`. Grok's hook names `Shell` and `Task` from the
+  next `moxi install turns`. A tool set that brings other names still passes the guards.
+- Antigravity: the text `manage_task` types into a running shell (`send_input`) reaches
+  the guards as the call's `command`, and the session's answer names the guards it runs
+  (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy
+  version turns read its tools from.
+- A module's guard switch is read from the module's announcement and settings alone, so
+  loading the guards no longer imports each switched module's whole API. A module whose
+  API doesn't import now keeps a guard on that its switch turns on, where it read off
+  with a problem before: the guard judges as always when its judge imports, and breaks by
+  its own `on_error` when it doesn't. `moxi doctor` still names the module. A refusal for
+  a judge that doesn't import now also says how to go on: repair or reinstall the module
+  (or fix the guard's file), or the command that turns the guard off. `moxi cloud
+  script`'s read of the modules' settings goes the same way.
+- In Grok's terminal, a text of Moxi's with the same words as a turn of yours that had
+  ended when the host asked for Grok's session list no longer reads `shown` by your copy
+  of them. The host lets the text in only once it has read everything Grok sent before
+  the list, and until then refuses it `no-answer` ("Moxi is still reading what Grok
+  sent"), within the second the check already has.
 - A Codex window that is closed or killed just after it opens, while the host's launch
   is still finishing, ends the session as any window's end does: the host exits 0 and
   logs why the session ended. It used to say the launch failed ("the Codex endpoint

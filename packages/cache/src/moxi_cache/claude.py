@@ -150,11 +150,19 @@ def _main(record) -> bool:
     return record.agent_id is None and getattr(record, "sidechain", None) is not True
 
 
+def _newer(record, than) -> bool:
+    """Whether `record` is stamped after `than`; False when either has no stamp."""
+    at, before = _stamp(record), _stamp(than)
+    return at is not None and before is not None and at > before
+
+
 class _Input:
     """The search, newest first past the clock request, for the input it answered.
 
-    Holds the newest input seen since the last line of the clock request; a line of it
-    older than that input clears it, and the request before it ends the search."""
+    Holds the input with the newest stamp seen since the last line of the clock request; a
+    line of it older than that input clears it, and the request before it ends the search.
+    The newest stamp, not the first input met: a prompt typed mid-turn stands after the
+    tool result it waited behind but carries the older time it was typed."""
 
     def __init__(self, request_id: str):
         self.request_id = request_id
@@ -169,7 +177,8 @@ class _Input:
                 self.done = True
         elif _clock.is_output(record):
             self.found = None
-        elif _clock.is_input(record) and self.found is None:
+        elif _clock.is_input(record) and (self.found is None
+                                          or _newer(record, self.found)):
             self.found = record
 
     def stamp(self, ended: str | None) -> float | None:

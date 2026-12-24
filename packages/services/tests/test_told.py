@@ -389,3 +389,15 @@ def test_the_mail_quoted_back_by_an_agent_approves_nothing(
     assert f"Its code is {code}." in mail
     assert not approvals.phrase_approves(mail, code)
     assert not approvals.phrase_approves(f"> {mail}\nOK", code)
+
+
+def test_the_page_is_named_only_where_the_shell_offers_it(page_offered):
+    assert "services page" not in told.approve_way("nightly")
+    page_offered["on"] = True
+    assert told.approve_way("nightly") == ("at your own terminal, with `moxi services "
+                                           "approve nightly`, or on the services page")
+    _, text = told.found(1, 0)
+    assert "can also be approved on the services page." in text
+    # A timer no row holds isn't on the page.
+    _, text = told.found(0, 2)
+    assert "services page" not in text

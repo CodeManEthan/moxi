@@ -587,6 +587,8 @@ def refusal(api, row, request: store.Request, approval, *, asker_kind: str | Non
         out.append(f'They can say "approve {code_words}" in a comms message of their own. '
                    f"Then run: moxi services enable {name} --approved comms:ID")
     out.append(f"At their own terminal: moxi services approve {name}")
+    if approvals.page_offered():
+        out.append("On the services page.")
     out.append(f"After a yes, run: moxi services enable {name} --request {rid}")
     told = asker_kind == store.ASKER_COMMS and (
         not hasattr(approval, "asker")

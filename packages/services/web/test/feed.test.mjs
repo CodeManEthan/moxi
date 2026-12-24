@@ -195,7 +195,7 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
                   runs: [{ at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 1.9 },
                          { at: null, result: null, exit: null, seconds: null }] };
   assert.deepEqual(parseOne(value), { runs: value.runs, log: value.log, unit: value.unit, units: value.units,
-                                      today: value.today });
+                                      today: value.today, approve: null });
   assert.equal(parseOne({ ...value, today: null }).today, null);
   for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 }]) {
     assert.equal(parseOne({ ...value, ...bad }), null, JSON.stringify(bad));
@@ -207,5 +207,23 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
   assert.deepEqual(parseEnds(unread), unread);
   for (const bad of [{ read: "yes" }, { sessions: [{ slot: "1" }] }, { open: 1.5 }, { sessions: {} }]) {
     assert.equal(parseEnds({ ...ends, ...bad }), null, JSON.stringify(bad));
+  }
+});
+
+test("a row's approval and the block a press approves parse, and a wrong field refuses the value", () => {
+  const approval = { state: "waiting", reason: null, request: "r-1", digest: "d".repeat(64) };
+  assert.deepEqual(parseRow(timer({ approval })).approval, approval);
+  assert.equal(parseRow(timer({ approval: null })).approval, null);
+  for (const bad of [{ ...approval, state: null }, { ...approval, request: 3 }, "waiting"]) {
+    assert.equal(parseRow(timer({ approval: bad })), null, JSON.stringify(bad));
+  }
+  const approve = { block: ["services/backup runs:", "  /usr/bin/true"], code: "K7Q", request: "r-1",
+                    digest: approval.digest, why: null };
+  const value = { row: timer({ approval }), runs: [], log: null, unit: null, units: [], today: null, approve };
+  assert.deepEqual(parseOne(value).approve, approve);
+  const none = { block: null, code: null, request: null, digest: null, why: "mark" };
+  assert.deepEqual(parseOne({ ...value, approve: none }).approve, none);
+  for (const bad of [{ block: [null] }, { block: "x" }, { why: 1 }]) {
+    assert.equal(parseOne({ ...value, approve: { ...approve, ...bad } }), null, JSON.stringify(bad));
   }
 });

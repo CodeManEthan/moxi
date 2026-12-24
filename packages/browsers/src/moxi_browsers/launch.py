@@ -13,7 +13,9 @@ browsers' state folder, `launch/<profile>/<generation>`:
    an agent's on a separate display of the open's own (`display.start`, then its
    `start_child`), the person's on the person's own screen. It waits until the browser
    is ready, within `READY_S`: for an agent, a fresh `DevToolsActivePort` in the store,
-   whose port is the endpoint; for the person, the store's own lock naming the browser.
+   whose port is the endpoint, and then the watch of its pages attached (`watch.attach`);
+   for the person, the store's own lock naming the browser. An agent's browser starts on
+   a blank page, so no page of the address is asked for before the watch is on.
    A browser that ends first, as one that hands its page to a browser already holding
    the store does, fails, naming its exit code. It answers `ready.json`, which holds
    `ready` (browser, display, endpoint) or `failed` (why).
@@ -23,7 +25,9 @@ browsers' state folder, `launch/<profile>/<generation>`:
    names. A command that dies after publishing leaves a `live` record whose processes
    are gone, which the next open recovers.
 
-After the commit the supervisor removes the folder and watches, every `WATCH_S`: the
+After the commit the supervisor loads an agent's address through its watch
+(`Watch.go`), which judges it as every later page, removes the folder and watches,
+every `WATCH_S`: the
 browser ending, an agent's display going unhealthy or the agent's session process ending,
 and each watch callback (`WATCHES`). On any of them it ends the browser and the display,
 then takes the profile's mutex (`lock.MUTEX_TIMEOUT_S`) and, while the record still
@@ -45,7 +49,9 @@ the browser picks for an agent's open (none for the person's, which gives no end
 no first-run or default-browser prompt, the automation feature off, for an agent's open
 no proxy (`--no-proxy-server`, so its traffic takes no path the check of its network
 can't name, the system's own proxy settings included; the person's keeps them), the
-profile's password store on Linux, the profile's `extra_args`, then the URL.
+profile's password store on Linux, the profile's `extra_args`, then the URL for the
+person's open and a blank page for an agent's (the supervisor loads its URL once the
+watch is on).
 `--enable-automation` is never passed. The browser's environment (`browser_env`) holds no proxy variable,
 which would send its traffic past the check of its network; an agent's holds no display
 variable of whoever ran the command either.
@@ -102,14 +108,18 @@ READINESS = (
     ("network", "moxi_browsers.network"),
     ("watch", "moxi_browsers.watch"),
 )
-#: Why each kind is missing while its module isn't there.
+#: Why each kind is missing while its module isn't there: an install that lacks it.
 NOT_BUILT = {
-    "guard": "browsers' guard of an agent's session isn't in this version yet",
-    "network": "the check of the network this computer is on isn't in this version yet",
-    "watch": "the watch of an agent's pages isn't in this version yet",
+    "guard": "browsers' guard of an agent's session isn't in this install; reinstall "
+             "moxi-browsers",
+    "network": "the check of the network this computer is on isn't in this install; "
+               "reinstall moxi-browsers",
+    "watch": "the watch of an agent's pages isn't in this install; reinstall moxi-browsers",
 }
 #: The modules whose `check(places, record)` a supervisor polls.
 WATCHES = ("moxi_browsers.network", "moxi_browsers.watch")
+#: The page an agent's browser starts on, before its watch is attached.
+BLANK = "about:blank"
 
 _WINDOWS = sys.platform == "win32"
 
@@ -145,7 +155,7 @@ def browser_argv(binary: str | os.PathLike, profile, url: str, *, agent: bool,
     if system.startswith("linux") and profile.password_store:
         argv.append(f"--password-store={profile.password_store}")
     argv += list(profile.extra_args)
-    argv.append(url)
+    argv.append(BLANK if agent else url)
     return argv
 
 
@@ -193,11 +203,25 @@ def _optional(name: str):
     return importlib.import_module(name)
 
 
-def not_built() -> list[str]:
-    """`NOT_BUILT`'s words of each readiness kind whose module this version lacks, in
-    `READINESS` order; asks no session."""
-    return [NOT_BUILT[kind] for kind, name in READINESS
-            if getattr(_optional(name), "ready", None) is None]
+def install_missing(places: Places) -> list[str]:
+    """What this install lacks for any agent's open, asking no session, in `READINESS`
+    order: `NOT_BUILT`'s words of a kind whose module isn't there, and each module's
+    `ready(places, None)` past the guard's, whose answer needs a session."""
+    out = []
+    for kind, name in READINESS:
+        ready = getattr(_optional(name), "ready", None)
+        if ready is None:
+            out.append(NOT_BUILT[kind])
+            continue
+        if kind == "guard":
+            continue
+        try:
+            problem = ready(places, None)
+        except Exception as exc:  # noqa: BLE001 - a failed check is a missing one
+            problem = f"the {kind} check failed ({exc})"
+        if problem:
+            out.append(problem)
+    return out
 
 
 def agent_missing(places: Places, session) -> list[str]:
@@ -296,15 +320,16 @@ def places_dict(places: Places) -> dict:
 
 def start_supervisor(places: Places, *, name: str, generation: str, argv: Sequence[str],
                      env: Mapping[str, str], owner: Owner, command: proc.ProcId,
-                     approval: Approval | None = None, ready_s: float = READY_S
-                     ) -> proc.ProcId:
-    """Write the open's spec and start its supervisor; returns the supervisor. Raises
+                     approval: Approval | None = None, ready_s: float = READY_S,
+                     url: str = "") -> proc.ProcId:
+    """Write the open's spec and start its supervisor; returns the supervisor. `url`
+    is the address an agent's supervisor loads once its watch is on. Raises
     `LaunchFailed`."""
     handshake_dir = launch_dir(places, name, generation)
     files.private_dir(handshake_dir)
     spec = {"places": places_dict(places), "profile": name, "generation": generation,
             "argv": list(argv), "env": dict(env), "owner": owner.to_dict(),
-            "command": proc_dict(command), "ready_s": ready_s,
+            "command": proc_dict(command), "ready_s": ready_s, "url": url,
             "approval": None if approval is None else approval.to_dict()}
     files.atomic_write(handshake_dir / SPEC_FILE, json.dumps(spec))
     try:
@@ -410,16 +435,20 @@ class Supervisor:
         self.ready_s = float(spec["ready_s"])
         approval = spec.get("approval")
         self.approval = None if approval is None else Approval.from_dict(approval)
+        self.url = str(spec.get("url", ""))
         self.agent = self.owner.kind == "agent"
         self.store = Path(_store_of(self.argv))
         self.running = None
         self.child: display.Child | None = None
+        self.watcher = None
 
     def run(self) -> int:
         deadline = time.monotonic() + self.ready_s
         try:
             self._start()
             endpoint = self._wait_ready(deadline)
+            if self.agent:
+                self._attach(endpoint, deadline)
         except LaunchFailed as exc:
             self._end()
             self._answer({"failed": str(exc)})
@@ -431,6 +460,8 @@ class Supervisor:
         if not self._wait_commit(max(deadline, time.monotonic() + 5.0)):
             self._end()
             return 1
+        if self.watcher is not None and self.url:
+            self.watcher.go(self.url)
         shutil.rmtree(self.handshake_dir, ignore_errors=True)
         with contextlib.suppress(OSError):
             _log_of(self.handshake_dir).unlink()
@@ -460,6 +491,28 @@ class Supervisor:
             raise LaunchFailed(f"the browser can't be started ({exc})") from None
         self.child = display.Child(popen.pid, proc.identity(popen.pid), popen.lifeline,
                                    popen)
+
+    def who(self):
+        """Who the open's acts are by, for its audit lines and holds."""
+        from . import audit
+
+        if self.agent or self.approval is None:
+            return audit.Who(by=self.owner.comms or audit.UNKNOWN, session=self.owner.session,
+                             harness=self.owner.harness)
+        return audit.Who.person(self.approval)
+
+    def _attach(self, endpoint: str, deadline: float) -> None:
+        """Attach the watch of an agent's pages before the open is answered ready."""
+        from . import watch
+
+        try:
+            self.watcher = watch.attach(
+                self.places, name=self.name, generation=self.generation, who=self.who(),
+                store=self.store, endpoint=endpoint,
+                timeout_s=max(1.0, min(watch.ATTACH_S, deadline - time.monotonic())))
+        except watch.WatchFailed as exc:
+            raise LaunchFailed(f"the watch of its pages couldn't be attached ({exc})") \
+                from None
 
     def _wait_ready(self, deadline: float) -> str:
         while True:
@@ -529,9 +582,7 @@ class Supervisor:
         that can't be taken leaves it for recovery."""
         from . import audit, lock
 
-        who = (audit.Who(by=self.owner.comms or audit.UNKNOWN, session=self.owner.session,
-                         harness=self.owner.harness)
-               if self.agent or self.approval is None else audit.Who.person(self.approval))
+        who = self.who()
         with contextlib.suppress(lock.Busy, OSError, RecordError):
             with lock.profile_mutex(self.places, self.name):
                 now = lock.read_open(self.places, self.name)
@@ -547,6 +598,9 @@ class Supervisor:
     def _end(self) -> None:
         from .lock import CLEANUP_S
 
+        if self.watcher is not None:
+            with contextlib.suppress(Exception):
+                self.watcher.close()
         if self.child is not None:
             with contextlib.suppress(OSError):
                 self.child.end(grace_s=CLEANUP_S)
@@ -673,6 +727,8 @@ def on_stop(event) -> None:
         if record.phase == "live" and (record.browser is None
                                        or not proc.alive(record.browser)):
             end_open(places, record, "its browser had ended")
+        elif record.phase == "live":
+            _stop_accounts(places, record)
     root = places.state_dir / lock.LOCKS_DIR
     keep = []
     for path in sorted(root.glob("*.json")) if root.is_dir() else []:
@@ -682,6 +738,34 @@ def on_stop(event) -> None:
                 keep.append(record.generation)
     with contextlib.suppress(OSError):
         display.remove_abandoned(places, keep)
+
+
+#: How long `stop` waits for a profile's mutex before it leaves the account check for
+#: the next stop or open.
+STOP_MUTEX_S = 0.5
+
+
+def _stop_accounts(places: Places, record: OpenRecord) -> None:
+    """`stop`'s account check of a healthy open: an account its pins don't name holds the
+    profile and closes the browser. A mutex another holds, or pins or a config that
+    can't be read, leave it for the next stop or open; it never waits longer."""
+    from . import audit, holds, lock, settings, stores
+
+    who = audit.Who(by=record.owner.comms or audit.UNKNOWN, session=record.owner.session,
+                    harness=record.owner.harness)
+    try:
+        profile = settings.read_at(places).profile(record.profile)
+        if profile is None:
+            return
+        with lock.profile_mutex(places, record.profile, timeout_s=STOP_MUTEX_S):
+            change = stores.account_change(places, record.profile, profile.store_dir)
+            if change:
+                with contextlib.suppress(holds.NotLogged):
+                    holds.hold(places, record.profile, change, who)
+    except Exception:  # noqa: BLE001 - the Stop is never held; the next open checks again
+        return
+    if change:
+        end_open(places, record, f"profile {record.profile} is held: {change}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -709,6 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
+    "BLANK",
     "LAUNCH_DIR",
     "LaunchFailed",
     "NOT_BUILT",
@@ -726,10 +811,10 @@ __all__ = [
     "clear_launches",
     "commit",
     "end_open",
+    "install_missing",
     "launch_dir",
     "main",
     "mark_open",
-    "not_built",
     "on_gone",
     "on_stop",
     "pace_left",

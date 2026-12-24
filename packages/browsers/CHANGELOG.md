@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- The profile-open guard covers Muse: its bash, monitor, powershell, write_file and
+  edit_file calls, the text bash_input and powershell_input type into a running shell,
+  and its MCP `browser_navigate` and `browser_tabs`, a subagent's calls included. An
+  agent's open in a Muse session is still refused, naming what is missing: nothing yet
+  reads which Muse version a session runs.
+- The profile-open guard covers Antigravity: `run_command`, the text `manage_task` types
+  into a running shell, `run_workflow`'s script, its file and its arguments, `edit_file`,
+  `write_file` and `call_mcp_tool`, for the main agent, its subagents and the agents a
+  workflow's `agent()` starts. A `call_mcp_tool` whose `Arguments` is a JSON string is
+  judged as the object it holds. An agent on Antigravity may open a profile once turns
+  says its session runs the guard.
+- The watch of an agent's pages: an agent's browser starts on a blank page, and before
+  it is answered ready browsers attaches to it and judges every document it asks for, in
+  every tab, popup, browser context and frame, against the deny and challenge lists and,
+  for the page itself, the profile's sites. A challenge holds the profile and closes the
+  browser; a denied page or one off the sites fails with a refused `navigate` line;
+  `navigations_max` and the least gap count, on `open`'s clock. A lost watch closes the
+  browser. `websockets` is now a dependency. The doctor's open row names what this
+  computer still lacks for an agent's open, with the command for each.
+- Account pins: an agent's first signed-in open pins the store's accounts, and a later
+  agent open or turns' `stop` that finds an account the pins don't name holds the
+  profile and closes its browser. Clearing that hold first shows the accounts signed in
+  to the store, and pins those; a missing or empty store shows no account and pins none.
+  A store that can't be read refuses the clear before your yes, naming the file and the
+  way out. When the store holds others by the time of your yes, or can't be read, the
+  clear is refused and nothing changes.
+- A hold sends one notice through comms, under `browsers`, to `notify.to`. An agent's
+  open record and audit lines carry its comms name, or `unknown` without comms.
 - `moxi browsers record-network NAME --label LABEL`, your act, records the network this
   computer is on now for a profile, by the link address of each address family's web
   route's router; an agent's open needs this computer on one of the profile's networks,
@@ -11,7 +39,7 @@
   recorded and refuses. An agent's browser starts with no proxy (`--no-proxy-server`),
   so the system's own proxy settings don't carry its traffic; yours keeps them. `networks` entries are now checked as
   `{ label, link, routers, at }`. `show` names them, and the doctor gains a `network`
-  row. The doctor's `open` row names a profile-open guard that is off.
+  row.
 - The profile-open guard covers Grok: its run_terminal_command and monitor (read in sh,
   and on Windows in PowerShell too), write and search_replace, and an MCP
   `browser_navigate` or `browser_tabs` run through use_tool, the main agent's and each
@@ -38,9 +66,11 @@
   starts as the binary itself with browsers' own switches, the automation feature off, no
   proxy variable and no debugging port, and a small process of the open's own stays with
   it, so it outlives the command and its profile is released when it ends. An agent's
-  `open` is refused in this version, naming what it still waits for: the profile-open
-  guard on and covering its session, the check of the network, the watch of its pages,
-  and on macOS a separate display. A `--password-store` in `extra_args` that the store can't use is refused at
+  `open` opens a profile on a display of its own, with its pages watched, once the
+  person has set it up: the profile-open guard on and covering its session, this
+  computer among the profile's machines and on one of its networks, and a separate
+  display (none on macOS); until then it is refused, naming each missing piece and the
+  command for it. A `--password-store` in `extra_args` that the store can't use is refused at
   open. When an agent's session ends, turns tells browsers, which closes its browser.
   `repair-audit` closes every agent's browser first. The doctor gains an open row.
 - The profile-open guard, `browsers.profile-open`, which turns runs while

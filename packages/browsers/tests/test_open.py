@@ -6,18 +6,22 @@ separate display can be made."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import proc
 
-from moxi_browsers import (audit, caller, cli, display, doctor, engines, launch, lock,
-                           machine, network)
+from moxi_browsers import (audit, caller, cli, display, doctor, engines, holds, launch, lock,
+                           machine, network, stores, watch)
 from moxi_browsers.records import OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
@@ -119,8 +123,8 @@ def test_an_agents_open_is_refused_naming_what_it_waits_for(run, account_places,
     code, _, err = run("open", "work", URL, agent=True)
     assert code == 3
     assert "the profile-open guard is off" in err
-    assert launch.NOT_BUILT["watch"] in err
-    assert launch.NOT_BUILT["network"] not in err
+    assert "in this version" not in err
+    assert not any(words in err for words in launch.NOT_BUILT.values())
     assert f"moxi browsers open work {URL} --person" in err
     assert lock.read_open(account_places, "work") is None
     assert not (Path(added) / "fake-browser.json").exists()
@@ -131,7 +135,16 @@ def test_the_doctors_open_row_says_an_agents_open_is_refused_and_why(account_pla
     off = type("Policy", (), {"guard_profile_open": False})
     row = doctor.check_open(account_places, off)
     assert row.state == "off" and row.detail.startswith("a person's open is available")
-    assert launch.NOT_BUILT["watch"] in row.detail
+    assert "moxi config set browsers guard.profile_open true" in row.fix
+    assert "in this version" not in row.detail
+    assert not any(words in row.detail for words in launch.NOT_BUILT.values())
+    monkeypatch.setattr(watch, "ready", lambda places, session: "no websockets here")
+    assert "no websockets here" in doctor.check_open(account_places, off).detail
+    monkeypatch.undo()
+    real = launch._optional
+    monkeypatch.setattr(launch, "_optional",
+                        lambda name: None if name == "moxi_browsers.watch" else real(name))
+    assert launch.NOT_BUILT["watch"] in doctor.check_open(account_places, off).detail
     ready = type("Ready", (), {"ready": staticmethod(lambda places, session: "")})
     monkeypatch.setattr(launch, "_optional", lambda name: ready)
     monkeypatch.setattr(display, "status", lambda places: display.Status(
@@ -264,23 +277,304 @@ DISPLAY_UP = display.status().available
 
 @pytest.mark.skipif(not DISPLAY_UP, reason="no separate display can be made here: "
                     + display.status().detail)
-def test_an_agents_open_on_its_own_display_reuses_and_closes(run, account_places, added,
+def test_an_agents_open_on_its_own_display_reuses_and_closes(run, account_places, store,
                                                              monkeypatch):
+    # The supervisor runs in a process of its own, where this test's stand-ins for the
+    # network check don't reach: there the real check closes an agent's open of a
+    # profile with no recorded network. A profile whose sites are all on this computer
+    # has no network to check, so the open stands while the test reuses it.
+    assert run("add", "work", "--dir", store, "--engine", "chrome", "--site",
+               "localhost")[0] == 0
+    url = "http://localhost:9/start"
     monkeypatch.setattr(launch, "agent_missing", lambda places, session: [])
     monkeypatch.setattr(launch, "pace_left", lambda places, name, gap: 0.0)
     monkeypatch.setenv("DISPLAY", ":4242")
-    code, out, err = run("open", "work", URL, agent=True)
+    code, out, err = run("open", "work", url, agent=True)
     assert code == 0, err
-    assert "DevTools endpoint http://127.0.0.1:39217" in out
     record = lock.read_open(account_places, "work")
+    assert f"DevTools endpoint {record.endpoint}" in out
     assert record.owner.kind == "agent" and record.display is not None
-    started = ran(added)
+    started = ran(store)
     assert "--remote-debugging-port=0" in started["argv"]
+    assert started["argv"][-1] == launch.BLANK
+
+    def commands():
+        log = Path(store) / "fake-devtools.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert until(lambda: {"method": "Page.navigate", "params": {"url": url}} in [
+        {key: one[key] for key in ("method", "params")} for one in commands()])
+    first = [one["method"] for one in commands()]
+    assert first.index("Fetch.enable") < first.index("Runtime.runIfWaitingForDebugger") \
+        < first.index("Page.navigate")
     assert started["env"].get("DISPLAY") != ":4242"
-    code, out, _ = run("open", "work", URL, agent=True)
+    # The supervisor's watches poll every WATCH_S from the first page on: none of them
+    # ends the open in a second of polls.
+    assert not until(lambda: lines(account_places, "close"), timeout_s=1.0)
+    assert proc.alive(record.browser)
+    code, out, _ = run("open", "work", url, agent=True)
     assert code == 0 and "is open already" in out
     assert lock.read_open(account_places, "work").generation == record.generation
     assert run("close", "work", agent=True)[0] == 0
     assert not proc.alive(record.browser)
     assert record.display.proc is None or not proc.alive(record.display.proc)
     assert lock.read_open(account_places, "work") is None
+
+
+@pytest.fixture
+def agent_may_open(monkeypatch):
+    """An agent's open past the readiness and pace checks, with comms naming the agent
+    `agent-x`; its supervisor is a stand-in that records what it was given and fails, so
+    no browser starts. Returns what each start was given."""
+    given = []
+
+    def start(places, **kw):
+        given.append(kw)
+        raise launch.LaunchFailed("stand-in supervisor")
+
+    monkeypatch.setattr(launch, "agent_missing", lambda places, session: [])
+    monkeypatch.setattr(launch, "pace_left", lambda places, name, gap: 0.0)
+    monkeypatch.setattr(caller, "comms_name", lambda: "agent-x")
+    monkeypatch.setattr(launch, "start_supervisor", start)
+    return given
+
+
+@pytest.fixture
+def live_agent(account_places):
+    """Publishes a live agent open of `work` for session s-1 whose browser is a sleeping
+    process of the test's own; returns that process."""
+    browser = subprocess.Popen([sys.executable, "-c", SLEEPS])
+    assert until(lambda: proc.identity(browser.pid) is not None)
+    now = stamp(time.time())
+    owner = Owner("agent", session="s-1", harness="claude", comms="agent-x",
+                  session_proc=proc.identity(os.getpid()))
+    with lock.profile_mutex(account_places, "work"):
+        lock.publish(account_places, OpenRecord(
+            profile="work", generation="g1", phase="live",
+            command=proc.ProcId(os.getpid(), 1.0), owner=owner, opened_at=now,
+            browser=proc.identity(browser.pid), endpoint="http://127.0.0.1:1", live_at=now))
+    yield browser
+    if browser.poll() is None:
+        browser.kill()
+    browser.wait()
+
+
+def pins(found):
+    return [one.gaia for one in stores.pinned(found, "work") or ()]
+
+
+def test_an_agents_first_signed_in_open_pins_its_accounts_and_carries_its_comms_name(
+        run, account_places, added, agent_may_open, monkeypatch):
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 1 and "stand-in supervisor" in err
+    assert pins(account_places) == ["111"]
+    [given] = agent_may_open
+    assert given["owner"].comms == "agent-x" and given["url"] == URL
+    assert lines(account_places, "open")[-1].by == "agent-x"
+    monkeypatch.setattr(caller, "comms_name", lambda: "")
+    assert run("open", "work", URL, agent=True)[0] == 1
+    assert agent_may_open[-1]["owner"].comms == ""
+    assert lines(account_places, "open")[-1].by == audit.UNKNOWN
+
+
+def test_a_reuse_leaves_the_pace_clock_to_its_first_page(run, account_places, added,
+                                                         live_agent, monkeypatch):
+    monkeypatch.setattr(launch, "agent_missing", lambda places, session: [])
+    monkeypatch.setattr(caller, "comms_name", lambda: "agent-x")
+    record = lock.read_open(account_places, "work")
+    with lock.profile_mutex(account_places, "work"):
+        lock.publish(account_places, dataclasses.replace(record, supervisor=record.browser))
+    long_ago = time.monotonic() - 100.0
+    launch.pace_path(account_places, "work").parent.mkdir(parents=True, exist_ok=True)
+    launch.pace_path(account_places, "work").write_text(json.dumps(
+        {"boot": launch._boot(), "at": long_ago}), encoding="utf-8")
+    code, out, err = run("open", "work", URL, agent=True)
+    assert code == 0 and "is open already" in out, err
+    assert launch.pace_left(account_places, "work", 20) == 0
+    assert lines(account_places, "open")[-1].detail["reused"] is True
+
+
+def test_a_persons_open_pins_nothing(run, account_places, added):
+    assert run("open", "work", URL, "--person")[0] == 0
+    assert stores.pinned(account_places, "work") is None
+
+
+def test_an_account_the_pins_dont_name_holds_the_profile_and_ends_its_open(
+        run, account_places, added, agent_may_open, live_agent, make_store):
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "is held" in err and "222@example.test" in err
+    assert "moxi browsers clear work" in err and agent_may_open == []
+    [held] = holds.standing(account_places, "work")
+    assert held.reason.startswith(stores.ACCOUNT_REASON)
+    assert lines(account_places, "hold")[-1].by == "agent-x"
+    assert live_agent.wait(timeout=10) is not None
+    assert lock.read_open(account_places, "work") is None
+    assert pins(account_places) == ["111"]
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and stores.ACCOUNT_REASON in err
+
+
+def test_pins_that_cant_be_read_refuse_an_agents_open(run, account_places, added,
+                                                      agent_may_open):
+    stores.pin(account_places, "work", [stores.Account("111")])
+    stores.pins_path(account_places, "work").write_text("{", encoding="utf-8")
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "pinned accounts can't be read" in err
+    assert agent_may_open == [] and holds.standing(account_places, "work") == ()
+
+
+def test_a_clear_of_an_account_hold_shows_the_accounts_and_pins_those(
+        run, account_places, added, make_store):
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+    holds.hold(account_places, "work", "a captcha", audit.Who(by="agent-x"))
+    code, out, _ = run("clear", "work")
+    assert code == 0 and "signed in to profile work's store" not in out
+    assert pins(account_places) == ["111"]
+    holds.hold(account_places, "work", f"{stores.ACCOUNT_REASON}: 222",
+               audit.Who(by="agent-x"))
+    code, out, _ = run("clear", "work")
+    assert code == 0
+    shown = out.index("signed in to profile work's store: 111@example.test (111), "
+                      "222@example.test (222); a clear of its account hold pins these")
+    assert shown < out.index("cleared 1 hold") < out.index("pinned to work: ")
+    assert pins(account_places) == ["111", "222"]
+    assert list(lines(account_places, "clear")[-1].detail["pinned"]) == ["111", "222"]
+    assert holds.standing(account_places, "work") == ()
+
+
+@pytest.fixture
+def account_hold(run, account_places, added, make_store, monkeypatch):
+    """An account hold on `work`, whose store holds 111 and 222 against pins of 111; the
+    function given is run between the showing of the accounts and the person's yes."""
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+    holds.hold(account_places, "work", f"{stores.ACCOUNT_REASON}: 222",
+               audit.Who(by="agent-x"))
+    real = cli._gate
+
+    def between(meanwhile):
+        def gate(words):
+            meanwhile()
+            return real(words)
+        monkeypatch.setattr(cli, "_gate", gate)
+    return between
+
+
+def test_a_clear_refuses_when_an_account_is_added_before_the_yes(
+        run, account_places, added, make_store, account_hold):
+    account_hold(lambda: make_store(added, {"Default": ["111", "222", "333"]}))
+    code, out, err = run("clear", "work")
+    assert code == 3 and "222@example.test (222); a clear" in out
+    assert "other accounts than were shown (signed in since: 333@example.test (333))" in err
+    assert "Nothing was cleared and nothing pinned" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+    assert lines(account_places, "clear") == []
+
+
+def test_a_clear_refuses_when_the_store_cant_be_read_after_the_showing(
+        run, account_places, added, account_hold):
+    account_hold(lambda: (Path(added) / "Local State").write_text("{", encoding="utf-8"))
+    code, out, err = run("clear", "work")
+    assert code == 3 and "signed in to profile work's store" in out
+    assert "can't be read" in err and "Nothing was cleared and nothing pinned" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+
+
+def empty(store):
+    """Empties the store folder `store`, as the person may to get rid of an account."""
+    for one in Path(store).iterdir():
+        if one.is_dir():
+            shutil.rmtree(one)
+        else:
+            one.unlink()
+
+
+def test_a_clear_refuses_a_store_that_cant_be_read_before_the_yes_and_names_the_way_out(
+        run, account_places, added, account_hold, monkeypatch):
+    (Path(added) / "Local State").write_text("{", encoding="utf-8")
+    before = audit.read_history(account_places).lines
+    asked = []
+    monkeypatch.setattr(cli, "_gate", lambda words: asked.append(words))
+    code, out, err = run("clear", "work")
+    assert code == 3 and asked == [] and "signed in to profile work's store" not in out
+    assert f"{Path(added) / 'Local State'} isn't whole JSON" in err
+    assert "Run the clear again once it can be read" in err
+    assert "moxi browsers retire work" in err and "add a new one" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+    assert audit.read_history(account_places).lines == before
+
+
+def test_a_clear_of_an_emptied_store_lifts_the_hold_and_pins_no_account(
+        run, account_places, added, account_hold):
+    empty(added)
+    code, out, err = run("clear", "work")
+    assert code == 0, err
+    assert "signed in to profile work's store: no account; a clear" in out
+    assert "cleared 1 hold" in out and "pinned to work: no account" in out
+    assert holds.standing(account_places, "work") == ()
+    assert stores.pinned(account_places, "work") == ()
+    assert list(lines(account_places, "clear")[-1].detail["pinned"]) == []
+
+
+def test_a_clear_refuses_when_the_store_is_emptied_between_the_showing_and_the_yes(
+        run, account_places, added, account_hold):
+    account_hold(lambda: empty(added))
+    code, out, err = run("clear", "work")
+    assert code == 3 and "222@example.test (222); a clear" in out
+    assert "signed out since: 111@example.test (111), 222@example.test (222)" in err
+    assert "Nothing was cleared and nothing pinned" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+    assert lines(account_places, "clear") == []
+
+
+def test_stop_holds_and_closes_an_open_whose_store_gained_an_account(
+        account_places, added, live_agent, make_store, monkeypatch):
+    monkeypatch.setattr(launch, "_event_places", lambda: account_places)
+    stores.pin(account_places, "work", [stores.Account("111")])
+    launch.on_stop(SimpleNamespace(session_id="s-1"))
+    assert live_agent.poll() is None and lock.read_open(account_places, "work")
+    assert holds.standing(account_places, "work") == ()
+    make_store(added, {"Default": ["111", "222"]})
+    launch.on_stop(SimpleNamespace(session_id="other"))
+    assert live_agent.poll() is None
+    launch.on_stop(SimpleNamespace(session_id="s-1"))
+    [held] = holds.standing(account_places, "work")
+    assert held.reason.startswith(stores.ACCOUNT_REASON)
+    assert lines(account_places, "hold")[-1].by == "agent-x"
+    assert live_agent.wait(timeout=10) is not None
+    assert lock.read_open(account_places, "work") is None
+
+
+def test_stop_gives_up_its_account_check_on_a_busy_mutex(account_places, added,
+                                                         live_agent, make_store,
+                                                         monkeypatch):
+    monkeypatch.setattr(launch, "_event_places", lambda: account_places)
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+    taken, done = threading.Event(), threading.Event()
+
+    def hold_mutex():
+        with lock.profile_mutex(account_places, "work"):
+            taken.set()
+            done.wait(20)
+
+    holder = threading.Thread(target=hold_mutex)
+    holder.start()
+    try:
+        assert taken.wait(10)
+        began = time.monotonic()
+        launch.on_stop(SimpleNamespace(session_id="s-1"))
+        assert time.monotonic() - began < launch.STOP_MUTEX_S + 2.0
+    finally:
+        done.set()
+        holder.join(10)
+    assert holds.standing(account_places, "work") == ()
+    assert live_agent.poll() is None and lock.read_open(account_places, "work")

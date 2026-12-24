@@ -10,8 +10,11 @@ to, the first of these that matches:
    itself (`queue.NOTIFY_GIVEN`): a lead, that name;
 4. any other `failed` or refused job: the tender for a cause that isn't the work's
    (`NOT_THE_WORKS`, a command job carrying a round step that exits `TEMPFAIL`, a
-   rate-limited turn) or a refusal before the run; for the work's fault, a lead when
-   the job carries a round step, else the tender;
+   rate-limited turn or an outage), its re-queues spent, or a refusal before the run;
+   for the work's fault, a lead when the job carries a round step, else the tender. A
+   round job's failed end for a cause not its work's is a lead's too when rounds'
+   `next_line` for its stage needs a lead or the operator, or names the ending job's own
+   step (`round_failed`);
 5. `done` with no round step: the tender with `--notify-on failed`, a lead when the
    submitter named itself, else nobody;
 6. `done` with a round step: rounds' `next_line` for the job's stage says (`round_done`).
@@ -29,7 +32,7 @@ from . import queue, queue_store, quota, round_step
 
 #: rounds' read API interface that offers `next_line`.
 NEXT_LINE_INTERFACE = 13
-#: A notice's detail key: why its class is a lead's where rounds could not say.
+#: A notice's detail key: why it has its class where rounds could not say.
 NEEDS_WHY = "needs_why"
 #: The round step whose failed job always needs a lead.
 CHECK = "check"
@@ -72,16 +75,17 @@ def refused(job: queue_store.Job) -> str | None:
 
 
 def failed(job: queue_store.Job, cause: str, *, refused: bool = False,
-           rate_limited: bool = False, status: int | None = None) -> str | None:
+           rate_limited: bool = False, outage: bool = False,
+           status: int | None = None) -> str | None:
     """The class of `job` ended `failed` for `cause` (rules 1, 3 and 4); `refused` for a
-    launch refused before it ran, `rate_limited` for a turn that failed rate-limited, and
-    `status` a command's exit code."""
+    launch refused before it ran, `rate_limited` for a turn that failed rate-limited,
+    `outage` for one that failed on an outage, and `status` a command's exit code."""
     mark = step_of(job)
     if mark is not None and mark.get("step") == CHECK:
         return queue_store.NEEDS_LEAD
     if mark is None and named_itself(job):
         return queue_store.NEEDS_LEAD
-    not_works = (refused or rate_limited or cause in NOT_THE_WORKS
+    not_works = (refused or rate_limited or outage or cause in NOT_THE_WORKS
                  or (job.is_command and mark is not None and status == codes.TEMPFAIL))
     if mark is not None and not not_works:
         return queue_store.NEEDS_LEAD
@@ -96,12 +100,16 @@ def done(job: queue_store.Job) -> str | None:
 
 
 def ended(job: queue_store.Job, state: str, cause: str, *, rate_limited: bool = False,
-          status: int | None = None, api: Any = ...) -> RoundDone:
+          outage: bool = False, status: int | None = None, api: Any = ...) -> RoundDone:
     """The class of `job`'s end notice as it settles to `state` for `cause`, with
-    rounds' line for a round job's `done` end; `api` is rounds' read API at
-    `NEXT_LINE_INTERFACE` (None: none), found as installed when left out."""
+    rounds' line for a round job's `done` end, and for its `failed` end for a cause not
+    its work's; `api` is rounds' read API at `NEXT_LINE_INTERFACE` (None: none), found
+    as installed when left out."""
     if state == "failed":
-        return RoundDone(failed(job, cause, rate_limited=rate_limited, status=status))
+        needs = failed(job, cause, rate_limited=rate_limited, outage=outage, status=status)
+        if needs == queue_store.NEEDS_TENDER and step_of(job) is not None:
+            return round_failed(job, api)
+        return RoundDone(needs)
     if state != "done":
         return RoundDone(queue_store.NEEDS_NOTHING)
     if step_of(job) is None:
@@ -136,6 +144,31 @@ def round_done(job: queue_store.Job, api: Any = ...) -> RoundDone:
     return RoundDone(queue_store.NEEDS_LEAD, line)
 
 
+def round_failed(job: queue_store.Job, api: Any = ...) -> RoundDone:
+    """The class of the round job `job`'s `failed` end for a cause not its work's (rule
+    4): the tender, made a lead's, with rounds' line, when `next_line` for its stage
+    needs a lead or the operator, or names the ending job's own step, which nothing
+    carries once it has failed. Rounds not installed, not offering `next_line`, or
+    raising leaves the tender's, with the reason."""
+    mark = step_of(job) or {}
+    if api is ...:
+        api, why = rounds_api()
+    else:
+        why = "rounds is not installed" if api is None else None
+    if api is None:
+        return RoundDone(queue_store.NEEDS_TENDER, why=why)
+    try:
+        said = api.next_line(str(mark["round"]), mark.get("stage"))
+        needs, line = said.get("needs"), str(said.get("line") or "") or None
+    except Exception as exc:  # noqa: BLE001 -- unread, the tender hears of it
+        words = str(exc).strip() or type(exc).__name__
+        return RoundDone(queue_store.NEEDS_TENDER, why=f"rounds' next_line failed: {words}")
+    if needs in ("lead", "operator") or (needs == "none"
+                                         and said.get("step") == mark.get("step")):
+        return RoundDone(queue_store.NEEDS_LEAD, line)
+    return RoundDone(queue_store.NEEDS_TENDER, line)
+
+
 def rounds_api() -> tuple[Any | None, str | None]:
     """rounds' read API at `NEXT_LINE_INTERFACE`, or None with why: rounds not
     installed, or loading without that interface."""
@@ -162,6 +195,7 @@ __all__ = [
     "named_itself",
     "refused",
     "round_done",
+    "round_failed",
     "rounds_api",
     "step_of",
 ]

@@ -304,7 +304,7 @@ OFF_THE_LIST = {"forked_from_id": "0190c000-0000-7000-8000-0000000c0d00",
                 "agent_nickname": "Hopper", "agent_role": "explorer",
                 "agent_path": "/root/look", "history_base": {"end_ordinal_exclusive": 3},
                 "subagent_history_start_ordinal": 21, "dynamic_tools": [],
-                "selected_capability_roots": ["/work/caps"], "memory_mode": "disabled"}
+                "selected_capability_roots": ["/work/caps"]}
 
 
 def test_the_new_lines_of_0_172_0_are_recognised_with_their_metadata(sessions):
@@ -343,6 +343,15 @@ def test_the_new_line_1_keys_are_listed_and_the_ones_off_the_list_are_not(sessio
         assert key not in meta.unlisted_keys
     # The creator ids stay in the marker's `extra`, where any unnamed key's value is.
     assert meta.extra["creator_account_id"] == "acct-made-up-1"
+
+
+@pytest.mark.parametrize("version", ["0.153.0", "0.172.0"])
+def test_a_memory_mode_on_line_1_is_listed(sessions, version):
+    """Codex writes `memory_mode` when memories are off; it says nothing of history kept
+    elsewhere, so it is no unlisted key."""
+    r = CodexRollout(sessions, cli_version=version, meta_fields={"memory_mode": "disabled"})
+    [meta] = markers(read(r.write()), "session_meta")
+    assert meta.unlisted_keys == ()
 
 
 #: What every_kind_rollout's lines map to in a 0.153.0 rollout: (kind, raw_kind).

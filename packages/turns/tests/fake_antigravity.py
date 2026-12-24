@@ -41,11 +41,13 @@ def hooks(event: str) -> list[tuple[Path, str]]:
     return found
 
 
-def run_hooks(event: str, session_id: str, call: dict | None = None) -> str | None:
-    """Run `event`'s hooks; the reason of a `deny`, or None."""
+def run_hooks(event: str, session_id: str, call: dict | None = None,
+              root: str | None = None) -> str | None:
+    """Run `event`'s hooks; the reason of a `deny`, or None. `root` names a root
+    conversation other than the session's."""
     own, _colon, _rest = (call or {}).get("toolCallId", "").partition(":")
     given = {"conversationId": own if call and _colon else session_id,
-             "rootConversationId": session_id, "cwd": os.getcwd(),
+             "rootConversationId": root or session_id, "cwd": os.getcwd(),
              "hookEventName": event, "transcriptPath": "/t.jsonl"}
     if call is not None:
         given["toolCall"] = {"name": call["name"], "id": call["toolCallId"],
@@ -82,11 +84,12 @@ def options() -> list[dict]:
                                  ("mode", MODES))]
 
 
-def ask(session_id: str, call_id: str, name: str, kind: str, given: dict) -> None:
+def ask(session_id: str, call_id: str, name: str, kind: str, given: dict,
+        root: str | None = None) -> None:
     call = {"toolCallId": call_id, "name": name, "kind": kind, "title": name,
             "status": "pending", "rawInput": given}
     update(session_id, sessionUpdate="tool_call", **call)
-    denied = run_hooks("PreToolUse", session_id, call)
+    denied = run_hooks("PreToolUse", session_id, call, root)
     if denied is not None:
         update(session_id, sessionUpdate="tool_call_update", toolCallId=call_id,
                status="failed", content=[{"type": "content", "content": {
@@ -152,6 +155,16 @@ for line in sys.stdin:
         elif text.startswith("run "):
             open_prompts.append((session_id, request_id))
             ask(session_id, "call-1", "run_command", "execute", {"CommandLine": text[4:]})
+        elif text.startswith(("call ", "child calls ", "workflow agent calls ")):
+            # `call TOOL JSON`: one call of any tool with that input; `child calls TOOL
+            # JSON`, a subagent's; `workflow agent calls TOOL JSON`, one of a conversation
+            # whose root isn't the session's.
+            words = 2 if text.startswith("call ") else 3 if text.startswith("child ") else 4
+            *_words, name, given = text.split(" ", words)
+            call_id = {2: "call-5", 3: "kid-3:call-5", 4: "flow-1:call-6"}[words]
+            open_prompts.append((session_id, request_id))
+            ask(session_id, call_id, name, "execute", json.loads(given),
+                "flow-1" if words == 4 else None)
         elif text.startswith("child runs "):
             open_prompts.append((session_id, request_id))
             ask(session_id, "kid-1:call-2", "run_command", "execute",

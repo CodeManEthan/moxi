@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- services' guards name the settings each of them reads, in `SETTING_KEYS` beside
+  `GUARDS`: each guard's switch, and no other setting.
+- The services page approves. A page opened from the operator's own terminal carries
+  ui's person mark (ui at interface 4): there, `Approve` and `Decline` act on the block
+  the page showed, by the request's id and digest, and nothing is approved when either
+  moved; `Enable` and an add with enable record the operator's approval, way `page`
+  (store version 10). Without the mark, Approve and Decline are refused, `Enable` takes
+  the request path as an agent's turn-on does, `Disable` pauses, and removing an approved
+  row tells the operator. Every row carries its approval state; `/api/row` gives the
+  block whole, unmarked, only to a request with the mark, so a paired phone with the mark
+  shows that whole command line. Page acts run the watch's before and after steps as the
+  CLI does. The texts that list the ways to approve name the services page where ui
+  offers the mark.
 - The schedule guard refuses `moxi launcher answer` handed on by another program
   (`script -c`, `ssh`, `setsid`, `sudo`, `systemd-run`, `tmux`, `screen` and the like),
   `--said` or not, as it refuses `moxi services approve`. An approval aim typed into a

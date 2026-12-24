@@ -5,14 +5,14 @@ switch, the pace, the extra deny and challenge lists, the engines' binaries and 
 table per profile, read at each use and checked by `moxi_browsers.settings`. Its record
 types (`moxi_browsers.records`) are an open's record and the audit's lines. Its state
 (`STORES`) is the audit, the accounts the person accepted as signed in by hand, the
-damaged files a repair kept, each profile's hold file, its mutex and open record, the
+accounts each profile's first signed-in agent open pinned, the damaged files a repair kept, each profile's hold file, its mutex and open record, the
 record of a repair owed or unfinished, the private folder of each separate display an
 agent's browser runs on, each open's handshake folder and each profile's last agent
 open; its doctor rows (`DOCTOR`) read them, with rows of the registered profiles,
 unregistered signed-in stores, whether an agent's open may go ahead and moved folders.
 Its command, `moxi browsers` (`CLI`), registers, lists, shows, retires, clears, opens and
 closes profiles and reads and repairs the audit. It offers no interface and no API.
-turns is its optional link.
+turns and comms are its optional links.
 """
 
 INTERFACES = frozenset()
@@ -21,10 +21,16 @@ CLI = "moxi_browsers.cli:main"
 SUMMARY = ("Browser profiles your agents may use: register them, open them, and have your "
            "rules checked")
 OPTIONAL = {
+    "comms": "An agent's open and its audit lines name the agent by the comms name its "
+             "session holds, and a hold sends one notice to `notify.to` under browsers' "
+             "reserved name; without comms an agent is named unknown and a hold shows in "
+             "the audit, the commands and doctor alone.",
     "turns": "Finding the agent session a browsers command runs in, through turns; without "
              "turns every caller counts as an agent with no session.",
 }
 GATED = {}
+#: The send-only name a hold's notice goes under.
+RESERVED_NAMES = ["browsers"]
 INTERNAL_ENV = {}
 #: The config schema, read at each use.
 SETTINGS = "settings.toml"
@@ -41,7 +47,8 @@ DOCTOR = "moxi_browsers.doctor:rows"
 #: The accounts folder holds, per profile, the accounts the person accepted as signed in
 #: by hand. The audit is the one history of every profile and is never rebuilt; the files a repair
 #: kept are history too. A hold file stands beside the audit and may hold what the audit
-#: lost. The locks folder holds each profile's mutex and open record. The repair record
+#: lost. The pins folder holds, per profile, the accounts its first signed-in agent open
+#: found, which later opens and turns' stop compare. The locks folder holds each profile's mutex and open record. The repair record
 #: keeps opens refused until a repair is done. The displays folder holds one private
 #: folder per separate display, with its access key, removed when the display ends.
 #: The launch folder holds each open's handshake with its supervisor, removed once the
@@ -64,6 +71,8 @@ STORES = {
               "retention": "keep", "rebuildable": False, "lazy": True},
     "pace": {"root": "state", "path": "pace", "kind": "dir", "private": True,
              "retention": "keep", "rebuildable": True, "lazy": True},
+    "pins": {"root": "state", "path": "pins", "kind": "dir", "private": True,
+             "retention": "keep", "rebuildable": False, "lazy": True},
     "repair": {"root": "state", "path": "repair.json", "kind": "file", "private": True,
                "retention": "keep", "rebuildable": False, "lazy": True},
 }

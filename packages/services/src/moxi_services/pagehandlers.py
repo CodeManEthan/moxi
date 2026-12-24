@@ -29,6 +29,23 @@ status route gives its state, lines and fix.
   exists (an unknown id is a 422 with the fix), a timer's start and restart go through
   `/api/run` and a daemon's never do (422), and an add's fields are in shape. Everything
   else is the act's own refusal, in the job's record.
+- **The person mark.** Each act's handler reads ui's person mark on its request
+  (`page_person`, ui at interface 4) before the job is queued: the job runs on another
+  thread, where the request's mark is gone. With the mark, the act is the operator's:
+  enable and an add with enable turn the row on at once and record an approval of it,
+  way `page`; disable ends its approval; Approve and Decline act on the request the
+  page showed. Without it, the act is another run's: enable and an add with enable take
+  the request path and are refused with its lines, disable pauses an approval, a remove
+  of an approved row tells the operator, and Approve and Decline are refused before
+  anything is queued (`NO_MARK`). A mark that can't be read, an older ui among them, is
+  no mark. Each changing act runs `watch.after_command` before and after it, on the job
+  thread, as the CLI does.
+- **Approve and Decline** send the waiting request's id (none when none waits) and the
+  digest the page drew; unless both are still the open ones under the core lock,
+  nothing is approved or declined and the page draws the row again. A row's approval
+  state, its waiting request's id and that request's digest are in every row; the block
+  is only in `/api/row`, and only for a request with the mark, for a row that can be
+  approved now (`approve` in its answer).
 - `/api/act` is the desk's one plain act: the page mints its job id per press, and a
   repeat of it is answered as a confirmed act's key is. The confirmed routes stay for
   the phone. Every route refuses what the verb refuses, and also an enable or disable
@@ -174,6 +191,21 @@ ENDS_ONE_CONFIRM = ("a press confirms either the count shown (ends) or that the 
                     "couldn't be read (ends_unread), not both")
 #: What an enable or disable of a Moxi row is told: the page never turns one on or off.
 ON_OFF_IN_SETTINGS = "Its on and off is in Settings › {module}."
+#: The refusal of an approval act from a page without the person mark.
+NO_MARK = ("This page was signed in from a run that isn't the operator's own terminal. "
+           "Approving, declining and turning a timer on need a page opened with "
+           "`moxi ui open` there.")
+#: Who asks, in a request a page without the person mark records.
+BY_UNMARKED = "the services page, opened without the person mark"
+#: The longest block a row's read shows whole for a press to approve, measured as it is
+#: sent: the length of its JSON, escapes included, as the page server writes it (ASCII,
+#: so each character past ASCII is six bytes or twelve). The row's own command line
+#: comes in the same answer, so the whole of it stays under the gateway's 1 MiB.
+BLOCK_MAX = 500_000
+#: Why `/api/row` gives no block to approve: no person mark on the request, nothing to
+#: approve, a block that can't be read, or one too long to show whole.
+NO_BLOCK_MARK, NO_BLOCK_APPROVED, NO_BLOCK_UNREAD, NO_BLOCK_LONG = (
+    "mark", "approved", "unread", "long")
 #: What `/api/act` is told of a job id that isn't 32 hex characters.
 JOB_SHAPE = "job is 32 hex characters the page mints for each press"
 #: What `/api/act` is told of a `restart`, an `ends` or an `ends_unread` its act doesn't
@@ -185,6 +217,37 @@ log = logging.getLogger("moxi.services.page")
 
 _logged: set[type] = set()
 _logged_lock = threading.Lock()
+
+
+def page_person() -> bool:
+    """Whether the request this thread answers carries ui's person mark. Any failure, a
+    ui without the mark among them, is no mark."""
+    try:
+        found = modules.load("ui", interface=approvals.UI_MARK_INTERFACE)
+        return bool(found.ok) and found.api.person() is True
+    except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
+        _log_once(exc, "reading the page's person mark failed")
+        return False
+
+
+def caller() -> approvals.Caller:
+    """Who the request's act is for: the person with the mark, else another run."""
+    if page_person():
+        return approvals.PAGE_PERSON
+    return approvals.other(name=BY_UNMARKED, asker=store.ASKER_NONE)
+
+
+def _changing(work: Callable[[], acts.Outcome]) -> acts.Outcome:
+    """A changing act, with `watch.after_command` before and after it, as the CLI runs
+    it: marks finished, the launcher's asks of ended requests let go, what is owed
+    delivered. Its lines are left out of the act's: they are the watch's own."""
+    from . import watch
+
+    watch.after_command(before=True)
+    try:
+        return work()
+    finally:
+        watch.after_command(before=False)
 
 
 def _log_once(err: BaseException, what: str) -> None:
@@ -271,12 +334,37 @@ def with_settings(found: list) -> frozenset[str]:
     return frozenset(out)
 
 
+def approval_value(found: approvals.State | None) -> dict[str, Any] | None:
+    """A row's `page.APPROVAL`: its state, the reason for an end or a change, and its
+    waiting request's id and digest; None for a row with no on and off of its own."""
+    if found is None:
+        return None
+    request = found.request
+    return {"state": found.state, "reason": found.reason,
+            "request": None if request is None else request.id,
+            "digest": None if request is None else request.digest}
+
+
+def approval_states(seen: list[verdict.View], ledger: store.Ledger
+                    ) -> dict[str, approvals.State | None]:
+    """Each row's approval state from one ledger read; a row's digest is read only where
+    `approvals.state_of` needs it."""
+    out = {}
+    for view in seen:
+        def digest(row=view.row) -> approvals.Digest:
+            return approvals.read_digest(row)
+        out[view.row.id] = approvals.state_of(view.row, ledger, flag=view.flag,
+                                              st=view.st, digest=digest)
+    return out
+
+
 def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
               checked_at: str | None = None,
-              streak: dict[str, Any] | None = None) -> dict[str, Any]:
+              streak: dict[str, Any] | None = None,
+              approval: approvals.State | None = None) -> dict[str, Any]:
     """One `page.ROW`. `settings` holds the modules that have settings; `checked_at` is
     when the health pass that gave the row's health result began; `streak` a failing
-    timer's streak (`count_streak`)."""
+    timer's streak (`count_streak`); `approval` its approval state."""
     row, st = view.row, view.st
     user = row if isinstance(row, UserRow) else None
     last = verdict.last_run(st) if row.kind == "timer" else None
@@ -311,6 +399,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         "removing": bool(user and user.removing),
         "platform": user.platform if user else None,
         "wrapped": state.is_wrapped(row),
+        "approval": approval_value(approval),
     }
 
 
@@ -427,12 +516,13 @@ def gather(*, check_health: bool = False) -> dict[str, Any]:
     try:
         where = str(moxi.paths.core_lock())
 
-        def read() -> tuple[list, list, str, verdict.Reading]:
+        def read() -> tuple[list, list, str, verdict.Reading, store.Ledger]:
             found, problems = every_row()
             at = _iso(time.time())
-            return found, problems, at, verdict.read(found, status_seconds=STATUS_SECONDS)
+            return (found, problems, at, verdict.read(found, status_seconds=STATUS_SECONDS),
+                    store.read_ledger())
         try:
-            found, problems, read_at, reading = _read_steady(read)
+            found, problems, read_at, reading, ledger = _read_steady(read)
         except Busy:
             with _gathered_lock:
                 last = _gathered.get(where)
@@ -450,8 +540,9 @@ def gather(*, check_health: bool = False) -> dict[str, Any]:
             seen = verdict.views(found, reading=reading, known_health=_known_health())
         settings = with_settings(found)
         streaks = _streaks_of(seen, is_every_row=True)
+        states = approval_states(seen, ledger)
         listed = [row_value(v, settings=settings, checked_at=_checked_at(v, pass_at),
-                            streak=streaks[v.row.id])
+                            streak=streaks[v.row.id], approval=states[v.row.id])
                   for v in seen]
     except ServicesError as exc:
         return {"state": "error", "detail": _text(exc), "at": None, "rows": [],
@@ -492,12 +583,16 @@ def row(call: Any) -> dict[str, Any]:
     """`GET /api/row?id=ID`: one row, with a timer's newest runs, the count of its runs
     today, the units the supervisor knows it by and its log hint; 422 for an id that
     names no row."""
+    marked = page_person()
     try:
-        def read() -> tuple[Any, verdict.Reading]:
+        def read() -> tuple[Any, verdict.Reading, store.Ledger]:
             one = acts.resolve(call.query["id"])
-            return one, verdict.read([one], status_seconds=STATUS_SECONDS)
-        found, reading = _read_steady(read)
+            return (one, verdict.read([one], status_seconds=STATUS_SECONDS),
+                    store.read_ledger())
+        found, reading, ledger = _read_steady(read)
         view = verdict.views([found], reading=reading, known_health=_known_health())[0]
+        held = approval_states([view], ledger)[found.id]
+        to_approve = approve_value(found, held, ledger, marked=marked)
         lines = state.last_runs(found, TODAY_LINES) if found.kind == "timer" else []
         ids = list(state.unit_ids(found))
     except ServicesError as exc:
@@ -505,13 +600,43 @@ def row(call: Any) -> dict[str, Any]:
     runs = lines[-RUNS_SHOWN:]
     return {"row": row_value(view, settings=with_settings([found]),
                              checked_at=_checked_at(view),
-                             streak=_streaks_of([view], is_every_row=False)[found.id]),
+                             streak=_streaks_of([view], is_every_row=False)[found.id],
+                             approval=held),
+            "approve": to_approve,
             "runs": [{"at": r.get("at"), "result": r.get("result"), "exit": r.get("exit"),
                       "seconds": r.get("seconds")} for r in runs],
             "log": None if view.st is None else view.st.log,
             "unit": state.unit_of(found),
             "units": ids,
             "today": count_today(lines) if state.keeps_runs(found) else None}
+
+
+def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
+                  marked: bool) -> dict[str, Any] | None:
+    """A row's `page.APPROVE`: the block a press approves, whole, with its code, the
+    waiting request's id (None when none waits) and the digest, only for a request with
+    the person mark and a row that can be approved now; else no block, and `why`. None
+    for a row with no on and off of its own."""
+    if held is None:
+        return None
+    none = {"block": None, "code": None, "request": None, "digest": None}
+    if not marked:
+        return {**none, "why": NO_BLOCK_MARK}
+    request = held.request
+    if request is None and held.state == approvals.APPROVED:
+        return {**none, "why": NO_BLOCK_APPROVED}
+    if request is not None:
+        block, digest, code = request.block.split("\n"), request.digest, request.code
+    else:
+        now = approvals.read_digest(found, decline=ledger.decline(found.id))
+        if now.value is None:
+            return {**none, "why": NO_BLOCK_UNREAD}
+        block, digest, code = list(now.block), now.value, None
+    if len(json.dumps(block, separators=(",", ":"))) > BLOCK_MAX:
+        return {**none, "why": NO_BLOCK_LONG}
+    return {"block": block, "code": code,
+            "request": None if request is None else request.id, "digest": digest,
+            "why": None}
 
 
 def unit(call: Any) -> dict[str, Any]:
@@ -754,33 +879,79 @@ def run(call: Any) -> Any:
 
 
 def enable(call: Any) -> Any:
-    """`POST /api/enable`, confirmed: `moxi services enable ID`; a Moxi row's is
-    refused, its on and off being in Settings."""
-    return _confirmed(call, "enable", lambda i: acts.enable(i, by=BY, caller=approvals.PAGE))
+    """`POST /api/enable`, confirmed: `moxi services enable ID`, for the caller the
+    request's mark says; a Moxi row's is refused, its on and off being in Settings."""
+    who = caller()
+    return _confirmed(call, "enable",
+                      lambda i: _changing(lambda: acts.enable(i, by=BY, caller=who)))
 
 
 def disable(call: Any) -> Any:
-    """`POST /api/disable`, confirmed: `moxi services disable ID`; a Moxi row's is
-    refused, as enable's."""
+    """`POST /api/disable`, confirmed: `moxi services disable ID`, as enable's."""
+    who = caller()
     return _confirmed(call, "disable",
-                      lambda i: acts.disable(i, by=BY, caller=approvals.PAGE))
+                      lambda i: _changing(lambda: acts.disable(i, by=BY, caller=who)))
+
+
+def _shown(body: Mapping[str, Any]) -> acts.Shown:
+    return body.get("request"), body["digest"]
+
+
+def _approval(verb: str, i: str, body: Mapping[str, Any]) -> acts.Outcome:
+    """Approve or decline on the job thread, for the person, of what the press showed;
+    the question was the press itself."""
+    act = acts.decline if verb == "decline" else acts.approve
+    return _changing(lambda: act(i, caller=approvals.PAGE_PERSON, ask=lambda *_: True,
+                                 by=BY, shown=_shown(body)))
+
+
+def _approval_route(call: Any, verb: str) -> Any:
+    if not page_person():
+        raise lb.Refused(NO_MARK)
+    body = dict(call.body)
+    return _confirmed(call, verb, lambda i: _approval(verb, i, body))
+
+
+def approve(call: Any) -> Any:
+    """`POST /api/approve`, confirmed: the operator's approval, from a page with the
+    person mark, of the row's waiting request `request` (none when absent) at `digest`,
+    as the page drew them; refused without the mark (`NO_MARK`)."""
+    return _approval_route(call, "approve")
+
+
+def decline(call: Any) -> Any:
+    """`POST /api/decline`, confirmed: the operator's decline, as approve's."""
+    return _approval_route(call, "decline")
 
 
 def _run_act(i: str, *, restart: bool) -> acts.Outcome:
     return (acts.restart if restart else acts.start)(i, by=BY)
 
 
-#: Each act `/api/act` takes: what it runs (given the row's id and the body), and
-#: `is_timer` as `_queue` reads it.
-_ACTS: dict[str, tuple[Callable[[str, Mapping[str, Any]], acts.Outcome], bool | None]] = {
-    "start": (lambda i, body: acts.start(i, by=BY), False),
-    "stop": (lambda i, body: acts.stop(i, by=BY), None),
-    "restart": (lambda i, body: acts.restart(i, by=BY), False),
-    "run": (lambda i, body: _run_act(i, restart=bool(body.get("restart"))), True),
-    "enable": (lambda i, body: acts.enable(i, by=BY, caller=approvals.PAGE), None),
-    "disable": (lambda i, body: acts.disable(i, by=BY, caller=approvals.PAGE), None),
-    "remove": (lambda i, body: acts.remove(i, by=BY), None),
+_Act = Callable[[str, Mapping[str, Any], approvals.Caller], acts.Outcome]
+
+#: Each act `/api/act` takes: what it runs (given the row's id, the body and the caller
+#: the request's mark says), and `is_timer` as `_queue` reads it.
+_ACTS: dict[str, tuple[_Act, bool | None]] = {
+    "approve": (lambda i, body, who: _approval("approve", i, body), None),
+    "decline": (lambda i, body, who: _approval("decline", i, body), None),
+    "disable": (lambda i, body, who: _changing(
+        lambda: acts.disable(i, by=BY, caller=who)), None),
+    "enable": (lambda i, body, who: _changing(
+        lambda: acts.enable(i, by=BY, caller=who)), None),
+    "remove": (lambda i, body, who: _changing(
+        lambda: acts.remove(i, by=BY, caller=who)), None),
+    "restart": (lambda i, body, who: acts.restart(i, by=BY), False),
+    "run": (lambda i, body, who: _run_act(i, restart=bool(body.get("restart"))), True),
+    "start": (lambda i, body, who: acts.start(i, by=BY), False),
+    "stop": (lambda i, body, who: acts.stop(i, by=BY), None),
 }
+#: The acts that need the person mark, refused without it before anything is queued,
+#: and whose body carries what the press showed.
+_SHOWN_ONLY = ("approve", "decline")
+#: Why an `/api/act` body's `request` or `digest` was refused.
+SHOWN_APPROVAL_ONLY = "request and digest go with approve and decline only"
+DIGEST_NEEDED = "approve and decline send the digest the page drew"
 
 
 def act(call: Any) -> Any:
@@ -797,8 +968,15 @@ def act(call: Any) -> Any:
         raise lb.Refused(RESTART_RUN_ONLY)
     if ("ends" in body or "ends_unread" in body) and name not in ("stop", "restart"):
         raise lb.Refused(ENDS_STOP_ONLY)
+    if ("request" in body or "digest" in body) and name not in _SHOWN_ONLY:
+        raise lb.Refused(SHOWN_APPROVAL_ONLY)
+    if name in _SHOWN_ONLY and not body.get("digest"):
+        raise lb.Refused(DIGEST_NEEDED)
+    who = caller()
+    if name in _SHOWN_ONLY and who.kind != approvals.PERSON_KIND:
+        raise lb.Refused(NO_MARK)
     work, is_timer = _ACTS[name]
-    return _queue(job, name, body["id"], lambda i: work(i, body), is_timer=is_timer,
+    return _queue(job, name, body["id"], lambda i: work(i, body, who), is_timer=is_timer,
                   ends=body.get("ends"), ends_unread=bool(body.get("ends_unread")))
 
 
@@ -827,8 +1005,10 @@ def not_a_full_path(word: str) -> str:
 def add(call: Any) -> Any:
     """`POST /api/add`: `moxi services add`, queued under a job id this handler mints.
     `command` adds a written row, `unit` adopts one; the fields are checked here, and
-    the name, the project and the unit by the act."""
+    the name, the project and the unit by the act. An add with enable is for the caller
+    the request's mark says, as enable's."""
     body = call.body
+    who = caller()
     name, kind = body["name"], body["kind"]
     timer, triggered = kind == "timer", kind == "triggered"
     command, unit = body.get("command"), body.get("unit")
@@ -867,7 +1047,7 @@ def add(call: Any) -> Any:
             return acts.add_written(name, argv, is_timer=timer, every=fields["every"],
                                     at=fields["at"], days=fields["days"],
                                     cwd=fields["cwd"], enable=bool(body.get("enable")),
-                                    resolve_argv=False, by=BY, caller=approvals.PAGE,
+                                    resolve_argv=False, by=BY, caller=who,
                                     **common)
     else:
         fields.update(form="adopted", unit=unit)
@@ -875,17 +1055,17 @@ def add(call: Any) -> Any:
         def work() -> acts.Outcome:
             if triggered:
                 return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
-                                        caller=approvals.PAGE, **common)
+                                        caller=who, **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
                                     every=fields["every"], at=fields["at"],
-                                    days=fields["days"], by=BY, caller=approvals.PAGE,
+                                    days=fields["days"], by=BY, caller=who,
                                     **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:
         raise _answer(exc) from None
     job = secrets.token_urlsafe(32)
-    JOBS.submit(job, "add", rows.row_id(MODULE, name), work)
+    JOBS.submit(job, "add", rows.row_id(MODULE, name), lambda: _changing(work))
     return _link(job)
 
 

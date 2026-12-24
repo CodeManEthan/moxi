@@ -28,7 +28,15 @@ the copy check and `extra_args`, the binary and, for an agent, the pace gap. The
 the mutex, it reads the config and holds again, recovers what an earlier open left,
 writes the `opening` record and starts the open's supervisor (`launch`), publishes the
 `live` record and the `open` line, and commits. An agent's second open in the same
-session reuses its browser. `repair-audit` ends every agent's open before it repairs.
+session reuses its browser after the same pace wait, and leaves the clock to the
+watch's next page. `repair-audit` ends every agent's open before it repairs.
+
+`clear` of an account hold prints the accounts signed in to the store before the
+person's yes (none for a store folder that is missing or empty; a store that can't be
+read refuses then, before the yes is asked for, naming the file, the clear again and
+retiring the profile as the way out), and after it reads the store again under the
+profile's mutex: other accounts, or a store that can't be read, refuse with nothing
+cleared and nothing pinned; else it clears the holds and pins the accounts shown.
 
 `add` checks the store is no copy of a signed-in one (`stores.copy_check`) and reads its
 accounts live, records this computer's id (`machine.read`) in the profile's `machines`,
@@ -50,6 +58,7 @@ error, 3 refused, 75 a profile's mutex was busy.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import os
@@ -462,7 +471,9 @@ def _open(args) -> int:
         if session.pid is None:
             raise Refusal(f"turns gives no process of session {session.session}, which "
                           "an agent's open lives no longer than; nothing was opened")
-        who = audit.Who(by=audit.UNKNOWN, session=session.session, harness=session.harness)
+        comms = caller.comms_name()
+        who = audit.Who(by=comms or audit.UNKNOWN, session=session.session,
+                        harness=session.harness)
     policy = settings.read_at(found)
     profile = _profile(policy, name)
     if profile.retired:
@@ -507,7 +518,7 @@ def _open(args) -> int:
     env = launch.browser_env(os.environ, agent=agent)
     command = proc.identity(os.getpid())
     owner = (records.Owner("person") if not agent else records.Owner(
-        "agent", session=session.session, harness=session.harness,
+        "agent", session=session.session, harness=session.harness, comms=comms,
         session_proc=proc.identity(session.pid)))
     if agent and owner.session_proc is None:
         raise Refusal(f"session {session.session}'s process, pid {session.pid}, has "
@@ -519,10 +530,13 @@ def _open(args) -> int:
         shut = holds.refusal(found, name)
         if shut:
             raise Refusal(f"{shut}. Nothing was opened")
+        if agent:
+            _account_check(found, name, profile.store_dir, who)
         record, _ = lock.examine(found, name)
         if (agent and record is not None and record.phase == "live"
                 and record.owner.session == session.session and lock.owner_alive(record)):
-            launch.mark_open(found, name)
+            # The gap is waited out above; the watch marks the clock at the next page,
+            # so a reuse and its first page share one gap, as a fresh open and its do.
             audit.append(found, audit.line("open", "done", who, profile=name, url=url,
                                            detail={"generation": record.generation,
                                                    "reused": True}))
@@ -543,7 +557,7 @@ def _open(args) -> int:
         try:
             supervisor = launch.start_supervisor(
                 found, name=name, generation=generation, argv=argv, env=env, owner=owner,
-                command=command, approval=who.approval)
+                command=command, approval=who.approval, url=url if agent else "")
             lock.publish(found, dataclasses.replace(opened, supervisor=supervisor))
             ready = launch.await_ready(found, name, generation, supervisor)
         except launch.LaunchFailed as exc:
@@ -568,6 +582,28 @@ def _open(args) -> int:
             launch.mark_open(found, name)
     _say_open(profile, ready.endpoint, url, reused=False)
     return codes.OK
+
+
+def _account_check(found: places.Places, name: str, store, who: audit.Who) -> None:
+    """An agent's open, under the profile's mutex: the first signed-in one pins the
+    store's accounts, and a later one whose store holds an account the pins don't name
+    holds the profile, ends an open of it and is refused."""
+    try:
+        change = stores.account_change(found, name, store)
+    except stores.StoreUnreadable as exc:
+        raise Refusal(f"profile {name}'s pinned accounts can't be read ({exc}); the person "
+                      "looks at the file. Nothing was opened") from None
+    if not change:
+        return
+    with contextlib.suppress(holds.NotLogged):
+        holds.hold(found, name, change, who)
+    now = lock.read_open(found, name)
+    if now is not None:
+        lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
+        lock.release(found, name, now.generation)
+    raise Refusal(f"profile {name} is held: {change}. The person looks at its accounts, "
+                  f"then lifts the hold with: {holds.CLEAR_COMMAND.format(name=name)}. "
+                  "Nothing was opened")
 
 
 def _pace_left(found: places.Places, name: str, gap: float) -> float:
@@ -671,23 +707,81 @@ def _clear(args) -> int:
         print(f"profile {profile.name} has no hold" + (
             " and no account to accept" if args.signed_in_by_hand else ""))
         return codes.OK
+    account_hold = any(one.reason.startswith(stores.ACCOUNT_REASON) for one in standing)
+    shown = _show_accounts(profile) if account_hold else None
     words = ["clear", profile.name] + (["--signed-in-by-hand"] if args.signed_in_by_hand
                                        else [])
     who = audit.Who.person(_gate(words))
-    if shared:
-        with lock.profile_mutex(found, profile.name):
+    cleared, pinned = (), None
+    with lock.profile_mutex(found, profile.name):
+        if shown is not None:
+            _same_accounts(profile, shown)
+        if shared:
             accepted = stores.accept(found, profile.name, shared)
             audit.append(found, audit.line("clear", "done", who, profile=profile.name,
                                            detail={"accepted": [one.gaia for one in shared]}))
+        if standing:
+            cleared = holds.clear(found, profile.name, [one.hold for one in standing], who)
+        if cleared and shown is not None:
+            pinned = stores.pin(found, profile.name, shown)
+            audit.append(found, audit.line("clear", "done", who, profile=profile.name,
+                                           detail={"pinned": [one.gaia for one in pinned]}))
+    if shared:
         print(f"accepted as signed in by hand to {profile.name}: "
               + ", ".join(one.shown() for one in shared)
               + f" ({len(accepted)} accepted in all)")
     if standing:
-        cleared = holds.clear(found, profile.name, [one.hold for one in standing], who)
         print(f"cleared {len(cleared)} hold{'' if len(cleared) == 1 else 's'} on "
               f"profile {profile.name}: "
               + "; ".join(one.reason or one.hold for one in standing))
+    if pinned is not None:
+        print(f"pinned to {profile.name}: "
+              + (", ".join(one.shown() for one in pinned) or "no account"))
     return codes.OK
+
+
+def _signed_in(profile) -> tuple[stores.Account, ...]:
+    """The accounts signed in to `profile`'s store now: none for a store that is missing
+    or empty. Refuses a store that can't be read, as a clear of an account hold then has
+    nothing to show or pin."""
+    store = stores.read(profile.store_dir)
+    if store.state == stores.NEW:
+        return ()
+    if store.state != stores.READABLE:
+        raise Refusal(f"profile {profile.name}'s store can't be read ({store.problem}), so "
+                      "the accounts a clear of its account hold pins can't be shown. Nothing "
+                      "was cleared and nothing pinned. Run the clear again once it can be "
+                      "read. A held profile opens for no one, the person included, so a "
+                      "store that stays unreadable can't be mended through it: retire the "
+                      f"profile (moxi browsers retire {profile.name}) and add a new one")
+    return tuple({one.gaia: one for one in store.accounts}.values())
+
+
+def _show_accounts(profile) -> tuple[stores.Account, ...]:
+    """Before the person's yes to a clear of an account hold: print the accounts signed in
+    to the store, which that yes pins, and return them."""
+    shown = _signed_in(profile)
+    print(f"signed in to profile {profile.name}'s store: "
+          + (", ".join(one.shown() for one in shown) or "no account")
+          + "; a clear of its account hold pins these accounts, and only these")
+    return shown
+
+
+def _same_accounts(profile, shown) -> None:
+    """After the yes, under the profile's mutex: refuse when the store no longer holds the
+    accounts shown."""
+    now = _signed_in(profile)
+    before, after = {one.gaia: one for one in shown}, {one.gaia: one for one in now}
+    if set(before) == set(after):
+        return
+    added = [after[gaia].shown() for gaia in after if gaia not in before]
+    gone = [before[gaia].shown() for gaia in before if gaia not in after]
+    differs = "; ".join(part for part in (
+        "signed in since: " + ", ".join(added) if added else "",
+        "signed out since: " + ", ".join(gone) if gone else "") if part)
+    raise Refusal(f"profile {profile.name}'s store holds other accounts than were shown "
+                  f"({differs}). Nothing was cleared and nothing pinned; run the clear "
+                  "again to be shown them")
 
 
 # -- audit and repair-audit ------------------------------------------------------------

@@ -16,6 +16,7 @@ def test_the_types_are_the_ones_a_log_holds():
         "question.asked", "question.changed", "question.answered", "question.replied",
         "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "hold.marked",
+        "stage.parked",
         "fix.added",
         "fix.back",
         "fix.grouped",
@@ -134,6 +135,11 @@ def test_a_level_set_without_a_required_field_is_refused(key):
     fields = {name: value for name, value in LEVEL_ALL.items() if name != key}
     with pytest.raises(ValueError, match=f"build.level needs {key}"):
         events.check("build.level", fields)
+
+
+def test_a_ruling_may_name_the_kind_of_its_rounds_work():
+    events.check("ruling.recorded", {"id": "C1", "record": "comms:1",
+                                     "kind": "substance", "build_kind": "work"})
 
 
 def test_a_self_start_may_name_a_kind_and_passes_without_one():

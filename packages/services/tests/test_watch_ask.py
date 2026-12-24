@@ -585,3 +585,22 @@ def test_several_rows_joined_are_mains_mail_and_nothing_is_asked(fake, site, clo
     for row in rows:
         assert ledger.waiting(row.id).code in text
     assert {m.ask_state for m in messages() if m.asks} == {store.ASK_MAIL}
+
+
+def test_a_marked_page_approve_of_the_watchs_ask_ends_it_at_the_next_pass(fake, site,
+                                                                          clock, ask,
+                                                                          teller):
+    from moxi_services import pagehandlers
+
+    row = changed_off(fake)
+    [message] = messages()
+    request = store.read_ledger().request(message.request)
+    out = pagehandlers._approval("approve", row.id,
+                                 {"request": request.id, "digest": request.digest})
+    assert out.ok, out
+    ledger = store.read_ledger()
+    assert ledger.request(message.request).end_reason == approvals.ENDED_APPROVED
+    assert ledger.standing(row.id).way == approvals.WAY_PAGE
+    assert fake.written["nightly"].enabled is False
+    a_pass()
+    assert messages()[0].ask_state == store.ASK_DONE

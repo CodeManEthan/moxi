@@ -1245,8 +1245,9 @@ def test_a_stage_on_hold_is_shown_with_whose_mark_it_is_and_its_pointer(
         page_kit.seed(page_kit.shell_home(own) / "notes")
         marking.set_hold(BUSY, "B1", held=True, record="comms:9", by="planner")
         marking.set_hold("kestrel", held=True, record="comms:4", by="planner")
-    said = ["On hold: B1 (stage's mark, record comms:9)",
-            "On hold: B2, B3, B4, B5, B6 (project's mark, record comms:4)"]
+    # B1's open build is parked by its level, and the project's mark, read first, is
+    # what is said of it.
+    said = ["On hold: B1, B2, B3, B4, B5, B6 (project's mark, record comms:4)"]
 
     held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
     expect(held).to_have_text(said)
