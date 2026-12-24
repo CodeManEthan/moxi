@@ -47,7 +47,7 @@ def fresh_feed(monkeypatch, site, fake):
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PERSON, **extra)
     assert out.ok, out
 
 
@@ -99,6 +99,11 @@ async def until_async(check, within: float = PROC_WAIT_S) -> None:
         await asyncio.sleep(0.005)
 
 
+def _own(value: dict) -> list[dict]:
+    """The rows but the approval watch's, which an approval recorded brings."""
+    return [r for r in value["rows"] if r["id"] != "services/approvals"]
+
+
 # -- the stream ---------------------------------------------------------------------------------
 
 def test_the_first_event_is_every_row_and_a_change_comes_at_the_next_tick(monkeypatch):
@@ -111,7 +116,7 @@ def test_the_first_event_is_every_row_and_a_change_comes_at_the_next_tick(monkey
             name, data = await stream.next(PROC_WAIT_S)
             assert stream.status == 200 and name == "rows"
             assert data["state"] == "up"
-            assert [(r["id"], r["state"], r["verdict"]["cause"]) for r in data["rows"]] \
+            assert [(r["id"], r["state"], r["verdict"]["cause"]) for r in _own(data)] \
                 == [("services/web", "active", "running"), ALERTS]
             await asyncio.to_thread(acts.stop, "web")
             # Every event up to the one that reads the stop; none may judge the row
@@ -119,7 +124,7 @@ def test_the_first_event_is_every_row_and_a_change_comes_at_the_next_tick(monkey
             deadline = time.monotonic() + PROC_WAIT_S
             while True:
                 _, data = await stream.next(max(deadline - time.monotonic(), 0.01))
-                seen = [(r["id"], r["state"], r["verdict"]["cause"]) for r in data["rows"]]
+                seen = [(r["id"], r["state"], r["verdict"]["cause"]) for r in _own(data)]
                 assert all(cause != "not-running" for _, _, cause in seen), seen
                 if seen == [("services/web", "inactive", "stopped"), ALERTS]:
                     break
@@ -401,7 +406,7 @@ def test_a_gather_while_an_act_holds_the_core_lock_past_the_wait_shows_the_last_
     monkeypatch.setattr(pagehandlers, "ROWS_WAIT_S", 0.2)
     a_daemon(enable=True)
     last = pagehandlers.gather()
-    assert [(r["id"], r["state"]) for r in last["rows"]] == [("services/web", "active"),
+    assert [(r["id"], r["state"]) for r in _own(last)] == [("services/web", "active"),
                                                               ALERTS[:2]]
     with an_act_holding_the_core_lock():
         # What the act did shows only once it lets the lock go.
@@ -411,7 +416,7 @@ def test_a_gather_while_an_act_holds_the_core_lock_past_the_wait_shows_the_last_
         assert pagehandlers.gather() == last
         assert time.perf_counter() - began >= 0.2
     after = pagehandlers.gather()
-    assert [(r["id"], r["state"]) for r in after["rows"]] == [("services/web", "inactive"),
+    assert [(r["id"], r["state"]) for r in _own(after)] == [("services/web", "inactive"),
                                                                ALERTS[:2]]
 
 

@@ -10,16 +10,20 @@
 
 import type { Row } from "./feed.ts";
 import { named } from "./list-model.ts";
+import type { Approve } from "./opened-model.ts";
 
 /** An act as `/api/act` names it, and the two a timer's foot tucks away. */
-export type ActName = "start" | "stop" | "restart" | "run" | "rerun" | "stop-run" | "enable" | "disable" | "remove";
+export type ActName = "start" | "stop" | "restart" | "run" | "rerun" | "stop-run" | "enable" | "disable" | "remove"
+  | "approve" | "decline";
 
 /** One act a row offers. */
 export interface Act {
   name: ActName;
   label: string;
-  /** `/api/act`'s body, less the job the page mints per press. */
-  body: { act: string; id: string; restart?: boolean };
+  /** `/api/act`'s body, less the job the page mints per press. An approve's or decline's
+   * carries the waiting request's id the page drew (none when none waited) and the
+   * digest. */
+  body: { act: string; id: string; restart?: boolean; request?: string; digest?: string };
   /** Tucked and dim in a timer's foot. */
   tucked: boolean;
   /** Drawn in the warning colour: the slots server's Stop and Restart while its last read
@@ -41,7 +45,7 @@ export const SPENDS = " · spends usage";
 
 const LABELS: Record<ActName, string> = {
   start: "Start", stop: "Stop", restart: "Restart", run: "Run now", rerun: "Run again", "stop-run": "Stop run",
-  enable: "Turn on", disable: "Turn off", remove: "Remove",
+  enable: "Turn on", disable: "Turn off", remove: "Remove", approve: "Approve", decline: "Decline",
 };
 
 function act(row: Row, name: ActName, tucked = false): Act {
@@ -121,6 +125,23 @@ export function actsOf(row: Row): { closed: Act | null; foot: Act[] } {
   return { closed: closed !== null && keep(closed) ? act(row, closed) : null, foot };
 }
 
+/** Approve and Decline of the block `/api/row` gave the opened row, each sending the
+ * waiting request's id it drew, when one waited, and the digest; none when there is no
+ * block to approve (no person mark, nothing to approve, a block not shown whole). */
+export function approvalActs(row: Row, approve: Approve | null): Act[] {
+  if (row.approval === null || approve === null || approve.block === null || approve.digest === null) return [];
+  return (["approve", "decline"] as const).map((name) => {
+    const a = act(row, name);
+    if (approve.request !== null) a.body.request = approve.request;
+    a.body.digest = approve.digest!;
+    return a;
+  });
+}
+
+/** What the page says once an Approve is done on a row that is off: approving turned
+ * nothing on. */
+export const APPROVED_OFF = "Approved. That turns nothing on: Turn on turns it on.";
+
 /** The acts the phone offers: none with phone acts off; with them on, the desk's but
  * Remove (Add and Adopt are the panel's, which the phone never has). */
 export function phoneActs(row: Row, actsOn: boolean): { closed: Act | null; foot: Act[] } {
@@ -135,10 +156,12 @@ export function phoneActs(row: Row, actsOn: boolean): { closed: Act | null; foot
 export function phoneRoute(a: Act, sends: Sends = {}): { path: string; body: Record<string, unknown> } {
   const body: Record<string, unknown> = { id: a.body.id };
   if (a.body.restart) body.restart = true;
+  if (a.body.request !== undefined) body.request = a.body.request;
+  if (a.body.digest !== undefined) body.digest = a.body.digest;
   if (a.body.act === "stop" || a.body.act === "restart") Object.assign(body, sends);
   const paths: Record<string, string> = {
     start: "api/start", stop: "api/stop", restart: "api/restart", run: "api/run", enable: "api/enable",
-    disable: "api/disable",
+    disable: "api/disable", approve: "api/approve", decline: "api/decline",
   };
   return { path: paths[a.body.act], body };
 }
@@ -284,6 +307,9 @@ export function removeConfirm(row: Row): Confirm {
   return { ask: `Remove ${row.name}?`, lines, command, go: "Remove", keep: "Keep it", warn: false, sends: {} };
 }
 
+/** Under Approve's line in the phone's sheet. */
+export const APPROVE_SHEET = "This approves what the row shows, as it is now, and turns nothing on.";
+
 /** The phone's sheet for an act: the desk's confirm without its redacted words, else
  * `<Act> <name>.`; ui's shell's Restart says it reloads the page. */
 export function phoneSheet(row: Row, a: Act, ends: Ends | null): string[] {
@@ -294,6 +320,7 @@ export function phoneSheet(row: Row, a: Act, ends: Ends | null): string[] {
     if (confirm !== null) return [confirm.ask, ...confirm.lines.map((l) => (l.label ? `${l.label}: ${l.text}` : l.text))];
   }
   const line = `${LABELS[a.name]} ${row.name}.`;
+  if (a.name === "approve") return [line, APPROVE_SHEET];
   return row.id === SHELL && a.name === "restart" ? [line, SHELL_RESTART] : [line];
 }
 
@@ -308,6 +335,8 @@ export function runningFact(a: Act): string {
     case "run": return "running now";
     case "enable": return "turning on";
     case "disable": return "turning off";
+    case "approve": return "approving";
+    case "decline": return "declining";
     default: return "removing";
   }
 }
@@ -318,6 +347,11 @@ export function runningFact(a: Act): string {
 export function jobSaid(a: Act, state: string): { heavy: string; again: string | null; reread: boolean } | null {
   if (state === "done" || state === "running") return null;
   if (state === "unknown") return { heavy: "It may have been done.", again: null, reread: true };
+  // A press approves only the block drawn when it was pressed: once refused, the row is
+  // read and drawn again, and its new block brings its own Approve.
+  if (a.name === "approve" || a.name === "decline") {
+    return { heavy: `${a.name === "approve" ? "Not approved" : "Not declined"}.`, again: null, reread: true };
+  }
   const again = a.name === "start" ? "Start again" : a.label;
   return { heavy: state === "refused" ? "Not done." : `${a.label} did not hold.`, again, reread: false };
 }

@@ -471,6 +471,21 @@ first while one fails, and its `Services` link opens this page filtered to the p
   projects list. Every text that carries the supervisor's or a command's words is
   redacted on the way out, and a store that can't be read is named on the phone without
   its path.
+- **Approving on the page.** An opened timer's or daemon's row shows its approval, in
+  its `Approval` line: waiting, approved, running without approval, declined, changed or
+  ended. A page opened with `moxi ui open` at your own terminal carries your person mark.
+  On it, an opened row that can be approved shows the block you are asked for, whole,
+  with its code and `Approve` and `Decline`; Approve records an approval of exactly that
+  block and turns nothing on, and `Turn on` then turns the row on. If the request was
+  replaced or what the row runs changed since the page drew it, nothing is approved and
+  the row is drawn again. A block too long to show whole has no Approve: the row gives
+  the `moxi services approve` command for your terminal. `Turn on`, and an add with
+  "Turn it on now", turn the row on and record your approval. A page without the mark,
+  such as one an agent's session opened, says so in the row and can't approve or
+  decline; its `Turn on` asks for your approval as an agent's would, its `Turn off` only
+  pauses an approval, and removing an approved row tells you. **A paired phone with your
+  mark shows the whole command line of the block it approves**, though the phone sees
+  no command line elsewhere: a yes must be to the block as it is.
 
 ## Uninstalling
 

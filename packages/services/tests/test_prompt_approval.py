@@ -402,7 +402,7 @@ def test_a_step_six_store_migrates_keeping_its_approvals(store_path):
     before = store.read_ledger().approvals
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 10
     conn.close()
     after = store.read_ledger().approvals
     assert after == before and after[0].block == "b" and after[0].units == '{"u": "v"}'
