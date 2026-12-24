@@ -28,6 +28,12 @@ test("the number is the list: every item at needs 20, a line with no items as on
   assert.deepEqual(count.failing, [{ key: "health", words: "1 check failing", opens: true, page: "/m/health/" }]);
 });
 
+test("a section's failing words never open it, since it stands on the page already", () => {
+  const detail = { parts: [{ text: "1 lane down", heavy: true }], needs: 30, opens: true };
+  assert.equal(countOf([sender("health", detail)]).failing[0].opens, true);
+  assert.equal(countOf([sender("agents", detail, { section: true })]).failing[0].opens, false);
+});
+
 test("needs 30 and 40 are never counted, as a report's needs or an item's", () => {
   for (const needs of [30, 39, 40, 50]) {
     assert.deepEqual(countedItems(sender("x", { parts: [{ text: "line" }], needs })), []);

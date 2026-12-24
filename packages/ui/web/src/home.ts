@@ -43,7 +43,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
 
 import "./home-count.ts";
-import { countOf } from "./home-count-model.ts";
+import { countOf, failingAt } from "./home-count-model.ts";
 import type { Sender } from "./home-count-model.ts";
 import { anyNeeds, HALF_DESK_PX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows,
          SIDE_FROM_PX, sideMargin } from "./home-model.ts";
@@ -133,6 +133,7 @@ export class UiHome extends LitElement {
     :host([desk]) { max-width: 1120px; padding: 32px 0 48px; }
     .part { display: block; margin-top: 28px; }
     .spot.desk { min-height: 0; }
+    :host([desk]) .seat { padding: 0 0 10px; margin-bottom: 18px; }
     [hidden] { display: none; }
     @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
       :host { margin-left: var(${unsafeCSS(SIDE_MARGIN)}, auto); }
@@ -333,7 +334,9 @@ export class UiHome extends LitElement {
     row.report = readReport(detail);
     this.#handFacts();
     // A component that holds itself open, or no longer opens, is closed once it lets go.
-    if (row.report === null || !row.report.opens || row.report.open) row.clicked = false;
+    // On the desk one whose failing words are gone is closed too: it never opens unasked.
+    if (row.report === null || !row.report.opens || row.report.open
+        || (this.#isDesk() && !failingAt(row.report.needs))) row.clicked = false;
     if (row.as === "row") this.#show(row);
     this.requestUpdate();
   }
@@ -408,8 +411,9 @@ export class UiHome extends LitElement {
       ? `/m/${module}/${module === "ui" ? "modules" : ""}` : null);
     return [
       ...this.rows.map((row) => ({ key: row.key, title: row.title, order: row.order, page: page(row.module),
-                                   tools: row.as === "tools", failed: row.failed, report: row.report })),
-      ...this.#refused.map((item) => ({ key: item.key, title: item.title, order: Infinity, page: null, tools: false,
+                                   tools: row.as === "tools", section: row.as !== "row", failed: row.failed,
+                                   report: row.report })),
+      ...this.#refused.map((item) => ({ key: item.key, title: item.title, order: Infinity, page: null, tools: false, section: false,
                                         failed: true, report: null })),
     ];
   }

@@ -901,6 +901,51 @@ def test_the_number_is_the_list_and_also_stands_at_its_end(desk_shell, ui_contex
     expect(needs).to_have_count(0)
 
 
+def test_the_open_list_is_closed_once_the_count_was_at_none(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    mail = {"parts": [{"text": "Mail for 2 names", "heavy": True}], "needs": 20}
+    _say(page, "row-one", mail)
+    button = home.get_by_role("button", name="1 needs you")
+    button.click()
+    expect(home.get_by_test_id("needs")).to_be_visible()
+    _say(page, "row-one", None)
+    expect(button).to_have_count(0)
+    _say(page, "row-one", mail)
+    expect(button).to_have_attribute("aria-expanded", "false")
+    expect(home.get_by_test_id("needs")).to_have_count(0)
+
+
+def test_failing_words_open_a_row_under_the_line_and_leave_a_section_where_it_stands(desk_shell, ui_contexts):
+    page = _desk(desk_shell, ui_contexts)
+    home = _home(page)
+    _say(page, "row-one", {"parts": [{"text": "3 checks failing", "heavy": True}], "needs": 30, "opens": True})
+    _say(page, "agents", {"parts": [{"text": "1 agent down", "heavy": True}], "needs": 30, "opens": True})
+    row, words = home.locator("moxi-fixture-row-one"), home.get_by_role("button", name="3 checks failing")
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    words.click()
+    expect(words).to_have_attribute("aria-expanded", "true")
+    expect(row).to_be_visible()
+    count = home.locator("moxi-ui-home-count").bounding_box()
+    assert count["y"] < row.bounding_box()["y"] < count["y"] + count["height"]
+    words.click()
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    # Open when the failure ends, it is closed when the next one comes.
+    words.click()
+    expect(row).to_be_visible()
+    _say(page, "row-one", {"parts": [{"text": "all good"}], "opens": True})
+    expect(words).to_have_count(0)
+    _say(page, "row-one", {"parts": [{"text": "3 checks failing", "heavy": True}], "needs": 30, "opens": True})
+    expect(words).to_have_attribute("aria-expanded", "false")
+    expect(row).to_be_hidden()
+    # A section's words are a link to its module's page, or plain words with no page.
+    expect(home.get_by_role("button", name="1 agent down")).to_have_count(0)
+    expect(_count(page)).to_contain_text("1 agent down")
+    expect(home.locator("[data-section=agents]").get_by_text("Inside agents")).to_be_visible()
+
+
 def test_unread_is_said_until_a_good_report_and_a_silent_component_is_never_named(desk_shell, ui_contexts):
     page = _desk(desk_shell, ui_contexts)
     _say(page, "tools", {"parts": [], "unread": True})

@@ -29,6 +29,9 @@ export interface Sender {
   /** Whether it is a component of the `tools` section, whose figures are the running
    * sessions and the jobs. */
   tools: boolean;
+  /** Whether it is a section's component, which stands on the page already: its failing
+   * words lead to its module's page and never open it under the line. */
+  section: boolean;
   /** Its script did not load, or the shell refused it. */
   failed: boolean;
   report: RowReport | null;
@@ -79,6 +82,11 @@ function counted(needs: number): boolean {
   return needs > 0 && needs < FAILING_FROM;
 }
 
+/** Whether a report at `needs` gives the line failing words. */
+export function failingAt(needs: number): boolean {
+  return needs >= FAILING_FROM && needs < NOTES_FROM;
+}
+
 /** The items a report gives the count: its own at a counted `needs`, or with none at all,
  * one made from its line while the report's `needs` is counted. */
 export function countedItems(sender: Sender): RowItem[] {
@@ -122,9 +130,9 @@ export function countOf(senders: readonly Sender[]): Count {
     }
     const items = countedItems(sender);
     if (items.length > 0) groups.push({ key: sender.key, title: sender.title, page: sender.page, items });
-    if (report.needs >= FAILING_FROM && report.needs < NOTES_FROM) {
+    if (failingAt(report.needs)) {
       const words = failingWords(report);
-      if (words !== "") failing.push({ key: sender.key, words, opens: report.opens, page: sender.page });
+      if (words !== "") failing.push({ key: sender.key, words, opens: report.opens && !sender.section, page: sender.page });
     }
     if (report.also !== null) also.push(report.also);
   }

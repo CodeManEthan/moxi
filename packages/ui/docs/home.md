@@ -304,8 +304,9 @@ From the top, at most 1120 px wide:
     under the line, and a second click closes them. The list is closed when the page opens.
   - *Jobs* are the `tools` components' count figures that name no harness, as
     `value label`, leaving out those at 0.
-  - *Failing words* come from a report at `needs` 30 to 39. When the component opens, a
-    click shows it under the line; else they link to its module's page.
+  - *Failing words* come from a report at `needs` 30 to 39. When a row's component opens, a
+    click shows it under the line and a second click hides it; else they link to its
+    module's page. A section's component stands on the page already, so its words link too.
   - *couldn't read X* names each row or section component the shell refused, whose script
     did not load, or whose last report says `unread`, with a link to the Modules page. A
     component that has sent nothing is not named: no report means nothing to report.
