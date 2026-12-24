@@ -26,10 +26,12 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   by its `path`, and `Grep` and `Glob` as Claude Code's.
 - Muse's `read_file` by its `path`, and `search` by each of its `paths` (or a `path`), or
   the call's working directory when it names none.
-- Grok's, in the tool sets its agent type picks: `read_file` and `hashline_read` by their
-  `target_file` and `Read` by its `path`; `grep`, `hashline_grep`, `Grep` and `grep_files`
-  by their `path`, and `list_dir` and `Glob` by their `target_directory`, or the call's
-  working directory when they name none (a `glob` or `include` filters names and is not
+- Grok's, in the tool sets its agent type picks: `read_file` by its `target_file` and by
+  the codex set's `file_path`, `hashline_read` by its `target_file` and `Read` by its
+  `path`; `grep`, `hashline_grep`, `Grep` and `grep_files` by their `path`, `list_dir` by
+  its `target_directory` and by the codex set's `dir_path`, and `Glob` by its
+  `target_directory`, or the call's working directory when they name none (a call that
+  names both of its fields is read by both, a `glob` or `include` filters names and is not
   joined, and a `Glob`'s `glob_pattern` is joined to its folder up to its first wildcard).
   A set that brings other names is not judged by them.
 - Antigravity's `read_file` by its `Path`. One with no `Path` that can be read (missing,
@@ -558,26 +560,30 @@ def _muse_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | Non
 def _grok_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None
                 ) -> Iterator[tuple[str, str, bool]]:
     """What a Grok call of a tool that is no shell names, in the tool sets Grok's agent
-    type picks: `read_file` and `hashline_read` their `target_file` and `Read` its `path`;
-    `grep`, `hashline_grep`, `Grep` and `grep_files` their `path`, and `list_dir` and `Glob`
-    their `target_directory`, or the working directory when they name none. A `Glob`'s
-    `glob_pattern` is also joined to that, up to its first wildcard, since Grok searches
-    for it at any depth below. A `glob` or `include` filters names and is not joined."""
+    type picks: `read_file` its `target_file` and its `file_path`, `hashline_read` its
+    `target_file` and `Read` its `path`; `grep`, `hashline_grep`, `Grep` and `grep_files`
+    their `path`, `list_dir` its `target_directory` and its `dir_path`, and `Glob` its
+    `target_directory`, or the working directory when they name none. A call that names
+    both of its fields is read by both. A `Glob`'s `glob_pattern` is also joined to its
+    folder, up to its first wildcard, since Grok searches for it at any depth below. A
+    `glob` or `include` filters names and is not joined."""
     if tool in _GROK_READS:
         key, what = _GROK_READS[tool]
-        path = _path(tool_input.get(key), cwd, home)
-        if path is not None:
-            yield what, path, False
+        for field in (key, *_GROK_CODEX_FIELDS.get(tool, ())):
+            path = _path(tool_input.get(field), cwd, home)
+            if path is not None:
+                yield what, path, False
     elif tool in _GROK_SEARCHES or tool in _GROK_SET_SEARCHES:
         key, what = _GROK_SEARCHES.get(tool) or _GROK_SET_SEARCHES[tool]
-        given = tool_input.get(key)
-        path = _path(given, cwd, home) if given else cwd
-        if path is not None:
-            yield what, path, True
-        pattern = tool_input.get("glob_pattern") if tool == "Glob" else None
-        joined = _path(pattern, path, home) if pattern else None
-        if joined is not None and joined != path:
-            yield what, joined, True
+        fields = (key, *_GROK_CODEX_FIELDS.get(tool, ()))
+        named = [tool_input[field] for field in fields if tool_input.get(field)]
+        for path in [_path(given, cwd, home) for given in named] if named else [cwd]:
+            if path is not None:
+                yield what, path, True
+            pattern = tool_input.get("glob_pattern") if tool == "Glob" else None
+            joined = _path(pattern, path, home) if pattern else None
+            if joined is not None and joined != path:
+                yield what, joined, True
 
 
 #: Grok's tools that read the one file they name: the key of its path and what a refusal
@@ -597,6 +603,11 @@ _GROK_SET_SEARCHES = {"Glob": ("target_directory", "this Glob searches"),
                       "Grep": ("path", "this Grep searches"),
                       "grep_files": ("path", "this grep_files searches"),
                       "hashline_grep": ("path", "this hashline_grep searches")}
+#: The other field each of these takes in the codex set, read as well as its own: that
+#: set's `read_file` names its file by `file_path` and its `list_dir` its folder by
+#: `dir_path`. The strict reading reads only the fields above.
+_GROK_CODEX_FIELDS = {"list_dir": ("dir_path",),
+                      "read_file": ("file_path",)}
 
 
 class _NoPath(ValueError):

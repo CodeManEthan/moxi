@@ -132,6 +132,54 @@ def test_the_other_sets_reads_are_judged_by_their_own_field(spots, tool, key):
     assert refusal(spots, "grok", tool, {key: str(spots["top"])}) is None
 
 
+def test_the_codex_sets_read_file_is_judged_by_its_file_path_too(spots):
+    t = spots["grok"] / "s1" / TRANSCRIPT
+    beside = str(spots["work"] / "a.py")
+    assert_refused(refusal(spots, "grok", "read_file", {"file_path": str(t)}),
+                   "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", "read_file", {"file_path": TRANSCRIPT},
+                           cwd=spots["grok"] / "s1"), "grok", spots["grok"])
+    assert refusal(spots, "grok", "read_file", {"file_path": "src/a.py"}) is None
+    assert refusal(spots, "grok", "read_file", {"file_path": beside}) is None
+    assert refusal(spots, "grok", "read_file", {"file_path": str(spots["top"])}) is None
+    # A call that names both fields is read by both.
+    for both in ({"target_file": beside, "file_path": str(t)},
+                 {"target_file": str(t), "file_path": beside}):
+        assert_refused(refusal(spots, "grok", "read_file", both), "grok", spots["grok"])
+    assert refusal(spots, "grok", "read_file",
+                   {"target_file": beside, "file_path": "src/a.py"}) is None
+    got = make("grok", "read_file", {"file_path": str(t)}, cwd=spots["work"])
+    assert readguard.named_under(got, [str(spots["grok"])]) == (str(spots["grok"]),)
+
+
+def test_the_codex_sets_list_dir_is_judged_by_its_dir_path_too(spots):
+    for given in (str(spots["grok"]), str(spots["grok"] / "s1")):
+        assert_refused(refusal(spots, "grok", "list_dir", {"dir_path": given}),
+                       "grok", spots["grok"])
+    assert_refused(refusal(spots, "grok", "list_dir", {"dir_path": "s1"}, cwd=spots["grok"]),
+                   "grok", spots["grok"])
+    assert refusal(spots, "grok", "list_dir", {"dir_path": "src"}) is None
+    assert refusal(spots, "grok", "list_dir", {"dir_path": str(spots["work"])}) is None
+    assert refusal(spots, "grok", "list_dir", {"dir_path": str(spots["top"])}) is None
+    # A call that names both fields is read by both, and the working directory only when
+    # it names neither.
+    work = str(spots["work"])
+    for both in ({"target_directory": work, "dir_path": str(spots["grok"])},
+                 {"target_directory": str(spots["grok"]), "dir_path": work}):
+        assert_refused(refusal(spots, "grok", "list_dir", both), "grok", spots["grok"])
+    assert refusal(spots, "grok", "list_dir", {"target_directory": work,
+                                               "dir_path": str(spots["work"] / "src")},
+                   cwd=spots["grok"]) is None
+    assert refusal(spots, "grok", "list_dir", {"dir_path": work}, cwd=spots["grok"]) is None
+    for neither in ({}, {"dir_path": ""}, {"target_directory": "", "dir_path": ""}):
+        assert_refused(refusal(spots, "grok", "list_dir", neither, cwd=spots["grok"]),
+                       "grok", spots["grok"])
+        assert refusal(spots, "grok", "list_dir", neither, cwd=spots["work"]) is None
+    got = make("grok", "list_dir", {"dir_path": str(spots["top"])}, cwd=spots["work"])
+    assert readguard.named_under(got, [str(spots["grok"])], reach=True) == (
+        str(spots["grok"]),)
+
+
 SET_SEARCHES = (("Grep", "path"), ("hashline_grep", "path"), ("grep_files", "path"),
                 ("Glob", "target_directory"))
 

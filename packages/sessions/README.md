@@ -1131,12 +1131,16 @@ command. The tool sets Grok's agent type can pick bring other names, judged the 
 `Read` by its `path` and `hashline_read` by its `target_file`; `Grep`, `hashline_grep` and
 `grep_files` by their `path` and `Glob` by its `target_directory` (each by the working
 directory when it names none), a `Glob`'s `glob_pattern` joined to that up to its first
-wildcard; and `Shell` by its command, in the folder its `working_directory` names. A set
-that brings names not listed here is not judged by them. Antigravity's `read_file` is judged by its `Path` and its `run_command` by its
-command. Grok's and Antigravity's shell tools are read as sh, and as PowerShell too on
-Windows, since their names don't say which shell runs them. An Antigravity `read_file`
-with no `Path` that can be read can't be checked: the judge raises, and the call runs
-with the line below. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+wildcard; and `Shell` by its command, in the folder its `working_directory` names. The
+codex set's `read_file` names its file by `file_path` and its `list_dir` its folder by
+`dir_path`, and each is judged by that field as well as by its own: a call that names
+both is judged by both, and a `list_dir` by the working directory only when it names
+neither. A set that brings names not listed here is not judged by them. Antigravity's
+`read_file` is judged by its `Path` and its `run_command` by its command. Grok's and
+Antigravity's shell tools are read as sh, and as PowerShell too on Windows, since their
+names don't say which shell runs them. An Antigravity `read_file` with no `Path` that can
+be read can't be checked: the judge raises, and the call runs with the line below. Pi's
+tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
 when they name none), each path read as Pi reads it by the core's Pi path reader (a
 leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or

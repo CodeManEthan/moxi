@@ -7,9 +7,12 @@
   `hashline_grep` and `grep_files` (their `path`) and `Glob` (its `target_directory`, its
   `glob_pattern` joined up to its first wildcard), each search by the working directory
   when it names none, and `Shell` by its command, in the folder its `working_directory`
-  names, read as sh and as PowerShell too on Windows. `named_under` reads them the same
-  way; its strict reading takes `Shell` as a shell tool and the others by their input. A
-  tool set that brings other names is not judged by them.
+  names, read as sh and as PowerShell too on Windows. The codex set's `read_file` is
+  judged by its `file_path` and its `list_dir` by its `dir_path` as well as by their own
+  fields, a call that names both by both. `named_under` reads them the same way; its
+  strict reading takes `Shell` as a shell tool, the other sets' new names by their input,
+  and `read_file` and `list_dir` by their own fields only. A tool set that brings other
+  names is not judged by them.
 - A press on a level in a session page's `Levels` row, such as Background's `Shown`,
   still counts when the dock grows over it before the press comes up, as a button's or a
   link's press already did: the page picks the level if the pointer came up inside the
