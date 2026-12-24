@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -435,6 +436,40 @@ def test_a_push_cut_at_its_time_limit_is_tried_again_and_its_arrival_found(
     commits = {one["push_commit"] for one in events(one_try.path, cloud_send.SENDING)}
     assert (again.outcome, commits) == ("started", {head(one_try)})
     assert [one["verb"] for one in seen].count("push") == 1
+
+
+def test_a_push_past_its_limit_gives_the_command(one_try, start_set, monkeypatch):
+    start_set(push_env={"PUSH_WORD": "said"})
+
+    def cut(n, run):
+        raise subprocess.TimeoutExpired(["git", "push"], checking.PUSH_TIMEOUT_S)
+
+    pushes(monkeypatch, cut)
+
+    done = one_try.send()
+    assert (done.outcome, done.later) == ("refused", True)
+    lead, _, command = done.why.partition(
+        "; push it once by hand, which has no time limit, with PUSH_WORD set as "
+        "cloud_check.push_env gives it: ")
+    assert lead.endswith("ran past 300 s") and "said" not in command
+    assert command.startswith(f"git -C {checking._pasted(str(one_try.tree.root))} push ")
+    monkeypatch.undo()
+    ran = subprocess.run(command, shell=True, check=False, capture_output=True,
+                         env={**os.environ, "PUSH_WORD": "said"})
+    assert ran.returncode == 0, ran.stderr
+    [sending] = events(one_try.path, cloud_send.SENDING)
+    assert head(one_try) == sending["push_commit"]
+
+
+def test_a_refused_push_s_record_keeps_the_hook_s_line(one_try, monkeypatch):
+    said = ("checking 1,200 commits for origin; " + "this can take minutes. " * 20
+            + "\nchecked 200 of 1,200 commits\nrepo: a made-up gate refused the push\n")
+    pushes(monkeypatch, lambda n, run: failed(said))
+
+    one_try.send()
+
+    why = events(one_try.path, cloud_send.SENT)[0]["why"]
+    assert why.startswith("git or a hook refused the push: repo: a made-up gate refused")
 
 
 def test_a_branch_someone_else_pushed_meanwhile_starts_nothing(one_try, monkeypatch):

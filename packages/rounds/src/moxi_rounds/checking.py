@@ -3659,6 +3659,59 @@ def _git_out(found: _Look, argv: list[str]) -> str | None:
     return (done.stdout or b"").decode(errors="replace")
 
 
+#: The way on for a push of rounds' own that ran past its time limit.
+BY_HAND = "push it once by hand, which has no time limit"
+
+
+def _pasted(word: str) -> str:
+    """`word` as one word of a command a person pastes on this system: by repo's
+    `quote_arg` where the optional repo link loads, else in double quotes on Windows
+    (`subprocess.list2cmdline`) and by `shlex.quote` elsewhere."""
+    from moxi import modules
+
+    found = modules.load("repo", interface=1)
+    quote = getattr(found.api, "quote_arg", None) if found.ok else None
+    if quote is not None:
+        return str(quote(word))
+    if os.name == "nt":
+        return subprocess.list2cmdline([word])
+    return shlex.quote(word)
+
+
+def by_hand(repo_dir: Path | str, argv: Sequence[str], *, env_names: Sequence[str] = (),
+            env_from: str = "") -> str:
+    """The words that send a push which ran past its time limit once by hand: `argv`
+    (`git push ...`) as one command for this system, run in the repo at `repo_dir` by
+    `git -C`, each word quoted to be pasted as it stands. `env_names` are variables the
+    push had set, as the setting `env_from` gives them, named without their values."""
+    words = [argv[0], "-C", os.fspath(repo_dir), *argv[1:]]
+    command = " ".join(_pasted(str(word)) for word in words)
+    named = ""
+    if env_names:
+        listed = sorted(env_names)
+        named = (f", with {', '.join(listed[:-1])} and {listed[-1]} set as {env_from} gives "
+                 "them" if len(listed) > 1 else f", with {listed[0]} set as {env_from} gives it")
+    return f"{BY_HAND}{named}: {command}"
+
+
+def repo_line_first(said: str) -> str:
+    """A refused push's words with the first line a git hook piece wrote (`repo: ...`)
+    moved to the front, so a shortened quote keeps the refusal rather than a line of
+    progress; as they are when no line starts so."""
+    lines = said.splitlines()
+    at = next((n for n, line in enumerate(lines) if line.strip().startswith("repo:")), None)
+    if at is None:
+        return said
+    return "\n".join([lines[at], *lines[:at], *lines[at + 1:]])
+
+
+def refusal_line(said: object) -> str | None:
+    """The one line that quotes a refused push: its first `repo:` line, else its first
+    line that isn't blank; None when it has none."""
+    text = repo_line_first(str(said or ""))
+    return next((line.strip() for line in text.splitlines() if line.strip()), None)
+
+
 def _at_tip(found: _Look, remote: str, name: str) -> bool:
     """Whether the remote's branch `name` is already at the tip at every URL `git push`
     sends to: each push URL `git remote get-url --push --all` lists is read with
@@ -3701,7 +3754,8 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
                         cwd=found.worktree)
     except subprocess.TimeoutExpired:
         raise Refused([Unmet(f"{shlex.join(argv)} ran past {PUSH_TIMEOUT_S:g} s, so CI "
-                             "was not read and nothing is recorded", again)]) from None
+                             "was not read and nothing is recorded",
+                             f"{by_hand(found.worktree, argv)}; then {again}")]) from None
     if done.returncode == 0:
         return ref, False
     said = (done.stderr or b"").decode(errors="replace").strip()
@@ -4555,6 +4609,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "BY_CI",
            "BY_CLOUD",
+           "BY_HAND",
            "HERE",
            "MAIN",
            "ReadAgain",
@@ -4562,6 +4617,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "as_written",
            "by_ci",
            "by_cloud",
+           "by_hand",
            "checked_elsewhere",
            "decides",
            "deciding",
@@ -4573,6 +4629,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "moved_since",
            "newest_by_ci",
            "place_of",
+           "refusal_line",
+           "repo_line_first",
            "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",

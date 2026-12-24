@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The record of a push that ran out of 32 minutes gives the command to push once by
+  hand.
 - The committer no longer stops on a tracked folder replaced by a link, or on a pass with
   tens of thousands of new files. Tracked paths under a folder that is now a link (or a
   junction) leave the pass's index, with nothing on disk touched or followed, so the

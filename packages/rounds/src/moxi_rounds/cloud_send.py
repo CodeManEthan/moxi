@@ -539,7 +539,9 @@ def push(cwd: Path, *, remote: str, commit: str, branch: str,
          push_env: Mapping[str, str]) -> Answer | None:
     """Push `commit` to `branch` on `remote` from the repo at `cwd`, and nothing else
     whatever git's config says, never forced and through the repo's hooks, `push_env` set
-    for the push alone. None when the remote's branch is at `commit`, else the refusal."""
+    for the push alone. None when the remote's branch is at `commit`, else the refusal:
+    one that ran past `checking.PUSH_TIMEOUT_S` says how to push it once by hand, naming
+    the variables of `push_env` but not their values, and a hook's refusal stands first."""
     argv = ["git", "push", "--no-follow-tags", "--no-recurse-submodules", remote,
             f"{commit}:refs/heads/{branch}"]
     said = ""
@@ -548,14 +550,17 @@ def push(cwd: Path, *, remote: str, commit: str, branch: str,
             done = proc.run(argv, timeout_s=checking.PUSH_TIMEOUT_S,
                             env={**gitreads.git_env(), **push_env}, cwd=cwd, stdin_data=b"")
         except subprocess.TimeoutExpired:
+            way = checking.by_hand(cwd, argv, env_names=list(push_env),
+                                   env_from="cloud_check.push_env")
             return Answer(REFUSED, why=f"{shlex.join(argv)} ran past "
-                          f"{checking.PUSH_TIMEOUT_S:g} s", later=True)
+                          f"{checking.PUSH_TIMEOUT_S:g} s; {way}", later=True)
         except OSError as exc:
             return Answer(REFUSED, why=_line(f"{shlex.join(argv)} could not run: {exc}"),
                           fix="install git, or put it on PATH")
         if done.returncode == 0:
             return None
-        said = _line(done.stderr.decode(errors="replace")) or f"exit {done.returncode}"
+        said = (_line(checking.repo_line_first(done.stderr.decode(errors="replace")))
+                or f"exit {done.returncode}")
         try:
             head = remote_head(cwd, remote=remote, branch=branch)
         except cloud_check.ReadFailed as exc:
