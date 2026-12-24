@@ -1789,7 +1789,7 @@ def test_without_the_switch_nothing_is_kept_on_disk(repo):
     b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": null}',
     b'{"schema": 1, "heads": {}, "baselines": {}, "crossing": ["a", 1, "m", null]}',
     b"[" * 100_000,
-])
+], ids=range(11))
 def test_a_damaged_file_counts_as_none_and_the_switch_starts_again(repo, caplog, content):
     run = ClaudeRun()
     path = stop.heads_file("claude", SESSION)

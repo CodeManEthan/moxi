@@ -180,6 +180,7 @@ def made(tmp_path, turns_env, monkeypatch):
                    entry("boom", broken),
                    entry("turns", lambda: types.SimpleNamespace(GUARDS=own))]
         env = {"MOXI_TURNS_RUNTIME_DIR": str(turns_env), "HOME": str(tmp_path),
+               "MOXI_HOME": str(tmp_path / "m"),          # the run limit keeps a mark there
                "MOXI_TURNS_CONFIG_HOME": str(turns_env / "cfg"), **ENVS[stamps]}
 
         def switches(module, key):
