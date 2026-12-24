@@ -5,6 +5,7 @@ ejects it for the conflict with the worktree cleaned before the next member."""
 from __future__ import annotations
 
 import json
+import sys
 
 import generated_kit as kit
 import pytest
@@ -69,8 +70,9 @@ def test_a_failed_rebuild_ejects_for_the_conflict_and_leaves_nothing_for_the_nex
     assert ("merge main into the branch (moxi rounds merge-target in the build's "
             "worktree)") in ejected["reason"]
     assert ejected["reason"].endswith(
-        f"; the rebuild of the generated files failed: {kit.command('fail-on-b')!r} "
-        "exited 4: b does not build")
+        f"; the rebuild of the generated files failed at its commands step: "
+        f"{kit.command('fail-on-b')!r} exited 4: b does not build, so settle the generated "
+        "files of that merge by hand")
     assert "b does not build" in ejected["output"]
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1"),
                                                              (THIRD, "B1")]
@@ -101,11 +103,30 @@ def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
     ejected = events(tmp_path, OTHER, "queue.ejected")[-1]
     assert ejected["blocker"] == f"{ROUND} B1"
     assert ejected["reason"].endswith(
-        "; the rebuild of the generated files failed: the rebuild could not read or write "
-        "a file: [Errno 13] Permission denied: 'the tag file'")
+        "; the rebuild of the generated files failed at its commands step: the rebuild "
+        "could not read or write a file: [Errno 13] Permission denied: 'the tag file', so "
+        "settle the generated files of that merge by hand")
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
     place = batching.place_of(settings.load(), "proj-a")
     assert kit.place_status(place) == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the test's hook is a script git runs by its #! line")
+def test_a_rebuild_whose_commit_a_hook_refuses_is_a_failed_merge_not_a_conflict(
+        repo, ready, configure, fake, lander_pass, tmp_path):
+    with_generated_files(configure)
+    first, second = branches(repo, "a", "b")
+    ready(base=first, file=None)
+    ready(OTHER, branch="other", base=second, file=None)
+    # git merge runs pre-merge-commit; only the rebuild's own commit runs pre-commit.
+    kit.hook(repo, "pre-commit", 'import sys\nprint("signing failed: no key")\nsys.exit(1)')
+    lander_pass()
+    ejected = events(tmp_path, OTHER, "queue.ejected")[-1]
+    assert ejected["reason"] == "a commit hook refused its merge"
+    assert "blocker" not in ejected
+    assert "signing failed: no key" in ejected["output"]
+    assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
 
 
 def test_a_source_conflict_is_ejected_as_today_naming_merge_target(

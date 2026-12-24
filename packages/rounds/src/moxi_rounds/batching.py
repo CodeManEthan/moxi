@@ -418,8 +418,8 @@ from pathlib import Path
 from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
-               critical_hold, drift, finish_gates, finish_lock, finishing, folders, landed,
-               leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
+               critical_hold, drift, finish_gates, finish_lock, finishing, folders,
+               index_lock, landed, leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
                step_workers, telling, workers, write)
 from . import failures as failing
@@ -431,9 +431,11 @@ from .gitreads import GitError
 #: Who the lander's records name.
 LANDER = "rounds"
 #: The steps of a pass its record of failed passes (`pass_record`) names: reading
-#: rounds' config, and the pass as a whole.
+#: rounds' config, the pass as a whole, and the work that starts in one of the lander's
+#: own worktrees (git's leftover `index.lock`, the install, a check's start).
 CONFIG_STEP = "config"
 PASS_STEP = "pass"
+WORKTREE_STEP = "worktree"
 #: The lander's worktree's folder name in `<worktree_dir>/<repo>`.
 QUEUE_PLACE = ".queue"
 #: The folder name, in `<worktree_dir>/<repo>`, of the worktree a carry's check runs in.
@@ -992,6 +994,15 @@ def pass_telling(repo: str, *, comms=telling.LOAD, env=None,
         say=lambda line: say(f"lander of {repo}: {line}"))
 
 
+def _rebuild_said(failed: rebuilding.Rebuilt | None) -> str:
+    """What a conflict's notice says of the rebuild of its generated files that failed
+    short of its commit: the step and why, and that the merge is settled by hand."""
+    if failed is None:
+        return ""
+    return (f"; the rebuild of the generated files failed at its {failed.step} step: "
+            f"{failed.failure}, so settle the generated files of that merge by hand")
+
+
 def _round_lead(name: str, settings, *, wait_s: float, env=None) -> str | None:
     """The lead of the round `name`, None when none is recorded or it can't be read."""
     try:
@@ -1043,6 +1054,8 @@ class _Pass:
         #: steps it got through (`Outcome`).
         self.failed: tuple[str, str] | None = None
         self.through: set[str] = set()
+        #: The lander's worktrees git may not write in this pass (`free_place`).
+        self.not_free: set[str] = set()
         self.teller = telling.Teller(repo, env=env, comms=comms, clock=clock, say=say)
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
@@ -1076,6 +1089,35 @@ class _Pass:
         self.hold_line: int | None = None
 
     # -- the pass ------------------------------------------------------------------------
+
+    def fail_at(self, at: str, words: str) -> None:
+        """Record that the pass failed at the step `at`, with `words`, unless it failed
+        at an earlier step already: the first failure is the pass's."""
+        if self.failed is None:
+            self.failed = (at, words)
+
+    def free_place(self, place: Path) -> bool:
+        """Whether git may write in the lander's worktree at `place`: git's
+        `index.lock` left there is removed by `index_lock`'s rule and said; one that
+        stays fails the pass at `WORKTREE_STEP`, is said once a pass, and nothing is
+        done in that worktree. Asked before anything else there."""
+        from . import lander
+
+        key = str(place)
+        if key in self.not_free:
+            return False
+        done = index_lock.free(place, places.worktree_git_dir(place),
+                               holding=lander.holds(self.repo, self.env))
+        if done.removed is not None:
+            self.say(f"lander of {self.repo}: removed git's {done.removed}, which a git "
+                     "that ended before it was done left there")
+        if done.ok:
+            return True
+        self.not_free.add(key)
+        words = f"nothing is done in {place} this pass: {done.why}"
+        self.fail_at(WORKTREE_STEP, words)
+        self.say(f"lander of {self.repo}: {words}")
+        return False
 
     def run(self) -> None:
         # A file that takes no event is refused here, before the pass pushes or lands
@@ -2434,18 +2476,17 @@ class _Pass:
             if failed is not None:
                 # Nothing the failed commands wrote may be staged into the next merge.
                 there.run_git("clean", "-fdq")
-            if conflicts:
+            if conflicts and not (failed is not None and failed.refused):
                 blocker = self.blocker(conflicts, merged, main, str(wanted_target), on=on)
                 self.end_member(member, queue_file.EJECTED, reason=(
                     f"conflict with {blocker}: once that has landed or left, "
                     f"{self.merge_line(str(wanted_target))}, run moxi rounds check, make any "
-                    "drift re-check owed, and finish again"
-                    + ("" if failed is None else
-                       f"; the rebuild of the generated files failed: {failed.failure}")),
+                    "drift re-check owed, and finish again" + _rebuild_said(failed)),
                     blocker=blocker, output=None if failed is None else failed.output)
             else:
                 self.end_member(member, queue_file.EJECTED,
-                                reason="a commit hook refused its merge", output=output)
+                                reason="a commit hook refused its merge",
+                                output=output if failed is None else failed.output)
         if not merged:
             self.drop_branch(branch, None)
             return
@@ -2492,11 +2533,14 @@ class _Pass:
         if left:
             self.say_leftovers(left, action)
             return False
+        if not self.free_place(self.place):
+            return False
         there = QueueGit(self.place)
         if there.merging():
             there.abort()
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
+        self.through.add(WORKTREE_STEP)
         return True
 
     def say_leftovers(self, left: list[int], action: str) -> None:
@@ -2590,8 +2634,10 @@ class _Pass:
             if not self.ready_check_place(self.local_place, commit, "an earlier local check"):
                 return
         except (GitError, OSError) as exc:
-            self.say(f"lander of {self.repo}: batch {batch.id}: the local check's worktree "
-                     f"could not be reset at {commit[:12]}: {exc}; it starts at a later pass")
+            words = (f"batch {batch.id}: the local check's worktree could not be reset at "
+                     f"{commit[:12]}: {exc}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; it starts at a later pass")
             return
         ticket = quiet.write_ticket("local check", repo=self.repo, kind="local",
                                     env=self.env)
@@ -2602,9 +2648,11 @@ class _Pass:
                 on_done=held_ticket.on_done)
         except (OSError, GitError, ValueError) as exc:
             quiet.remove(ticket.path)
-            self.say(f"lander of {self.repo}: batch {batch.id}: the local check at "
-                     f"{commit[:12]} could not start: {exc}; it starts at a later pass")
+            words = f"batch {batch.id}: the local check at {commit[:12]} could not start: {exc}"
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; it starts at a later pass")
             return
+        self.through.add(WORKTREE_STEP)
         place = str(self.local_place)
         _LOCAL_CHECKS[place] = _LocalCheck(self.repo, batch.id, commit, head, handle,
                                            held_ticket)
@@ -4894,9 +4942,12 @@ class _Pass:
                     wait_s=CARRY_WAIT_S, command_env=command_env, on_done=held_ticket.on_done)
         except (OSError, GitError) as exc:
             quiet.remove(ticket.path)
-            self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
-                     f"{pending.commit[:12]} could not start: {exc}")
+            words = (f"batch {batch.id}: the check at {pending.commit[:12]} could not "
+                     f"start: {exc}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}")
             return
+        self.through.add(WORKTREE_STEP)
         started = dataclasses.replace(pending, handle=handle, ticket=held_ticket)
         _CARRYING[str(self.carry_place)] = started
         _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id, carry=started)
@@ -4930,6 +4981,8 @@ class _Pass:
                      f"and could not be ended (pid {', '.join(map(str, left))}); the check "
                      "starts at a later pass")
             return False
+        if not self.free_place(place):
+            return False
         there = QueueGit(place)
         there.run_git("checkout", "--quiet", "--force", "--detach", commit)
         there.run_git("clean", "-fdq")
@@ -4938,9 +4991,10 @@ class _Pass:
             return True
         why, _output = rebuilding.install(place, generated_files)
         if why is not None:
-            self.say(f"lander of {self.repo}: the first command of generated_files could "
-                     f"not install in {place} at {commit[:12]}: {why}; the check starts at "
-                     "a later pass")
+            words = (f"the first command of generated_files could not install in {place} "
+                     f"at {commit[:12]}: {why}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; the check starts at a later pass")
             return False
         return True
 
@@ -5046,12 +5100,11 @@ class _Pass:
             if failed is not None:
                 # Nothing the failed commands wrote may be left for the next merge.
                 there.run_git("clean", "-fdq")
-            if conflicts:
+            if conflicts and not (failed is not None and failed.refused):
                 return None, (f"merging {name} {stage} conflicted on "
-                              + ", ".join(conflicts)
-                              + ("" if failed is None else
-                                 f"; the rebuild of the generated files failed: "
-                                 f"{failed.failure}")), rebuilt
+                              + ", ".join(conflicts) + _rebuild_said(failed)), rebuilt
+            if failed is not None:
+                output = failed.output or failed.failure or ""
             first = (output.splitlines() or ["no output"])[0]
             return None, f"a commit hook refused the merge of {name} {stage}: {first}", rebuilt
         commit = there.head()
@@ -5148,7 +5201,11 @@ class _Pass:
         return next((one for one in green if trees.get(one) == tree), None)
 
     def at_commit(self, commit: str) -> None:
-        """The lander's worktree, detached at `commit`, with no merge in progress."""
+        """The lander's worktree, detached at `commit`, with no merge in progress; a
+        `GitError` while git may not write there (`free_place`)."""
+        if not self.free_place(self.place):
+            raise GitError(["git", "-C", str(self.place)],
+                           "git's index.lock stays in the lander's worktree")
         git = QueueGit(self.place)
         if git.merging():
             git.abort()
@@ -5825,7 +5882,8 @@ class _Pass:
         if ref is not None and self.ci is not None:
             self.ci.remove(self.place, ref, timeout_s=self.remote_bound())
         try:
-            if places.worktree_git_dir(self.place) is not None:
+            if (places.worktree_git_dir(self.place) is not None
+                    and self.free_place(self.place)):
                 there = QueueGit(self.place)
                 if there.merging():
                     there.abort()
@@ -6097,6 +6155,7 @@ __all__ = ["CONFIG_STEP",
            "LANDER",
            "Outcome",
            "PASS_STEP",
+           "WORKTREE_STEP",
            "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
            "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",

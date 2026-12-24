@@ -162,6 +162,19 @@ def held(repo: str, env=None) -> bool:
         return not taken
 
 
+def holds(repo: str, env=None) -> bool:
+    """Whether this process holds the repo's lander lock: the lock is held, and the pid
+    its file names is this process's."""
+    path = lock_file(repo, env)
+    if not files.lock_held(path):
+        return False
+    try:
+        first = path.read_text(encoding="utf-8").split()
+    except OSError:
+        return False
+    return bool(first) and first[0] == str(os.getpid())
+
+
 def seen_running(repo: str, env=None) -> bool:
     """Whether a lander seems to run, read without taking the lock: the pid the lock
     file holds is a live process running `moxi rounds land`. The doctor reads this."""
@@ -429,5 +442,5 @@ def _work(repo, *, step, poll_s, sleep, env, say, start_stamp, teller) -> None:
 
 
 __all__ = ["LOCK_FILE", "LOG_FILE", "TAKE_S", "POLL_S", "READ_STEP", "ENV_KEPT", "KEPT_PREFIX",
-           "lock_file", "log_file", "holding", "held", "seen_running", "lander_env", "argv", "Started",
+           "lock_file", "log_file", "holding", "holds", "held", "seen_running", "lander_env", "argv", "Started",
            "start", "ensure", "queue_repos", "settled", "run"]
