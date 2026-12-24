@@ -2457,7 +2457,7 @@ class _Pass:
                 if member is not None:
                     self.end_member(member, queue_file.EJECTED, reason=SCAN_WHY,
                                     output=pushed.said, batch=batch.id)
-            first = (pushed.said.splitlines() or ["no output"])[0]
+            first = checking.refusal_line(pushed.said) or "no output"
             if named:
                 self.end_batch(batch, SCAN_WHY)
             elif any(one.get("kind") == PUSH_FAILED for one in batch.runs):
@@ -5955,9 +5955,9 @@ def _never_pushed_out(runs: list[dict]) -> bool:
 
 
 def _first_line(said) -> str:
-    """The first non-blank line of a refusal's words."""
-    return next((line.strip() for line in str(said or "").splitlines() if line.strip()),
-                "no words given")
+    """The line that quotes a refusal's words: its first `repo:` line, else its first
+    non-blank line (`checking.refusal_line`)."""
+    return checking.refusal_line(said) or "no words given"
 
 
 def _where(name: str, settings) -> write.Where:

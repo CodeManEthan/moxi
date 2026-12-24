@@ -32,6 +32,7 @@
   parked (level parked, kind backlog, record PTR)` for a build parked by its level. Its
   history says `park marked` for an old `hold.marked` event as for `stage.parked`. The
   feed's field keeps its name, `on_hold`.
+- A push that runs past its time limit gives the command to push once by hand.
 - `drive_due` takes a run's hand-off file as its hand-in only when the file holds a
   block; a hand-off with no `state:` line gives way to the build report, else to the
   end's own state.
