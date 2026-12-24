@@ -82,6 +82,13 @@ SITECUSTOMIZE = textwrap.dedent('''\
 
         state.health = _checked
 
+        if _spec.get("person", True):
+            # A stand-in for the shell's person mark: the page was opened from the
+            # operator's own terminal.
+            import moxi_ui.api
+
+            moxi_ui.api.person = lambda: True
+
         if _spec.get("installed") is not None:
             import moxi.modules
 
@@ -120,7 +127,9 @@ def fake_site(base: Path, spec: dict[str, Any]) -> Path:
     `[act, name]` pairs whose act fails. `health` gives a running module daemon's check
     by its id, `[verdict, line]`, in place of the module's own. With `slots` true, slots'
     API answers from `<base>/slots.json`, which `slots_said` writes. `installed`, when
-    given, names the only modules the page server finds installed, as on a small install."""
+    given, names the only modules the page server finds installed, as on a small install.
+    Every request to that server carries the person mark, as from a page opened at the
+    operator's own terminal, unless `person` is false."""
     site = base / "site"
     site.mkdir(parents=True)
     path = base / "units.json"

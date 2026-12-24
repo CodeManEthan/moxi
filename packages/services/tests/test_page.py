@@ -39,6 +39,8 @@ PY = sys.executable
 
 @pytest.fixture(autouse=True)
 def fresh_page(monkeypatch, site, fake):
+    # The operator's own page: its requests carry ui's person mark.
+    monkeypatch.setattr(pagehandlers, "page_person", lambda: True)
     """A job table of its own per test, no health results kept from another, no module
     rows but a test's own, and a fake supervisor."""
     table = jobs.Jobs(LB.busy)
@@ -111,7 +113,7 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PERSON, **extra)
     assert out.ok, out
 
 
@@ -126,7 +128,7 @@ def _refuse_loose(monkeypatch) -> None:
 
 
 def a_timer(name: str = "nightly", **extra) -> None:
-    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PERSON,
                             **extra)
     assert out.ok, out
 
@@ -160,7 +162,9 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     listed = read("/api/rows")
     assert (listed["state"], listed["detail"], listed["problems"]) == ("up", None, [])
     by_id = {r["id"]: r for r in listed["rows"]}
-    assert set(by_id) == {"services/web", "services/nightly", "services/alerts"}
+    # The operator's turn-on records an approval, which brings the approval watch.
+    assert set(by_id) == {"services/web", "services/nightly", "services/alerts",
+                          "services/approvals"}
     assert by_id["services/alerts"]["form"] == "module"
     web, nightly = by_id["services/web"], by_id["services/nightly"]
     assert (web["form"], web["kind"], web["flag"], web["state"]) == (
@@ -265,7 +269,7 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     assert out.ok, out
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True,
-                            caller=approvals.PAGE).ok
+                            caller=approvals.PERSON).ok
     rows_now = by_id()
     assert rows_now["services/hourly"]["timing"] == {"every": "1h", "at": None, "days": None}
     assert rows_now["services/weekly"]["timing"] == {"every": None, "at": ["09:00"],
@@ -394,14 +398,15 @@ def test_no_refusal_the_gateway_can_reach_names_the_store_or_the_home(store_path
             query = "&".join(f"{k}={'web' if k == 'id' else 'x'}" for k in route.query)
             answers[route.path] = get(route.path, query)
         else:
-            answers[route.path] = post(route.path, {"id": "web"}, key=f"{n:043d}")
+            body = {"id": "web", **({"digest": "d"} if "digest" in route.body else {})}
+            answers[route.path] = post(route.path, body, key=f"{n:043d}")
     for path, (status, body) in answers.items():
         if 400 <= status < 500:
             text = json.dumps(body)
             assert not any(s in text for s in hidden), (path, text)
     row_routes = [r.path for r in reached
                   if r.path in ("/api/row", "/api/ends") or r.confirmed]
-    assert len(row_routes) == 8, row_routes
+    assert len(row_routes) == 10, row_routes
     for path in row_routes:
         assert answers[path] == (422, {"refused": says}), (path, answers[path])
     if spoil is not None:
@@ -973,7 +978,7 @@ def test_an_adopted_rows_unit_is_its_own(fake):
 
     fake.foreign["backup.service"] = Unit("daemon", enabled=True, active=True)
     assert acts.add_adopted("backup", "backup.service", enable=True,
-                            caller=approvals.PAGE).ok
+                            caller=approvals.PERSON).ok
     found = read("/api/row", "id=backup")
     assert (found["unit"], found["units"]) == ("backup.service", ["backup.service"])
 

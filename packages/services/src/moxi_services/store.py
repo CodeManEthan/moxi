@@ -7,7 +7,8 @@ approvals, declines) and, from schema version 6, what the operator must be told:
 messages and what was done with each, the marks of a turn-off or hold still to finish,
 the holds placed, what was told of once, the yeses typed at `moxi install` already taken,
 agents' notes, the approval watch's name and the last ring; from version 8, the id of the
-launcher's request added to a request of services' own.
+launcher's request added to a request of services' own; from version 10, an approval given
+on the services page.
 
 Reads never write: they never create the store, never migrate it and never change a byte
 of it. A missing store is an empty list. A store this code can't read raises
@@ -233,6 +234,8 @@ STEPS: tuple[str, ...] = (
     lambda conn: _step_eight(conn),
     # A message may be the launcher's ask itself: see `_STEP_NINE`.
     lambda conn: _step_nine(conn),
+    # An approval may be given on the services page: see `_STEP_TEN`.
+    lambda conn: _step_ten(conn),
 )
 
 #: The name the approval watch takes, or the first free of `<name>-2`, `<name>-3` and on
@@ -454,6 +457,49 @@ _STEP_NINE = (
 )
 
 
+_STEP_TEN = (
+    # A sixth way, `page`: a press on the services page that carries the person mark. Its
+    # pointer is NULL, as the terminal's. SQLite can't alter a check, so the table is made
+    # again and every row copied, as in step 7.
+    """
+    CREATE TABLE approvals_next (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        row        TEXT NOT NULL,
+        digest     TEXT NOT NULL,
+        way        TEXT NOT NULL CHECK (way IN ('terminal', 'comms', 'install', 'prompt',
+                                                'launcher', 'page')),
+        pointer    TEXT,
+        given      TEXT NOT NULL,
+        given_by   TEXT NOT NULL,
+        used       TEXT,
+        used_by    TEXT,
+        paused     TEXT,
+        paused_by  TEXT,
+        ended      TEXT,
+        end_reason TEXT,
+        block      TEXT,
+        units      TEXT,
+        CHECK ((ended IS NULL) = (end_reason IS NULL)),
+        CHECK ((way IN ('comms', 'prompt', 'launcher')) = (pointer IS NOT NULL))
+    )""",
+    """
+    INSERT INTO approvals_next (id, row, digest, way, pointer, given, given_by, used,
+                                used_by, paused, paused_by, ended, end_reason, block, units)
+        SELECT id, row, digest, way, pointer, given, given_by, used, used_by, paused,
+               paused_by, ended, end_reason, block, units
+        FROM approvals""",
+    "DROP TABLE approvals",
+    "ALTER TABLE approvals_next RENAME TO approvals",
+    "CREATE UNIQUE INDEX approvals_standing ON approvals (row) WHERE ended IS NULL",
+)
+
+
+def _step_ten(conn: sqlite3.Connection) -> None:
+    """Schema step 10: the approvals table again with a sixth way, `page`."""
+    for statement in _STEP_TEN:
+        conn.execute(statement)
+
+
 def _step_nine(conn: sqlite3.Connection) -> None:
     """Schema step 9: what a message asks of the version it was written from, and what
     became of the launcher's ask of it."""
@@ -496,8 +542,9 @@ VERSION = len(STEPS)
 #: before version 6 holds no message, mark, hold, note or watch; a store before version 7
 #: holds no approval given by a prompt; a store before version 8 holds no launcher id on
 #: a request and no approval given through the launcher; a store before version 9 holds
-#: no message that is the launcher's ask.
-READS = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
+#: no message that is the launcher's ask; a store before version 10 holds no approval
+#: given on the services page.
+READS = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 #: How long a read or a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
 

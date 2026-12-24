@@ -8,6 +8,7 @@ the `site` fixture shows the tests no other installed module's daemons and timer
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 
@@ -26,6 +27,8 @@ PY = sys.executable
 
 @pytest.fixture(autouse=True)
 def fresh_page(monkeypatch, site, fake):
+    # The operator's own page: its requests carry ui's person mark.
+    monkeypatch.setattr(pagehandlers, "page_person", lambda: True)
     table = jobs.Jobs(LB.busy)
     monkeypatch.setattr(pagehandlers, "JOBS", table)
     monkeypatch.setattr(pagehandlers, "_known", {})
@@ -73,11 +76,11 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    assert acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra).ok
+    assert acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PERSON, **extra).ok
 
 
 def a_timer(name: str = "nightly", **extra) -> None:
-    assert acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+    assert acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PERSON,
                             **extra).ok
 
 
@@ -231,3 +234,181 @@ def test_enable_and_disable_of_a_moxi_row_are_refused_on_every_route(fake, notes
 def test_a_moxi_rows_stop_and_start_still_go(fake, notes):
     assert ended(accepted(act("stop", notes)))["state"] == "done"
     assert ended(accepted(act("start", notes, job=OTHER_JOB)))["state"] == "done"
+
+
+# -- the person mark, and Approve and Decline -------------------------------------------------
+
+def unmarked(monkeypatch) -> None:
+    """The page's requests carry no person mark: opened from an agent's session."""
+    monkeypatch.setattr(pagehandlers, "page_person", lambda: False)
+
+
+def a_waiting_timer(name: str = "nightly") -> store.Request:
+    """A timer, off, with an agent's request waiting."""
+    a_timer(name)
+    assert acts.enable(name, caller=approvals.other(name="an agent")).code == 3
+    return store.read_ledger().waiting(f"services/{name}")
+
+
+def standing(ident: str = "services/nightly"):
+    return store.read_ledger().standing(ident)
+
+
+def test_a_marked_enable_turns_on_and_records_the_page_approval(fake):
+    a_timer()
+    assert ended(accepted(act("enable", "nightly")))["state"] == "done"
+    assert fake.written["nightly"].enabled is True
+    found = standing()
+    assert (found.way, found.given_by) == (approvals.WAY_PAGE, approvals.BY_PAGE_PERSON)
+    assert found.used_by == approvals.BY_PAGE_PERSON
+
+
+def test_an_unmarked_enable_is_the_request_path_and_the_row_reads_waiting(fake,
+                                                                          monkeypatch):
+    a_timer()
+    unmarked(monkeypatch)
+    found = ended(accepted(post("/api/enable", {"id": "nightly"}, key=KEY)))
+    assert found["state"] == "refused" and found["code"] == 3
+    assert any("approve" in line for line in found["lines"]), found
+    assert fake.written["nightly"].enabled is False and standing() is None
+    request = store.read_ledger().waiting("services/nightly")
+    assert request.asked_by == pagehandlers.BY_UNMARKED
+    [row] = [r for r in get("/api/rows")[1]["rows"] if r["id"] == "services/nightly"]
+    assert row["approval"] == {"state": approvals.WAITING, "reason": None,
+                               "request": request.id, "digest": request.digest}
+
+
+def test_an_unmarked_add_with_enable_adds_it_off_and_asks(fake, monkeypatch):
+    unmarked(monkeypatch)
+    found = ended(accepted(post("/api/add", {"name": "nightly", "kind": "timer",
+                                             "command": PY, "every": "1h",
+                                             "enable": True})))
+    assert found["state"] == "refused", found
+    assert fake.written["nightly"].enabled is False
+    assert store.read_ledger().waiting("services/nightly") is not None
+
+
+def test_a_marked_add_with_enable_records_the_page_approval(fake):
+    found = ended(accepted(post("/api/add", {"name": "nightly", "kind": "timer",
+                                             "command": PY, "every": "1h",
+                                             "enable": True})))
+    assert found["state"] == "done", found
+    assert standing().way == approvals.WAY_PAGE
+
+
+def test_an_unmarked_disable_pauses_and_a_marked_one_ends(fake, monkeypatch):
+    a_timer(enable=True)
+    unmarked(monkeypatch)
+    assert ended(accepted(act("disable", "nightly")))["state"] == "done"
+    assert standing().paused is not None
+    monkeypatch.setattr(pagehandlers, "page_person", lambda: True)
+    assert ended(accepted(act("enable", "nightly", OTHER_JOB)))["state"] == "done"
+    assert ended(accepted(act("disable", "nightly", "e" * 32)))["state"] == "done"
+    assert standing() is None
+    assert (store.read_ledger().last_ended("services/nightly").end_reason
+            == approvals.ENDED_OFF_PAGE)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_remove_of_an_approved_row_tells_the_operator_only_without_the_mark(
+        fake, monkeypatch, marked):
+    a_timer(enable=True)
+    if not marked:
+        unmarked(monkeypatch)
+    assert ended(accepted(act("remove", "nightly")))["state"] == "done"
+    told = [m for m in store.read_messages() if "services/nightly" in m.rows]
+    assert bool(told) is not marked
+
+
+def test_approve_ends_the_request_shown_and_turns_nothing_on(fake):
+    request = a_waiting_timer()
+    found = ended(accepted(act("approve", "nightly", request=request.id,
+                               digest=request.digest)))
+    assert found["state"] == "done", found
+    assert fake.written["nightly"].enabled is False
+    ledger = store.read_ledger()
+    assert ledger.waiting("services/nightly") is None
+    assert ledger.request(request.id).end_reason == approvals.ENDED_APPROVED
+    assert standing().way == approvals.WAY_PAGE and standing().digest == request.digest
+
+
+def test_decline_through_the_confirmed_route_ends_the_request(fake):
+    request = a_waiting_timer()
+    found = ended(accepted(post("/api/decline", {"id": "nightly", "request": request.id,
+                                                 "digest": request.digest}, key=KEY)))
+    assert found["state"] == "done", found
+    ledger = store.read_ledger()
+    assert ledger.waiting("services/nightly") is None
+    assert ledger.decline("services/nightly").declined_by == approvals.BY_PAGE_PERSON
+    assert standing() is None
+
+
+@pytest.mark.parametrize("what", ["replaced", "digest"])
+def test_a_press_on_a_replaced_request_or_a_moved_digest_approves_nothing(fake, what):
+    request = a_waiting_timer()
+    shown = ("r-gone", request.digest) if what == "replaced" else (request.id, "0" * 64)
+    found = ended(accepted(act("approve", "nightly", request=shown[0], digest=shown[1])))
+    assert found["state"] == "refused" and "Nothing is approved" in found["lines"][0]
+    ledger = store.read_ledger()
+    assert ledger.waiting("services/nightly") == request and standing() is None
+
+
+def test_with_no_request_waiting_the_digest_alone_approves(fake):
+    a_timer()
+    shown = get("/api/row", "id=nightly")[1]["approve"]
+    assert shown["request"] is None and shown["block"] and shown["why"] is None
+    found = ended(accepted(act("approve", "nightly", digest=shown["digest"])))
+    assert found["state"] == "done", found
+    assert standing().digest == shown["digest"]
+    assert get("/api/row", "id=nightly")[1]["approve"]["why"] == pagehandlers.NO_BLOCK_APPROVED
+
+
+@pytest.mark.parametrize("route", ["/api/act", "/api/approve", "/api/decline"])
+def test_approve_and_decline_are_refused_without_the_mark(fake, monkeypatch, route):
+    request = a_waiting_timer()
+    unmarked(monkeypatch)
+    shown = {"id": "nightly", "request": request.id, "digest": request.digest}
+    if route == "/api/act":
+        answer = act("approve", "nightly", request=request.id, digest=request.digest)
+    else:
+        answer = post(route, shown, key=KEY)
+    assert refused(answer) == pagehandlers.NO_MARK
+    assert store.read_ledger().waiting("services/nightly") == request
+
+
+def test_the_shown_fields_go_with_approve_and_decline_only(fake):
+    a_timer()
+    assert refused(act("enable", "nightly", digest="d")) == pagehandlers.SHOWN_APPROVAL_ONLY
+    assert refused(act("approve", "nightly")) == pagehandlers.DIGEST_NEEDED
+
+
+def test_the_block_is_in_the_rows_read_only_with_the_mark(fake, monkeypatch):
+    request = a_waiting_timer()
+    shown = get("/api/row", "id=nightly")[1]["approve"]
+    assert shown == {"block": request.block.split("\n"), "code": request.code,
+                     "request": request.id, "digest": request.digest, "why": None}
+    listed = json.dumps(get("/api/rows")[1])
+    assert request.code not in listed and request.block.split("\n")[0] not in listed
+    unmarked(monkeypatch)
+    assert get("/api/row", "id=nightly")[1]["approve"] == {
+        "block": None, "code": None, "request": None, "digest": None,
+        "why": pagehandlers.NO_BLOCK_MARK}
+
+
+def test_the_block_goes_out_unmarked_and_the_command_line_stays_redacted():
+    approve_out = page.ONE["approve"]
+    assert approve_out.items["block"].mark is None
+    assert approve_out.items["block"].items.mark is None
+    assert page.ROW.items["argv"].mark == "redact"
+
+
+def test_each_changing_act_runs_the_watchs_steps_around_it(fake, monkeypatch):
+    from moxi_services import watch
+
+    seen = []
+    monkeypatch.setattr(watch, "after_command", lambda *, before: seen.append(before) or [])
+    a_timer()
+    assert ended(accepted(act("enable", "nightly")))["state"] == "done"
+    assert seen == [True, False]
+    assert ended(accepted(act("run", "nightly", OTHER_JOB)))["state"] == "done"
+    assert seen == [True, False]

@@ -22,9 +22,12 @@
                         run once; confirmed (202)
     POST /api/enable    `moxi services enable ID`; confirmed (202); a Moxi row's refused
     POST /api/disable   `moxi services disable ID`; confirmed (202); a Moxi row's refused
+    POST /api/approve   the operator's approval of the request and digest the page drew;
+                        confirmed (202); only from a page with the person mark
+    POST /api/decline   the operator's decline, as approve's
     POST /api/act       the desk's one plain act: start, stop, restart, run, enable,
-                        disable or remove, by `act`, queued as the page's `job`; no
-                        confirm (202 with the same status link)
+                        disable, remove, approve or decline, by `act`, queued as the
+                        page's `job`; no confirm (202 with the same status link)
     POST /api/add       `moxi services add`, a command to write or a unit to adopt; one
                         step, no confirm (202 with the same status link)
 
@@ -35,8 +38,8 @@ the row, records a job as `running`, hands the act to services' one job thread a
 answers 202 with `/api/status?job=<id>` at once (`moxi_services.pagehandlers`).
 
 **The phone reaches the reads, the stream, the status route, the read of what a stop of
-slots' server ends, and the six confirmed acts on a row that exists** (start, stop,
-restart, run, enable and disable), and never add, remove, the unit read or the project
+slots' server ends, and the eight confirmed acts on a row that exists** (start, stop,
+restart, run, enable, disable, approve and decline), and never add, remove, the unit read or the project
 list: from the phone a service is acted on, never added, edited or
 removed, since a command sent from there would run on the desktop at every login and the
 phone could not add back what it removed. The gateway acts on these only while the shell
@@ -47,7 +50,11 @@ marked: a command line and a health command `redact` (either may carry a token),
 working directory `path`, and `redact` on every text that passes the supervisor's or the
 core's words through (a verdict's reason and fix, the supervisor's detail, a timer's last
 run, a health check's line, an act's lines and fix, the log hint) and on a row's doc. The
-gateway acts on the marks; the desk gets every value.
+gateway acts on the marks; the desk gets every value. The one exception is the block a
+press approves (`APPROVE`), which goes out unmarked, whole, so a paired phone shows the
+whole command line it approves; it is filled only in `/api/row`'s answer to a request
+with the person mark, for a row that can be approved now, and is in no row, no event and
+no log.
 
 The browser UI shell starts the page server on the first request for services' page, and
 loopback stops it when it has been idle. Only that server and loopback's export command
@@ -146,6 +153,30 @@ TIMING = lb.Out("table", nullable=True, items={
     "days": _MAYBE_WORDS,
 })
 
+#: A row's approval: `state` one of `approvals.STATES`, `reason` the reason for an end or
+#: a change, `request` its waiting request's id and `digest` that request's digest, each
+#: null when none waits. Null for a row with no on and off of its own.
+APPROVAL = lb.Out("table", nullable=True, items={
+    "state": _TEXT,
+    "reason": _MAYBE,
+    "request": _MAYBE,
+    "digest": _MAYBE,
+})
+
+#: What a press approves, in `/api/row`: the `block` the operator is asked, whole and
+#: unmarked, line by line, with the request's `code`, its id `request` (null when none
+#: waits) and the `digest` a press sends back. All four are null, with `why`, when the
+#: request carries no person mark (`mark`), there is nothing to approve (`approved`), the
+#: block can't be read (`unread`) or is too long to show whole (`long`). Null for a row
+#: with no on and off of its own.
+APPROVE = lb.Out("table", nullable=True, items={
+    "block": lb.Out("list", items=_TEXT, nullable=True),
+    "code": _MAYBE,
+    "request": _MAYBE,
+    "digest": _MAYBE,
+    "why": _MAYBE,
+})
+
 #: One row as the page shows it.
 #:
 #: - `id` is `<module>/<name>`; `form` is `module`, `written` or `adopted`; `kind`
@@ -174,6 +205,7 @@ TIMING = lb.Out("table", nullable=True, items={
 #:   spend usage.
 #: - `wrapped` True for an adopted Linux timer, which has services' small file (its
 #:   drop-in) beside its service; Remove takes that file away.
+#: - `approval` its approval (`APPROVAL`).
 ROW = lb.Out("table", items={
     "id": _TEXT,
     "module": _TEXT,
@@ -207,6 +239,7 @@ ROW = lb.Out("table", items={
     "removing": _FLAG,
     "platform": _MAYBE,
     "wrapped": _FLAG,
+    "approval": APPROVAL,
 })
 
 #: A module whose run-time declarations failed: its static daemons and timers are listed.
@@ -251,9 +284,10 @@ TODAY = lb.Out("table", nullable=True, items={
 #: unit that runs it (a daemon's service, a timer's own unit, an adopted row's unit;
 #: null with no supervisor), `units` every id the supervisor knows it by, and `today`,
 #: a timer's runs today (null for a daemon and for a timer whose runs no run line
-#: records).
+#: records), and `approve`, what a press approves (`APPROVE`).
 ONE = {"row": ROW, "runs": lb.Out("list", items=RUN), "log": _MAYBE_SAYS,
-       "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY}
+       "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY,
+       "approve": APPROVE}
 
 #: One session a stop of slots' server ends: its slot's number and the label slots gives
 #: its launch while the run pane is there.
@@ -294,7 +328,8 @@ PROJECTS = {"projects": lb.Out("list", items=PROJECT), "reason": _MAYBE_SAYS}
 
 #: An act's job. `state` is `running`, `done`, `failed`, `refused` or `unknown` (no
 #: record of this job here: the row's state shows the outcome). `act` is `start`,
-#: `stop`, `restart`, `run`, `enable`, `disable`, `remove` or `add`, and `id` the row's
+#: `stop`, `restart`, `run`, `enable`, `disable`, `remove`, `approve`, `decline` or
+#: `add`, and `id` the row's
 #: id; both null when unknown. Once it ends, `code` is the exit code the verb exits with,
 #: `lines` what it printed and `fix` the one step that fixes a failure.
 STATUS = {
@@ -324,17 +359,27 @@ STOP_BODY = {"id": _ID, "ends": lb.Field("int", required=False, max=ENDS_MAX),
 #: A timer's run now; with `restart` a run in progress is ended first.
 RUN_BODY = {"id": _ID, "restart": _MAYBE_BOOL}
 #: The acts `/api/act` takes.
-ACTS = ("start", "stop", "restart", "run", "enable", "disable", "remove")
+ACTS = ("approve", "decline", "start", "stop", "restart", "run", "enable", "disable",
+        "remove")
+#: A digest's length at most, as a press sends it back.
+DIGEST_MAX = 128
+_DIGEST = lb.Field("string", max=DIGEST_MAX)
+_MAYBE_REQUEST = lb.Field("string", required=False, max=NAME_MAX)
+#: An approve or decline: the row, the waiting request's id the page drew (absent when
+#: none waited) and the digest it drew.
+APPROVAL_BODY = {"id": _ID, "request": _MAYBE_REQUEST, "digest": _DIGEST}
 #: A job id's length on `/api/act`: 32 hex characters the page mints per press.
 ACT_JOB_LENGTH = 32
 
 #: The desk's plain act: `act` on the row `id`, queued as `job`. `restart` is a run's
 #: (its run in progress ended first); `ends` and `ends_unread` a stop's or restart's, as
-#: `STOP_BODY`'s.
+#: `STOP_BODY`'s; `request` and `digest` an approve's or decline's, as `APPROVAL_BODY`'s.
 ACT_BODY = {
     "act": lb.Field("enum", values=ACTS),
+    "digest": lb.Field("string", required=False, max=DIGEST_MAX),
     "id": _ID,
     "job": lb.Field("string", max=ACT_JOB_LENGTH),
+    "request": _MAYBE_REQUEST,
     "restart": _MAYBE_BOOL,
     "ends": lb.Field("int", required=False, max=ENDS_MAX),
     "ends_unread": _MAYBE_BOOL,
@@ -408,12 +453,15 @@ PAGE = lb.Page(
         _confirmed("/api/run", "run", RUN_BODY, gateway=True),
         _confirmed("/api/enable", "enable", ROW_BODY, gateway=True),
         _confirmed("/api/disable", "disable", ROW_BODY, gateway=True),
+        _confirmed("/api/approve", "approve", APPROVAL_BODY, gateway=True),
+        _confirmed("/api/decline", "decline", APPROVAL_BODY, gateway=True),
         lb.Route("/api/act", "act", _target("act"), body=ACT_BODY, returns={}),
         lb.Route("/api/add", "act", _target("add"), body=ADD_BODY, returns={}),
     ),
 )
 
-__all__ = ["ACTS", "ACT_BODY", "ACT_JOB_LENGTH", "ADD_BODY", "BUDGET", "CHECKED", "DAYS", "ENDS", "ENDS_MAX", "KINDS",
+__all__ = ["ACTS", "ACT_BODY", "ACT_JOB_LENGTH", "ADD_BODY", "APPROVAL", "APPROVAL_BODY",
+           "APPROVE", "BUDGET", "DIGEST_MAX", "CHECKED", "DAYS", "ENDS", "ENDS_MAX", "KINDS",
            "LAST_RUN", "ONE", "PAGE", "PROBLEM", "PROJECT", "PROJECTS", "ROW", "ROWS",
            "ROW_BODY", "RUN", "RUN_BODY", "SESSION", "STATUS", "STATUS_ROUTE",
            "STOP_BODY", "STREAK", "TIMING", "TODAY", "TOPIC", "UNIT", "VERDICT"]

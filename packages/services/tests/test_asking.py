@@ -841,7 +841,7 @@ def test_a_step_seven_store_with_an_open_request_migrates(store_path):
     assert before.waiting("services/a").rid is None
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION == 10
     conn.close()
     after = store.read_ledger()
     assert after.waiting("services/a") == before.waiting("services/a")
@@ -863,3 +863,15 @@ def test_without_the_launcher_nothing_is_asked(fake, capsys, agent_run):
     assert waiting().rid is None
     assert run(capsys, "enable", "nightly", "--request", "r1")[0] == 3
     assert cli.CHANGING >= {"enable"}
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_the_page_line_follows_the_terminals_only_where_it_is_offered(
+        fake, capsys, api, agent_run, page_offered, offered):
+    a_timer(fake)
+    page_offered["on"] = offered
+    _code, _out, err = run(capsys, "enable", "nightly")
+    lines = err.splitlines()
+    at = lines.index("At their own terminal: moxi services approve nightly")
+    assert (lines[at + 1] == "On the services page.") is offered
+    assert ("On the services page." in lines) is offered

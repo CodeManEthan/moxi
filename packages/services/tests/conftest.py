@@ -84,6 +84,18 @@ def comms(monkeypatch):
     return held
 
 
+@pytest.fixture(autouse=True)
+def page_offered(monkeypatch):
+    """Whether the shell installed here offers the services page, as the texts read it:
+    no, as with ui absent, unless a test sets `page_offered["on"]`. `page_offered["real"]`
+    is services' own read."""
+    from moxi_services import approvals
+
+    held = {"on": False, "real": approvals.page_offered}
+    monkeypatch.setattr(approvals, "page_offered", lambda: held["on"])
+    return held
+
+
 @pytest.fixture
 def store_path() -> Path:
     """The test's own store file (not yet created)."""
