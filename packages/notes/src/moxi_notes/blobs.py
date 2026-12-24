@@ -32,7 +32,12 @@ NO_REPLACE = "--no-replace-objects"
 
 
 class GitError(Exception):
-    """A git call a judge made failed, or gave output it can't read."""
+    """A git call a judge made failed, or gave output it can't read. `fix`, when set, is
+    the command that shows what git says."""
+
+    def __init__(self, text: str, fix: str | None = None):
+        super().__init__(text)
+        self.fix = fix
 
 
 @dataclass(frozen=True)
@@ -122,14 +127,17 @@ def log_encoding(git) -> str:
 
 
 def added(git, **kw):
-    """`moxi_repo.api.read_added` through `git`, each read bounded by `TIMEOUT`; any
-    failure is `GitError`, worded as the reader words it."""
+    """`moxi_repo.api.read_added` through `git`, each read bounded by `TIMEOUT` unless the
+    reader gives a limit of its own; any failure is `GitError`, worded as the reader words
+    it. An address that can't say what it has is worded by the reader's own text, with its
+    `fix`."""
     from moxi_repo.api import ReadError, read_added
 
     failed: list[str] = []
 
     def bounded(*args, **more):
-        done = git(*args, timeout_s=TIMEOUT, **more)
+        done = git(*args, **{"timeout_s": TIMEOUT, **more})
+        failed[:] = []
         if done.returncode != 0:
             lines = _text(done.stderr).strip().splitlines()
             failed[:] = [f"git {_command(args)} exited {done.returncode}"
@@ -139,6 +147,9 @@ def added(git, **kw):
     try:
         return read_added(bounded, **kw)
     except ReadError as exc:
+        if getattr(exc, "fix", None):
+            # repo's `Unanswered`: its text is already clean of userinfo.
+            raise GitError(str(exc), fix=exc.fix) from None
         # The reader raises on the read that just failed: word it as `run` does.
         raise GitError(failed[0] if failed else str(exc)) from None
     except subprocess.TimeoutExpired:

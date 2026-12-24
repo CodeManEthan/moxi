@@ -28,7 +28,21 @@ batches with only the parts the caller asks for: commit headers, the whole messa
 lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
 is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
-path filters are supported.
+path filters are supported. For ref updates, `url=` names the one address to ask.
+
+`moxi_repo.api.outgoing(git, remote, updates, url=None)` lists the commits a push sends:
+those reachable from the pushed tips and not from a branch or tag the address the push goes
+to lists, asked at that push, nor from a ref's old tip that git was given and this repo
+holds. With no `url` every push address of the remote counts. A clone that is behind
+fetches the listed tips it lacks (objects only; no ref changes). An address that doesn't
+answer is asked again after 2, 10 and 30 s within one budget of 90 s, so a person can be
+asked to sign in up to four times (a passphrase, a touch key, a name and password); then the
+push goes on when every ref pushed moves on from a tip this repo holds, and else
+`Unanswered` names the address, git's reason and the command to run.
+`moxi_repo.api.in_parts(commits, address)` hands commits out 200 at a time and, on a longer
+push, says on stderr how many it checks and how far it is. `shown_url` and `redacted` show
+an address, or git's text about one, without its userinfo. A git hook piece's `ctx.git`
+ends the whole process tree at its time limit on Windows too.
 
 `moxi_repo.api.reads_anonymously(url)` says whether a remote can be read with no
 credentials: it asks the URL's https form with `git ls-remote`, with no credentials and
