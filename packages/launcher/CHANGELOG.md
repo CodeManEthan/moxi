@@ -24,6 +24,9 @@
 - On Windows, a queued command's bare name searches `PATH`, as documented; write
   `.\name` for a program in the job's folder. A job already waiting with such a name is
   refused at its turn, and the refusal gives the name to write.
+- The watch leaves a told queue stop open while the queue's run lines read `paused`,
+  rather than telling that the queue runs again, and a pause record the queue's ticks
+  can't read is named, with `moxi services resume launcher/queue` as the fix.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
