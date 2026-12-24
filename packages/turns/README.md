@@ -849,6 +849,15 @@ turns asks once, when the session starts; it then runs in those sessions with no
 and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
 environment, so a guard on only in certain sessions reads off there.
 
+A module's switch is read from its announcement and its settings alone, without importing
+the module's API. So a module whose API doesn't import keeps a guard on while its switch
+is on: the guard judges as always when its judge imports, and otherwise breaks by its own
+`on_error`. A refusal for a judge that doesn't import names the guard, says why, and says
+how to go on: repair or reinstall the module, or the command that turns the guard off.
+`moxi doctor` names the module whose API doesn't import. An absent module, one whose
+announcement doesn't import and one with no settings read their guards' switches as off,
+with the reason in `moxi doctor turns`.
+
 A judge that can't check a call raises; None means it looked and lets the call run. With
 `on_error = "allow"` the call still runs on your machine, and the agent reads a line that
 says it ran unchecked. A judge that answers None when something it needs is missing hides

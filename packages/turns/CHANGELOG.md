@@ -6,6 +6,14 @@
   the guards as the call's `command`, and the session's answer names the guards it runs
   (`Session.guards`) once Moxi's hook was heard from the session open now, on the agy
   version turns read its tools from.
+- A module's guard switch is read from the module's announcement and settings alone, so
+  loading the guards no longer imports each switched module's whole API. A module whose
+  API doesn't import now keeps a guard on that its switch turns on, where it read off
+  with a problem before: the guard judges as always when its judge imports, and breaks by
+  its own `on_error` when it doesn't. `moxi doctor` still names the module. A refusal for
+  a judge that doesn't import now also says how to go on: repair or reinstall the module
+  (or fix the guard's file), or the command that turns the guard off. `moxi cloud
+  script`'s read of the modules' settings goes the same way.
 - A Codex window that is closed or killed just after it opens, while the host's launch
   is still finishing, ends the session as any window's end does: the host exits 0 and
   logs why the session ended. It used to say the launch failed ("the Codex endpoint

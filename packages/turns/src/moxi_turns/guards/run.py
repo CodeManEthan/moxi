@@ -40,7 +40,9 @@ reload, so a new table brings no new threads for a hung guard.
 **Breaks.** A guard is broken for a call when its judge raised, overran the deadline,
 answered something other than None, `Allow` or `Deny`, or its module did not load; or no
 thread freed in time. A broken guard lets the call through with one line the model reads
-after the tool, unless it declared `on_error = "deny"`, which refuses the call. A guard
+after the tool, unless it declared `on_error = "deny"`, which refuses the call; a refusal
+for a judge that did not load also says how to go on: repair or reinstall its module (or
+fix its file), or the command that turns the guard off. A guard
 its module's file names in `LOG_ONLY_BREAKS` (its entry's `log_only`) gives no such line:
 the call runs and the break goes to the log and the doctor alone. Other guards covering
 the call are unaffected. Every break leaves a doctor record keyed
@@ -126,9 +128,26 @@ def break_line(guard_id: str, why: str) -> str:
     return f"[turns] guard {guard_id} could not check this call ({why}); it ran unchecked."
 
 
-def break_deny(guard_id: str, why: str) -> str:
-    """The refusal of a call whose broken guard declared `on_error = "deny"`."""
-    return f"turns could not check this call with guard {guard_id} ({why})"
+def break_deny(guard_id: str, why: str, *, fix: str | None = None) -> str:
+    """The refusal of a call whose broken guard declared `on_error = "deny"`, with `fix`,
+    how to go on (`unloaded_fix`), after it when given."""
+    text = f"turns could not check this call with guard {guard_id} ({why})"
+    return text if fix is None else f"{text}. {fix}"
+
+
+def unloaded_fix(e: "Entry") -> str:
+    """How to go on past guard `e`, whose judge did not load: repair or reinstall the
+    module or fix the file that holds it, or turn the guard off where one command does."""
+    found = e.found
+    if found is not None and found.source == "module" and found.module:
+        what = f"repair or reinstall module {found.module}"
+    elif found is not None and found.path:
+        what = f"fix {found.path}"
+    else:
+        what = "fix what defines it"
+    off = _off_fix(e)
+    then = f", or turn the guard off: {off}" if off else ""
+    return f"Its judge could not load; to go on, {what}{then}."
 
 
 def load_line(guard_id: str, why: str, *, refused: bool = False) -> str:
@@ -356,6 +375,8 @@ class Break:
     why: str
     denied: bool
     log_only: bool = False
+    #: How to go on, in a refusal for a judge that did not load (`unloaded_fix`).
+    fix: str | None = None
 
 
 @dataclass(frozen=True)
@@ -922,9 +943,10 @@ class GuardRunner:
                 continue
             if o.why is not None:
                 denied = e.on_error == "deny" or (o.unloaded and of_the_three(e))
-                breaks.append(Break(e.id, o.why, denied, log_only=e.log_only))
+                fix = unloaded_fix(e) if denied and o.unloaded else None
+                breaks.append(Break(e.id, o.why, denied, log_only=e.log_only, fix=fix))
                 if denied:
-                    deny = deny if deny is not None else break_deny(e.id, o.why)
+                    deny = deny if deny is not None else break_deny(e.id, o.why, fix=fix)
                 elif not e.log_only:
                     broken.append(break_line(e.id, o.why))
                 self._broke(e, call, o.why, denied=denied, step=step)
@@ -1144,4 +1166,4 @@ __all__ = ["ENDPOINT_BOUND", "GUARD_WORKERS", "STILL_JUDGING", "IMPORT_WARN_MS",
            "RECORD_PREFIX", "break_line", "break_deny", "load_line", "of_the_three",
            "record_key",
            "glob_regex", "Entry", "entry_for", "Decision", "decide", "Break", "Answer",
-           "GuardRunner", "prompts_of"]
+           "GuardRunner", "prompts_of", "unloaded_fix"]
