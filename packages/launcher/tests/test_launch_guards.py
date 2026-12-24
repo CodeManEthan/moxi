@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,15 +179,29 @@ def test_agy_trust_screen_fails_a_fresh_launch_without_pressing_anything(work, r
 
 
 def test_agy_without_a_trust_screen_ends_ready_unknown_at_the_watch_bound(work, rig,
-                                                                          caplog):
-    began = time.monotonic()
+                                                                          caplog,
+                                                                          monkeypatch):
+    # The watch runs on a clock that only its own sleeps move, so where it ended is read
+    # against the bound in the config, not against real time.
+    settings_file(wait_s=3)
+    moved = [0.0]
+    ended: list[startup.Watched] = []
+    watch = startup.watch
+
+    def on_the_clock(*args, **kwargs):
+        got = watch(*args, clock=lambda: moved[0],
+                    sleep=lambda s: moved.__setitem__(0, moved[0] + s), **kwargs)
+        ended.append(got)
+        return got
+
+    monkeypatch.setattr(startup, "watch", on_the_clock)
     started, now = direct(work, harness_name="antigravity")
-    elapsed_s = time.monotonic() - began
     assert (started.state, started.reason, started.exit_code) == (
         "started", targets.READY_UNKNOWN, exits.OK)
     assert (now.state, now.reason) == ("started", targets.READY_UNKNOWN)
     assert rig.calls("read_screen") and rig.calls("answer_screen") == []
-    assert 0.4 < elapsed_s < 2
+    assert [got.ended for got in ended] == ["bound"]
+    assert moved[0] == pytest.approx(3)
     assert "settings can't be read" not in caplog.text
 
 

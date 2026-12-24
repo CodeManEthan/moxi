@@ -314,7 +314,7 @@ class MockRecord:
         if before is not None:
             out = [m for m in out if int(m.id) < int(before)]
         if limit is not None:
-            out = out[len(out) - limit:] if limit > 0 else []
+            out = out[-limit:] if limit > 0 else []
         return out
 
     def meta_get(self, key: str) -> str | None:

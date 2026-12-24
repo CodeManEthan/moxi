@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
+  written from the live file's values, so a comment beside a hand-test key no longer
+  reaches a seat. Every other key keeps its value.
+- In a seat, the snapshot-read guard judges Antigravity's `write_file` and `edit_file` by
+  the file they write alone: a write in the run's clone whose text starts with a live
+  path passes, and one that names no file is refused, since it can't be judged. Before,
+  the first was refused and the second let run.
+- A snapshot's copy of memory's config leaves out `snapshot.exclude_notes`,
+  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
+  in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
+  with `moxi config memory show`. Only a cut reads them, from the live config.
 - A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
   `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
   or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was

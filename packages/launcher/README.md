@@ -3349,13 +3349,40 @@ Each tick also pulls round work: it reads rounds' list of steps marked `--queued
 `moxi rounds next` reports ready, and adds a job for each one it hasn't queued, named
 `<slug>-<stage>-<step>-<n>`, through `queue add`'s checks. A row is matched to its job by
 its round, stage, step and brief digest, so an edited brief queues a new job and the same
-one is never queued twice. A job the pull made that hasn't launched is removed once its
-step leaves the list, and queued again if it comes back; a launched one runs to its end.
+one is never queued twice. A row with a `command` and no brief (a step rounds runs as a
+command) is matched by its tip too: it adds a command job in the step's worktree, carrying
+the round step and notifying the round's lead, and a new tip queues a new one. A row whose
+tip can't be read, or whose command is empty, adds nothing. While a job of the same
+round, stage and step is launching, running or continuing, no second one is added, even
+at a new tip. A job the pull made that has never run is removed once its row leaves the
+list, and queued again if it comes back. One that waits after a run is removed only when
+the list holds another row for its round, stage and step: a re-queued build whose step
+reads done still has its work. A held job with runs, a running one and a job you queued
+yourself stay. A replaced job is removed before its replacement is added.
 A step `queue add` refuses queues nothing and stays queued in rounds: the refusal is a
 `pull-refused` event, told once to the round's lead, and again only on a new code or a
 new brief. A brief whose bytes changed after the step was marked is refused
 `brief-changed`. Without rounds, or when its list can't be read, the tick adds and removes
 nothing.
+
+A job carrying a round step hands its end to rounds before anyone hears of it. The write
+that ends it (`done`, `failed`, `removed`, or `continuing` after a run; a re-queue to
+`waiting` and `queue release` are no end) marks it `drive_owed`, with the state, the run,
+its launch and its start, and holds that write's notices. Each tick, after its checks
+and before the pull, hands rounds every marked end through `drive_due` (interface 14),
+with a `continuing` row for each earlier run of the job and the run's hand-off file when
+there is one; it calls `drive_due` with no ends too. After the pull it releases each
+driven end: the mark is dropped and the held notices are told, the run's end notice
+classed again by rounds' `next_line` (a `done` end it needs nobody for is told to nobody,
+anything else to the lead; a `failed` end goes to the lead when `next_line` needs a lead
+or the operator or can't be read, with the chains held behind it). An end rounds puts
+back stays marked for the next tick: a put-back for a lock or an error counts a try, at
+most one a minute, one for `per-tick` none, and at the tenth try the notices go to the
+lead with the reason. A marked job is never swept. Without rounds, or with a rounds that
+doesn't offer `drive_due`, the notices go to the lead at the next tick, with the reason.
+With rounds' drive switches off, a round job's notice still waits for the next tick, and
+its round gets a `drive.ended` record; a job with no round step is told at once, as
+before.
 
 A job whose round step is a stage's `build`, `verify-build` or `check` step (any role,
 queued by you, the pull or a chain) and that ends `done` is read at the next tick, and so

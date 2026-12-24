@@ -3,16 +3,27 @@
 With rounds installed and offering its read API at interface 2, each tick reads
 `queue_work()`, the steps marked `--queued` that `moxi rounds next` reports ready, and:
 
+- removes, first, each job it made that its row no longer names: one that has not run,
+  waiting or held, once its key has left the list (the step done, its worker changed, no
+  longer ready, or a new brief or tip), and a waiting one that has run (a re-queued job)
+  only when the list holds another row for its round, stage and step. A held job that has
+  run, a job that runs, and a job the pull did not make are left alone. Each removal has a
+  `removed` event, and a round job's removal is an end like any other. A replaced job goes
+  before the add, which refuses a second open fix job of a stage;
 - adds a job for each row it has not queued, through `queue add`'s checks: the row's
   brief, its round step (so its folder, work, notify name and tier come from rounds'
   `step_launch`, `moxi_launcher.round_step`) and its harness list as given. A row is
   matched to its job by its step key `(round, stage, step, brief_sha256)`, kept on the job
   (`queue.PULLED`) and on its `added` event, against every job the pull made except those it
   removed itself: a new brief queues a new job, the same one is never queued twice, and a
-  job the pull removed is queued again when its row comes back;
-- removes each job it made that has not launched once its row has left the list (the
-  step done, its worker changed, or no longer ready), with a `removed` event; a launched
-  one runs to its end.
+  job the pull removed is queued again when its row comes back. While a job of the row's
+  step launches, runs or goes on, no second one is added;
+- a command row (a `finish` marked with no brief) has `command`, the project's landing
+  command, and `tip`, the build's tip, in place of a brief. Its key carries the tip as a
+  fifth part, so a new tip queues a new job. It is added as a command job carrying the
+  round step and its key, run in the step's folder (the build's worktree) and told to the
+  round's lead. With no tip read or an empty command it adds nothing and removes no job
+  of its step.
 
 A row that add refuses queues nothing and changes nothing in rounds: the step stays
 queued there. The refusal is written as a `pull-refused` event of no job, keyed by the
@@ -44,9 +55,19 @@ BY = "rounds"
 StepKey = tuple[str | None, ...]
 
 
+#: The states of a job that is taking its step now: no second one is added beside it.
+RUNNING = ("launching", "running", "continuing")
+
+
 def step_key(row: Mapping[str, Any]) -> StepKey:
-    """The key a `queue_work()` row is matched to its job by."""
-    return (row.get("round"), row.get("stage"), row.get("step"), row.get("brief_sha256"))
+    """The key a `queue_work()` row is matched to its job by: a command row's carries its
+    tip as a fifth part."""
+    key = (row.get("round"), row.get("stage"), row.get("step"), row.get("brief_sha256"))
+    return (*key, row.get("tip")) if _is_command(row) else key
+
+
+def _is_command(row: Mapping[str, Any]) -> bool:
+    return "command" in row and not row.get("brief")
 
 
 def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
@@ -61,28 +82,58 @@ def pull(conn, api: Any, *, env: Mapping[str, str] | None = None,
     except Exception as exc:  # noqa: BLE001 -- unread: nothing added, nothing removed
         return [f"rounds' queue work can't be read, so nothing was pulled: {exc}"]
     lines: list[str] = []
-    made = _made(conn)
     listed: set[StepKey] = set()
+    unread: set[StepKey] = set()
     for row in rows:
         key = step_key(row)
-        listed.add(key)
-        if key in made:
+        if _is_command(row) and not (row.get("tip") and row.get("command")):
+            unread.add(key[:3])
+        else:
+            listed.add(key)
+    lines += _remove(conn, listed, unread)
+    made = _made(conn)
+    taking = _taking(conn)
+    for row in rows:
+        key = step_key(row)
+        if key not in listed or key in made or key[:3] in taking:
             continue
         line = _add(conn, api, row, key, env=env, levels=levels)
         if line:
             lines.append(line)
+    return lines
+
+
+def _remove(conn, listed: set[StepKey], unread: set[StepKey]) -> list[str]:
+    """Remove each job the pull made that its row no longer names (`listed`, with the
+    steps in `unread` left alone); the tick's lines."""
+    steps = {key[:3] for key in listed}
+    lines: list[str] = []
     for job in queue_store.jobs(conn, ("waiting", "held")):
         key = _pulled_key(job)
-        if key is None or key in listed or job.runs:
+        if key is None or key in listed or key[:3] in unread:
             continue
+        if job.runs and (job.state != "waiting" or key[:3] not in steps):
+            continue
+        why = ("another row of its step is queued in rounds" if job.runs
+               else "its step is no longer queued and ready in rounds")
         if queue_store.update(
-                conn, job.seq, expect=("waiting", "held"), state="removed",
-                reason=PULL_REMOVED,
-                events=[queue_store.NewEvent("removed", {
-                    "by": BY, "why": "its step is no longer queued and ready in rounds"})]):
-            lines.append(f"removed {job.job_id}: {_step_words(key)} is no longer queued "
-                         "and ready in rounds")
+                conn, job.seq, expect=("waiting",) if job.runs else ("waiting", "held"),
+                state="removed", reason=PULL_REMOVED,
+                events=[queue_store.NewEvent("removed", {"by": BY, "why": why})]):
+            lines.append(f"removed {job.job_id}: " + (
+                f"{_step_words(key)} has another row queued in rounds" if job.runs
+                else f"{_step_words(key)} is no longer queued and ready in rounds"))
     return lines
+
+
+def _taking(conn) -> set[StepKey]:
+    """The `(round, stage, step)` of every job taking its round step now (`RUNNING`)."""
+    found: set[StepKey] = set()
+    for job in queue_store.jobs(conn, RUNNING):
+        mark = job.settings.get(round_step.ROUND_STEP)
+        if isinstance(mark, Mapping):
+            found.add((mark.get("round"), mark.get("stage"), mark.get("step")))
+    return found
 
 
 def _made(conn) -> set[StepKey]:
@@ -113,11 +164,19 @@ def _add(conn, api: Any, row: Mapping[str, Any], key: StepKey, *,
         stem = "-".join(str(part) for part in (
             str(row.get("round") or "").rpartition("/")[2], row.get("stage"),
             row.get("step")) if part)
-        said = queue.add(queue.Asked(
-            brief_file=brief, harness=row.get("harness"), round=row.get("round"),
-            stage=row.get("stage"), step=row.get("step"), by=BY,
-            job_id=queue.pulled_id(conn, stem)),
-            env=env, rounds=api, found_step=found, step_key=key, levels=levels)
+        if _is_command(row):
+            # The step comes as `found_step` alone: `--round` stays refused on a person's
+            # command job.
+            asked = queue.Asked(command=True, argv=tuple(str(w) for w in row["command"]),
+                                caller_cwd=found.cwd, by=BY,
+                                job_id=queue.pulled_id(conn, stem))
+        else:
+            asked = queue.Asked(
+                brief_file=brief, harness=row.get("harness"), round=row.get("round"),
+                stage=row.get("stage"), step=row.get("step"), by=BY,
+                job_id=queue.pulled_id(conn, stem))
+        said = queue.add(asked, env=env, rounds=api, found_step=found, step_key=key,
+                         levels=levels)
     except catalog.Refused as exc:
         return _refused(conn, api, row, key, found, getattr(exc, "code", "refused"),
                         str(exc.problem))
@@ -169,4 +228,4 @@ def _step_words(key: Sequence[str | None]) -> str:
     return f"{name} {step}" + (f" {stage}" if stage else "")
 
 
-__all__ = ["BRIEF_CHANGED", "BY", "PULL_REMOVED", "pull", "step_key"]
+__all__ = ["BRIEF_CHANGED", "BY", "PULL_REMOVED", "RUNNING", "pull", "step_key"]

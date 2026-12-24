@@ -298,14 +298,34 @@ def launcher_answers(monkeypatch, stand_in, *, state=modules.PRESENT) -> Launche
     return stand_in
 
 
-@contextlib.contextmanager
-def bound(**kw):
-    """One bind on its own connection, held open while the block runs: its answer."""
+def held_names() -> set:
+    """The qualified names the daemon binds now, by its own `agents` answer."""
     c = DaemonClient(daemon_socket()).connect()
     try:
-        yield c.bind(**kw)
+        return {b["qualified"] for b in c.call("agents")["bindings"]}
     finally:
         c.close()
+
+
+@contextlib.contextmanager
+def bound(**kw):
+    """One bind on its own connection, held open while the block runs: its answer.
+
+    Leaving closes the connection and waits until the daemon no longer holds the name.
+    The daemon drops a binding when its own reader sees the close, which can come after
+    the caller's next bind of the same name."""
+    c = DaemonClient(daemon_socket()).connect()
+    try:
+        answer = c.bind(**kw)
+    except BaseException:
+        c.close()
+        raise
+    try:
+        yield answer
+    finally:
+        c.close()
+    q = answer["identity"]["qualified"]
+    assert wait_until(lambda: q not in held_names()), f"the daemon still holds {q}"
 
 
 def refused(**kw) -> DaemonError:
@@ -316,6 +336,27 @@ def refused(**kw) -> DaemonError:
 
 def mark_of(rig, q):
     return rig.daemon.bindings[q].mark
+
+
+#: how long the daemon's drop of an ended binding is held back in the test of `bound`
+LATE_DROP_S = 0.3
+
+
+def test_a_bind_after_bound_waits_for_the_daemon_to_let_go(rig, monkeypatch):
+    """The daemon drops a closed connection's binding on a thread of its own: `bound`
+    leaves only once it has, so the same name binds again at once."""
+    drop = rig.daemon.host._on_closed
+
+    def late(conn):
+        time.sleep(LATE_DROP_S)
+        drop(conn)
+
+    monkeypatch.setattr(rig.daemon.host, "_on_closed", late)
+    launcher_answers(monkeypatch, Launcher(None))
+    with bound(name="helper", scope="proj-a", launch=""):
+        pass
+    with bound(name="helper", scope="proj-a", launch=""):
+        assert "helper@proj-a" in rig.daemon.bindings
 
 
 def test_a_name_no_seat_takes_binds_as_before(rig, monkeypatch):

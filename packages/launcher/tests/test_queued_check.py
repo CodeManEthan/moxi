@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi_launcher import (module, notice_needs, queue, queue_store, queued_check,
-                           round_step, step_result, store, tick)
+                           round_drive, round_step, step_result, store, tick)
 from test_round_step import Refused, Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -63,20 +63,28 @@ def started(monkeypatch) -> list[str]:
 
 
 class Line:
-    """rounds' `next_line`: what `said` holds, for every stage asked."""
+    """rounds' `next_line`: what `said` holds, for every stage asked; and `drive_due`,
+    which drives every end it is given."""
 
     def __init__(self) -> None:
         self.said = {"needs": "lead", "line": None, "step": None}
+        self.ended: list[dict] = []
 
     def next_line(self, name, stage=None):
         return dict(self.said)
 
+    def drive_due(self, ended=()):
+        self.ended += [dict(row) for row in ended]
+        return [{"job": row["job"], "run": row["run"], "answer": "driven"} for row in ended]
+
 
 @pytest.fixture(autouse=True)
 def line(monkeypatch) -> Line:
-    """The next line a round job's done end reads: a lead's, with no line, unless set."""
+    """The next line a round job's end reads at its release: a lead's, with no line,
+    unless set; every end driven."""
     found = Line()
     monkeypatch.setattr(notice_needs, "rounds_api", lambda: (found, None))
+    monkeypatch.setattr(round_drive, "rounds_api", lambda: (found, None))
     return found
 
 
@@ -393,8 +401,9 @@ def test_the_builds_chain_end_is_told_as_without_a_queued_check(brief, tmp_path,
     run_tick(rounds, check, teller=teller)
     [added] = checks_added()
     [notice] = events("b", "notice")
+    # The run's end notice, marked as such, classed again at its release.
     assert notice.detail == {"to": [LEAD], "text": "queue: b: b ended done.",
-                             "needs": "lead"}
+                             "needs": "lead", queue_store.DRIVE_END: "done"}
     assert notice.once_key.startswith(f"done:{job.seq}:")
     assert [(to, text) for _, to, text in teller.sent] == [
         (["owner"], "queue: b: b ended done."), ([LEAD], "queue: b: b ended done.")]
@@ -455,7 +464,8 @@ def queued_check_job(brief, tmp_path, rounds, check) -> queue_store.Job:
 
 
 def settle_check(job: queue_store.Job, status: int, teller: Teller) -> queue_store.Job:
-    """End the queued check's run with `status` and tell its notices."""
+    """End the queued check's run with `status`, drive and release it, and tell its
+    notices."""
     conn = store.connect()
     try:
         running_job = queue_store.update(
@@ -464,6 +474,9 @@ def settle_check(job: queue_store.Job, status: int, teller: Teller) -> queue_sto
                                     "harness": "command", "cwd": job.cwd}])
         ended = tick.settle(conn, running_job, None, {"status": status, "signal": None},
                             room_api=None)
+        # As the next tick: the end handed to rounds, its notices released, then told.
+        api, why = round_drive.rounds_api()
+        round_drive.release(conn, round_drive.drive(conn, api, why), api)
         tick.tell_notices(conn, teller, retry=False)
     finally:
         conn.close()

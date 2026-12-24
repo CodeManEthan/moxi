@@ -21,7 +21,8 @@ in its manifest. The folder holds:
   only the sessions the trimmed index holds, the queues emptied, and the lines of the
   earlier recalls' log dated before the moment; each run of a seat copies it;
 - `config/`, copies of memory's, sessions' and notes' config files with the keys a
-  snapshot sets (`CONFIG_KEYS`) replaced;
+  snapshot sets (`CONFIG_KEYS`) replaced, the lists that name the hand tests
+  (`CONFIG_LEFT_OUT`) taken out and no comments;
 - `notes/`, each notes folder as it stood at the moment, the notes root in `notes/root/`
   and each other folder named in `notes/<n>/` (`moxi_notes.api.tree_at`);
 - `repos/`, each repo named at the cut, cloned through git and cut to its last commit
@@ -825,15 +826,30 @@ CONFIG_KEYS = {
                  "guard.transcript_read": True},
 }
 
+#: The keys each config copy leaves out, by module, so that each reads its default (empty)
+#: in a seat: the lists that name the operator's hand-test notes, marker files, notes
+#: folders and repos. Only a cut reads them, and a cut reads the live config.
+CONFIG_LEFT_OUT = {
+    "memory": ("snapshot.exclude_notes", "snapshot.marker_files", "snapshot.notes_dirs",
+               "snapshot.repo_dirs"),
+}
+
 
 def write_config_copies(config_dir: Path, *, final: Path,
                         env: Mapping[str, str] | None = None,
                         notes_root: Path | None) -> None:
     """Copy memory's, sessions' and notes' config files into `config_dir/<module>/`,
-    each with the keys of `CONFIG_KEYS` set, sessions' `cut_list` set to the snapshot's
-    cut list at its final place `final`, and notes' `root` set to `notes_root`, the
-    frozen notes root (left as the operator had it when the snapshot holds none). A
-    module with no config file gets one holding only these keys."""
+    each with the keys of `CONFIG_KEYS` set and those of `CONFIG_LEFT_OUT` taken out (a
+    table they leave empty with them), sessions' `cut_list` set to the snapshot's cut list
+    at its final place `final`, and notes' `root` set to `notes_root`, the frozen notes
+    root (left as the operator had it when the snapshot holds none). A module with no
+    config file gets one holding only these keys.
+
+    Each copy is written from the live file's parsed values, so it holds every other key
+    with the value it had and none of the file's comments: a comment can name a hand test,
+    and a seat can read the copy."""
+    import tomllib
+
     from moxi import files
     from moxi.paths import Layout
 
@@ -850,8 +866,13 @@ def write_config_copies(config_dir: Path, *, final: Path,
             text = Layout(module).config_file(env).read_bytes()
         except (FileNotFoundError, NotADirectoryError):
             text = b""
-        files.atomic_write(dest, text, mode=0o600)
+        values = tomllib.loads(text.decode("utf-8"))
+        files.atomic_write(dest, b"", mode=0o600)
         with files.edit_toml(dest, lock=lock) as document:
+            for key, value in values.items():
+                document[key] = files.toml_item(value)
+            for key in CONFIG_LEFT_OUT.get(module, ()):
+                _take_out(document, key)
             for key, value in keys.items():
                 _set(document, key, value)
     lock.unlink(missing_ok=True)
@@ -868,6 +889,22 @@ def _set(document, key: str, value: Any) -> None:
             here[name] = {}
         here = here[name]
     here[last] = files.toml_item(value)
+
+
+def _take_out(document, key: str) -> None:
+    """Remove `key` from `document`, and each table above it that it leaves empty."""
+    *tables, last = key.split(".")
+    path = [document]
+    for name in tables:
+        here = path[-1].get(name)
+        if not isinstance(here, Mapping):
+            return
+        path.append(here)
+    path[-1].pop(last, None)
+    for parent, name in zip(reversed(path[:-1]), reversed(tables), strict=True):
+        if parent[name]:
+            break
+        del parent[name]
 
 
 def _write_own_files(cut: _Cut, *, exclude_notes: Sequence[str]) -> None:
@@ -1251,6 +1288,7 @@ __all__ = [
     "CACHE_DIR",
     "CONFIG_DIR",
     "CONFIG_KEYS",
+    "CONFIG_LEFT_OUT",
     "CUT_LIST",
     "DECAY_SESSIONS_INTERFACE",
     "EMPTIED_TABLES",

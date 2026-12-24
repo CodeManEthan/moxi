@@ -240,13 +240,18 @@ def _reset_dict(reset: store.UnscheduledReset | None) -> dict[str, Any] | None:
 
 def unscheduled_reset_words(row: Row, *, now: float) -> str | None:
     """A row's unscheduled reset in words, or None: `Weekly reset early at Fri 22:01,
-    88% used before, ahead of Tue 00:52`."""
+    88% used before, ahead of Tue 00:52`. When the two times fall on different days in
+    the shown zone, both name their day, today's as `today 18:52`."""
     reset = row.unscheduled_reset
     if reset is None:
         return None
-    return (f"{row.label} reset early at {format_reset(reset.observed_at, now)}, "
+    from moxi import times
+
+    seen, scheduled = reset.observed_at, reset.scheduled_reset_at
+    named = times.day(seen) != times.day(scheduled)
+    return (f"{row.label} reset early at {times.near(seen, now=now, say_today=named)}, "
             f"{reset.before_percent:.0f}% used before, ahead of "
-            f"{format_reset(reset.scheduled_reset_at, now)}")
+            f"{times.near(scheduled, now=now, say_today=named)}")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

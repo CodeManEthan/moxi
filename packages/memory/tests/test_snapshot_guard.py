@@ -8,6 +8,7 @@ judge is refused. Outside a seat it never acts. Calls are turns' own
 import importlib
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -51,6 +52,12 @@ def call(tool, tool_input, *, env, cwd, harness="claude"):
 
 def word(path) -> str:
     return Path(path).as_posix()
+
+
+def names(text: str, name: str) -> bool:
+    """Whether `text` holds `name` as a word or a part of a path, not inside a longer
+    name such as a random temp folder's."""
+    return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", text) is not None
 
 
 class Seat:
@@ -320,6 +327,17 @@ def test_an_antigravity_write_in_the_snapshots_notes_is_refused(seat):
             ("edit_file", agy_write(seat.frozen, Target="the", Replacement="a"))):
         reason = seat.judge(tool, tool_input, harness="antigravity")
         assert reason is not None and "no agent changes" in reason, tool
+
+
+def test_an_antigravity_write_is_judged_by_the_file_it_writes_alone(seat):
+    live = str(live_notes() / "plan.md")
+    for tool, given in (("write_file", {"Content": live}),
+                        ("edit_file", {"Target": "a", "Replacement": live})):
+        assert seat.judge(tool, agy_write(seat.work / "a.md", **given),
+                          harness="antigravity") is None, tool
+        text = given.get("Content", given.get("Replacement"))
+        reason = seat.judge(tool, {**given, "content": text}, harness="antigravity")
+        assert reason is not None and "can't judge" in reason, tool
 
 
 def test_an_antigravity_read_with_no_path_cant_be_judged(seat):
@@ -607,7 +625,14 @@ def test_the_guard_runs_in_a_seat_while_its_setting_reads_true(seat, tmp_path):
 def test_the_refusal_points_to_the_frozen_notes_and_sessions_and_names_no_snapshot(seat):
     reason = seat.judge("Read", {"file_path": str(transcript())})
     assert str(seat.notes) in reason and "moxi sessions read <session>" in reason
-    assert "g1" not in reason
+    assert not names(reason, "g1")
+
+
+def test_names_finds_a_word_or_a_path_part_and_not_a_random_temp_name():
+    assert names("the snapshot g1 is cut", "g1")
+    assert names("under /x/snapshots/g1/notes", "g1")
+    assert names("C:\\x\\g1\\notes", "g1")
+    assert not names("/tmp/mx-g1q_ZVuez7/pytest-0/home and /var/tmp/g1her0/g", "g1")
 
 
 # -- the registration ------------------------------------------------------------------

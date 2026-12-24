@@ -3956,9 +3956,10 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
                     memo[(i, first_position_seen)] = memo[(i + 2, first_position_seen)]
                     continue
                 # The next word has two readings: this flag's value, or a flag of its
-                # own. Keep the answer for each start so later branches reuse it.
-                memo[(i, first_position_seen)] = (
-                    *memo[(i + 2, first_position_seen)], *next_issues)
+                # own. Keep the answer for each start so later branches reuse it, each
+                # issue once: both readings share most of their issues.
+                memo[(i, first_position_seen)] = tuple(dict.fromkeys((
+                    *memo[(i + 2, first_position_seen)], *next_issues)))
                 continue
             if class_ in {"optional", "several"} and attached is not None:
                 memo[(i, first_position_seen)] = next_issues

@@ -419,6 +419,7 @@ comms	packages/comms/src/moxi_comms/cli.py	lines += _field("delivered", "nothing
 comms	packages/comms/src/moxi_comms/cli.py	lines += _field("delivered", f"{when}{of}")	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/cli.py	lines += _field("injected", "nothing reported"	keep	injected	injected
 comms	packages/comms/src/moxi_comms/cli.py	lines += _field("injected", f"through {through}{size}")	keep	injected	injected
+comms	packages/comms/src/moxi_comms/cli.py	lines += _field("injected", f"through {through}{size}",	keep	injected	injected
 comms	packages/comms/src/moxi_comms/cli.py	main	name	e	exc
 comms	packages/comms/src/moxi_comms/cli.py	r.add_argument("--audience", metavar="NAME",	keep	NAME	NAME
 comms	packages/comms/src/moxi_comms/cli.py	return fail(moxi_exit.USAGE, "refused", "a session id is required")	keep	refused	refused
@@ -953,6 +954,8 @@ comms	packages/comms/tests/test_digests.py	c.notify("injected", {"identity": PLA
 comms	packages/comms/tests/test_directory_provision.py	-	name	test_a_new_directory_refuses_a_freed_room_row	test_a_new_dir_refuses_a_freed_room_row
 comms	packages/comms/tests/test_explain.py	(line,) = [ln for ln in out.splitlines() if ln.lstrip().startswith("delivered")]	keep	delivered	delivered
 comms	packages/comms/tests/test_explain.py	assert line.split("delivered", 1)[1].strip() == "age unknown", line	keep	delivered	delivered
+comms	packages/comms/tests/test_explain.py	reviewer._client.notify("activity", {"identity": IDENTITY,	keep	_client	_client
+comms	packages/comms/tests/test_explain.py	synced(reviewer._client)	keep	_client	_client
 comms	packages/comms/tests/test_frame.py	# `any`-over-every-payload reading would let one unverified frame silence a batch it was	keep	any	any
 comms	packages/comms/tests/test_frame.py	-	name	test_a_VERIFIED_backlog_beside_an_unverified_live_arrival_gets_no_note	test_a_verified_backlog_beside_an_unverified_live_arrival_gets_no_note
 comms	packages/comms/tests/test_frame.py	-	name	test_a_backlog_batch_is_aged_by_its_OLDEST_message	test_a_backlog_batch_is_aged_by_its_oldest_message
@@ -4204,7 +4207,7 @@ rounds	packages/rounds/src/moxi_rounds/driving.py	LAND_FIELDS = ("round", "slug"
 rounds	packages/rounds/src/moxi_rounds/driving.py	return {"round": self.name, "put_back": self.put_back,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	given = {"round": name, "slug": slug, "stage": stage, "worktree": worktree or ""}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	name = str(ended["round"])	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/driving.py	hand_in.hand_in(str(ended["round"]), str(ended["stage"]), handoff, by=ACTOR,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/driving.py	name, stage = str(ended["round"]), str(ended["stage"])	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	name = str(one.get("round") or "")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	return ([{"job": one.get("job"), "run": one.get("run"), "round": one.get("round"),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/driving.py	"answer": DRIVEN if answers.get(str(one.get("round"))) is None else PUT_BACK,	keep	round	round
