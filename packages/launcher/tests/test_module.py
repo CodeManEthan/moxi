@@ -63,7 +63,7 @@ def test_the_launcher_offers_who_may_answer_on_interface_12(found):
     assert modules.load("launcher", interface=12).api is api
     for name in ("TypedYes", "end_approval", "typed_yes", "words_limit"):
         assert name in api.__all__ and callable(getattr(api, name))
-    assert api.words_limit() == 14000
+    assert api.words_limit() == 140000
 
 
 def test_the_launcher_offers_queue_notices_on_interface_13_and_not_17(found):

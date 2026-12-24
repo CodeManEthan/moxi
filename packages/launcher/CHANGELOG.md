@@ -17,6 +17,15 @@
   or the fix job's session cap fails `marked-run-bound` or `session-cap`. `queue release
   JOB` starts a re-queued job at the next tick; `stage_jobs` rows carry `reason` and
   `requeues` (interface 16).
+- A module's words may be 140,000 characters (`words_limit()`). Words longer than one
+  message takes go out whole first, in up to ten numbered parts of 14,000 that take no
+  reply, by whoever sends the question, then the question in a message of its own: what
+  is asked, the words' first line, how many parts to read in order, and that a yes to it
+  is to all of them. Such a request reads `untold` until its question went; the first
+  part comms doesn't take leaves it `untold` naming that part, asking again sends the
+  parts not yet taken (all of them to a door that changed) and then the question, one call
+  at a time sends it, and a request ended, answered or out of time meanwhile gets no
+  question. The log shows a request's first line and its length. The store takes step 17.
 - Interface 15 adds `seat_handoff(key)`, the newest handoff file of a seat and when it
   was written, and `start_skipped(env)`, whether a session's start shows its seat no
   lines of its own (a headless launch, a fork, a session started inside a launch). Both

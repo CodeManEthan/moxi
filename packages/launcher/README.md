@@ -3157,7 +3157,10 @@ tells the agent once: `approved: run COMMAND` (with `--request ID`), refused, or
 `typed_yes()` tells a module whether a yes typed in the session that runs it can be found
 there (`found`) and whether a person can type in it (`window`). `Approval.replies` says
 whether a reply at the door is read and `Approval.door` who that door is. The words asked
-may be up to `words_limit()` characters (14,000). A module ends its own request that
+may be up to `words_limit()` characters (140,000). Words longer than one message takes
+(14,000) reach you whole, in up to ten numbered parts that take no reply, then a question
+of their own that says what is asked and how many parts to read; your yes to that
+question is to all of it. A module ends its own request that
 waits or holds an unused yes with `end_approval(module, request, why)`: it reads `ended`,
 no answer counts after that, the same agent asking again gets a new request, and the
 agent is told once.
@@ -3167,7 +3170,8 @@ The module reads the answer with `read_approval`, uses a yes once with `use_appr
 and gives a use back with `free_approval` if it was stopped before it changed anything.
 An unanswered request and an unused yes each lapse after `allow.wait_hours`. All of it
 works with `allow.enabled` off. `moxi launcher log --table declarations` shows such a row
-as `request of MODULE: WORDS` with its state, never as a launch, and `run --declaration`
+as `request of MODULE: WORDS` with its state (for words of more than one line, their
+first line and how many characters they hold), never as a launch, and `run --declaration`
 refuses its ID as unknown.
 
 ## The run queue
