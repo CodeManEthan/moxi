@@ -36,7 +36,7 @@ reason, never an empty listing; a directory or file under it that cannot be read
 **`subagents(source)`** lists the subagents of one session, in one of four states:
 `listed`, `none` (the place was read and holds none), `unreadable` (the place could not be
 read, with the reason; never read as none) and `unsupported` (sessions cannot find this
-harness's subagents, with the reason: Muse Code, Grok Build and Pi). A
+harness's subagents, with the reason: Pi). A
 listing says nothing about whether a subagent is still running.
 
 A listing entry from `sources` or `subagents` carries the file's size when it was listed;
@@ -78,7 +78,7 @@ from typing import Any
 from moxi.archives import WAIT_S, first_holding
 from moxi.config import ConfigError
 
-from . import antigravity, archives, claude, cloud, codex, cowork, pi
+from . import antigravity, archives, claude, cloud, codex, cowork, grok, muse, pi
 from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
@@ -472,7 +472,8 @@ class Listed:
       read.
     * `workflow_id`: a Claude workflow agent's `wf_<id>` directory, else None.
     * `parent_id`: for an Antigravity `subagent`, the conversation whose tracking file
-      names it, else None.
+      names it; for a Grok Build `subagent`, the session whose `subagents` folder ties
+      it; for a Muse Code `subagent`, the session whose file binds it; else None.
     * `header`: the source's `Header` when the listing read heads and the source could be
       read, else None.
     """
@@ -771,13 +772,27 @@ def _opencode_sources(database: Path, modified_since: float | None) -> Listing:
 
 
 def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
-    out = []
+    """Each session's `updates.jsonl`: a `subagent` when a session folder's `subagents`
+    folder ties it to that session (`grok.helper_links`), with that session as its
+    parent, else `main`. The ties are read for every session, whatever its time, so
+    `modified_since` changes no session's kind; a tie that can't be read is named in
+    `unreadable`, and its child is then listed as `main`."""
+    found: list[tuple[str, Path, os.stat_result, tuple | None]] = []
+    parents: dict[str, str] = {}
     for group in walk.entries(root):
         if not _is_dir(group):
             continue
         for session_dir in walk.entries(Path(group.path), listed=True):
             if not (_is_dir(session_dir) and claude.SAFE_ID_RE.match(session_dir.name)):
                 continue
+            links, parts, unlisted = grok.helper_links(Path(session_dir.path))
+            if unlisted is not None:
+                walk.unreadable.append((walk.rel(Path(session_dir.path) / grok.HELPERS_DIR),
+                                        unlisted))
+            walk.unreadable.extend((walk.rel(path), why) for path, why in parts)
+            for child, _meta in links:
+                if child != session_dir.name:
+                    parents.setdefault(child, session_dir.name)
             updates = Path(session_dir.path) / "updates.jsonl"
             try:
                 st = updates.stat()
@@ -786,12 +801,6 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
             except OSError as exc:
                 walk.unreadable.append((walk.rel(updates), exc.strerror or str(exc)))
                 continue
-            if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
-                continue
-            if session_dir.name in walk.shadow:
-                walk.shadowed += 1
-                continue
-            walk.held.add(session_dir.name)
             summary = updates.with_name("summary.json")
             try:
                 side = summary.stat()
@@ -801,10 +810,21 @@ def _grok_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
             except OSError as exc:
                 walk.unreadable.append((walk.rel(summary), exc.strerror or str(exc)))
                 sidecar_stat = None
-            source = Source(GROK, str(updates), session_dir.name)
-            header = walk.header(source, st.st_size, grok_header) if heads else None
-            out.append(_listed(source, "main", walk, st, header=header,
-                               sidecar_stat=sidecar_stat))
+            found.append((session_dir.name, updates, st, sidecar_stat))
+    out = []
+    for session_id, updates, st, sidecar_stat in found:
+        if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+            continue
+        if session_id in walk.shadow:
+            walk.shadowed += 1
+            continue
+        walk.held.add(session_id)
+        parent_id = parents.get(session_id)
+        source = Source(GROK, str(updates), session_id,
+                        None if parent_id is None else session_id)
+        header = walk.header(source, st.st_size, grok_header) if heads else None
+        out.append(_listed(source, "main" if parent_id is None else "subagent", walk, st,
+                           header=header, sidecar_stat=sidecar_stat, parent_id=parent_id))
     return out
 
 
@@ -839,6 +859,51 @@ def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                     source = Source(MUSE, str(path), session_dir.name)
                     header = walk.header(source, st.st_size, muse_header) if heads else None
                     out.append(_listed(source, "main", walk, st, header=header))
+                    out.extend(_muse_helpers(walk, Path(session_dir.path), path,
+                                             session_dir.name, heads=heads))
+    return out
+
+
+def _muse_helpers(walk: _Walk, session_dir: Path, path: Path, session_id: str, *,
+                  heads: bool) -> list[Listed]:
+    """A Muse session's helpers' files, each a `subagent` under its session: one
+    `subagent/<child>/session.jsonl` per child the session's file binds
+    (`muse.bound_helpers`), its `agent_id` the bound `subagent_id`. A folder there that
+    no line binds is named in `unreadable`, since its agent id isn't known. The session's
+    file is read only when it has a `subagent` folder."""
+    helpers = session_dir / muse.HELPERS_DIR
+    try:
+        children = [entry for entry in os.scandir(helpers) if _is_dir(entry)]
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+        return []
+    if not children:
+        return []
+    try:
+        bound = muse.bound_helpers(path)
+    except OSError as exc:
+        walk.unreadable.append((walk.rel(helpers), exc.strerror or str(exc)))
+        return []
+    out = []
+    for child in sorted(children, key=lambda entry: entry.name):
+        agent_id = bound.get(child.name)
+        child_path = Path(child.path) / "session.jsonl"
+        if agent_id is None:
+            walk.unreadable.append((walk.rel(child.path), "no line of the session binds it"))
+            continue
+        try:
+            st = child_path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(child_path), exc.strerror or str(exc)))
+            continue
+        source = Source(MUSE, str(child_path), session_id, agent_id)
+        header = walk.header(source, st.st_size, muse_header) if heads else None
+        out.append(_listed(source, "subagent", walk, st, header=header,
+                           parent_id=session_id))
     return out
 
 
@@ -1662,6 +1727,102 @@ def _antigravity_subagents(source: Source) -> SubagentListing:
     return SubagentListing(source, NONE)
 
 
+def _grok_subagents(source: Source) -> SubagentListing:
+    path = Path(source.path)
+    session_dir = path.parent
+    try:
+        os.stat(path)
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the updates file cannot be read: {exc.strerror or exc}")
+    links, parts, unlisted = grok.helper_links(session_dir)
+    if unlisted is not None:
+        return SubagentListing(source, UNREADABLE,
+                               f"the subagents folder cannot be listed: {unlisted}")
+    root = session_dir.parent.parent
+    entries = []
+    for child, meta in links:
+        if child == session_dir.name:
+            parts.append((child, "its meta.json names its own session"))
+            continue
+        near = session_dir.parent / child / "updates.jsonl"
+        paths = [near] if near.is_file() else sorted(
+            found for group in _groups(root)
+            if (found := group / child / "updates.jsonl").is_file())
+        if not paths:
+            parts.append((child, "its updates file is not there"))
+            continue
+        try:
+            size = os.stat(paths[0]).st_size
+        except OSError as exc:
+            parts.append((child, f"its updates file cannot be read: {exc.strerror or exc}"))
+            continue
+        entries.append(Subagent(
+            agent_id=child, source=Source(GROK, str(paths[0]), child, child), size=size,
+            agent_type=meta.get("subagent_type", UNKNOWN),
+            description=meta.get("description", UNKNOWN), tool_use_id=UNKNOWN,
+            spawn_depth=UNKNOWN, parent_agent_id=UNKNOWN))
+    return _listing_of(source, entries, parts)
+
+
+def _groups(root: Path) -> list[Path]:
+    """The working-directory folders of a Grok sessions root; none when it can't be
+    listed."""
+    try:
+        return [Path(entry.path) for entry in os.scandir(root) if _is_dir(entry)]
+    except OSError:
+        return []
+
+
+def _muse_subagents(source: Source, bound: int | None) -> SubagentListing:
+    path = Path(source.path)
+    if source.agent_id is not None:
+        # Muse 1.5.5 gives a helper no tool that starts one.
+        return SubagentListing(source, NONE)
+    helpers = path.parent / muse.HELPERS_DIR
+    try:
+        size = os.stat(path).st_size
+        named = muse.bound_helpers(path, None if bound is None else min(size, bound))
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the session file cannot be read: {exc.strerror or exc}")
+    try:
+        helper_names = sorted(entry.name for entry in os.scandir(helpers) if _is_dir(entry))
+    except FileNotFoundError:
+        helper_names = []
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the subagent folder cannot be listed: {exc.strerror or exc}")
+    entries = []
+    parts = [(str(helpers / name), "no line of the session binds it")
+             for name in helper_names if name not in named]
+    for child, agent_id in named.items():
+        child_path = helpers / child / "session.jsonl"
+        try:
+            child_size = os.stat(child_path).st_size
+        except OSError as exc:
+            parts.append((agent_id, f"its session file cannot be read: {exc.strerror or exc}"))
+            continue
+        entries.append(Subagent(
+            agent_id=agent_id, source=Source(MUSE, str(child_path), source.session_id,
+                                             agent_id),
+            size=child_size, agent_type=UNKNOWN, description=UNKNOWN, tool_use_id=UNKNOWN,
+            spawn_depth=UNKNOWN, parent_agent_id=None))
+    return _listing_of(source, entries, parts)
+
+
+def _listing_of(source: Source, entries: list[Subagent],
+                parts: list[tuple[str, str]]) -> SubagentListing:
+    if entries:
+        return SubagentListing(source, LISTED, entries=tuple(entries),
+                               unreadable_parts=tuple(parts))
+    if parts:
+        return SubagentListing(source, UNREADABLE,
+                               "; ".join(f"{where}: {why}" for where, why in parts),
+                               unreadable_parts=tuple(parts))
+    return SubagentListing(source, NONE)
+
+
 def _no_subagents(source: Source) -> SubagentListing:
     from moxi.harnesses import display_name
 
@@ -1691,6 +1852,20 @@ def subagents(source: Any) -> SubagentListing:
       (`antigravity.tracking_links`), each looked for beside it under the same `brain`
       folder; no tracking file's content is read. A child whose transcript is not there,
       and an entry that names no child, is named in `unreadable_parts`.
+    * Grok Build: the child sessions its `subagents/<id>/meta.json` files name
+      (`grok.helper_links`), each found beside it, else in another working-directory
+      folder of the same root, and labelled from its meta.json. A meta.json that can't
+      be read, or whose child's updates file isn't found, is named in
+      `unreadable_parts`; no `subagents` folder is `none`. Grok ties a helper's own
+      helper in the top session's folder, so a top session's listing holds its whole
+      tree, as Claude Code's does, and a helper's own listing is `none`.
+    * Muse Code: the helpers the session's file binds
+      (`subagent.control.child_session_bound` with layout `nested_session_v1`), each
+      read from `subagent/<child session id>/session.jsonl`, its `agent_id` the bound
+      `subagent_id`. A bound child whose file is missing, and a folder there that no
+      line binds, is named in `unreadable_parts`. Muse's own reminder observers are not
+      helpers and are not listed. A helper's own listing is `none`: Muse gives a
+      helper no tool that starts one.
 
     How deep a listing goes differs by harness. Claude Code's listing of a session holds
     every agent of the session, one a subagent spawned included. A Codex listing, like
@@ -1715,7 +1890,7 @@ def subagents(source: Any) -> SubagentListing:
         return _cut_subagents(cut, source)
     source, bound = plain_unpack(source)
     reader = SUBAGENT_READERS[source.harness]
-    if reader in (_codex_subagents, _claude_subagents):
+    if reader in (_codex_subagents, _claude_subagents, _muse_subagents):
         return reader(source, bound)
     return reader(source)
 
@@ -1774,8 +1949,8 @@ def _cut_subagents(cut: ConfiguredCut, item: Any) -> SubagentListing:
 
 #: The subagent reader each harness uses.
 SUBAGENT_READERS = {CLAUDE: _claude_subagents, CODEX: _codex_subagents,
-                    OPENCODE: _opencode_subagents, MUSE: _no_subagents,
-                    GROK: _no_subagents, ANTIGRAVITY: _antigravity_subagents,
+                    OPENCODE: _opencode_subagents, MUSE: _muse_subagents,
+                    GROK: _grok_subagents, ANTIGRAVITY: _antigravity_subagents,
                     PI: _no_subagents}
 
 

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Interface 21: Grok Build's and Muse Code's helpers. `subagents()` lists a Grok
+  session's from its `subagents/<id>/meta.json` files and a Muse session's from the
+  `child_session_bound` lines of its file; both were `unsupported`. `sources()` gives a
+  Grok helper as a `subagent` with its parent, where it was a main session of its own,
+  and gives each Muse helper's file as a `subagent` too, so the list counts them under
+  their session and usage, which counts the files `sources()` gives, now counts Muse
+  helpers' tokens, which it left out. `ToolCall.context_tokens` holds the size Grok
+  writes on each tool call's line (`totalTokens`), never a request, so no token count
+  or cost changes. `last_context` and `first_context` give the newest and the first
+  size a source gives, a `ContextSize`. The page opens a Muse helper under its parent's
+  session, at `muse/<session>/<agent>`, and a Grok helper at its own id.
 - The transcript-read guard judges the Grok tools of the other tool sets Grok's agent type
   can pick: `Read` (its `path`), `hashline_read` (its `target_file`), `Grep`,
   `hashline_grep` and `grep_files` (their `path`) and `Glob` (its `target_directory`, its
