@@ -32,7 +32,8 @@ agent open, and turns' `stop` of a session with the profile open, compares the s
 accounts with them (`account_change`): an account the pins don't name, added or put in
 place of one, holds the profile (`ACCOUNT_REASON`). An account signed out holds nothing.
 A clear of that hold pins the accounts it showed the person before their yes (`pin`),
-once the store, read again under the profile's mutex, still holds those alone. The pins are kept
+none for a `new` store, once the store, read again under the profile's mutex, still
+holds those alone; a store that can't be read pins nothing and keeps the hold. The pins are kept
 apart from the accepted accounts, which answer the copy check alone.
 
 Misses: a copy made by hand of a store signed in to no account browsers can see, an

@@ -32,9 +32,11 @@ session reuses its browser after the same pace wait, and leaves the clock to the
 watch's next page. `repair-audit` ends every agent's open before it repairs.
 
 `clear` of an account hold prints the accounts signed in to the store before the
-person's yes, and after it reads the store again under the profile's mutex: other
-accounts, or a store that can't be read, refuse with nothing cleared and nothing
-pinned; else it clears the holds and pins the accounts shown.
+person's yes (none for a store folder that is missing or empty; a store that can't be
+read refuses then, before the yes is asked for, naming the file, the clear again and
+retiring the profile as the way out), and after it reads the store again under the
+profile's mutex: other accounts, or a store that can't be read, refuse with nothing
+cleared and nothing pinned; else it clears the holds and pins the accounts shown.
 
 `add` checks the store is no copy of a signed-in one (`stores.copy_check`) and reads its
 accounts live, records this computer's id (`machine.read`) in the profile's `machines`,
@@ -739,13 +741,19 @@ def _clear(args) -> int:
 
 
 def _signed_in(profile) -> tuple[stores.Account, ...]:
-    """The accounts signed in to `profile`'s store now; refuses a store that can't be
-    read, as a clear of an account hold then has nothing to show or pin."""
+    """The accounts signed in to `profile`'s store now: none for a store that is missing
+    or empty. Refuses a store that can't be read, as a clear of an account hold then has
+    nothing to show or pin."""
     store = stores.read(profile.store_dir)
+    if store.state == stores.NEW:
+        return ()
     if store.state != stores.READABLE:
         raise Refusal(f"profile {profile.name}'s store can't be read ({store.problem}), so "
                       "the accounts a clear of its account hold pins can't be shown. Nothing "
-                      "was cleared and nothing pinned")
+                      "was cleared and nothing pinned. Run the clear again once it can be "
+                      "read. A held profile opens for no one, the person included, so a "
+                      "store that stays unreadable can't be mended through it: retire the "
+                      f"profile (moxi browsers retire {profile.name}) and add a new one")
     return tuple({one.gaia: one for one in store.accounts}.values())
 
 

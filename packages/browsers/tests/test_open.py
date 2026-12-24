@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -483,6 +484,55 @@ def test_a_clear_refuses_when_the_store_cant_be_read_after_the_showing(
     assert "can't be read" in err and "Nothing was cleared and nothing pinned" in err
     assert pins(account_places) == ["111"]
     assert len(holds.standing(account_places, "work")) == 1
+
+
+def empty(store):
+    """Empties the store folder `store`, as the person may to get rid of an account."""
+    for one in Path(store).iterdir():
+        if one.is_dir():
+            shutil.rmtree(one)
+        else:
+            one.unlink()
+
+
+def test_a_clear_refuses_a_store_that_cant_be_read_before_the_yes_and_names_the_way_out(
+        run, account_places, added, account_hold, monkeypatch):
+    (Path(added) / "Local State").write_text("{", encoding="utf-8")
+    before = audit.read_history(account_places).lines
+    asked = []
+    monkeypatch.setattr(cli, "_gate", lambda words: asked.append(words))
+    code, out, err = run("clear", "work")
+    assert code == 3 and asked == [] and "signed in to profile work's store" not in out
+    assert f"{Path(added) / 'Local State'} isn't whole JSON" in err
+    assert "Run the clear again once it can be read" in err
+    assert "moxi browsers retire work" in err and "add a new one" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+    assert audit.read_history(account_places).lines == before
+
+
+def test_a_clear_of_an_emptied_store_lifts_the_hold_and_pins_no_account(
+        run, account_places, added, account_hold):
+    empty(added)
+    code, out, err = run("clear", "work")
+    assert code == 0, err
+    assert "signed in to profile work's store: no account; a clear" in out
+    assert "cleared 1 hold" in out and "pinned to work: no account" in out
+    assert holds.standing(account_places, "work") == ()
+    assert stores.pinned(account_places, "work") == ()
+    assert list(lines(account_places, "clear")[-1].detail["pinned"]) == []
+
+
+def test_a_clear_refuses_when_the_store_is_emptied_between_the_showing_and_the_yes(
+        run, account_places, added, account_hold):
+    account_hold(lambda: empty(added))
+    code, out, err = run("clear", "work")
+    assert code == 3 and "222@example.test (222); a clear" in out
+    assert "signed out since: 111@example.test (111), 222@example.test (222)" in err
+    assert "Nothing was cleared and nothing pinned" in err
+    assert pins(account_places) == ["111"]
+    assert len(holds.standing(account_places, "work")) == 1
+    assert lines(account_places, "clear") == []
 
 
 def test_stop_holds_and_closes_an_open_whose_store_gained_an_account(

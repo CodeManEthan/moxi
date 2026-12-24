@@ -158,7 +158,12 @@ one, holds the profile, and closes a browser it has open. An account signed out 
 nothing. `stop` gives up the check after half a second when the profile's mutex is busy
 and leaves it for the next open; it never closes a healthy browser for anything else.
 A clear of that hold first shows the accounts signed in to the store and pins those, the
-ones your yes covers. When, by the time of your yes, the store holds other accounts, or
+ones your yes covers. A store folder that is missing or empty shows "no account", and
+the clear pins none, so any account signed in later holds the profile again. A store
+that can't be read refuses the clear before it asks for your yes, with exit 3, naming
+the file: run the clear again once it can be read. A held profile opens for no one, you
+included, so a store that stays unreadable is retired (`moxi browsers retire NAME`) and
+a new profile added. When, by the time of your yes, the store holds other accounts, or
 can't be read, the clear is refused with exit 3, saying what differs, and nothing is
 cleared or pinned. Pins that can't be read refuse an agent's open.
 

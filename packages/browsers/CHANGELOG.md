@@ -13,8 +13,10 @@
 - Account pins: an agent's first signed-in open pins the store's accounts, and a later
   agent open or turns' `stop` that finds an account the pins don't name holds the
   profile and closes its browser. Clearing that hold first shows the accounts signed in
-  to the store, and pins those; when the store holds others by the time of your yes, or
-  can't be read, the clear is refused and nothing changes.
+  to the store, and pins those; a missing or empty store shows no account and pins none.
+  A store that can't be read refuses the clear before your yes, naming the file and the
+  way out. When the store holds others by the time of your yes, or can't be read, the
+  clear is refused and nothing changes.
 - A hold sends one notice through comms, under `browsers`, to `notify.to`. An agent's
   open record and audit lines carry its comms name, or `unknown` without comms.
 - `moxi browsers record-network NAME --label LABEL`, your act, records the network this
