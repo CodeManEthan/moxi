@@ -18,6 +18,8 @@ import tomllib
 
 import pytest
 
+import moxi_turns.hooks.run
+import moxi_turns.hooks.wire
 import moxi_turns.module
 from moxi_turns import hooks
 from hooks_support import Collector, Recorder, drive, wall_left
@@ -205,17 +207,15 @@ def test_l3_the_package_is_no_ones_command_and_no_ones_api():
 
 # --- Law 4 — Imports nothing eagerly ------------------------------------------------
 
-def test_l4_importing_the_package_binds_no_submodule():
-    """Gauge one: `import moxi_turns.hooks` binds no submodule. The saving today is nil
-    and the law says so; this is the tripwire that makes a future eager import a visible
-    change to `__init__.py` rather than a line added to a module somebody already
-    imports."""
+def test_l4_importing_the_package_loads_no_submodule():
+    """Gauge one: `import moxi_turns.hooks` loads no submodule, and `wire` doesn't bring
+    `run`: a hook starts a process for each call, and pays for what it uses."""
     code, out, err = drive(
         """
         import sys, moxi_turns.hooks as hooks
         print(sorted(n for n in sys.modules if n.startswith("moxi_turns.hooks")))
         print(sorted(k for k in vars(hooks) if k in ("run", "wire")))
-        hooks.wire, hooks.run
+        import moxi_turns.hooks.wire
         print(sorted(n for n in sys.modules if n.startswith("moxi_turns.hooks")))
         """
     )
@@ -223,7 +223,7 @@ def test_l4_importing_the_package_binds_no_submodule():
     bound, public, after = out.decode().splitlines()
     assert bound == "['moxi_turns.hooks']"
     assert public == "[]"
-    assert after == repr(OWN_MODULES)
+    assert after == "['moxi_turns.hooks', 'moxi_turns.hooks.wire']"
 
 
 def test_l4_the_closure_of_run_is_the_l3_list_and_own_modules():
@@ -254,11 +254,6 @@ def test_l3_importing_the_kit_loads_no_moxi_and_no_socket():
     loaded, bound = out.decode().splitlines()
     assert loaded == "[]"
     assert bound == "[]"
-
-
-def test_l4_an_unknown_attribute_is_still_an_attribute_error():
-    with pytest.raises(AttributeError):
-        hooks.nonesuch
 
 
 # --- Law 5 — A hard per-hook time bound ---------------------------------------------
@@ -811,10 +806,10 @@ def test_l8_the_one_stderr_line_the_kit_cannot_prevent_is_stated_where_a_reader_
 OWNED = {
     # the wire's own keys, the longest strings the kit owns, and not the kit's words
     "hookSpecificOutput", "hookEventName", "additionalContext", ",", ":",
-    # the six `where` tokens, and the separator in `__init__`'s lazy import
-    "read", "body", "render", "emit", "deadline", "emitted", ".",
-    # the public names, re-listed in `__all__` and `_SUBMODULES`
-    "envelope", "read_event", "guard", "run", "wire",
+    # the six `where` tokens
+    "read", "body", "render", "emit", "deadline", "emitted",
+    # the public names, re-listed in each `__all__`
+    "envelope", "read_event", "guard", "run",
     # the three exception messages, which reach `on_error` and never stdout
     "not a JSON object", "text must be str", "seconds must be > 0",
     # the one byte `emit` adds

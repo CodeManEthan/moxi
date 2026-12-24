@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import inspect
 
+import moxi_turns.hooks.run
+import moxi_turns.hooks.wire
 from moxi_turns import hooks
 
 P = "POSITIONAL_OR_KEYWORD"
@@ -38,8 +40,7 @@ def _public(module):
 
 
 def test_the_package_exposes_the_two_modules_and_nothing_else():
-    assert hooks.__all__ == ["run", "wire"]
-    assert _public(hooks) <= {"run", "wire"}
+    assert _public(hooks) == set()
 
 
 def test_no_module_carries_a_public_name_the_surface_does_not_name():

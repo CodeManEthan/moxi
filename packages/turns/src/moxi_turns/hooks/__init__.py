@@ -86,43 +86,14 @@ The nine laws, each with a live gauge in turns' `tests/hooks/test_hooks_law.py`:
     2. Env-free: no module reads the environment or computes a default path.
     3. Standard library only: the package imports `json`, `sys` and `signal` and its
        own two modules, and nothing of Moxi's, the core and the rest of turns included.
-    4. Nothing imported eagerly: importing the package binds no submodule.
+    4. Nothing imported eagerly: importing the package loads neither module, so a hook
+       that needs `wire` alone doesn't load `run`.
     5. A hard per-hook time bound, when `seconds` is passed: the body is abandoned and
        nothing is written to stdout.
     6. The hook path cannot raise, and the kit never selects an exit code.
     7. Compose, then emit, once.
     8. stdout carries the payload or nothing; the kit writes no diagnostic itself.
     9. No module's words: the kit authors no string a reader sees.
-
-Nothing is bound here at import. The submodules are reached through a module-level
-`__getattr__` (law 4): with three stdlib imports the saving today is nil, and the law's
-purpose is the second clause. It is the tripwire that makes any future eager import a
-visible change to this file rather than a line added to a module somebody already
-imports.
 """
 
 from __future__ import annotations
-
-import sys
-
-_SUBMODULES = ("run", "wire")
-
-__all__ = ["run", "wire"]
-
-
-def __getattr__(name):
-    """Bind a submodule on first touch, and nothing before that (law 4).
-
-    `__import__` rather than a `from . import …` statement: inside a package's own
-    `__getattr__`, the from-form asks the package for the attribute it is in the middle
-    of resolving and recurses until the stack ends. The import system sets the attribute
-    on the package itself, so this runs once per submodule and never again.
-    """
-    if name in _SUBMODULES:
-        __import__(f"{__name__}.{name}")
-        return sys.modules[f"{__name__}.{name}"]
-    raise AttributeError(name)
-
-
-def __dir__():
-    return sorted(set(globals()) | set(_SUBMODULES))
