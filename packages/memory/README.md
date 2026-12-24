@@ -389,7 +389,10 @@ folder, named by a random id; its name is kept in its manifest. It holds:
   worktree's HEAD, or a detached HEAD as it stands. The clone keeps that one branch, or
   a detached HEAD, and no remote, reflog or later commit. This needs the repo extra;
   without it a named repo is refused;
-- copies of memory's, sessions' and notes' config, pointed at the frozen parts;
+- copies of memory's, sessions' and notes' config, pointed at the frozen parts. Memory's
+  copy leaves out `snapshot.exclude_notes`, `snapshot.marker_files`,
+  `snapshot.notes_dirs` and `snapshot.repo_dirs`, so they read empty in a seat and
+  `moxi config memory show` there names none of your hand-test folders or files;
 - `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
   holds any record's text.
 

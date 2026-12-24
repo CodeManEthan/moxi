@@ -194,6 +194,44 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     assert not [n for n in os.listdir(config_dir) if n.endswith(".lock")]
 
 
+@pytest.mark.parametrize(("form", "text"), [
+    ("table", '[snapshot]\nexclude_notes = ["hand-tests/**"]\nmarker_files = ["{d}/prompt-p5.md"]\n'
+    'notes_dirs = ["{d}/hand-notes"]\nrepo_dirs = ["{d}/hand-repo"]\n'),
+    ("dotted", 'snapshot.exclude_notes = ["hand-tests/**"]\nsnapshot.marker_files = ["{d}/prompt-p5.md"]\n'
+    'snapshot.notes_dirs = ["{d}/hand-notes"]\nsnapshot.repo_dirs = ["{d}/hand-repo"]\n'
+    "snapshot.near_hours = 5\n"),
+])
+def test_the_memory_config_copy_names_no_hand_test_folder_or_file(tmp_path, monkeypatch,
+                                                                  form, text):
+    stand_in = tmp_path / "stand-in"
+    stand_in.mkdir()
+    (stand_in / "prompt-p5.md").write_text("a marker line that names the hand test here\n")
+    repo = stand_in / "hand-repo"
+    repo.mkdir()
+    (stand_in / "hand-notes").mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                  "commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                       env={**os.environ, "GIT_COMMITTER_DATE": "2000-01-01T00:00:00",
+                            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00"})
+    write_config("memory", text.replace("{d}", stand_in.as_posix()))
+    notes_root()
+    added = snapshot.add(ask())
+    copy = added.path / snapshot.CONFIG_DIR / "memory" / "config.toml"
+    held = copy.read_text(encoding="utf-8")
+    for word in ("hand-tests", "prompt-p5", "hand-notes", "hand-repo", stand_in.as_posix(),
+                 "exclude_notes", "marker_files", "notes_dirs", "repo_dirs"):
+        assert word not in held
+    with open(copy, "rb") as fh:
+        kept = tomllib.load(fh).get("snapshot")
+    assert kept == ({"near_hours": 5} if form == "dotted" else None)
+    monkeypatch.setenv("MOXI_MEMORY_CONFIG_HOME", str(added.path / snapshot.CONFIG_DIR))
+    read = settings.read()
+    for key in snapshot.CONFIG_LEFT_OUT["memory"]:
+        assert read[key] == [] and read.source(key) == "default"
+    assert read["guard.snapshot_read"] is True
+
+
 # -- the notes ----------------------------------------------------------------------------
 
 def test_the_notes_root_and_a_named_notes_dir_are_frozen_with_exclusions(tmp_path):

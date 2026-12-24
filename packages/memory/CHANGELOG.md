@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A snapshot's copy of memory's config leaves out `snapshot.exclude_notes`,
+  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
+  in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
+  with `moxi config memory show`. Only a cut reads them, from the live config.
 - A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
   `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
   or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was
