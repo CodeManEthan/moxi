@@ -76,8 +76,11 @@ def test_a_shell_call_on_a_profile_s_store_or_browsers_config_is_refused(guarded
                        tool=tool) is None
     assert guarded(f"rm {config(guarded)}", harness="muse", tool="bash")
     assert guarded(f"cat {config(guarded)}", harness="muse", tool="bash") is None
-    assert guarded(f"Remove-Item {config(guarded)}", harness="muse", tool="powershell")
-    assert guarded(f"Get-Content {config(guarded)}", harness="muse",
+
+
+def test_a_powershell_call_on_browsers_config_is_refused(guarded):
+    assert guarded(f"Remove-Item '{config(guarded)}'", harness="muse", tool="powershell")
+    assert guarded(f"Get-Content '{config(guarded)}'", harness="muse",
                    tool="powershell") is None
 
 
@@ -90,13 +93,28 @@ def test_a_bash_call_is_read_where_its_workdir_points(guarded):
                    workdir=str(guarded.home / "work")) is None
 
 
+def test_a_powershell_call_is_read_where_its_workdir_points(guarded):
+    config_dir = str(guarded.places.config_file.parent)
+    name = guarded.places.config_file.name
+    assert guarded(f"Remove-Item {name}", harness="muse", tool="powershell", workdir=config_dir)
+    assert guarded(f"Remove-Item {name}", harness="muse", tool="powershell",
+                   workdir=str(guarded.home / "work")) is None
+
+
+def test_text_typed_into_a_running_powershell_is_judged_line_by_line(guarded):
+    for verb in ("rm", "Remove-Item"):
+        line = f"{verb} '{config(guarded)}'"
+        assert guarded(line, harness="muse", tool="powershell_input")
+        assert guarded(line + "\r\n", harness="muse", tool="powershell_input")
+    assert guarded("Get-Date\r\n", harness="muse", tool="powershell_input") is None
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="sh paths")
 def test_text_typed_into_a_running_shell_is_judged_line_by_line(guarded):
     line = f"rm {config(guarded)}"
-    for tool in ("bash_input", "powershell_input"):
-        assert guarded(line, harness="muse", tool=tool)
-        assert guarded(line + "\n", harness="muse", tool=tool)
-        assert guarded("ls\n", harness="muse", tool=tool) is None
+    assert guarded(line, harness="muse", tool="bash_input")
+    assert guarded(line + "\n", harness="muse", tool="bash_input")
+    assert guarded("ls\n", harness="muse", tool="bash_input") is None
     # A line typed in two parts is judged part by part, and neither part names the file:
     # a miss the README names.
     cut = len(line) - 4
