@@ -217,7 +217,7 @@ def _install() -> str | None:
 
     from moxi import paths, proc
 
-    argv = [os.fspath(paths.python()), "-m", "moxi_loadout", "install"]
+    argv = [os.fspath(paths.python()), "-P", "-m", "moxi_loadout", "install"]
     try:
         done = proc.run(argv, timeout_s=INSTALL_SECONDS, env=clean_env())
     except subprocess.TimeoutExpired:

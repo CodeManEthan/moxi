@@ -224,7 +224,7 @@ class Installs:
         real = proc.run
 
         def run(argv, **kwargs):
-            if list(argv[1:3]) == ["-m", "moxi_loadout"]:
+            if "moxi_loadout" in argv[1:4]:
                 self.calls.append({"argv": list(argv), **kwargs})
                 if isinstance(self.answer, BaseException):
                     raise self.answer
@@ -396,7 +396,7 @@ def test_a_commit_that_changes_the_loadout_dir_runs_the_install_with_a_clean_env
     [call] = installs.calls
     from moxi import paths
 
-    assert call["argv"] == [os.fspath(paths.python()), "-m", "moxi_loadout", "install"]
+    assert call["argv"] == [os.fspath(paths.python()), "-P", "-m", "moxi_loadout", "install"]
     assert call["timeout_s"] == gitpiece.INSTALL_SECONDS == 180
     assert not {"GIT_DIR", "GIT_INDEX_FILE", "GIT_LITERAL_PATHSPECS"} & set(call["env"])
     assert records() == {}

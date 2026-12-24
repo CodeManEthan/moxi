@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
 - With usage installed, the page shows how often each skill was loaded in the last 30
   days: a sparkline and count on its shelf row, the figure, the sessions and the last load
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with
