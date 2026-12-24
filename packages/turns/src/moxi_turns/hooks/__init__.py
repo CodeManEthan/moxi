@@ -22,43 +22,29 @@ of six short mechanical tokens: read, body, render, emit, deadline, emitted. Eve
 the kit makes to it is wrapped in a guard of its own, so a broken logger cannot break
 exit 0.
 
-Nine public names in three modules:
+Five public names in two modules:
 
-    moxi_turns.hooks.wire   read_event, field, envelope, plain
-    moxi_turns.hooks.text   clamp
-    moxi_turns.hooks.run    guard, emit, remaining, run
+    moxi_turns.hooks.wire   read_event, envelope
+    moxi_turns.hooks.run    guard, emit, run
 
 - `read_event(stream=None, *, on_error=None)`: the harness JSON on stdin as a dict.
   Every failure is `{}` and never an exception, and every failure is reported. Empty
   stdin is not a failure.
-- `field(data, *keys)`: the first key whose value is a non-blank string, else `None`.
-  A harness has sent the same fact under more than one spelling.
 - `envelope(event, text)`: one line of JSON, no trailing newline, compact separators:
   `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`. The event name is
   written verbatim.
-- `plain(event, text)`: `text` unchanged, the person-facing line, which is not an
-  envelope.
-- `clamp(text, cap, *, marker)`: `text` when it fits, else `text` cut with `marker`
-  appended. The marker's length is reserved before anything is spent, so the admission
-  can never be the thing that does not fit. `marker` is required and there is no
-  default cap.
 - `guard(body, *args, on_error=None, seconds=None, default=None, where="body")`: calls
   `body(*args)` under an optional deadline and returns its value, or `default` if it
   raised or the wall fired. Never raises, and says nothing about how the process should
   exit.
 - `emit(line, out=None)`: one `write` of `line + "\\n"`, then one `flush`.
-- `remaining()`: seconds left on the deadline `guard` or `run` installed, or `None`. A
-  caller derives a per-operation timeout from the hook's own wall instead of copying a
-  number into each call site.
-- `run(event, body, *, stream, out, cap, marker, seconds, render, on_error,
-  on_emitted)`: the whole hook, once. Read, compose, cap, render, emit (once), then
-  `on_emitted`. Returns 0 on every path.
+- `run(event, body, *, stream, out, seconds, render, on_error, on_emitted)`: the whole
+  hook, once. Read, compose, render, emit (once), then `on_emitted`. Returns 0 on every
+  path.
 
 A `body` returns a `str` for "emit this" or `None` for "this event is a no-op here",
-which is the third output shape, silence, expressed without a flag. A body that decides
-its payload must not be printed at all raises, and `run` prints nothing and returns 0.
-Capping and refusing are different answers to an oversized payload; the kit offers both
-and chooses neither.
+which is silence, expressed without a flag. A body that decides its payload must not be
+printed at all raises, and `run` prints nothing and returns 0.
 
 The deadline, and what it does not cover. `guard(seconds=…)` and `run(seconds=…)` arm
 one wall for the whole hook with `signal.setitimer`, which binds the main thread on
@@ -66,11 +52,10 @@ POSIX only. Off the main thread, or on a platform with no `SIGALRM`, the kit ins
 deadline and says so through `on_error` with `where="deadline"` rather than pretending
 to hold a bound it does not hold. The wall is off entirely unless `seconds` is passed,
 and the kit ships no default number. Zero or a negative `seconds` is a caller error, not
-a wall: `setitimer` would disarm on it, so the kit installs nothing, reports it with
-`where="deadline"`, and `remaining()` answers `None`. Only the guard that armed a wall
-absorbs it: a deadline arriving in a frame that armed nothing is re-raised untouched
-until it reaches its owner, so an inner `guard` around one blocking call cannot eat the
-hook's bound.
+a wall: `setitimer` would disarm on it, so the kit installs nothing and reports it with
+`where="deadline"`. Only the guard that armed a wall absorbs it: a deadline arriving in a
+frame that armed nothing is re-raised untouched until it reaches its owner, so an inner
+`guard` around one blocking call cannot eat the hook's bound.
 
 The one thing the kit cannot keep off stderr. When the harness closes the read end of
 the pipe early, `emit` raises `BrokenPipeError`, `run` absorbs it and exits 0, and
@@ -86,7 +71,7 @@ What this package is not:
 - Not a dispatcher. No event-to-handler table anywhere on the hook path: `run` takes one
   event and one callable.
 - Not a place for any module's payload words. What a listener answers, turns passes on
-  unchanged; the cut marker is the caller's argument.
+  unchanged.
 - Not a transport. It opens no network connection, starts no child process and reads
   no file.
 - Not a state store. It keeps no log and no self-log.
@@ -95,21 +80,19 @@ What this package is not:
 - Not a policy about which events exist, which harness fires them, or which module
   answers them.
 
-The ten laws, each with a live gauge in turns' `tests/hooks/test_hooks_law.py`:
+The nine laws, each with a live gauge in turns' `tests/hooks/test_hooks_law.py`:
 
-    1.  Stateless: every cap, marker, timeout and field spelling arrives as an argument.
-    2.  Env-free: no module reads the environment or computes a default path.
-    3.  Standard library only: the package imports `json`, `sys` and `signal` and its
-        own three modules, and nothing of Moxi's, the core and the rest of turns
-        included.
-    4.  Nothing imported eagerly: importing the package binds no submodule.
-    5.  A hard per-hook time bound, when `seconds` is passed: the body is abandoned and
-        nothing is written to stdout.
-    6.  A size cap that admits its own cuts.
-    7.  The hook path cannot raise, and the kit never selects an exit code.
-    8.  Compose, then emit, once.
-    9.  stdout carries the payload or nothing; the kit writes no diagnostic itself.
-    10. No module's words: the kit authors no string a reader sees.
+    1. Stateless: the timeout and the renderer arrive as arguments.
+    2. Env-free: no module reads the environment or computes a default path.
+    3. Standard library only: the package imports `json`, `sys` and `signal` and its
+       own two modules, and nothing of Moxi's, the core and the rest of turns included.
+    4. Nothing imported eagerly: importing the package binds no submodule.
+    5. A hard per-hook time bound, when `seconds` is passed: the body is abandoned and
+       nothing is written to stdout.
+    6. The hook path cannot raise, and the kit never selects an exit code.
+    7. Compose, then emit, once.
+    8. stdout carries the payload or nothing; the kit writes no diagnostic itself.
+    9. No module's words: the kit authors no string a reader sees.
 
 Nothing is bound here at import. The submodules are reached through a module-level
 `__getattr__` (law 4): with three stdlib imports the saving today is nil, and the law's
@@ -122,9 +105,9 @@ from __future__ import annotations
 
 import sys
 
-_SUBMODULES = ("run", "text", "wire")
+_SUBMODULES = ("run", "wire")
 
-__all__ = ["run", "text", "wire"]
+__all__ = ["run", "wire"]
 
 
 def __getattr__(name):

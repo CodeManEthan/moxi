@@ -23,8 +23,7 @@ from hooks_support import drive
 
 HOOK = """
 from moxi_turns.hooks.run import run
-from moxi_turns.hooks.wire import field
-raise SystemExit(run("SessionStart", lambda data: field(data, "cwd", "workingDir")))
+raise SystemExit(run("SessionStart", lambda data: data.get("cwd") or None))
 """
 
 WIRE = b'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":'
@@ -38,18 +37,12 @@ def test_json_on_stdin_becomes_the_envelope_on_stdout():
 
 
 def test_the_wire_is_one_line_with_exactly_one_trailing_newline():
-    """Law 8: one write, compact separators, no second newline and no trailing
+    """Law 7: one write, compact separators, no second newline and no trailing
     space. A test that decoded first could not see any of that."""
     code, out, err = drive(HOOK, json.dumps({"cwd": "/x"}))
     assert out.count(b"\n") == 1
     assert out.endswith(b"}}\n")
     assert b", " not in out and b": " not in out
-
-
-def test_the_other_spelling_of_a_field_is_read_by_the_consumers_argument():
-    code, out, err = drive(HOOK, json.dumps({"workingDir": "/x"}))
-    assert code == 0
-    assert json.loads(out)["hookSpecificOutput"]["additionalContext"] == "/x"
 
 
 @pytest.mark.parametrize("stdin", [b"", b"   ", b"not json", b"[1,2]", b"null",
@@ -78,7 +71,7 @@ def test_a_closed_stdin_exits_zero():
     'MemoryError("nothing left")',
 ])
 def test_a_body_that_raises_anything_at_all_exits_zero_with_an_empty_stdout(raise_what):
-    """Law 7's gauge, driven as a process: `Exception`, `SystemExit` and bare
+    """Law 6's gauge, driven as a process: `Exception`, `SystemExit` and bare
     `BaseException` subclasses all leave the hook at 0 with nothing on stdout."""
     code, out, err = drive(
         f"""
@@ -95,7 +88,7 @@ def test_a_body_that_raises_anything_at_all_exits_zero_with_an_empty_stdout(rais
 
 
 def test_an_unwritable_stdout_exits_zero():
-    """Law 7: `run` returns 0 on every path including a stdout that cannot be written."""
+    """Law 6: `run` returns 0 on every path including a stdout that cannot be written."""
     code, out, err = drive(
         """
         import sys

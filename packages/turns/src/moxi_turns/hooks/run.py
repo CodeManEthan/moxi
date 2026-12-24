@@ -1,23 +1,20 @@
 """The never-raise guard, the one write, the deadline, and the whole hook.
 
-Four names. `guard` is the separable primitive: it makes a callable unable to raise and
+Three names. `guard` is the separable primitive: it makes a callable unable to raise and
 says nothing about how the process should exit, which is what lets a command with its
 own exit-code contract adopt it and keep its own `main`. `run` is the whole hook once,
 and it returns 0 because it owns the whole hook.
 
-Order inside `run`, and why: compose, then cap, then render, then emit (once), then
-`on_emitted`. The cap is applied to the additionalContext TEXT, before the envelope,
-because the harness's limit is measured on that field and not on the JSON line. Nothing
-reaches stdout until the whole line exists, so a timeout, a refusal or a crash produces
-no output rather than a truncated one: "assert before it prints", generalised from an
-assertion into a structure. And `on_emitted` runs AFTER the flush, inside its own guard,
-because the injection is the product and the log is provenance: a logger stuck behind a
-locked database must not be able to hold the payload in a buffer while the session
-waits.
+Order inside `run`, and why: compose, then render, then emit (once), then `on_emitted`.
+Nothing reaches stdout until the whole line exists, so a timeout, a refusal or a crash
+produces no output rather than a truncated one: "assert before it prints", generalised
+from an assertion into a structure. And `on_emitted` runs AFTER the flush, inside its own
+guard, because the injection is the product and the log is provenance: a logger stuck
+behind a locked database must not be able to hold the payload in a buffer while the
+session waits.
 
 The refusal path, stated as a rule: a body that decides its payload must not be printed
-at all raises, and `run` prints nothing and returns 0. A body that decides its payload
-may be cut passes `cap` and a marker. The kit offers both and chooses neither.
+at all raises, and `run` prints nothing and returns 0.
 """
 
 from __future__ import annotations
@@ -25,7 +22,6 @@ from __future__ import annotations
 import signal
 import sys
 
-from .text import clamp
 from .wire import (
     _BODY,
     _DEADLINE,
@@ -39,7 +35,7 @@ from .wire import (
     read_event,
 )
 
-__all__ = ["emit", "guard", "remaining", "run"]
+__all__ = ["emit", "guard", "run"]
 
 
 #: "this step produced no value", which a body's own `None` must not be confused with:
@@ -50,12 +46,9 @@ _MISS = object()
 #: spent is re-armed with the smallest positive interval instead, so it fires at once.
 _TICK = 1e-6
 
-#: How many kit deadlines are on the stack. `remaining()` reports the kit's own wall and
+#: How many kit deadlines are on the stack. `_shielded` lifts the kit's own wall and
 #: never a timer the caller installed for its own reasons.
 _ARMED = 0
-
-#: `cap` without `marker` is a caller error: the kit will not word the admission.
-_NO_MARKER = "cap needs a marker"
 
 #: `setitimer` accepts a non-positive interval and DISARMS on it, so a bound of zero or
 #: less is a wall that silently is not one. Law 5 says the bound is off when `seconds` is
@@ -152,8 +145,7 @@ def guard(body, *args, on_error=None, seconds=None, default=None, where=_BODY):
     without `SIGALRM`, or when `seconds` is zero or negative, the kit installs no
     deadline and reports that through `on_error` with `where="deadline"` rather than
     pretending to hold a bound it does not hold. The body then runs unbounded, which is
-    the honest outcome, and `remaining()` answers `None` rather than describing a wall
-    that is not there.
+    the honest outcome.
 
     **Only the frame that armed a wall absorbs it.** A `_Deadline` arriving in a frame
     that armed nothing is re-raised untouched, all the way to the guard whose wall it is.
@@ -179,7 +171,7 @@ def guard(body, *args, on_error=None, seconds=None, default=None, where=_BODY):
             raise
         _absorb(on_error, exc, _DEADLINE)
         return default
-    except BaseException as exc:  # noqa: BLE001 -- law 7 is the whole point of this function
+    except BaseException as exc:  # noqa: BLE001 -- law 6 is the whole point of this function
         if armed:
             _absorb(on_error, exc, where)
         else:
@@ -222,31 +214,7 @@ def emit(line: str,
     stream.flush()
 
 
-def remaining() -> float | None:
-    """Seconds left on the deadline `guard` or `run` installed, or `None` when none is.
-
-    It is how a caller stops writing the same timeout into every blocking call on the
-    boot path: the bound becomes a share of the hook's own wall instead of a number
-    copied into each call site.
-
-    Under nesting it answers the INNERMOST wall, which is the one a call made here must
-    actually respect. It answers `None` whenever no kit wall is standing, including
-    when `seconds` was passed and refused, rather than describing a timer the caller
-    installed for its own reasons, or a bound that is not there.
-    """
-    if not _ARMED:
-        return None
-    left = signal.getitimer(signal.ITIMER_REAL)[0]
-    return left if left > 0 else 0.0
-
-
-def _cap(text, cap, marker):
-    if marker is None:
-        raise ValueError(_NO_MARKER)
-    return clamp(text, cap, marker=marker)
-
-
-def _once(event, body, stream, out, cap, marker, render, on_error, on_emitted):
+def _once(event, body, stream, out, render, on_error, on_emitted):
     """The hook's one pass, with every step in its own guard and its own `where`.
 
     None of these guards arms anything, so none of them absorbs the wall: a `_Deadline`
@@ -265,11 +233,6 @@ def _once(event, body, stream, out, cap, marker, render, on_error, on_emitted):
         # `on_emitted` is not called, so one failure is logged once.
         return
     if text is not None:
-        if cap is not None:
-            text = guard(_cap, text, cap, marker, on_error=on_error, default=_MISS,
-                         where=_RENDER)
-            if text is _MISS:
-                return
         line = guard(render, event, text, on_error=on_error, default=_MISS,
                      where=_RENDER)
         if line is _MISS:
@@ -284,19 +247,17 @@ def _once(event, body, stream, out, cap, marker, render, on_error, on_emitted):
 def run(event: str, body, *,
         stream: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
         out: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
-        cap: int | None = None, marker: str | None = None, seconds: float | None = None,
-        render=envelope, on_error=None, on_emitted=None) -> int:
+        seconds: float | None = None, render=envelope, on_error=None,
+        on_emitted=None) -> int:
     """The whole hook, once. Returns 0 on every path, and never calls `sys.exit`.
 
-    Read the event dict from `stream`, call `body(data)` through `guard`, clamp what it
-    returns if `cap` is given, render it through `render(event, text)`, emit it in one
-    write, call `on_emitted(text)`, return 0.
+    Read the event dict from `stream`, call `body(data)` through `guard`, render what it
+    returns through `render(event, text)`, emit it in one write, call `on_emitted(text)`,
+    return 0.
 
     `body` returns a `str` for "emit this" or `None` for "this event is a no-op here",
-    which is how the third output shape, silence, is expressed without a flag.
-    `on_emitted` is called on that silent path too, because a caller that logs its
-    injections logs its no-ops as well. Passing `cap` without `marker` is a caller error
-    and produces no output.
+    which is how silence is expressed without a flag. `on_emitted` is called on that
+    silent path too, because a caller that logs its injections logs its no-ops as well.
 
     `run` is not a dispatcher: it is handed one event name and one callable, it holds no
     table mapping events to handlers, it reads no file and it imports nothing of Moxi's.
@@ -304,7 +265,7 @@ def run(event: str, body, *,
     caller, the only place that knows what its own verbs mean.
 
     The deadline, when `seconds` is passed, covers the whole pass (the read, the body,
-    the cap, the render and the write), because the thing worth bounding is how long a
+    the render and the write), because the thing worth bounding is how long a
     session waits on its hooks, not how long one step of one hook takes.
 
     On a platform without `SIGALRM` (Windows) `run` arms no wall and reports nothing:
@@ -316,7 +277,7 @@ def run(event: str, body, *,
             and seconds > 0 and not hasattr(signal, "SIGALRM")):
         seconds = None
     guard(
-        _once, event, body, stream, out, cap, marker, render, on_error, on_emitted,
+        _once, event, body, stream, out, render, on_error, on_emitted,
         on_error=on_error, seconds=seconds, where=_BODY,
     )
     return 0
