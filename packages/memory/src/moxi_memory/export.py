@@ -427,7 +427,7 @@ def _project_urls(root: str) -> tuple[list[str], str | None]:
     return urls, unread
 
 
-def _folders_only(unread: str) -> str:
+def _compared_by_place(unread: str) -> str:
     return f"{unread}; only their folders were compared"
 
 
@@ -441,7 +441,7 @@ def _push_place(out_dir: str, root: str, *, unread: str | None,
     before both. A local path is not an ask. The reader's own time limit bounds the ask.
     """
     unsure = [] if unread is None else [unread]
-    lines = [] if unread is None else [_folders_only(unread)]
+    lines = [] if unread is None else [_compared_by_place(unread)]
     by_hand = f"check that {REMOTE} isn't the project's own repo before you push"
     urls, said = _origin_push_urls(out_dir)
     if said is not None:
@@ -525,7 +525,7 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
             if place.refused:
                 raise Refused(place.refused)
         else:
-            place = _PushPlace(unread=() if unread is None else (_folders_only(unread),))
+            place = _PushPlace(unread=() if unread is None else (_compared_by_place(unread),))
     except Refused as exc:
         return _refused(str(exc))
     except ConfigError as exc:

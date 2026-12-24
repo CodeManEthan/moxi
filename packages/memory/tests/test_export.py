@@ -1016,7 +1016,7 @@ def test_a_known_refusal_goes_before_a_read_git_gave_no_answer_to(exported, clon
     assert not (clone_dir / export.SESSIONS_DIR).exists()
 
 
-def test_the_doctor_names_a_folder_the_export_would_refuse(world, tmp_path):
+def test_the_doctor_names_an_export_dir_the_export_would_refuse(world, tmp_path):
     configure(f'[export.dirs]\n{q(world["a"])} = {q(world["wt"])}\n')
     assert "is the project's own checkout" in _export_row().detail
     configure(f'[export.dirs]\n{q(tmp_path / "gone")} = {q(world["out"])}\n')
