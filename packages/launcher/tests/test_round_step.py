@@ -678,3 +678,157 @@ def test_without_rounds_or_its_list_the_pull_adds_and_removes_nothing(rounds, br
     done = pull_tick(Broken(rounds.step_dir))
     assert [j.state for j in pulled_jobs()] == ["waiting"]
     assert any("can't be read" in line for line in done.lines)
+
+
+TIP_A = "a" * 40
+TIP_B = "b" * 40
+
+
+def land_row(tip: str | None = TIP_A, command=("moxi", "rounds", "finish", "p/r", "B2"),
+             ) -> dict:
+    """A `finish` marked with no brief: the landing command and the build's tip."""
+    return {"round": "p/r", "stage": "B2", "step": "finish", "role": None, "brief": None,
+            "brief_sha256": None, "harness": None,
+            "command": list(command) if command is not None else [], "tip": tip}
+
+
+def set_job(job: queue_store.Job, **changes) -> None:
+    conn = store.connect()
+    try:
+        assert queue_store.update(conn, job.seq, **changes) is not None
+    finally:
+        conn.close()
+
+
+def fix_brief(tmp_path, name: str, round_name: str = "p/r") -> Path:
+    """A fix brief with rounds' fixed line."""
+    path = tmp_path / f"{name}.md"
+    path.write_text(f"Brief for round {round_name}, stage B2, role fix; lead the-lead; "
+                    f"round folder {tmp_path / 'round'}.\n\nFix {name}.\n")
+    return path
+
+
+def test_a_command_row_is_a_command_job_with_its_step_key_tip_worktree_and_lead(
+        rounds, worktree, off):
+    rounds.rows = [land_row()]
+    for _ in range(2):
+        pull_tick(rounds)
+    [job] = pulled_jobs()
+    key = ("p/r", "B2", "finish", None, TIP_A)
+    assert round_pull.step_key(rounds.rows[0]) == key
+    assert tuple(job.settings[queue.PULLED]) == key
+    assert job.is_command and job.command == ["moxi", "rounds", "finish", "p/r", "B2"]
+    assert (job.cwd, job.notify, job.brief) == (str(worktree), "the-lead", "")
+    mark = job.settings[round_step.ROUND_STEP]
+    assert (mark["round"], mark["stage"], mark["step"]) == ("p/r", "B2", "finish")
+    [added] = [e for e in step_events("added") if e.job_seq == job.seq]
+    assert added.step_key == key
+
+
+def test_a_brief_rows_key_keeps_its_four_parts(brief):
+    assert len(round_pull.step_key(row_for(brief))) == 4
+
+
+def test_a_new_tip_replaces_the_waiting_landing(rounds, off):
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    rounds.rows = [land_row(TIP_B)]
+    pull_tick(rounds)
+    assert [(j.state, j.settings[queue.PULLED][4]) for j in pulled_jobs()] == [
+        ("removed", TIP_A), ("waiting", TIP_B)]
+
+
+@pytest.mark.parametrize("row", [land_row(None), land_row(command=None)],
+                         ids=["no-tip", "no-command"])
+def test_a_command_row_with_no_tip_or_command_adds_and_removes_nothing(rounds, off, row):
+    pull_tick(rounds)
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    rounds.rows = [row]
+    pull_tick(rounds)
+    assert [(j.state, j.settings[queue.PULLED][4]) for j in pulled_jobs()] == [
+        ("waiting", TIP_A)]
+
+
+def test_no_second_job_of_a_step_while_one_runs_even_at_a_new_tip(rounds, off):
+    rounds.rows = [land_row(TIP_A)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, state="running", runs=[{"n": 1, "request_id": "rq-1"}])
+    rounds.rows = [land_row(TIP_B)]
+    # The pull alone: a tick would settle the run, which has no launch.
+    conn = store.connect()
+    try:
+        round_pull.pull(conn, rounds)
+    finally:
+        conn.close()
+    assert [j.state for j in pulled_jobs()] == ["running"]
+
+
+def test_a_command_job_with_a_round_step_stays_refused_for_a_person(tmp_path, capsys):
+    assert cli.main(["queue", "add", "--command", "--round", "p/r", "--stage", "B2",
+                     "--step", "finish", "--cwd", str(tmp_path), "--", "true"]) != codes.OK
+    assert "--round" in capsys.readouterr().err
+
+
+def test_a_re_queued_job_whose_row_left_the_list_stays(rounds, brief, off):
+    """A build that committed reads done: its row is gone while its re-queued job still
+    has work."""
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, runs=[{"n": 1, "request_id": "rq-1"}])
+    rounds.rows = []
+    pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["waiting"]
+
+
+def test_a_re_queued_job_goes_once_another_row_of_its_step_is_listed(rounds, brief, off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, runs=[{"n": 1, "request_id": "rq-1"}])
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    done = pull_tick(rounds)
+    gone, new = pulled_jobs()
+    assert (gone.state, gone.reason, new.state) == (
+        "removed", round_pull.PULL_REMOVED, "waiting"), done.lines
+    # The removal is a round job's end, after its run: the next tick hands it to rounds.
+    assert gone.settings[queue_store.DRIVE_OWED]["state"] == "removed"
+    assert gone.settings[queue_store.DRIVE_OWED]["run"] == 2
+
+
+def test_a_held_job_with_runs_and_a_persons_job_are_left_alone(rounds, brief, tmp_path,
+                                                              off):
+    write_rotation(("c1", "claude", 1))
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    [job] = pulled_jobs()
+    set_job(job, state="held", runs=[{"n": 1, "request_id": "rq-1"}])
+    own = tmp_path / "own.md"
+    own.write_text("Mine.\n")
+    queue.add(queue.Asked(brief_file=str(own), caller_cwd=str(tmp_path), job_id="mine",
+                          round="p/r", stage="B2", step="build", harness="claude"))
+    brief.write_text("Build it again.\n")
+    rounds.rows = [row_for(brief)]
+    pull_tick(rounds)
+    conn = store.connect()
+    try:
+        states = {j.job_id: j.state for j in queue_store.jobs(conn)}
+    finally:
+        conn.close()
+    assert states["mine"] == "waiting" and states[job.job_id] == "held"
+
+
+def test_a_replaced_fix_job_goes_before_the_new_one_is_added(rounds, tmp_path, off):
+    write_rotation(("c1", "claude", 1))
+    first = fix_brief(tmp_path, "one")
+    rounds.rows = [row_for(first, step="fix")]
+    pull_tick(rounds)
+    rounds.rows = [row_for(fix_brief(tmp_path, "two"), step="fix")]
+    done = pull_tick(rounds)
+    assert [j.state for j in pulled_jobs()] == ["removed", "waiting"], done.lines
+    assert step_events("pull-refused") == []

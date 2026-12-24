@@ -1268,9 +1268,12 @@ that group's `then`. A check brief prints the same line, without the command, an
 `left` is not empty adds "the builder says it left: ...; judge whether the build is
 whole".
 
-Nothing calls `hand-in` on its own yet: until a driver hands in each end of a queued
-build or fix job, a lead runs it by hand once a pass ends, with the job's hand-off file
-or the build report.
+The driver hands in each end of a queued build or fix job the launcher hands it
+(`drive_due`), from the first of: the run's hand-off file; the build report, when it
+holds a `## Hand-in` section and was written after the run started; else the end's own
+state (`done`, `failed`, or `left` for a run that continues) with nothing left or owed,
+recorded with `block` `none`. A job removed, or one whose run never started, made no
+pass and hands in nothing. A lead may still run `hand-in` by hand.
 
 ### Verifying a build
 

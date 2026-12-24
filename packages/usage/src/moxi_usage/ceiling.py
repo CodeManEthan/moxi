@@ -54,8 +54,9 @@ memory, or by the plain rule's hard marker on disk, is refused even when its rec
 be read now. A scope's hard marker is named by a mark that only the record gives, so in a
 new process it holds once the record reads. A marker that can't be written is no
 fault: the verdict stands, held in memory. Each fault is logged once per kind and process.
-The guard's `on_error` is `allow`, so where someone is asked turns lets the call run with
-one line that says it was not checked.
+The guard's `on_error` is `allow`, so turns lets the call run; the guard is named in
+`LOG_ONLY_BREAKS`, so the agent reads nothing of it, and the reason goes to turns' log and
+`moxi doctor turns`.
 
 Importing this module imports nothing beyond `_thread` and `os`; the core, sessions and
 turns load at the first call that needs them.

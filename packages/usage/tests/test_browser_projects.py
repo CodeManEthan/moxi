@@ -87,6 +87,9 @@ def test_the_charts_follow_the_range(page):
     cells = charts.locator("[data-chart]")
     expect(cells.first.locator(".vv")).to_have_text(
         re.compile(rf"^{MONEY} in the last 7 days · {MONEY} this window$"))
+    # The figures come with the range's table and each spark with its place's own daily
+    # read, so the test waits until every chart has drawn its spark.
+    expect(cells.locator(".plot:not(:has(moxi-ui-spark))")).to_have_count(0)
     lengths = cells.locator("moxi-ui-spark").evaluate_all(
         "nodes => nodes.map((node) => node.getAttribute('values').trim().split(/\\s+/).length)")
     assert lengths and all(length == 7 for length in lengths), lengths

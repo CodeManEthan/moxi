@@ -102,6 +102,19 @@ def from_record(db, msg) -> Author:
     return unknown()
 
 
+def qualified_from_row(msg) -> str | None:
+    """The qualified name `from_record` gives `msg`'s author, read off the row with no
+    lookup; None for an operator's row, whose name only the directory holds."""
+    if msg.author_kind in (AUTHOR_RESERVED, AUTHOR_IDENTITY):
+        name, scope = split_tag(msg.author_id)
+        return qualify(name, scope or GLOBAL)
+    if msg.author_kind in (AUTHOR_OPERATOR, AUTHOR_OPERATOR_OLD):
+        return None
+    if msg.author_kind == "webhook":
+        return from_display(msg.author_display).qualified
+    return unknown().qualified
+
+
 def tier_at(conn, qualified: str, at: str) -> str | None:
     """The tier `qualified` was bound at when `at` (the record's timestamp spelling) was
     stamped, from the binding history; None when no session's binding covers `at`.

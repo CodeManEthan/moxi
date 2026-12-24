@@ -698,8 +698,8 @@ def _read_cut(entry: CutEntry) -> bytes:
             return data
     if said.reason == GONE:
         where = entry.path if entry.archive is None else f"{entry.path} and {entry.archive}"
-        raise CopyRefused(f"{where}: gone since the snapshot")
-    raise CopyRefused(f"{entry.path}: changed since the snapshot")
+        raise CopyRefused(f"{where}: gone since it was listed")
+    raise CopyRefused(f"{entry.path}: changed since it was listed")
 
 
 def _cwd_of(data: bytes) -> str | None:

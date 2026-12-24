@@ -11,14 +11,19 @@ headless one runs the fake harness, and a terminal launch is only ever copied. E
 writes the fake's script before it opens Home. A test that holds a launch in the fake's
 `start` waits for that start to end before it returns, since the start saves the script
 it read and would write over the next test's; for the same reason, after each test the
-module waits until every launch job its shell started is past its start.
+module waits until every launch job its shell started is past its start. Then it ends
+those jobs: a slot launch's job goes on waiting for a ready session that the fake slots
+never start, for over a minute. A test that starts a shell of its own stops it when the
+test ends, its launch jobs ended first.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from contextlib import ExitStack, suppress
 
+import psutil
 import pytest
 from moxi import harnesses
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -77,10 +82,17 @@ def fake(module_fake):
 @pytest.fixture(autouse=True)
 def own_dir(ui_shell):
     """Home opens on a folder of the test's own, so it fills nothing from another test's
-    launch. After the test, every launch job the module's shell started is past its start:
-    a start still to come saves the fake's script when it ends, over the next test's."""
+    launch. After the test, the module's shell is done with its launches (`done_with`)."""
     yield kit.fresh_place(ui_shell)
-    wait_for(lambda: past_start(ui_shell), PROC_WAIT_S, what="the test's launch starts to end")
+    done_with(ui_shell)
+
+
+def done_with(shell) -> None:
+    """Wait until every launch job `shell` started is past its start, since a start still
+    to come saves the fake's script when it ends, over the next test's; then end the jobs
+    still running (`end_jobs`)."""
+    wait_for(lambda: past_start(shell), PROC_WAIT_S, what="the test's launch starts to end")
+    end_jobs(shell)
 
 
 def past_start(shell) -> bool:
@@ -94,16 +106,71 @@ def past_start(shell) -> bool:
     return all(row is not None and row.state != "spawning" for row in rows)
 
 
+def end_jobs(shell) -> None:
+    """End every launch job `shell`'s launcher page server started that still runs, and
+    remove its request file, as the job does at its end. A job is a child of the page
+    server whose last word is a request id with a request file. A slot launch's job waits
+    up to `ready.wait_s` for a ready session after its start, which the fake slots never
+    start, so it would otherwise run for over a minute after its test."""
+    row = shell.server("launcher")
+    if row is None or not row["pid"]:
+        return
+    pending = {path.name.removesuffix(targets.REQUEST_FILE): path
+               for path in targets.runs_dir(shell.env).glob(f"*{targets.REQUEST_FILE}")}
+    try:
+        children = psutil.Process(row["pid"]).children()
+    except psutil.NoSuchProcess:
+        return
+    jobs = {}
+    for child in children:
+        with suppress(psutil.Error):
+            words = child.cmdline()
+            if words and words[-1] in pending:
+                jobs[child] = pending[words[-1]]
+    for child in jobs:
+        with suppress(psutil.NoSuchProcess):
+            child.terminate()
+    wait_for(lambda: all(ended(child) for child in jobs), PROC_WAIT_S,
+             what=lambda: f"the launch jobs {[child.pid for child in jobs]} to end")
+    for path in jobs.values():
+        path.unlink(missing_ok=True)
+
+
+def ended(child) -> bool:
+    """Whether `child` has ended. A job that ended stays a zombie until its page server
+    reaps it, at the server's next detached start, so a zombie has ended too."""
+    try:
+        return child.status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+@pytest.fixture
+def own_shell(ui_shells):
+    """`ui_shells` for a test that needs a shell of its own: each shell it starts is done
+    with its launches (`done_with`) and stopped with its page servers when the test ends.
+    `ui_shells` alone stops its shells only when the module ends."""
+    with ExitStack() as stack:
+        def start(**options):
+            shell = stack.enter_context(kit.for_the_test(ui_shells(**options)))
+            stack.callback(done_with, shell)
+            return shell
+
+        yield start
+
+
 @pytest.fixture
 def lone(ui_shells, module_fake, tmp_path):
     """A shell of the test's own and its fake harness, first on the shell's `PATH`, so
-    every run the harness records is one this test made."""
+    every run the harness records is one this test made. Its launch jobs are ended and the
+    shell stopped when the test ends."""
     harness = kit.Harness(tmp_path / "fake-harness")
     with kit.first_on_path(harness.bin):
         shell = ui_shells(**module_fake.options())
     with kit.for_the_test(shell):
         kit.fresh_place(shell)
         yield shell, harness
+        end_jobs(shell)
 
 
 def said(piece, line: str):
@@ -783,12 +850,12 @@ def open_home_read(page):
 
 
 def test_a_press_on_an_old_reading_reads_again_and_names_the_slot_the_launch_takes(
-        ui_shells, ui_contexts, tmp_path_factory, on_path):
+        own_shell, ui_contexts, tmp_path_factory, on_path):
     # A shell of its own: a launch another test left under way would write the log, and
     # the page would read the slots again for that, not for the press.
     fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
     fake.script(placed=2, slots=kit.free(2, 3))
-    ui_shell = ui_shells(**fake.options())
+    ui_shell = own_shell(**fake.options())
     ui_page = ui_contexts(ui_shell).pages[0]
     ui_page.clock.install()
     piece = open_home_read(ui_page)
@@ -809,10 +876,10 @@ def test_a_press_on_an_old_reading_reads_again_and_names_the_slot_the_launch_tak
 
 
 def test_a_reading_is_as_old_as_its_asking_so_a_press_after_a_slow_answer_reads_again(
-        ui_shells, ui_contexts, tmp_path_factory, on_path):
+        own_shell, ui_contexts, tmp_path_factory, on_path):
     fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
     fake.script(placed=2, slots=kit.free(2, 3, 4))
-    ui_shell = ui_shells(**fake.options())
+    ui_shell = own_shell(**fake.options())
     ui_page = ui_contexts(ui_shell).pages[0]
     ui_page.clock.install()
     piece = open_home_read(ui_page)
@@ -848,10 +915,10 @@ def test_a_reading_is_as_old_as_its_asking_so_a_press_after_a_slow_answer_reads_
 
 
 def test_a_press_whose_read_a_later_read_passes_names_the_slot_the_later_read_gives(
-        ui_shells, ui_contexts, tmp_path_factory, on_path):
+        own_shell, ui_contexts, tmp_path_factory, on_path):
     fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
     fake.script(placed=2, slots=kit.free(2, 3))
-    ui_shell = ui_shells(**fake.options())
+    ui_shell = own_shell(**fake.options())
     ui_page = ui_contexts(ui_shell).pages[0]
     ui_page.clock.install()
     piece = open_home_read(ui_page)
@@ -884,11 +951,11 @@ def test_a_press_whose_read_a_later_read_passes_names_the_slot_the_later_read_gi
 
 
 def test_a_read_that_failed_is_not_a_fresh_reading_so_the_next_press_reads_again(
-        ui_shells, ui_contexts, tmp_path_factory, on_path):
+        own_shell, ui_contexts, tmp_path_factory, on_path):
     # A shell of its own, where no other test's launch makes the page read.
     fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
     fake.script(placed=2, slots=kit.free(2, 3))
-    ui_page = ui_contexts(ui_shells(**fake.options())).pages[0]
+    ui_page = ui_contexts(own_shell(**fake.options())).pages[0]
     piece = open_home_read(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_text("Launch in slot 2")
@@ -975,7 +1042,7 @@ def test_a_slot_and_target_the_defaults_pin_never_place_a_launch_from_home(
 # --- the stale row --------------------------------------------------------------------------
 
 def test_a_launch_that_stays_starting_gives_the_button_back_and_is_followed_until_it_starts(
-        ui_shells, ui_contexts, tmp_path_factory, on_path):
+        own_shell, ui_contexts, tmp_path_factory, on_path):
     # A row reads as late once it has been starting for the two waits together: none here.
     # The shell keeps its Moxi files under `moxi` in its home.
     home = tmp_path_factory.mktemp("late-shell")
@@ -984,7 +1051,7 @@ def test_a_launch_that_stays_starting_gives_the_button_back_and_is_followed_unti
     config.write_text("[ready]\nwait_s = 0\n\n[first]\nwait_s = 0\n")
     fake = kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
     fake.script(placed=2, slots=kit.free(2), start_wait_s=4)
-    shell = ui_shells(home=home, **fake.options())
+    shell = own_shell(home=home, **fake.options())
     assert shell.config_file("launcher") == config
     page = ui_contexts(shell).pages[0]
     piece = kit.open_home(page)

@@ -562,8 +562,9 @@ def ref_commit(repo: str, ref: str) -> str | None:
         return None
     try:
         found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet",
-                                f"{ref}^{{commit}}"], capture_output=True, text=True,
-                               timeout=REF_WAIT_S, check=False)
+                                f"{ref}^{{commit}}"], capture_output=True,
+                               stdin=subprocess.DEVNULL, text=True, timeout=REF_WAIT_S,
+                               check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:

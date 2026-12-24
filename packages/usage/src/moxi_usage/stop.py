@@ -97,8 +97,9 @@ own. A session already latched is refused before its record is read, so a record
 gone costs no refusal; and while usage's config can't be read the refusal keeps the
 shipped words. A session with no stop mark, one not past it and a record that holds no
 request yet are no fault. Each fault is logged once per kind and process. The guard's
-`on_error` is `allow`, so where someone is asked turns lets the call run with one line that
-says it was not checked. A latch that can't be read is still no latch to `latched`, which
+`on_error` is `allow`, so turns lets the call run; the guard is named in `LOG_ONLY_BREAKS`,
+so the agent reads nothing of it, and the reason goes to turns' log and `moxi doctor
+turns`. A latch that can't be read is still no latch to `latched`, which
 the warn-at listener reads too.
 
 Importing this module imports nothing beyond `_thread`, `os` and usage's `mark`; the core

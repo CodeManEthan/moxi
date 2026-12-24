@@ -516,6 +516,25 @@ def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
 
 # ------------------------------------------------------------------- import cost
 
+#: Modules the contributor and the listener must not load: each is read where it is
+#: used, so turns' launch and session start don't pay for it.
+HEAVY_AT_IMPORT = ("collections", "datetime", "enum", "re", "threading", "tomllib",
+                   "typing", "urllib", "urllib.parse")
+
+
+def test_the_contributor_and_listener_load_none_of_the_heavy_modules():
+    """The modules a launch's import of the contributor and the listener adds hold none
+    of `HEAVY_AT_IMPORT`, so a new top-level import shows here without a clock."""
+    code = ("import sys\n"
+            "before = set(sys.modules)\n"
+            "import moxi_comms.mcp.additions, moxi_comms.listener\n"
+            f"print(sorted((set(sys.modules) - before) & {set(HEAVY_AT_IMPORT)!r}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
 @pytest.mark.timed
 def test_the_contributor_and_listener_import_light(timed_reading):
     """turns imports both at every launch and session start: under 10 ms together, and
