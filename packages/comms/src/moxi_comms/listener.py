@@ -55,19 +55,16 @@ way to read the setting, so the bound is fixed, and `docs/configuration.md` asks
 
 from __future__ import annotations
 
-from collections import deque
-from collections.abc import Mapping
+import _thread
 import os
-import threading
 import time
-import tomllib
 from types import SimpleNamespace
-from urllib.parse import quote
 
 from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 #: The harnesses this listener answers for.
@@ -89,8 +86,11 @@ INTERACTION_SEND_TIMEOUT_S = 5.0
 #: How many opened interaction ids this process remembers so each sends one notice.
 _SEEN_INTERACTIONS_CAP = 512
 
-_seen_lock = threading.Lock()
-_seen_interactions: deque[str] = deque(maxlen=_SEEN_INTERACTIONS_CAP)
+# `threading` and `collections` stay unloaded: turns imports this module at every launch
+# and session start. `_thread`'s lock is `threading.Lock`, and a dict keeps the ids in
+# the order they came.
+_seen_lock = _thread.allocate_lock()
+_seen_interactions: dict[str, None] = {}
 
 
 def memory_path(env) -> Path | None:
@@ -320,6 +320,8 @@ def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
 
 def _ui_port(env) -> int:
     """The browser UI shell's configured loopback port, or `DEFAULT_UI_PORT`."""
+    import tomllib
+
     from moxi import paths as moxi_paths
 
     config_file = moxi_paths.Layout("ui").config_dir(env) / "config.toml"
@@ -336,6 +338,8 @@ def _ui_port(env) -> int:
 def sessions_page_url(harness: str | None, session_id: str | None, *, env=None) -> str:
     """The Sessions page's address for one session, or the page's own where the session
     has no id or the page has no view of its harness."""
+    from urllib.parse import quote
+
     port = _ui_port(env)
     if harness in SESSION_VIEWS and isinstance(session_id, str) and session_id:
         return (f"http://127.0.0.1:{port}/m/sessions/"
@@ -361,6 +365,8 @@ def interaction_notice_text(who: str, record: Mapping[str, object], *,
     Sessions page address. "On what" is the kind and the title the agent wrote, cut to
     `INTERACTION_TITLE_MAX_CHARS`, which may be the command itself. The raw tool input and
     the question's schema are never read."""
+    from collections.abc import Mapping
+
     kind = record.get("kind")
     kind_words = "question" if kind == "question" else "permission prompt"
     detail = record.get("detail")
@@ -382,6 +388,8 @@ def on_interaction(event) -> None:
     """Send one notice to the session's directors when an interaction waits for an answer
     in a session that holds a comms identity and at least one director. turns tells an
     open interaction only once its policy has left it open. Observe only: returns None."""
+    from collections.abc import Mapping
+
     if getattr(event, "event", None) != "interaction":
         return None
     record = getattr(event, "interaction", None)
@@ -404,7 +412,9 @@ def on_interaction(event) -> None:
         with _seen_lock:
             if interaction_id in _seen_interactions:
                 return None
-            _seen_interactions.append(interaction_id)
+            _seen_interactions[interaction_id] = None
+            if len(_seen_interactions) > _SEEN_INTERACTIONS_CAP:
+                del _seen_interactions[next(iter(_seen_interactions))]
     scope = GLOBAL if env.get(GLOBAL_ENV) else (env.get(SCOPE_ENV) or GLOBAL)
     who = qualify(name, scope)
     text = interaction_notice_text(
