@@ -226,6 +226,20 @@ def test_copilot_and_muse_are_read_by_their_fields(spots):
         reads(spots, "search", {"paths": [3]}, harness="muse")
 
 
+def test_an_antigravity_write_is_read_by_the_file_it_writes_alone(spots):
+    kept, mine = spots["kept"] / "x.md", spots["work"] / "mine.md"
+    for tool, given in (("write_file", {"Content": str(kept)}),
+                        ("edit_file", {"Target": "a", "Replacement": str(kept)})):
+        text = given.get("Content", given.get("Replacement"))
+        assert reads(spots, tool, {"Path": str(kept), **given, "file_path": str(kept),
+                                   "content": "x"}, harness="antigravity"), tool
+        assert not reads(spots, tool, {"Path": str(mine), **given,
+                                       "file_path": str(mine), "content": text},
+                         harness="antigravity"), tool
+        with pytest.raises(ValueError, match="can't be read from its input"):
+            reads(spots, tool, {**given, "content": text}, harness="antigravity")
+
+
 def test_a_file_tools_path_is_taken_letter_for_letter(spots):
     make_link(spots["work"] / "[l]", spots["kept"])
     assert reads(spots, "Read", {"file_path": "[l]/x.md"})

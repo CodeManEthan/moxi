@@ -566,7 +566,7 @@ What it reads depends on the harness:
 | OpenCode | its shell, `write` and `edit`; not its `read`, `grep`, `glob` or other tools |
 | Copilot | `Bash`, `Read`, `Grep`, `Glob`, `Write` and `Edit`, by Copilot's own fields (`path`, `file_text`, `old_str`, `new_str`); not its other tools |
 | Muse | `bash`, `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`, `write_file` and `edit_file`; not its other tools |
-| Grok, Antigravity | every call: Grok's `read_file`, `grep`, `list_dir`, `run_terminal_command` and `monitor`, and Antigravity's `read_file` and `run_command`, by their own fields; Antigravity's `write_file` and `edit_file` and any other tool by its input, as for Claude Code |
+| Grok, Antigravity | every call: Grok's `read_file`, `grep`, `list_dir`, `run_terminal_command` and `monitor`, and Antigravity's `read_file`, `run_command`, `write_file` and `edit_file`, by their own fields (a write by the file it writes alone); any other tool by its input, as for Claude Code |
 | any other | none |
 
 It fails closed: a call it can't judge is refused, such as a command nested too deep to

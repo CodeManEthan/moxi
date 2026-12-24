@@ -322,6 +322,17 @@ def test_an_antigravity_write_in_the_snapshots_notes_is_refused(seat):
         assert reason is not None and "no agent changes" in reason, tool
 
 
+def test_an_antigravity_write_is_judged_by_the_file_it_writes_alone(seat):
+    live = str(live_notes() / "plan.md")
+    for tool, given in (("write_file", {"Content": live}),
+                        ("edit_file", {"Target": "a", "Replacement": live})):
+        assert seat.judge(tool, agy_write(seat.work / "a.md", **given),
+                          harness="antigravity") is None, tool
+        text = given.get("Content", given.get("Replacement"))
+        reason = seat.judge(tool, {**given, "content": text}, harness="antigravity")
+        assert reason is not None and "can't judge" in reason, tool
+
+
 def test_an_antigravity_read_with_no_path_cant_be_judged(seat):
     for tool_input in ({}, {"Path": ""}, {"Path": 3}):
         reason = seat.judge("read_file", tool_input, harness="antigravity")

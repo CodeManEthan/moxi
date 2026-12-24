@@ -1244,8 +1244,8 @@ glob, variable or `cd`; a guard that needs those reads them with turns' `shell_p
 Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
 every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
 `NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
-Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
-a move. With `reach`, it also gives each root at or under a path the call searches
+Muse's and Antigravity's `write_file` and `edit_file`, and each file of a Codex
+`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
 below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, Grok's
 `grep` and `list_dir`, every shell word), and a
 shell command reaches its working folder too, so a search that starts above a root

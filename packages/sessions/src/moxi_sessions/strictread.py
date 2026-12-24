@@ -89,7 +89,8 @@ CWD_KEYS = ("workdir", "cwd", "working_directory")
 #: The input keys whose whole value is a path, in a tool no reader knows.
 _PATH_KEY = re.compile(r"(?i)(?:path|file|dir|directory|folder|cwd|workdir)s?\Z")
 #: Each harness's write tools.
-WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
+WRITES = {"antigravity": frozenset({"edit_file", "write_file"}),
+          "claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
           "codex": frozenset({"apply_patch"}),
           "copilot": frozenset({"Edit", "Write"}),
           "muse": frozenset({"edit_file", "write_file"}),

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `named_under` with `strict` reads Antigravity's `write_file` and `edit_file` by the
+  file they write alone, as Muse's: a write in the working folder whose text starts with
+  a root's path no longer reaches the root, and a write that names no file raises
+  ValueError, as other harnesses' writes do.
 - While sessions' config names a list of sessions (`cut_list`), `moxi sessions root`,
   `read`, `find` and `list` say so in plain words: "only the sessions listed in PATH are
   read here", and a session the list doesn't hold "is not among the sessions shown

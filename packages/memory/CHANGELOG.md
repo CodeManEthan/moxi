@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a seat, the snapshot-read guard judges Antigravity's `write_file` and `edit_file` by
+  the file they write alone: a write in the run's clone whose text starts with a live
+  path passes, and one that names no file is refused, since it can't be judged. Before,
+  the first was refused and the second let run.
 - A snapshot's copy of memory's config leaves out `snapshot.exclude_notes`,
   `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
   in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
