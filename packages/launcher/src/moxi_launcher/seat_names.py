@@ -23,8 +23,8 @@ request from Home, `from_page`, and not one the launcher makes: a replay or a ch
 Is the process an agent's (`is_agent`)?
 
 **Whether a person started a launch** (`is_persons_launch`) is answered once for a launch,
-by the first line that fits: a child, a queued run, or a launch asked from another
-machine is nobody's; one from the launcher page (`from_page`) is a person's; one
+by the first line that fits: a child, a queued run, a relaunch run's launch, or one asked
+from another machine is nobody's; one from the launcher page (`from_page`) is a person's; one
 `moxi launcher`'s own command line asks for (`from_cli`: run, preview, resume) is a
 person's when its environment has no queue stamp (`QUEUE_RUN_ENV`) and the core's person
 test says so (`moxi.terminal.person`: a terminal on both standard streams, and no harness
@@ -136,6 +136,7 @@ def is_persons_launch(request: Any, *, env: Mapping[str, str] | None = None) -> 
     asking process's environment, read for the queue's stamp; None reads this process's.
     The person test (`allow.person`) runs only for a request the command line marks."""
     if (getattr(request, "child", None) is not None or _queued(request)
+            or getattr(request, "run", None) is not None
             or getattr(request, "remote", None) is not None):
         return False
     if getattr(request, "from_page", False):

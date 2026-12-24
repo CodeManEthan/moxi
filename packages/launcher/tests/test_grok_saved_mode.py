@@ -235,13 +235,17 @@ def test_an_agents_launch_resume_or_relaunch_is_nobodys(grok):
     assert not seat_names.is_persons_launch(by_message) and grok.person.asked == 0
 
 
-def test_a_session_relaunching_or_recycling_itself_is_nobodys(grok):
+@pytest.mark.parametrize("mark", [{}, {"from_cli": True}, {"from_page": True}],
+                         ids=["unmarked", "terminal", "page"])
+def test_a_session_relaunching_or_recycling_itself_is_nobodys(grok, mark):
+    """A relaunch run's launch is nobody's, a mark that reached it included."""
     resolved = resolve(grok, "bypassPermissions", from_cli=True)
     row = stored(built(resolved).values)
     handoff = Path(grok.cwd) / "handoff.md"
     handoff.write_text("carry on\n", encoding="utf-8")
     grok.person.asked = 0
-    got, composed = replayed(row, "r2", relaunch_of="r1", handoff=str(handoff), run="run1")
+    got, composed = replayed(row, "r2", relaunch_of="r1", handoff=str(handoff), run="run1",
+                             **mark)
     assert mode_of(composed.argv) is None and unwatched("bypassPermissions") in got.warnings
     assert grok.person.asked == 0
 
