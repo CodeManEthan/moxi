@@ -43,8 +43,7 @@
   reads Antigravity's `run_command` as `Bash` and `write_file` and `edit_file` as `Write`
   and `Edit`, by the fields turns adds or else Antigravity's own (`CommandLine`, `Path`),
   refusing a call whose two differ; `read_file` and Antigravity tools spelled as another
-  harness's are refused. The ceiling doesn't cover Grok, whose subagents sessions doesn't
-  list.
+  harness's are refused.
 - `prices.fetch_unknown` (off by default): the launcher's watch has usage fetch the price
   table, as `moxi usage prices update` does, for a model a session was told has
   estimated marks, at most once a day per model. Interface 22 adds
