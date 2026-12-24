@@ -9,6 +9,7 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
 import string
 import subprocess
@@ -19,7 +20,7 @@ import types
 import pytest
 from moxi import files
 
-from moxi_cloud import cli, marker, session, watch
+from moxi_cloud import cli, marker, notesedits, notestree, session, watch
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 posix_stop = pytest.mark.skipif(
@@ -39,8 +40,8 @@ def token():
     return "".join(("gh", "p_", *(rng.choice(letters) for _ in range(36))))
 
 
-def export(tmp_path, name="api", text="hello\n"):
-    """An export's bare remote, and a session's clone of it."""
+def export(tmp_path, name="api", text="hello\n", more=()):
+    """An export's bare remote, with the notes a.md and `more`, and a session's clone."""
     bare = tmp_path / "remotes" / f"{name}.git"
     bare.parent.mkdir(exist_ok=True)
     git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
@@ -48,6 +49,8 @@ def export(tmp_path, name="api", text="hello\n"):
     git("clone", "-q", str(bare), str(made), cwd=tmp_path)
     (made / "notes").mkdir()
     (made / "notes" / "a.md").write_text(text)
+    for note in more:
+        write(made, note)
     (made / marker.MARKER).write_text(json.dumps({
         "format": 1, "name": name, "made": "2026-01-01T00:00:00Z", "source": "x",
         "files": 1, "left_out": 0, "include_binaries": False, "catalogue": []}))
@@ -96,6 +99,30 @@ def on_remote(bare):
         return set()
     assert len(found) == 1, found
     return set(git("ls-tree", "-r", "--name-only", found[0], "notes/", cwd=bare).split())
+
+
+@pytest.fixture(autouse=True)
+def no_wait_for_the_index(monkeypatch):
+    """A look right after a git command counts."""
+    monkeypatch.setattr(notesedits, "INDEX_STILL_S", 0.0)
+
+
+def row(state, clone):
+    """The state's row of one clone."""
+    return state["clones"][os.path.realpath(clone)]
+
+
+def tree_of(state, clone):
+    return notestree.trees_dir() / row(state, clone)["id"]
+
+
+def commit(clone, message="by hand"):
+    git("add", "-A", cwd=clone)
+    git("commit", "-qm", message, cwd=clone)
+
+
+def remote_text(bare, path, branch=None):
+    return git("show", f"{branch or branches(bare)[0]}:notes/{path}", cwd=bare)
 
 
 class HeldClock:
@@ -161,15 +188,16 @@ def loop(clock, monkeypatch):
 
 def test_three_changes_in_three_passes_reach_one_branch(tmp_path):
     bare, clone = export(tmp_path)
+    assert "id" not in row(watch.one_pass(cwd=str(clone)), clone)
+    assert not notestree.trees_dir().exists() and branches(bare) == []
     ids = []
     for name in ("one.md", "two.md", "three.md"):
         write(clone, name)
         state = watch.one_pass(cwd=str(clone))
         assert state == watch.read_state()
         assert f"notes/{name}" in on_remote(bare)
-        assert state["clones"]["api"]["not_pushed_count"] == 0
-        assert "reason" not in state["clones"]["api"]
-        ids.append(state["branch_id"])
+        assert row(state, clone)["waiting"] == {} and "reason" not in row(state, clone)
+        ids.append(row(state, clone)["id"])
     assert len(set(ids)) == 1
     assert re.fullmatch(r"\d{8}t\d{4}-[0-9a-f]{6}", ids[0])
     assert branches(bare) == [watch.BRANCH_PREFIX + ids[0]]
@@ -186,47 +214,8 @@ def test_the_loop_keeps_saving_across_a_restart(tmp_path, loop):
                           30: lambda: seen.append(on_remote(bare))}, stop_s=31)
     assert [f"notes/{name}.md" in found for name, found in
             zip(("one", "two", "three"), seen, strict=True)] == [True, True, True]
-    assert first["branch_id"] == second["branch_id"]
-    assert branches(bare) == [watch.BRANCH_PREFIX + first["branch_id"]]
-
-
-def test_no_id_is_made_before_the_first_commit(tmp_path):
-    bare, clone = export(tmp_path)
-    assert "branch_id" not in watch.one_pass(cwd=str(clone))
-    git("checkout", "-q", "-b", "mine", cwd=clone)
-    write(clone, "one.md")
-    state = watch.one_pass(cwd=str(clone))
-    assert "branch_id" not in state
-    assert "clone on mine, not notes-cloud/<id>" in state["clones"]["api"]["reason"]
-    assert branches(bare) == []
-
-
-def test_the_id_outlives_a_watcher_killed_in_its_first_save(tmp_path, monkeypatch):
-    bare, clone = export(tmp_path)
-    write(clone, "one.md")
-
-    def killed(*args, **kwargs):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr("moxi_repo.committer._run", killed)
-        with pytest.raises(KeyboardInterrupt):
-            watch.one_pass(cwd=str(clone))
-    state = watch.one_pass(cwd=str(clone))
-    assert "notes/one.md" in on_remote(bare)
-    assert branches(bare) == [watch.BRANCH_PREFIX + state["branch_id"]]
-
-
-def test_two_clones_share_the_id_and_both_save_again(tmp_path):
-    made = {name: export(tmp_path, name) for name in ("api", "web")}
-    for note in ("one.md", "two.md"):
-        for _, clone in made.values():
-            write(clone, note)
-        state = watch.one_pass(cwd=str(made["api"][1]))
-        assert state["watching"] == 2
-        for bare, _ in made.values():
-            assert f"notes/{note}" in on_remote(bare)
-            assert branches(bare) == [watch.BRANCH_PREFIX + state["branch_id"]]
+    assert row(first, clone)["id"] == row(second, clone)["id"]
+    assert branches(bare) == [watch.BRANCH_PREFIX + row(first, clone)["id"]]
 
 
 def test_a_failed_push_is_tried_again_once_the_minute_is_over(tmp_path, clock, monkeypatch):
@@ -235,7 +224,7 @@ def test_a_failed_push_is_tried_again_once_the_minute_is_over(tmp_path, clock, m
 
     def at(seconds):
         clock.at = clock.start + seconds
-        found = watch.one_pass(cwd=str(clone))["clones"]["api"]
+        found = row(watch.one_pass(cwd=str(clone)), clone)
         return found.get("push_error"), found.get("push_error_since")
 
     write(clone, "one.md")
@@ -265,11 +254,14 @@ def test_a_waiting_push_goes_without_the_change_that_has_not_settled(tmp_path, c
     away(bare)
     watch.one_pass(cwd=str(clone))
     back(bare)
+    write(clone, "one.md", "again\n")
     write(clone, "two.md")
     clock.at += 61
-    info = watch.one_pass(cwd=str(clone), ready_paths=set())["clones"]["api"]
+    info = row(watch.one_pass(cwd=str(clone), settle=True), clone)
     assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
-    assert info["dirty"] == ["notes/two.md"] and info["not_pushed_count"] == 0
+    # A note whose earlier text has just been pushed waits from now on.
+    assert {path: waits["since"] for path, waits in info["waiting"].items()} == {
+        "notes/one.md": clock.at, "notes/two.md": clock.at}
     assert "push_error" not in info
 
 
@@ -288,11 +280,11 @@ def test_a_stop_pushes_what_failed_a_moment_ago(tmp_path, loop):
     failed = []
     state = loop(clone, {
         1: lambda: (away(bare), write(clone, "one.md")),
-        26: lambda: (failed.append(watch.read_state()["clones"]["api"]["push_error"]),
+        26: lambda: (failed.append(row(watch.read_state(), clone)["push_error"]),
                      back(bare), write(clone, "two.md"))}, stop_s=27)
     assert failed and failed[0]
     assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
-    assert "push_error" not in state["clones"]["api"]
+    assert "push_error" not in row(state, clone)
 
 
 @posix_stop
@@ -304,7 +296,7 @@ def test_the_real_process_pushes_what_waits_when_it_is_stopped(tmp_path, monkeyp
     write(clone, "one.md")
     away(bare)
     assert watch.run_once()
-    assert watch.read_state()["clones"]["api"]["push_error"]
+    assert row(watch.read_state(), clone)["push_error"]
     write(clone, "two.md")
     child = subprocess.Popen(
         [sys.executable, "-m", "moxi", "cloud", "watch", "--run", "--starter", "test"],
@@ -373,8 +365,9 @@ def test_the_last_pass_commits_every_clone_before_a_push_can_hang(tmp_path, monk
     assert time.monotonic() - began < 60
     for bare, clone in made:
         assert on_remote(bare) == set()
-        assert git("status", "--porcelain", cwd=clone) == ""
-        assert git("log", "-1", "--format=%ae", cwd=clone).endswith("@moxi-cloud.invalid")
+        tree = tree_of(watch.read_state(), clone)
+        assert git("status", "--porcelain", "notes", cwd=tree) == ""
+        assert git("log", "-1", "--format=%ae", cwd=tree).endswith("@moxi-cloud.invalid")
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"),
@@ -390,220 +383,48 @@ def test_a_lock_left_in_one_clone_keeps_no_other_from_its_last_commit(tmp_path, 
     (clones[0] / ".git" / "index.lock").touch()
     monkeypatch.setattr(watch, "STOP_PASS_TIMEOUT_S", 5.0)
     watch._stop_pass(None, "test")
-    assert [git("status", "--porcelain", cwd=clone) for clone in clones] == [
-        "?? notes/two.md", ""]
+    trees = [tree_of(watch.read_state(), clone) for clone in clones]
+    assert [(tree / "notes" / "two.md").exists() for tree in trees] == [False, True]
+    assert git("status", "--porcelain", "notes", cwd=trees[1]) == ""
 
 
-def test_the_last_pass_sees_a_hand_commit_made_after_its_own(tmp_path):
+def test_a_clone_without_its_marker_is_still_saved(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
-    write(clone, "one.md")
-    hook(clone, "post-commit",
-         "unset GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL; git -c core.hooksPath=none "
-         "-c user.email=test@example.invalid commit -q --allow-empty -m 'by hand'")
-    info = watch.one_pass(cwd=str(clone), last=True)["clones"]["api"]
-    assert git("log", "-1", "--format=%s", cwd=clone) == "by hand"
-    assert info["hand_commit"] and info["not_pushed_count"] == 2
-    assert branches(bare) == []
-
-
-@pytest.mark.parametrize("last", [False, True])
-def test_a_waiting_push_never_carries_a_hand_commit(tmp_path, clock, last):
-    bare, clone = export(tmp_path)
-    write(clone, "one.md")
-    away(bare)
-    since = watch.one_pass(cwd=str(clone))["clones"]["api"]["push_error_since"]
-    back(bare)
-    write(clone, "by-hand.md")
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "by hand", cwd=clone)
-    clock.at += 61
-    options = {"last": True} if last else {}
-    info = watch.one_pass(cwd=str(clone), **options)["clones"]["api"]
-    assert branches(bare) == []
-    assert info["hand_commit"] and "hand commit" in info["reason"]
-    # The push still waits, and the state says so.
-    assert info["push_error"] and info["push_error_since"] == since
-    assert info["not_pushed_count"] == 2
-
-
-def test_a_waiting_commit_amended_by_hand_is_not_pushed(tmp_path, clock):
-    bare, clone = export(tmp_path)
-    write(clone, "one.md")
-    away(bare)
-    watch.one_pass(cwd=str(clone))
-    back(bare)
-    write(clone, "one.md", f"token = {token()}\n")
-    git("commit", "-qa", "--amend", "--no-edit", cwd=clone)
-    clock.at += 61
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
-    assert branches(bare) == []
-
-
-def test_a_hand_commit_on_a_detached_head_is_not_pushed(tmp_path):
-    bare, clone = export(tmp_path)
-    git("checkout", "-q", "--detach", cwd=clone)
-    write(clone, "by-hand.md")
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "by hand", cwd=clone)
-    write(clone, "one.md")
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
-    assert branches(bare) == []
-
-
-@pytest.mark.parametrize("author, committer", [
-    ("", ""), ("", "x@moxi-cloud.invalid"), ("x@moxi-cloud.invalid", "")])
-def test_a_hand_commit_with_an_empty_email_is_not_pushed(tmp_path, author, committer):
-    bare, clone = export(tmp_path)
-    write(clone, "by-hand.md", f"token = {token()}\n")
-    git("add", "-A", cwd=clone)
-    git("-c", f"user.email={committer}", "commit", "-qm", "by hand",
-        f"--author=x <{author}>", cwd=clone)
-    assert git("log", "-1", "--format=%ae|%ce", cwd=clone) == f"{author}|{committer}"
-    write(clone, "one.md")
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
-    assert branches(bare) == []
-
-
-def test_a_clone_whose_commits_git_cannot_list_is_left_alone(tmp_path, monkeypatch):
-    bare, clone = export(tmp_path)
-    write(clone, "by-hand.md")
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "by hand", cwd=clone)
-    write(clone, "one.md")
-    run = watch.git.run
-
-    def slow_log(args, **kwargs):
-        if args[0] == "log":
-            return watch.git.Ran(None, why="git log took longer than 15 s")
-        return run(args, **kwargs)
-
-    monkeypatch.setattr(watch.git, "run", slow_log)
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
-    assert branches(bare) == []
-
-
-def test_a_detached_clone_with_no_hand_commit_is_saved(tmp_path):
-    bare, clone = export(tmp_path)
-    git("checkout", "-q", "--detach", cwd=clone)
-    write(clone, "one.md")
-    state = watch.one_pass(cwd=str(clone))
-    assert "reason" not in state["clones"]["api"]
-    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
-    assert git("symbolic-ref", "--short", "HEAD", cwd=clone) == branches(bare)[0]
-
-
-def lose_state(how):
-    """Damage the watcher's state file."""
-    path = watch.state_path()
-    if how == "missing":
-        path.unlink()
-    elif how == "cut short":
-        path.write_text(path.read_text()[:40])
-    else:
-        data = json.loads(path.read_text())
-        if how == "without the id":
-            del data["branch_id"]
-        else:
-            data["branch_id"] = "../main"
-        path.write_text(json.dumps(data))
-
-
-@pytest.mark.parametrize("how", ["missing", "cut short", "without the id", "a bad id"])
-def test_the_id_outlives_the_state(tmp_path, how):
-    made = [export(tmp_path, name) for name in ("api", "web")]
-    clone = made[0][1]
-    write(clone, "one.md")
-    first = watch.one_pass(cwd=str(clone))["branch_id"]
-    lose_state(how)
-    for _, each in made:
-        write(each, "two.md")
-    state = watch.one_pass(cwd=str(clone))
-    assert state["branch_id"] == first == watch.read_state()["branch_id"]
-    for bare, _ in made:
-        assert "notes/two.md" in on_remote(bare)
-        assert branches(bare) == [watch.BRANCH_PREFIX + first]
-
-
-@pytest.mark.parametrize("held", [True, False])
-def test_an_old_branch_with_a_hand_commit_stays_here_when_the_state_is_lost(
-        tmp_path, clock, held):
-    bare, clone = export(tmp_path)
-    write(clone, "one.md")
-    away(bare)
-    old = watch.BRANCH_PREFIX + watch.one_pass(cwd=str(clone))["branch_id"]
-    back(bare)
-    write(clone, "by-hand.md", f"token = {token()}\n")
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "by hand", cwd=clone)
-    git("checkout", "-q", "main", cwd=clone)
-    lose_state("missing")
-    if not held:
-        git("config", watch.BRANCH_ID_KEY, "../main", cwd=clone)
-    write(clone, "two.md")
-    clock.at += 61
-    state = watch.one_pass(cwd=str(clone))
-    if held:
-        assert f"clone on main, not {old}" in state["clones"]["api"]["reason"]
-        assert branches(bare) == []
-    else:
-        # The old branch isn't known as the watcher's: a new one is made, and only it goes.
-        assert re.fullmatch(r"\d{8}t\d{4}-[0-9a-f]{6}", state["branch_id"])
-        assert branches(bare) == [watch.BRANCH_PREFIX + state["branch_id"]] != [old]
-        assert on_remote(bare) == {"notes/a.md", "notes/two.md"}
-
-
-def test_a_failed_push_is_remembered_while_its_clone_is_away(tmp_path, clock, monkeypatch):
-    bare, clone = export(tmp_path)
-    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    # Nothing but the state leads to it: no marker, and the watcher runs elsewhere.
     monkeypatch.chdir(tmp_path)
     write(clone, "one.md")
-    away(bare)
-    before = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert before["push_error_since"]
-    note = clone / marker.MARKER
-    text = note.read_text()
-    note.unlink()
-    clock.at += 5
-    state = watch.one_pass(cwd=str(clone))
-    assert state["clones"] == {} and state["watching"] == 0
-    assert not any(line.startswith("api:") for line in watch.doctor_lines())
-    note.write_text(text)
-    clock.at += 5
-    after = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert after["push_error"] == before["push_error"]
-    assert after["push_error_since"] == before["push_error_since"]
-    # Another clone of the same name starts with nothing of this one's.
-    other = tmp_path / "other" / "api"
-    other.parent.mkdir()
-    os.rename(clone, other)
-    clock.at += 5
-    assert "push_error" not in watch.one_pass(cwd=str(other))["clones"]["api"]
+    watch.one_pass(cwd=str(clone))
+    git("rm", "-q", marker.MARKER, cwd=clone)
+    commit(clone)
+    write(clone, "two.md")
+    assert watch.one_pass(cwd=str(tmp_path))["watching"] == 1
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
 
 
-def test_a_pass_with_nothing_to_save_leaves_the_index_alone(tmp_path):
+def test_a_pass_leaves_the_index_alone(tmp_path):
     _, clone = export(tmp_path)
     index = clone / ".git" / "index"
     os.utime(clone / "notes" / "a.md", (1_700_000_000, 1_700_000_000))
     before = index.read_bytes()
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["dirty"] == []
+    write(clone, "one.md")
+    for _ in range(2):
+        watch.one_pass(cwd=str(clone))
     assert index.read_bytes() == before
 
 
 def test_a_commit_that_fails_says_why(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
-    monkeypatch.setattr("moxi_repo.catchup.INDEX_WAIT_S", 0.2)
     write(clone, "one.md")
-    watch.one_pass(cwd=str(clone))
+    tree = tree_of(watch.one_pass(cwd=str(clone)), clone)
     write(clone, "two.md")
-    lock = clone / ".git" / "index.lock"
-    lock.touch()
-    reason = watch.one_pass(cwd=str(clone))["clones"]["api"]["reason"]
-    assert "git's index lock was held" in reason
-    assert f"api: {reason}" in watch.doctor_lines()
-    assert lock.exists() and "notes/two.md" not in on_remote(bare)
-    lock.unlink()
-    assert "reason" not in watch.one_pass(cwd=str(clone))["clones"]["api"]
+    hook(clone, "pre-commit", "echo not today >&2; exit 1")
+    reason = row(watch.one_pass(cwd=str(clone)), clone)["reason"]
+    assert "the commit failed" in reason
+    assert any(line.endswith(f": {reason}") for line in watch.doctor_lines())
+    assert (tree / "notes" / "two.md").exists() and "notes/two.md" not in on_remote(bare)
+    (clone / ".git" / "hooks" / "pre-commit").unlink()
+    assert "reason" not in row(watch.one_pass(cwd=str(clone)), clone)
     assert "notes/two.md" in on_remote(bare)
 
 
@@ -615,25 +436,10 @@ def test_a_retry_leaves_a_held_file_behind(tmp_path, clock):
     watch.one_pass(cwd=str(clone))
     back(bare)
     clock.at += 61
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
+    info = row(watch.one_pass(cwd=str(clone)), clone)
     assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
-    assert info["held"] == [{"path": "notes/held.md",
-                             "rule": "dropped: credentials/github-pat"}]
-
-
-def test_a_clone_switched_back_to_main_is_left_alone(tmp_path):
-    bare, clone = export(tmp_path)
-    write(clone, "one.md")
-    watch.one_pass(cwd=str(clone))
-    before = git("rev-parse", "main", cwd=bare)
-    git("checkout", "-q", "main", cwd=clone)
-    write(clone, "two.md")
-    state = watch.one_pass(cwd=str(clone))
-    want = watch.BRANCH_PREFIX + state["branch_id"]
-    assert f"clone on main, not {want}" in state["clones"]["api"]["reason"]
-    assert git("rev-parse", "main", cwd=bare) == before
-    assert git("rev-parse", "main", cwd=clone) == before
-    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+    assert [(held["path"], held["rule"]) for held in info["held"]] == [
+        ("notes/held.md", "dropped: credentials/github-pat")]
 
 
 def headless(clone):
@@ -668,14 +474,8 @@ def test_a_clone_with_no_origin_head_keeps_its_rules(tmp_path, when):
             other_branch(tmp_path, clone, bare)
     # What main's copy already holds is no new finding.
     write(clone, "a.md", allowed + "more\n")
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["held"] == []
+    assert row(watch.one_pass(cwd=str(clone)), clone)["held"] == []
     assert git("show", f"{branches(bare)[0]}:notes/a.md", cwd=bare).endswith("more")
-    write(clone, "by-hand.md")
-    git("add", "-A", cwd=clone)
-    git("commit", "-qm", "by hand", cwd=clone)
-    write(clone, "four.md")
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["hand_commit"]
-    assert on_remote(bare) == {f"notes/{name}.md" for name in ("a", "one", "two", "three")}
 
 
 def test_the_default_branch_stays_known_when_origin_never_says_it(tmp_path):
@@ -689,7 +489,7 @@ def test_the_default_branch_stays_known_when_origin_never_says_it(tmp_path):
     git("symbolic-ref", "HEAD", "refs/heads/gone", cwd=bare)
     git("update-ref", "refs/remotes/origin/claude/x", "origin/main", cwd=clone)
     write(clone, "two.md")
-    info = watch.one_pass(cwd=str(clone), last=True)["clones"]["api"]
+    info = row(watch.one_pass(cwd=str(clone), last=True), clone)
     assert "reason" not in info
     assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
 
@@ -705,12 +505,12 @@ def test_a_clone_whose_default_branch_is_unknown_is_left_alone(tmp_path, clock,
     write(clone, "one.md")
 
     def reason():
-        return watch.one_pass(cwd=str(clone))["clones"]["api"].get("reason")
+        return row(watch.one_pass(cwd=str(clone)), clone).get("reason")
 
     said = reason()
     assert "origin doesn't say which of its branches is the default" in said
-    assert f"api: {said}" in watch.doctor_lines()
-    assert "branch_id" not in watch.read_state()
+    assert any(line.endswith(f": {said}") for line in watch.doctor_lines())
+    assert "id" not in row(watch.read_state(), clone)
     assert git("rev-parse", "HEAD", cwd=clone) == before and branches(bare) == []
     # Origin is asked once a minute, and the notes go once it has said.
     git("symbolic-ref", "HEAD", "refs/heads/main", cwd=bare)
@@ -728,7 +528,7 @@ def test_a_default_branch_the_clone_does_not_hold_is_not_guessed(tmp_path):
     git("checkout", "-q", "claude/x", cwd=clone)
     git("update-ref", "-d", "refs/remotes/origin/main", cwd=clone)
     write(clone, "one.md")
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
+    info = row(watch.one_pass(cwd=str(clone)), clone)
     assert "origin's default branch is main, which this clone doesn't hold" in info["reason"]
     assert branches(bare) == []
 
@@ -739,8 +539,8 @@ def test_not_pushed_counts_only_what_the_export_lacks(tmp_path, clock):
     counts = []
     for name in ("one.md", "two.md"):
         write(clone, name)
-        info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-        counts.append(info["not_pushed_count"])
+        info = row(watch.one_pass(cwd=str(clone)), clone)
+        counts.append(len(info["waiting"]))
     assert counts == [1, 2]
 
 
@@ -750,17 +550,17 @@ def test_a_clone_that_fetches_one_branch_counts_its_pushes(tmp_path, clock):
         cwd=clone)
     for name in ("one.md", "two.md"):
         write(clone, name)
-        info = watch.one_pass(cwd=str(clone))["clones"]["api"]
+        info = row(watch.one_pass(cwd=str(clone)), clone)
         assert f"notes/{name}" in on_remote(bare)
-        assert info["not_pushed_count"] == 0
+        assert info["waiting"] == {}
     away(bare)
     write(clone, "three.md")
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert info["push_error"] and info["not_pushed_count"] == 1
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert info["push_error"] and list(info["waiting"]) == ["notes/three.md"]
     back(bare)
     clock.at += 61
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert "push_error" not in info and info["not_pushed_count"] == 0
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert "push_error" not in info and info["waiting"] == {}
 
 
 def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
@@ -768,7 +568,597 @@ def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
     first = loop(clone, {1: lambda: write(clone, "one.md")}, stop_s=30)
     write(clone, "two.md")
     assert watch.run_once()
-    assert watch.read_state()["branch_id"] == first["branch_id"]
+    assert row(watch.read_state(), clone)["id"] == row(first, clone)["id"]
     assert "notes/two.md" in on_remote(bare)
     with files.lock(watch.lock_path(), timeout_s=0):
         assert watch.run_once() is False
+
+
+# -- the watcher's own work tree ----------------------------------------------------------
+
+def rows(state):
+    return list(state["clones"].values())
+
+
+def passes(clone, **how):
+    return watch.one_pass(cwd=str(clone), **how)
+
+
+def held_texts(bare):
+    """Per session branch on the remote, its notes and their texts."""
+    return {branch: {path.removeprefix("notes/"): git("show", f"{branch}:{path}", cwd=bare)
+                     for path in git("ls-tree", "-r", "--name-only", branch, "notes/",
+                                     cwd=bare).splitlines()}
+            for branch in branches(bare)}
+
+
+def linked(clone):
+    """A linked work tree an agent makes of the clone, in a folder nothing else is in."""
+    path = clone.parent.parent / "elsewhere" / "helper"
+    git("worktree", "add", "-q", "--detach", str(path), "HEAD", cwd=clone)
+    return path
+
+
+def test_notes_come_home_from_an_agents_own_branch(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    git("checkout", "-q", "-b", "claude/x", cwd=clone)
+    write(clone, "one.md", "first\n")
+    commit(clone)
+    config = (clone / ".git" / "config").read_bytes()
+    head = git("rev-parse", "HEAD", cwd=clone)
+    passes(clone)
+    assert remote_text(bare, "one.md") == "first"
+    git("checkout", "-q", "main", cwd=clone)
+    write(clone, "two.md")
+    passes(clone)
+    git("checkout", "-q", "claude/x", cwd=clone)
+    write(clone, "one.md", "last\n")
+    state = passes(clone)
+    assert held_texts(bare) == {branches(bare)[0]: {
+        "a.md": "hello", "one.md": "last", "two.md": "written"}}
+    assert row(state, clone)["waiting"] == {}
+    # The clone is as the agent left it.
+    assert (clone / ".git" / "config").read_bytes() == config
+    assert git("rev-parse", "HEAD", cwd=clone) == head
+    assert git("symbolic-ref", "--short", "HEAD", cwd=clone) == "claude/x"
+    assert git("status", "--porcelain", cwd=clone).split("\n") == [
+        "M notes/one.md", "?? notes/two.md"]
+    # Neither the agent's branch nor its commit was pushed.
+    assert git("for-each-ref", "--format=%(refname:short)", "refs/heads/", cwd=bare).split() \
+        == ["main", *branches(bare)]
+    assert git("cat-file", "-t", head, cwd=clone) == "commit"
+    with pytest.raises(subprocess.CalledProcessError):
+        git("cat-file", "-e", head, cwd=bare)
+
+
+def test_the_tree_holds_only_what_the_session_changed(tmp_path):
+    bare, clone = export(tmp_path, more=("b.md", "c.md"))
+    write(clone, "b.md", "mine\n")
+    (clone / "notes" / "c.md").unlink()
+    git("commit", "-qam", "by hand", cwd=clone)
+    tree = tree_of(passes(clone), clone)
+    assert notestree.on_disk(tree) == ["notes/b.md"]
+    assert git("log", "-1", "--format=", "--name-status", cwd=tree).split() == [
+        "M", "notes/b.md", "D", "notes/c.md"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no executable bit")
+def test_an_executable_note_stays_one(tmp_path):
+    bare, clone = export(tmp_path)
+    (clone / "notes" / "a.md").chmod(0o755)
+    commit(clone)
+    git("push", "-q", "origin", "main", cwd=clone)
+    git("reset", "-q", "--hard", cwd=clone)
+    (clone / ".git" / "logs" / "HEAD").unlink()
+    passes(clone)
+    write(clone, "a.md", "mine\n")
+    passes(clone)
+    assert git("ls-tree", branches(bare)[0], "notes/a.md", cwd=bare).startswith("100755 ")
+
+
+def test_an_index_lock_left_in_the_tree_is_removed(tmp_path):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    tree = notestree.find(tree_of(passes(clone), clone))
+    lock = tree.git_dir / "index.lock"
+    lock.touch()
+    os.utime(lock, (1_700_000_000, 1_700_000_000))
+    write(clone, "a.md", "mine\n")
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert remote_text(bare, "a.md") == "mine"
+
+
+def test_a_clone_with_a_sparse_checkout_is_saved(tmp_path):
+    bare, clone = export(tmp_path)
+    git("sparse-checkout", "set", "--no-cone", "/notes/a.md", f"/{marker.MARKER}", cwd=clone)
+    write(clone, "a.md", "mine\n")
+    (clone / "notes" / "sub").mkdir()
+    write(clone, "sub/new.md")
+    state = passes(clone)
+    assert "reason" not in row(state, clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/sub/new.md"}
+    assert git("config", "--get", "core.sparseCheckout", cwd=clone) == "true"
+
+
+def test_a_text_is_converted_once(tmp_path):
+    bare, clone = export(tmp_path)
+    (clone / ".gitattributes").write_text("*.md filter=mark\n")
+    commit(clone)
+    git("push", "-q", "origin", "main", cwd=clone)
+    shutil.rmtree(clone)
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    git("config", "filter.mark.clean", "sed s/^/x/", cwd=clone)
+    write(clone, "one.md")
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert remote_text(bare, "one.md") == "xwritten"
+
+
+def test_deletions_come_home_and_an_empty_branch_deletes_nothing(tmp_path):
+    bare, clone = export(tmp_path, more=("b.md",))
+    passes(clone)
+    git("checkout", "-q", "--orphan", "empty", cwd=clone)
+    git("rm", "-rfq", ".", cwd=clone)
+    assert branches(bare) == [] and row(passes(clone), clone)["waiting"] == {}
+    git("checkout", "-q", "main", cwd=clone)
+    passes(clone)
+    (clone / "notes" / "b.md").unlink()
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md"}
+
+
+def test_two_clones_of_one_export_save_one_note_on_two_branches(tmp_path):
+    bare, clone = export(tmp_path)
+    second = clone.parent / "again"
+    git("clone", "-q", str(bare), str(second), cwd=tmp_path)
+    write(clone, "a.md", "from the first\n")
+    write(second, "a.md", "from the second\n")
+    for _ in range(2):
+        state = passes(clone)
+    assert state["watching"] == 2 and len(state["clones"]) == 2
+    assert sorted(texts["a.md"] for texts in held_texts(bare).values()) == [
+        "from the first", "from the second"]
+
+
+def test_a_linked_work_tree_has_a_branch_of_its_own(tmp_path):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "a.md", "helper\n")
+    write(clone, "a.md", "main\n")
+    state = passes(clone)
+    # The watcher's own trees are linked work trees too, and aren't watched.
+    state = passes(clone)
+    assert state["watching"] == 2
+    assert held_texts(bare)[watch.BRANCH_PREFIX + row(state, helper)["id"]]["a.md"] == "helper"
+    assert held_texts(bare)[watch.BRANCH_PREFIX + row(state, clone)["id"]]["a.md"] == "main"
+
+
+def test_a_work_tree_removed_slowly_deletes_nothing(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md")
+    passes(clone)
+    write(helper, "two.md")
+    passes(clone, settle=True)
+    # The removal has taken the notes and nothing else yet.
+    for note in (helper / "notes").iterdir():
+        note.unlink()
+    state = passes(clone, settle=True)
+    tree = tree_of(state, helper)
+    assert notestree.load(notestree.find(tree)) == {}
+    branch_id = row(state, helper)["id"]
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    clock.at += 60
+    state = passes(clone, settle=True)
+    assert os.path.realpath(helper) not in state["clones"]
+    assert held_texts(bare) == {watch.BRANCH_PREFIX + branch_id: {
+        "a.md": "hello", "one.md": "written", "two.md": "written"}}
+    # All of it is pushed, so nothing of the watcher's is left here.
+    assert state["retired"] == {} and not tree.exists()
+    assert git("for-each-ref", "refs/heads/notes-cloud/", cwd=clone) == ""
+
+
+@pytest.mark.parametrize("gone", ["the .git file", "git's list"])
+def test_a_deletion_is_not_committed_while_the_clone_is_taken_away(tmp_path, monkeypatch,
+                                                                   gone):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    passes(clone)
+    look = watch._look
+
+    def and_goes(env, state, info, default_ref):
+        look(env, state, info, default_ref)
+        if info["path"] == os.path.realpath(helper):
+            if gone == "the .git file":
+                (helper / ".git").unlink()
+            else:
+                monkeypatch.setattr(notesedits.Clone, "is_listed", lambda self: False)
+
+    (helper / "notes" / "a.md").unlink()
+    monkeypatch.setattr(watch, "_look", and_goes)
+    state = passes(clone)
+    assert "deletions" in row(state, helper) and branches(bare) == []
+
+
+@pytest.mark.parametrize("seen_gone", [True, False])
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_work_tree_made_again_keeps_both_notes(tmp_path, clock, seen_gone, saved):
+    bare, clone = export(tmp_path)
+    write(linked(clone), "found.md", "the first helper's\n")
+    passes(clone, settle=not saved)
+    git("worktree", "remove", "--force", str(tmp_path / "elsewhere" / "helper"), cwd=clone)
+    if seen_gone:
+        passes(clone, settle=True)
+    write(linked(clone), "found.md", "the second helper's\n")
+    for _ in range(2):
+        passes(clone, settle=True)
+        clock.at += 20
+    assert sorted(texts["found.md"] for texts in held_texts(bare).values()) == [
+        "the first helper's", "the second helper's"]
+
+
+def test_a_clone_whose_log_was_cut_is_saved_as_a_new_one(tmp_path):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    first = row(passes(clone), clone)["id"]
+    (clone / ".git" / "logs" / "HEAD").write_text("")
+    write(clone, "two.md")
+    state = passes(clone)
+    assert row(state, clone)["id"] != first and len(branches(bare)) == 2
+    passes(clone)
+    assert not (notestree.trees_dir() / first).exists()
+
+
+def test_a_gone_clones_notes_are_pushed_later_and_a_held_one_stays(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md")
+    write(helper, "held.md", f"token = {token()}\n")
+    away(bare)
+    branch_id = row(passes(clone), helper)["id"]
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    state = passes(clone)
+    assert set(state["retired"][branch_id]["waiting"]) == {"notes/one.md", "notes/held.md"}
+    back(bare)
+    clock.at += 61
+    state = passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+    assert set(state["retired"][branch_id]["waiting"]) == {"notes/held.md"}
+    assert notestree.on_disk(notestree.trees_dir() / branch_id) == [
+        "notes/held.md", "notes/one.md"]
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+def test_a_tree_that_went_with_its_clone(tmp_path, clock, pushed):
+    bare, clone = export(tmp_path)
+    if not pushed:
+        away(bare)
+    write(clone, "one.md")
+    branch_id = row(passes(clone), clone)["id"]
+    shutil.rmtree(clone)
+    state = watch.one_pass(cwd=str(tmp_path))
+    state = watch.one_pass(cwd=str(tmp_path))
+    assert state["clones"] == {}
+    if pushed:
+        assert state["retired"] == {} and not (notestree.trees_dir() / branch_id).exists()
+    else:
+        info = state["retired"][branch_id]
+        assert info["lost"] and list(info["waiting"]) == ["notes/one.md"]
+
+
+def lose_state(how):
+    """Damage the watcher's state file."""
+    path = watch.state_path()
+    if how == "missing":
+        path.unlink()
+    elif how == "cut short":
+        path.write_text(path.read_text()[:40])
+    else:
+        data = json.loads(path.read_text())
+        for info in data["clones"].values():
+            info.pop("id" if how == "without the ids" else "memory", None)
+        path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("how", ["missing", "cut short", "without the ids",
+                                 "without its memory"])
+def test_a_lost_state_finds_each_tree_again(tmp_path, how):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    for path in (clone, helper):
+        write(path, "one.md", f"{path.name}, first\n")
+        commit(path)
+    ids = {info["path"]: info["id"] for info in rows(passes(clone))}
+    write(clone, "one.md", "api, second\n")
+    write(helper, "one.md", "helper, second\n")
+    commit(helper)
+    (helper / "notes" / "a.md").unlink()
+    commit(helper)
+    passes(clone)
+    # A note one commit deleted and home got back since.
+    write(helper, "a.md", "hello again\n")
+    passes(clone)
+    before = {branch: git("rev-parse", branch, cwd=bare) for branch in branches(bare)}
+    lose_state(how)
+    state = passes(clone)
+    # No text or deletion was sent a second time.
+    assert {branch: git("rev-parse", branch, cwd=bare) for branch in branches(bare)} == before
+    assert {info["path"]: info["id"] for info in rows(state)} == ids
+    assert sorted(texts["one.md"] for texts in held_texts(bare).values()) == [
+        "api, second", "helper, second"]
+
+
+def test_a_lost_state_brings_no_older_text_back(tmp_path):
+    bare, clone = export(tmp_path)
+    git("checkout", "-q", "-b", "claude/x", cwd=clone)
+    write(clone, "one.md", "first\n")
+    commit(clone)
+    passes(clone)
+    write(clone, "one.md", "second\n")
+    passes(clone)
+    git("checkout", "-q", "-f", "main", cwd=clone)
+    passes(clone)
+    lose_state("missing")
+    passes(clone)
+    assert remote_text(bare, "one.md") == "second"
+
+
+def test_a_tree_lost_before_its_commit_is_filled_again(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    shutil.rmtree(tree_of(passes(clone, settle=True), clone))
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+
+
+def test_a_lost_state_still_saves_a_gone_clones_tree(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    helper = linked(clone)
+    write(helper, "one.md")
+    passes(clone)
+    (helper / "notes" / "one.md").unlink()
+    write(helper, "two.md")
+    passes(clone, settle=True)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    lose_state("missing")
+    state = passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md", "notes/two.md"}
+    assert state["retired"] == {} and list(notestree.trees_dir().iterdir()) == []
+
+
+@pytest.mark.parametrize("how", ["the folder", "by git", "its branch too", "half made",
+                                 "on another branch"])
+def test_a_lost_tree_is_made_again(tmp_path, how):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md", "first\n")
+    commit(clone)
+    write(clone, "one.md", "second\n")
+    state = passes(clone)
+    tree, branch = tree_of(state, clone), watch.BRANCH_PREFIX + row(state, clone)["id"]
+    if how == "the folder":
+        shutil.rmtree(tree)
+    elif how == "half made":
+        (notestree.find(tree).git_dir / notestree.ABOUT_FILE).unlink()
+        git("read-tree", "--empty", cwd=tree)
+    elif how == "on another branch":
+        git("checkout", "-q", "-b", "mine", cwd=tree)
+    else:
+        git("worktree", "remove", "--force", str(tree), cwd=clone)
+        if how == "its branch too":
+            git("branch", "-D", branch, cwd=clone)
+    passes(clone)
+    assert held_texts(bare) == {branch: {"a.md": "hello", "one.md": "second"}}
+    write(clone, "two.md")
+    assert row(passes(clone), clone)["waiting"] == {}
+    assert held_texts(bare) == {branch: {"a.md": "hello", "one.md": "second",
+                                         "two.md": "written"}}
+
+
+@pytest.mark.parametrize("cut", ["the tree is made", "its files are written",
+                                 "the tree is written", "the commit"])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_pass_cut_off_is_taken_again(tmp_path, monkeypatch, cut, known):
+    bare, clone = export(tmp_path, more=("b.md", "c.md"))
+    if known:
+        write(clone, "one.md", "first\n")
+        passes(clone)
+    write(clone, "one.md", "second\n")
+    (clone / "notes" / "c.md").unlink()
+    commit(clone)
+    write(clone, "one.md", "third\n")
+    write(clone, "b.md", "mine\n")
+
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    def after(module, name):
+        real = getattr(module, name)
+
+        def run(*args, **kwargs):
+            real(*args, **kwargs)
+            raise KeyboardInterrupt
+        return run
+
+    with monkeypatch.context() as patch:
+        if cut == "the tree is made":
+            patch.setattr(notestree, "write", killed)
+        elif cut == "its files are written":
+            patch.setattr(notestree, "_write_files", after(notestree, "_write_files"))
+        elif cut == "the tree is written":
+            patch.setattr(notestree, "write", after(notestree, "write"))
+        else:
+            patch.setattr("moxi_repo.committer._run", killed)
+        with pytest.raises(KeyboardInterrupt):
+            passes(clone)
+    state = passes(clone)
+    assert held_texts(bare) == {watch.BRANCH_PREFIX + row(state, clone)["id"]: {
+        "a.md": "hello", "b.md": "mine", "one.md": "third"}}
+
+
+def test_a_write_cut_off_loses_no_note_when_the_edit_is_taken_back(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "a.md", "mine\n")
+
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    git_run = notestree._git
+
+    def killed_at_the_marks(path, *args, **kwargs):
+        if "--no-skip-worktree" in args:
+            raise KeyboardInterrupt
+        return git_run(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(notestree, "_git", killed_at_the_marks)
+        with pytest.raises(KeyboardInterrupt):
+            passes(clone)
+    write(clone, "a.md", "hello\n")
+    write(clone, "b.md")
+    passes(clone)
+    assert held_texts(bare) == {branches(bare)[0]: {"a.md": "hello", "b.md": "written"}}
+
+
+def test_a_commit_git_makes_on_the_branch_by_a_hook_is_not_pushed(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    away(bare)
+    tree = tree_of(passes(clone), clone)
+    back(bare)
+    git("commit", "-q", "--allow-empty", "-m", "by hand", cwd=tree)
+    clock.at += 61
+    for how in ({}, {"last": True}):
+        info = row(passes(clone, **how), clone)
+        assert "holds a commit the watcher didn't make" in info["reason"]
+        assert branches(bare) == [] and list(info["waiting"]) == ["notes/one.md"]
+
+
+def test_a_second_copy_is_scanned_against_its_note(tmp_path, clock):
+    allowed = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=allowed)
+    git("branch", "older", cwd=clone)
+    write(clone, "a.md", allowed + "newer\n")
+    commit(clone)
+    git("push", "-q", "origin", "main", cwd=clone)
+    git("checkout", "-q", "older", cwd=clone)
+    passes(clone)
+    write(clone, "a.md", allowed + "mine\n")
+    write(clone, "other.copy-2.md", allowed)
+    info = row(passes(clone), clone)
+    assert remote_text(bare, "a.copy-2.md").endswith("mine")
+    assert [held["path"] for held in info["held"]] == ["notes/other.copy-2.md"]
+
+
+def test_a_held_file_is_scanned_again_once_a_minute_or_when_it_changes(tmp_path, clock,
+                                                                       monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "held.md", f"token = {token()}\n")
+    scans = []
+    prepare = watch.prepare
+    monkeypatch.setattr(watch, "prepare", lambda ctx: scans.append(1) or prepare(ctx))
+    counts = []
+    for wait_s in (0, 5, 5, 60):
+        clock.at += wait_s
+        info = row(passes(clone), clone)
+        counts.append(len(scans))
+    assert counts == [1, 1, 1, 2] and len(info["held"]) == 1
+    write(clone, "held.md", "clean\n")
+    info = row(passes(clone), clone)
+    assert info["held"] == [] and info["waiting"] == {}
+
+
+def test_a_commit_goes_at_once_and_a_file_when_it_held_still(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    commit(clone)
+    passes(clone, settle=True)
+    assert "notes/one.md" in on_remote(bare)
+    write(clone, "two.md")
+    passes(clone, settle=True)
+    clock.at += 10
+    write(clone, "two.md", "again\n")
+    passes(clone, settle=True)
+    clock.at += 10
+    passes(clone, settle=True)
+    assert "notes/two.md" not in on_remote(bare)
+    clock.at += 5
+    passes(clone, settle=True)
+    assert remote_text(bare, "two.md") == "again"
+
+
+def test_a_note_edited_on_and_on_waits_from_its_last_push(tmp_path, clock):
+    bare, clone = export(tmp_path)
+    since = []
+    for number in range(20):
+        write(clone, "one.md", f"{number}\n")
+        waiting = row(passes(clone, settle=True), clone)["waiting"]
+        since.append(clock.elapsed() - (waiting["notes/one.md"]["since"] - clock.start)
+                     if waiting else 0)
+        clock.at += 10
+    assert max(since) <= 60 and since[-1] < 60
+
+
+def test_the_last_pass_waits_for_a_look_that_counts(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    lock = clone / ".git" / "index.lock"
+    lock.touch()
+    clock.plan(1, lock.unlink)
+    info = row(passes(clone, settle=True), clone)
+    assert info["look_why"] == "a git command is running" and branches(bare) == []
+    info = row(passes(clone, last=True), clone)
+    assert "look_why" not in info and "notes/one.md" in on_remote(bare)
+
+
+def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
+    pytest.importorskip("moxi_notes")
+    import moxi.modules
+    from moxi import paths
+    from moxi_notes import export as notes_export, exports, land
+
+    available = moxi.modules.available
+    monkeypatch.setattr(moxi.modules, "available",
+                        lambda name: name != "projects" and available(name))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    for number, (key, value) in enumerate((("user.name", "Test"),
+                                           ("user.email", "test@example.invalid"))):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{number}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{number}", value)
+    # The machine: a notes repo, and an export of one folder of it.
+    root = paths.home() / "notes"
+    notes_dir = root / "work" / "api"
+    notes_dir.mkdir(parents=True)
+    for name in ("plan.md", "log.md", "kept.md"):
+        (notes_dir / name).write_text(f"the {name}\n")
+    git("init", "-q", "-b", "main", str(root), cwd=tmp_path)
+    commit(root, "notes")
+    bare, machine = tmp_path / "origin.git", tmp_path / "machine"
+    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp_path)
+    git("clone", "-q", str(bare), str(machine), cwd=tmp_path)
+    subprocess.run([sys.executable, "-m", "moxi", "config", "set", "notes", "exports.api",
+                    f'{{ folder = "work/api", clone = {json.dumps(str(machine))} }}'],
+                   check=True, capture_output=True)
+    ran = notes_export.run(exports.find("api"))
+    assert ran.state == "done", ran.reason
+
+    # The session: two clones, one on a branch of its own that it leaves.
+    clone = tmp_path / "work" / "api"
+    clone.parent.mkdir()
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+    git("checkout", "-q", "-b", "claude/x", cwd=clone)
+    write(clone, "plan.md", "planned in the session\n")
+    write(clone, "idea.md", "an idea\n")
+    (clone / "notes" / "log.md").unlink()
+    commit(clone)
+    git("checkout", "-q", "main", cwd=clone)
+    helper = linked(clone)
+    write(helper, "idea.md", "a helper's idea\n")
+    passes(clone)
+    assert len(branches(bare)) == 2
+
+    landing = land.land(exports.find("api"))
+    assert landing.state == "done", landing.lines
+    found = {path.name: path.read_text() for path in notes_dir.iterdir()}
+    ideas = {name: found.pop(name) for name in list(found) if name.startswith("idea")}
+    assert found == {"plan.md": "planned in the session\n", "kept.md": "the kept.md\n"}
+    assert len(ideas) == 2 and "idea.md" in ideas
+    assert set(ideas.values()) == {"an idea\n", "a helper's idea\n"}

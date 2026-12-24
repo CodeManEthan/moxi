@@ -229,6 +229,7 @@ def test_notes_verb_refuses_outside_cloud(capsys):
 
 
 def test_watch_once_pushes_to_session_branch(tmp_path, monkeypatch):
+    # git has just written the clone's index, and a pass by hand waits that second out.
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
     bare, clone = export_remote(tmp_path)
     rng = random.Random(7)
@@ -246,9 +247,10 @@ def test_watch_once_pushes_to_session_branch(tmp_path, monkeypatch):
     (clone / "notes" / "b.md").write_text(f"token = {new_token}\n")
     state = watch.one_pass(cwd=str(clone))
     assert state["watching"] == 1
-    assert state["clones"]["api"]["held"] == [
-        {"path": "notes/b.md", "rule": "dropped: credentials/github-pat"}]
-    assert git("log", "-1", "--format=%s", cwd=clone).startswith("notes: 1 paths ")
+    held, = state["clones"][os.path.realpath(clone)]["held"]
+    assert (held["path"], held["rule"]) == ("notes/b.md", "dropped: credentials/github-pat")
+    assert git("log", "-1", "--format=%s", "--branches=notes-cloud/*",
+               cwd=clone).startswith("notes: 1 paths ")
     assert (clone / "notes" / "b.md").exists()
     remote = subprocess.run(["git", "ls-remote", str(bare)], capture_output=True,
                             text=True).stdout
@@ -309,30 +311,29 @@ def test_discover_skips_another_users_clone_and_the_session_project(monkeypatch)
     monkeypatch.setattr(session, "read", lambda env=None: session.Record(project=""))
     monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: False)
     found, skipped = watch._discovery()
-    assert found == [] and skipped["api"]["reason"] == "clone owned by another user"
+    assert found == [] and skipped[os.path.realpath("/work/api")]["reason"] == "clone owned by another user"
 
     monkeypatch.setattr(watch, "_owned_by_watcher", lambda path: True)
     monkeypatch.setattr(session, "read",
                         lambda env=None: session.Record(project="acme/api"))
     found, skipped = watch._discovery()
     assert found == []
-    assert skipped["api"]["reason"] == "the session project clone is never watched"
+    assert skipped[os.path.realpath("/work/api")]["reason"] == "the session project clone is never watched"
 
 
 def test_settling_waits_for_stillness_or_the_first_seen_bound(monkeypatch):
-    item = types.SimpleNamespace(path="/work/api")
-    monkeypatch.setattr(watch, "_dirty_notes", lambda path: ["a.md"])
-    signature = [(("a.md", 1),)]
-    monkeypatch.setattr(watch, "_dirty_signature", lambda path: signature[0])
-    first, changed, signatures = {}, {}, {}
-    assert watch._settled_paths([item], first, changed, signatures, 0) == set()
-    assert watch._settled_paths([item], first, changed, signatures, 14) == set()
-    assert watch._settled_paths([item], first, changed, signatures, 15) == {
-        os.path.realpath(item.path)}
-    signature[0] = (("a.md", 2),)
-    assert watch._settled_paths([item], first, changed, signatures, 30) == set()
-    assert watch._settled_paths([item], first, changed, signatures, 45) == {
-        os.path.realpath(item.path)}
+    now = [0.0]
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(time=lambda: now[0]))
+
+    def ready(at, changed_at, **more):
+        now[0] = at
+        return bool(watch._is_ready({"changed_at": changed_at, "unsaved_since": 100, **more}))
+
+    assert [ready(at, 100) for at in (100, 114, 115)] == [False, False, True]
+    assert [ready(at, 130) for at in (144, 145)] == [False, True]
+    assert ready(100, 100, at_once=True)
+    # A clock set back holds nothing up.
+    assert ready(50, 100)
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"),
@@ -373,8 +374,8 @@ def test_a_discovery_fault_is_recorded_and_the_loop_reaches_shutdown(monkeypatch
     handlers = {}
     monkeypatch.setattr(watch.signal, "signal",
                         lambda sig, fn: handlers.setdefault(sig, fn))
-    monkeypatch.setattr(watch, "discover",
-                        lambda env=None: (_ for _ in ()).throw(RuntimeError("broken")))
+    monkeypatch.setattr(watch, "one_pass",
+                        lambda env=None, **kwargs: (_ for _ in ()).throw(RuntimeError("broken")))
     monkeypatch.setattr(watch, "_stop_pass", lambda env, starter: None)
     monkeypatch.setattr(watch.time, "sleep",
                         lambda seconds: handlers[watch.signal.SIGTERM]())
@@ -394,8 +395,8 @@ def test_the_watcher_uses_only_posix_names_the_system_has(monkeypatch, tmp_path)
     stopped = []
     monkeypatch.setattr(watch.signal, "signal",
                         lambda sig, fn: handlers.setdefault(sig, fn))
-    monkeypatch.setattr(watch, "discover",
-                        lambda env=None: (_ for _ in ()).throw(RuntimeError("broken")))
+    monkeypatch.setattr(watch, "one_pass",
+                        lambda env=None, **kwargs: (_ for _ in ()).throw(RuntimeError("broken")))
     monkeypatch.setattr(watch, "_stop_pass",
                         lambda env, starter: stopped.append(starter))
     monkeypatch.setattr(watch.time, "sleep",
@@ -458,12 +459,12 @@ def test_one_pass_keeps_the_first_push_error_time(tmp_path, monkeypatch):
     # No id is written first: the first pass makes it, and the second must find it.
     first = watch.one_pass(cwd=str(clone))
     second = watch.one_pass(cwd=str(clone))
-    assert first["clones"]["api"]["push_error"] == "denied"
-    assert second["clones"]["api"]["push_error"] == "denied for another reason"
-    assert first["clones"]["api"]["push_error_since"].startswith("2026-01-01T00:")
-    assert (second["clones"]["api"]["push_error_since"]
-            == first["clones"]["api"]["push_error_since"])
-    assert first["branch_id"] == second["branch_id"]
+    first, second = (state["clones"][os.path.realpath(clone)] for state in (first, second))
+    assert first["push_error"] == "denied"
+    assert second["push_error"] == "denied for another reason"
+    assert first["push_error_since"].startswith("2026-01-01T00:")
+    assert second["push_error_since"] == first["push_error_since"]
+    assert first["id"] == second["id"]
 
 
 def test_notes_json_is_only_objects_and_present_own_is_marked(tmp_path, monkeypatch):
@@ -515,7 +516,7 @@ def test_doctor_warns_after_a_push_has_been_refused_for_five_minutes(monkeypatch
     old = "2026-01-01T00:00:00Z"
     monkeypatch.setattr(watch, "read_state", lambda env=None: {
         "since": old, "started_by": "setup", "watching": 1,
-        "clones": {"api": {"not_pushed_count": 1, "dirty": [], "held": [],
+        "clones": {"/work/api": {"path": "/work/api", "held": [],
                             "push_error": "denied", "push_error_since": old}}})
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     monkeypatch.setattr(watch, "read_hook", lambda env=None: {

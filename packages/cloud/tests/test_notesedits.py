@@ -51,9 +51,10 @@ def plain_git(monkeypatch):
     monkeypatch.setattr(notesedits, "INDEX_STILL_S", 0.0)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def made_export(tmp_path_factory):
-    """An export with an older and a newer commit, and a branch that holds no notes."""
+    """A folder with `origin`, an export with an older and a newer commit and a branch that
+    holds no notes, and `clone`, a session's clone of it. Each test works on a copy."""
     top = tmp_path_factory.mktemp("export") / "origin"
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
            **{f"GIT_{who}_{what}": "a@example.invalid" for who in ("AUTHOR", "COMMITTER")
@@ -76,7 +77,10 @@ def made_export(tmp_path_factory):
     run("add", ".")
     run("commit", "-qm", "no notes")
     run("checkout", "-q", "main")
-    return top
+    run("clone", "-q", str(top), str(top.parent / "clone"))
+    # git reads it from the clone's top, so it holds in every copy.
+    run("-C", str(top.parent / "clone"), "remote", "set-url", "origin", "../origin")
+    return top.parent
 
 
 class Session:
@@ -84,8 +88,7 @@ class Session:
 
     def __init__(self, tmp_path, made_export):
         self.origin, self.path = tmp_path / "origin", tmp_path / "clone"
-        shutil.copytree(made_export, self.origin)
-        git(tmp_path, "clone", "-q", "origin", "clone")
+        shutil.copytree(made_export, tmp_path, dirs_exist_ok=True)
         self.begin()
 
     def begin(self, held_before=None, home=None):
@@ -195,6 +198,13 @@ MOVES = [
     case("a sparse checkout hides the notes", ["git sparse-checkout set --no-cone nothing"]),
     case("a renamed branch", [*HOME_EDIT, "git branch -m other", "look", "write a.md after",
                               "look", MINE], {"a.md": "mine"}),
+    case("an edit and a renamed branch in one look",
+         ["write a.md first", "look", MINE, "git branch -m other"], {"a.md": "mine"}),
+    case("a commit between two renames in one look",
+         ["write a.md first", "look", "git branch -m other", MINE, COMMIT,
+          "git branch -m third", "write a.md last"], {"a.md": "last"}),
+    case("a note deleted by hand and a renamed branch in one look",
+         ["delete a.md", "git branch -m other"], {"a.md": None}),
     case("a cherry pick of a commit with old texts",
          [TO_OLDER, "look", SOFT, "look", "git checkout -qb x", "git commit -qm old", "look",
           TO_MAIN, "look", "git cherry-pick x"]),

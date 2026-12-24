@@ -191,6 +191,19 @@ def _log_lines(clone: Clone) -> list[bytes] | None:
     return raw.splitlines()
 
 
+def _without_renames(lines: Iterable[Line]) -> tuple[Line, ...]:
+    """`lines` without a renamed branch's two, which end where they began: the first has no
+    new commit, and the second goes from none back to the first one's old commit."""
+    out: list[Line] = []
+    for line in lines:
+        if (out and is_commit(line.new) and not is_commit(line.old)
+                and not is_commit(out[-1].new) and out[-1].old == line.new):
+            out.pop()
+        else:
+            out.append(line)
+    return tuple(out)
+
+
 def _digest(line: bytes) -> str:
     return hashlib.sha256(line).hexdigest()
 
@@ -316,6 +329,11 @@ def _split_name(name: str) -> tuple[str, str]:
     return (stem, dot + ext) if stem else (name, "")
 
 
+def copied_from(path: str) -> str:
+    """The note a second copy's name says it is a copy of; any other path is its own."""
+    return "/".join(re.sub(_COPY + r"(?=(\.[^.]*)?$)", "", part) for part in path.split("/"))
+
+
 # -- a look -------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -323,7 +341,7 @@ class Look:
     """One reading of a clone."""
 
     head: str | None
-    #: The log's new lines, how many it has in all, its last one's hash and the commit
+    #: The log's new lines but a renamed branch's, how many it has in all, its last one's hash and the commit
     #: that one ends at; `has_log` is False for a clone that keeps none.
     lines: tuple[Line, ...]
     line_count: int
@@ -401,7 +419,8 @@ def read_look(clone: Clone, memory: Memory) -> Look:
             if name == "REVERT_HEAD":
                 brings += clone.parents(commit)
     look = Look(
-        head=head, lines=tuple(read_line(raw) for raw in raw_lines[memory.lines:]),
+        head=head,
+        lines=_without_renames(read_line(raw) for raw in raw_lines[memory.lines:]),
         line_count=len(raw_lines), last_line=_digest(raw_lines[-1]) if raw_lines else "",
         log_end=read_line(raw_lines[-1]).new if raw_lines else None,
         has_log=has_log, stash=clone.commit("refs/stash"), files=files, unmerged=unmerged,
@@ -451,7 +470,7 @@ def _read_files(clone: Clone):
             to_read[path] = found
             if code in _UNMERGED and _has_markers(clone.path / path):
                 unmerged.add(path)
-    blobs = _store_files(clone, [path for path in to_read if path not in unmerged])
+    blobs = store_files(clone.path, [path for path in to_read if path not in unmerged])
     for path, found in to_read.items():
         if path in unmerged:
             continue
@@ -492,13 +511,15 @@ def _has_markers(path: Path) -> bool:
         return True
 
 
-def _store_files(clone: Clone, paths: list[str]) -> dict[str, str]:
-    """Put each file's text in the clone's object store, as `git add` would. A file git
-    can't read is left out."""
+def store_files(top: Path, paths: list[str], *, convert: bool = True) -> dict[str, str]:
+    """Put the text of each file at `paths` under `top`, a work tree's top, in the object
+    store, as `git add` would, or with `convert` false its bytes as they are. Returns the
+    blob ids by path. A file git can't read is left out."""
     if not paths:
         return {}
-    args = ["-c", "core.safecrlf=false", "hash-object", "-w", "--stdin-paths"]
-    ran = git.run_bytes(args, cwd=clone.path, timeout_s=READ_TIMEOUT_S,
+    args = ["-c", "core.safecrlf=false", "hash-object", "-w", "--stdin-paths",
+            *(() if convert else ("--no-filters",))]
+    ran = git.run_bytes(args, cwd=top, timeout_s=READ_TIMEOUT_S,
                         stdin_data=b"".join(_quoted(path) + b"\n" for path in paths))
     found = ran.out.decode("ascii").split()
     if ran.ok and len(found) == len(paths):
@@ -506,7 +527,8 @@ def _store_files(clone: Clone, paths: list[str]) -> dict[str, str]:
     if len(paths) == 1:
         return {}
     middle = len(paths) // 2
-    return {**_store_files(clone, paths[:middle]), **_store_files(clone, paths[middle:])}
+    return {**store_files(top, paths[:middle], convert=convert),
+            **store_files(top, paths[middle:], convert=convert)}
 
 
 def _quoted(path: str) -> bytes:
@@ -832,5 +854,5 @@ class _Judge:
 
 
 __all__ = ["INDEX_STILL_S", "LEFT_LOCK_S", "NOTES_DIR", "Clone", "Home", "Line", "Look",
-           "Memory", "NotCounted", "OtherClone", "base_commit", "is_commit", "judge",
-           "read_line", "read_look"]
+           "Memory", "NotCounted", "OtherClone", "base_commit", "copied_from", "is_commit",
+           "judge", "read_line", "read_look", "store_files"]
