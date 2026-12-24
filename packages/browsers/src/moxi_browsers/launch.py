@@ -283,7 +283,8 @@ def pace_left(places: Places, name: str, gap_s: float) -> float:
         return 0.0
     boot, now = _boot(), time.monotonic()
     try:
-        found = json.loads(pace_path(places, name).read_text(encoding="utf-8"))
+        found = json.loads(files.windows_retry(
+            lambda: pace_path(places, name).read_text(encoding="utf-8")))
         at = float(found["at"])
         if not _same_boot(found["boot"], boot) or at > now:
             raise ValueError("another boot")
@@ -352,11 +353,11 @@ def await_ready(places: Places, name: str, generation: str, supervisor: proc.Pro
     handshake_dir = launch_dir(places, name, generation)
     deadline = time.monotonic() + ready_s + CLEANUP_S
     while True:
-        answer = _read_answer(handshake_dir)
+        answer = _read_answer(handshake_dir, deadline)
         if answer is not None:
             break
         if not proc.alive(supervisor):
-            answer = _read_answer(handshake_dir)
+            answer = _read_answer(handshake_dir, deadline)
             if answer is not None:
                 break
             raise LaunchFailed(f"the supervisor ended before the browser was ready"
@@ -389,9 +390,17 @@ def _log_of(handshake_dir: Path) -> Path:
     return handshake_dir.parent / f"{handshake_dir.name}.log"
 
 
-def _read_answer(handshake_dir: Path) -> dict | None:
+def _read_answer(handshake_dir: Path, deadline: float | None = None) -> dict | None:
+    """The supervisor's answer, or None while there is none. A read that Windows refuses
+    while the supervisor puts the answer in place is tried again (`lock.read_text`), for
+    no longer than `files.REPLACE_RETRY` and never past `deadline`, the open's own."""
+    from .lock import read_text
+
+    until = time.monotonic() + files.REPLACE_RETRY
+    if deadline is not None:
+        until = min(until, deadline)
     try:
-        return json.loads((handshake_dir / ANSWER_FILE).read_text(encoding="utf-8"))
+        return json.loads(read_text(handshake_dir / ANSWER_FILE, until))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

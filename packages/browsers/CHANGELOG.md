@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Windows an open no longer fails, and ends its ready browser, when it reads the
+  supervisor's answer while the supervisor is putting it in place: a read refused then is
+  tried again, for up to a second and never past the open's own time limit. An open
+  record is read the same way. The profile-open guard tries its reads of the open records
+  and `DevToolsActivePort` again for 0.2 seconds in all per call, then once each, as
+  before.
 - The command a refused person act prints is the core's `moxi.terminal.pasted_line`, the
   same line as before, except that a word that starts with `=` and holds a `'` is now
   quoted whole for a POSIX shell; before, the line broke at that quote.
