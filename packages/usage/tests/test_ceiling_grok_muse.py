@@ -40,7 +40,10 @@ turns = modules.load("turns").api
 
 
 @pytest.fixture(autouse=True)
-def fresh():
+def fresh(tmp_path, monkeypatch):
+    # A Muse subagent's record lies two session ids deep, which passes Windows' 260
+    # characters under the default folder of a test's home.
+    monkeypatch.setenv("MUSE_SESSIONS_DIR", str(tmp_path / "m"))
     ceiling.reset()
     yield
     ceiling.reset()

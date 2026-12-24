@@ -7,6 +7,9 @@
   hook run at every Grok call on the machine. After turning such a guard on, run
   `moxi install turns` once; until then `moxi doctor turns` names it as a guard on that
   the hook's matcher lacks. Every other guard is named on or off, as before.
+- On Grok Build over ACP, text a guard adds to a call it allows, such as the worker
+  ceiling's warning, reaches the model. Grok drops what a hook before a call adds, so turns
+  gives the text with its answer after the session's next call that ran.
 - Programs start with the environment the command was given.
 - An ACP request's record names the host's live session as `session_id` and the subagent
   that asked as `agent_id`, whichever session id the harness sent, so the Sessions page can

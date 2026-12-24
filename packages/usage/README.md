@@ -1181,7 +1181,8 @@ at 0 one whose first prompt matches a scope is a failed check ("scopes can't be 
 on Grok while a turn runs"). turns' hook in Grok's folder names the ceiling, which takes
 every Grok tool, only when the hook is written with the ceiling on: after turning it on,
 run `moxi install turns` once; until then `moxi doctor turns` names `usage.ceiling` as a
-guard the hook leaves out. On OpenCode, Antigravity, Muse and Grok, a tool of the
+guard the hook leaves out. Over ACP a Grok agent reads the warning right after the call that
+crossed the mark, since Grok drops text added before one. On OpenCode, Antigravity, Muse and Grok, a tool of the
 harness's own spelled as one of the allowlist's (`Bash`, `Write`, `Edit`, `Read`,
 `apply_patch`) is refused as `<harness>'s <name>`.
 
@@ -1219,7 +1220,7 @@ refused when its record can't be read: this process's memory shows it, or the ma
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
 its hard mark is refused even when its marker can't be read or written. The ceiling off,
-both marks at 0, a return tool, the main session's own calls, an agent below its marks
+both marks at 0, a return tool, the main session's own calls, an agent below its marks,
 a new agent whose record isn't written yet, and an agent that has made no model call yet
 are let through as before: on Claude Code an agent counts as not written yet when the
 session's list of subagents reads whole, the agent isn't on it, this process hasn't read
