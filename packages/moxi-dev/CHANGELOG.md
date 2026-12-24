@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The browser jobs' apt retry moves each later try to another of Ubuntu's own archive
+  hosts: after a try that reached its limit or whose fetch failed, the next host goes to
+  the head of the runner's apt mirror list (its own hosts in order, then
+  archive.ubuntu.com and security.ubuntu.com), and the log names the host each try uses.
+  The packages are still checked with the sources' Ubuntu keyring; the limits and the
+  12-minute window are as before.
 - `moxi-dev check`'s release step refuses a line a change adds to a `CHANGELOG.md` that
   would stand under a version already released on the branch it lands on: it merges each
   CHANGELOG as git will (the file's `union` driver, the work tree's uncommitted lines

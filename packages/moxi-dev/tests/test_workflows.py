@@ -579,6 +579,8 @@ def test_the_browser_install_retries_only_an_apt_failure():
     assert 'Installation process exited with code: 100' in script
     assert "Unable to locate package" in script
     assert "Failed to fetch" in script and "Some index files failed" in script
+    # A later try moves to another of Ubuntu's own archive hosts.
+    assert "FALLBACK_HOSTS=(archive.ubuntu.com security.ubuntu.com)" in script
     for name, browser in browsers.items():
         # apt fails fast on a host that doesn't answer.
         assert ("""printf '%s\\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' """
@@ -867,7 +869,8 @@ def retry_command(tmp_path, body):
     command.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
     command.chmod(0o755)
     attempts = tmp_path / "attempts"
-    env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0"}
+    env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0",
+           "MOXI_CI_APT_ROOT": str(tmp_path / "no-apt")}
     done = subprocess.run(["bash", str(APT_SCRIPT), "retry", "--", str(command)],
                           capture_output=True, text=True, env=env)
     return done, attempts
@@ -925,20 +928,27 @@ def fake_tool(bin_dir, name, body):
 def retry_within(tmp_path, body, *, try_s, window_s=60, verb=("retry", "--"),
                  env=None, stdin=""):
     """Runs the script's retry over a command whose body is `body`, with a try limit of
-    `try_s` seconds and no pause between tries. It returns the run, the lines the
-    command wrote to `$ATTEMPTS`, and the seconds the run took."""
+    `try_s` seconds and no pause between tries, against a stand-in apt root with no
+    mirror list unless `env` names one. It returns the run, the lines the command wrote
+    to `$ATTEMPTS`, and the seconds the run took."""
     command = fake_tool(tmp_path, "command", body)
     attempts = tmp_path / "attempts"
     args = [*verb, str(command)] if verb[0] == "retry" else list(verb)
     run_env = {**os.environ, "ATTEMPTS": str(attempts), "MOXI_CI_APT_PAUSES_S": "0",
                "MOXI_CI_APT_TRY_S": str(try_s), "MOXI_CI_APT_WINDOW_S": str(window_s),
-               "PY": sys.executable, **(env or {})}
+               "PY": sys.executable, "MOXI_CI_APT_ROOT": str(tmp_path / "no-apt"),
+               **(env or {})}
     started = time.monotonic()
     done = subprocess.run(["bash", str(APT_SCRIPT), *args], capture_output=True,
                           text=True, env=run_env, input=stdin, timeout=60)
     took_s = time.monotonic() - started
     lines = attempts.read_text().splitlines() if attempts.exists() else []
     return done, lines, took_s
+
+
+#: The line try 1 gives where the stand-in apt root has no mirror list.
+NO_MIRROR_LIST = ("try 1 uses the hosts the apt sources name: "
+                  "no mirror list at {}/etc/apt/apt-mirrors.txt")
 
 
 def is_running(pid: int) -> bool:
@@ -1092,7 +1102,8 @@ def test_a_quick_other_failure_ends_at_once_with_its_output_and_code(tmp_path):
         try_s=5)
     assert done.returncode == 3
     assert lines == ["try"]
-    assert done.stdout == "to stdout\nto stderr\n"
+    assert done.stdout == (f"{NO_MIRROR_LIST.format(tmp_path / 'no-apt')}\n"
+                           "to stdout\nto stderr\n")
     assert done.stderr == ""
     assert took_s < 2
 
@@ -1108,7 +1119,8 @@ def test_a_quick_success_runs_once_with_its_input_and_output(tmp_path):
         try_s=5, stdin="fed\n")
     assert done.returncode == 0, done.stderr
     assert lines == ["try"]
-    assert done.stdout == "read: fed\nto stderr\n"
+    assert done.stdout == (f"{NO_MIRROR_LIST.format(tmp_path / 'no-apt')}\n"
+                           "read: fed\nto stderr\n")
     assert done.stderr == ""
     assert took_s < 2
 
@@ -1190,6 +1202,110 @@ def test_a_package_install_that_hangs_is_ended_at_its_limit_and_tried_again(tmp_
     assert lines == ["update", "configure", "update", "install -y fontconfig"]
     assert "try 1 hit the 1s limit; try 2 in 0s" in done.stdout
     assert took_s < 5
+
+
+#: The runner image's mirror list: Azure's archive first, then two of Ubuntu's own.
+RUNNER_MIRRORS = ("http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                  "https://archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                  "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+#: A command body that writes the mirror list's first host, as apt orders the list by
+#: priority, to `$ATTEMPTS` at each try, and fails as an apt fetch fails on each try
+#: before the `$PASS_AT`th.
+FETCH_FROM_THE_HEAD = (
+    "awk '!/^#/ { p = $2; sub(/priority:/, \"\", p); print p + 0, $1 }' \"$MIRRORS\" \\\n"
+    "  | sort -n | head -n 1 | cut -d ' ' -f 2 >> \"$ATTEMPTS\"\n"
+    "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -lt \"$PASS_AT\" ]]; then\n"
+    "  echo 'Err:1 http://azure.archive.ubuntu.com/ubuntu resolute InRelease'\n"
+    "  exit 100\n"
+    "fi\n")
+
+
+def mirror_root(tmp_path, mirrors):
+    """A stand-in apt root whose mirror list reads `mirrors`, and the env that points
+    the script and the command at it."""
+    apt_dir = tmp_path / "apt-root" / "etc" / "apt"
+    apt_dir.mkdir(parents=True)
+    listed = apt_dir / "apt-mirrors.txt"
+    listed.write_text(mirrors, encoding="utf-8")
+    return listed, {"MOXI_CI_APT_ROOT": str(tmp_path / "apt-root"),
+                    "MIRRORS": str(listed)}
+
+
+@RUNS_APT_SCRIPT
+def test_a_try_after_one_that_reached_its_limit_fetches_from_another_host(tmp_path):
+    listed, env = mirror_root(tmp_path, RUNNER_MIRRORS)
+    done, lines, took_s = retry_within(
+        tmp_path,
+        "head -n 1 \"$MIRRORS\" | cut -f 1 >> \"$ATTEMPTS\"\n"
+        "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -eq 1 ]]; then sleep 60; fi\n",
+        try_s=1, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "https://archive.ubuntu.com/ubuntu/"]
+    said = done.stdout.splitlines()
+    assert said[0] == f"try 1 uses azure.archive.ubuntu.com, the first of {listed}"
+    assert f"try 2 uses archive.ubuntu.com, now the first of {listed}" in said
+    assert said.index("try 1 hit the 1s limit; try 2 in 0s, 0 of 12 minutes left") \
+        < said.index(f"try 2 uses archive.ubuntu.com, now the first of {listed}")
+    # The host try 1 used stays in the list, after the new first, for apt to fall back on.
+    assert listed.read_text() == ("https://archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                  "http://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"
+                                  "https://security.ubuntu.com/ubuntu/\tpriority:3\n")
+    assert took_s < 5
+
+
+@RUNS_APT_SCRIPT
+def test_each_try_after_a_failed_fetch_fetches_from_a_host_no_try_used_before(tmp_path):
+    listed, env = mirror_root(tmp_path, RUNNER_MIRRORS)
+    done, lines, _ = retry_within(tmp_path, FETCH_FROM_THE_HEAD, try_s=5,
+                                  env={**env, "PASS_AT": "3"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "https://archive.ubuntu.com/ubuntu/",
+                     "https://security.ubuntu.com/ubuntu/"]
+    assert [line for line in done.stdout.splitlines() if " uses " in line] == [
+        f"try 1 uses azure.archive.ubuntu.com, the first of {listed}",
+        f"try 2 uses archive.ubuntu.com, now the first of {listed}",
+        f"try 3 uses security.ubuntu.com, now the first of {listed}",
+    ]
+
+
+@RUNS_APT_SCRIPT
+def test_a_list_of_one_host_moves_to_ubuntu_s_own_hosts_in_their_order(tmp_path):
+    # The list's priorities, not its lines' order, say which host it names first.
+    listed, env = mirror_root(
+        tmp_path,
+        "# the image's mirror\n"
+        "http://mirror.example.org/ubuntu/\tpriority:9\n"
+        "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n")
+    done, lines, _ = retry_within(tmp_path, FETCH_FROM_THE_HEAD, try_s=5,
+                                  env={**env, "PASS_AT": "4"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    # A host that isn't Ubuntu's own is kept as a fallback but never moved to the head.
+    assert lines == ["http://azure.archive.ubuntu.com/ubuntu/",
+                     "http://archive.ubuntu.com/ubuntu/",
+                     "http://security.ubuntu.com/ubuntu/",
+                     "http://azure.archive.ubuntu.com/ubuntu/"]
+    assert listed.read_text() == ("http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                                  "http://mirror.example.org/ubuntu/\tpriority:2\n")
+
+
+@RUNS_APT_SCRIPT
+def test_without_a_mirror_list_each_try_says_it_uses_the_sources_hosts(tmp_path):
+    done, lines, _ = retry_within(
+        tmp_path,
+        "printf 'try\\n' >> \"$ATTEMPTS\"\n"
+        "if [[ \"$(wc -l < \"$ATTEMPTS\")\" -eq 1 ]]; then\n"
+        "  echo 'Err:1 http://archive.ubuntu.com resolute InRelease'\n"
+        "  exit 100\n"
+        "fi\n",
+        try_s=5)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert lines == ["try", "try"]
+    said = done.stdout.splitlines()
+    assert said[0] == NO_MIRROR_LIST.format(tmp_path / "no-apt")
+    assert "try 2 uses the hosts the apt sources name: no mirror list to move" in said
+    assert not (tmp_path / "no-apt").exists()
 
 
 # --- check.yml, a branch tip's check ------------------------------------------------------
