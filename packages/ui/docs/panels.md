@@ -14,7 +14,8 @@ the amber the theme uses for what waits on you.
 A side is open or closed. Closed, it leaves a strip 44 px wide, the theme's
 `--moxi-strip-width`. The strip is a toolbar named after its side. It is one tab stop.
 The arrow keys move between its items and wrap at the ends. An item's words show beside the
-strip while the pointer is on it or it has the focus. Enter, or a click, opens
+strip while the pointer is on it or it has the focus. A count above 999 reads `999+` on
+the strip, and in full in those words. Enter, or a click, opens
 the side at that item. The two sides open and close on their own.
 
 The left side's width is 280 px, and a drag keeps it between 220 and 400. The right

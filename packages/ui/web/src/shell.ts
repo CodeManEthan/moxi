@@ -36,7 +36,8 @@ import type { ComponentInfo } from "./client.ts";
 import { columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripIndex, windowKind, writeKept,
+  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
+  writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
 import { bindOpen, setShowsState } from "./panels.ts";
@@ -482,7 +483,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   /** A side that lies over the page starts where the frame does. The frame gives way to a
    * line the shell shows above it at any time, so its size is watched. */
   const placeTop = (): void => {
-    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top}px`);
+    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
   };
   const watch = new ResizeObserver(placeTop);
 
@@ -559,8 +560,9 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
         button.setAttribute("aria-label", section.count > 0 ? `${section.title}, ${section.count}` : section.title);
         if (section.icon !== "") button.append(glyph(section.icon));
         if (section.count > 0) {
-          const badge = el("span", String(section.count));
+          const badge = el("span", stripCount(section.count));
           badge.className = "moxi-strip-count";
+          button.dataset.counted = "";
           button.append(badge);
         }
         button.addEventListener("click", () => onToggle(side, true));

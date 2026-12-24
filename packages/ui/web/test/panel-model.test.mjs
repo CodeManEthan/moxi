@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   DOCK_FROM, GUTTER, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, MIN_PAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
   RIGHT_MIN, STRIP_PX, canOpen, clampWidth, defaultKept, intent, layout, nudge, readKept, readSections,
-  sectionShown, showsOf, stripIndex, windowKind,
+  sectionShown, showsOf, stripCount, stripIndex, windowKind,
   writeKept,
 } from "../src/panel-model.ts";
 
@@ -190,6 +190,10 @@ test("the strip's arrows move between its items and wrap", () => {
   assert.equal(stripIndex(0, 0, "ArrowDown"), null);
   assert.equal(stripIndex(0, 3, "Enter"), null);
   assert.equal(stripIndex(0, 3, "["), null);
+});
+
+test("a strip item's count reads 999+ above 999", () => {
+  assert.deepEqual([1, 128, 999, 1000, 40_000].map(stripCount), ["1", "128", "999", "999+", "999+"]);
 });
 
 test("a window is a phone up to 720, narrow up to 1023, and wide from 1024", () => {

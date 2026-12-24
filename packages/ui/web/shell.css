@@ -216,6 +216,14 @@ a:focus-visible, button:focus-visible {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--moxi-border-strong);
+}
+
+/* The band and each line under it bring a rule of their own. */
+:is(.moxi-pages, .moxi-notice, .moxi-status, .moxi-band, .moxi-review):not([hidden]) ~ .moxi-body {
+  margin-top: 0;
+  border-top: 0;
 }
 
 .moxi-side {
@@ -278,15 +286,19 @@ a:focus-visible, button:focus-visible {
 
 .moxi-strip-item:hover { background: var(--moxi-bg-hover); color: var(--moxi-text); }
 
+/* The glyph gives way to the count above it, and the ring keeps the two apart. */
+.moxi-strip-item[data-counted] moxi-ui-icon { transform: translateY(3px); }
+
 .moxi-strip-count {
   position: absolute;
-  top: -2px;
+  top: -4px;
   right: -2px;
   min-width: 15px;
   height: 15px;
   padding: 0 3px;
   border-radius: 8px;
   background: var(--moxi-text-dim);
+  box-shadow: 0 0 0 2px var(--moxi-bg-sunken);
   color: var(--moxi-bg);
   font-size: 10px;
   font-weight: 700;

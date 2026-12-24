@@ -300,6 +300,11 @@ export function readSections(detail: unknown): { sections: Section[]; needs: num
   return { sections, needs };
 }
 
+/** The words of a strip item's count: `999+` above 999, where the figure would cover the glyph. */
+export function stripCount(count: number): string {
+  return count > 999 ? "999+" : String(count);
+}
+
 /**
  * The strip item the arrow keys move to, from `current` among `count` items. Null for a
  * key that is not an arrow, and when the strip has nothing.

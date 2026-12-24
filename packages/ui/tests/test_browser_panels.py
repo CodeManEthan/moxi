@@ -491,6 +491,20 @@ def test_a_strip_items_words_show_beside_the_strip_on_hover_and_on_focus(ui_page
     expect(label).to_be_hidden()
 
 
+def test_a_strip_items_count_leaves_its_glyph_readable(ui_page):
+    _open(ui_page, 1440)
+    ui_page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {needs: 0,
+      sections: [3, 12, 128, 4000].map((count, order) =>
+        ({side: "right", id: `count-${count}`, title: `Count ${count}`, icon: "done", order, count}))}}))""")
+    items = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button")
+    expect(items).to_have_text(["3", "12", "128", "999+"])
+    expect(items.last).to_have_accessible_name("Count 4000, 4000")
+    for item in items.all():
+        badge, glyph = item.locator(".moxi-strip-count").bounding_box(), item.locator("svg").bounding_box()
+        assert badge is not None and glyph is not None
+        assert badge["y"] + badge["height"] <= glyph["y"] + 1
+
+
 _TOOLS = """
 COMPONENTS["tools"] = {"script": "tools.js", "title": "Fixture tools", "doc": "A box per tool",
                        "contract": 1, "place": "block", "home": True, "home_as": "tools"}
@@ -533,6 +547,24 @@ def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui
     # The options panel reaches 60 px past the right side, and the shell keeps those free.
     _options(page, 400)
     _expect_column(page, 60, named=_DESK)
+
+
+def test_the_frame_draws_its_rule_only_with_no_band_and_no_line_above_it(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    _open(page, 1440)
+    _seed(page, 0)
+    body, band = page.locator(".moxi-body"), page.locator("#moxi-pages")
+    expect(band).to_be_visible()
+    expect(body).to_have_css("border-top-width", "0px")
+    press(page.locator("#moxi-pages-button"))
+    expect(band).to_be_hidden()
+    expect(body).to_have_css("border-top-width", "1px")
+    line, frame = page.locator(".moxi-top").bounding_box(), body.bounding_box()
+    assert line is not None and frame is not None
+    _near(frame["y"] - (line["y"] + line["height"]), 12, "room under the top line")
+    page.evaluate("""() => { const line = document.querySelector("#moxi-review");
+      line.textContent = "One line more"; line.hidden = false; }""")
+    expect(body).to_have_css("border-top-width", "0px")
 
 
 @pytest.mark.timeout(300, method="thread")
