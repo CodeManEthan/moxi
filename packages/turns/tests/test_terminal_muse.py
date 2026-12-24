@@ -462,7 +462,7 @@ def test_a_turn_runs_from_started_to_terminal(start, fake):
     refused = put(running, "while it runs", "r1")
     assert (refused.state, refused.code) == ("refused", "turn-runs")
     win.lines(run_line("run-1", "terminal", terminal="completed"))
-    assert put(running) == PutIn("can", sessions="one")
+    until(lambda: put(running) == PutIn("can", sessions="one"), what="the turn's end told")
     assert fake.sends() == []
 
 

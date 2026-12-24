@@ -25,7 +25,11 @@ result with a `refusal` code, never an exception.
   gives a line, every answer of the four tools ends with it (`_tells_wake`, the one place
   it is added), an error's too. No other module's tool carries it.
 * **Message text is the agents'.** Every description says so, and bodies are scrubbed of
-  control and format characters before they are returned.
+  control and format characters before they are returned. In the text part each message
+  sits in an envelope (`envelope.body`): a heading at the left margin, every line of the
+  text indented, then `End of msg <id>.` at the margin. A name, tier, harness or reason
+  that came from somebody else and sits on one of comms' own lines goes through
+  `envelope.one_line`. The structured value carries the text unindented.
 """
 
 from __future__ import annotations
@@ -40,11 +44,10 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from .. import chat_address, machine_line, sending, words
+from .. import chat_address, envelope, machine_line, sending, words
 from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
 from ..client import DaemonError, DaemonOffline
-from ..envelope import scrub
 from ..roster_view import NO_BINDINGS, SEND_ONLY
 from . import link as link_mod
 
@@ -78,6 +81,8 @@ POSTURES = ("none", "optional", "once", "open")
 OFFLINE_TEXT = ("comms isn't reachable from the connector right now; try again in a "
                 "moment. Nothing was sent or read.")
 HELD_TEXT = ("comms' tools can't send or read: {detail}. Nothing was sent or read.")
+#: The line that ends one message's text in an answer, at the left margin.
+END_TEXT = "End of msg {id}."
 #: A reply that will come later.
 LATER = "Its reply comes first on your next send or check_messages."
 
@@ -278,12 +283,13 @@ def render_agents(value: Mapping[str, Any]) -> str:
     """`agents` text rendered only from its structured value."""
     lines = []
     for row in value["agents"]:
+        name = envelope.one_line(str(row["name"]))
         if row["running"]:
-            tier = row["tier"] or "-"
-            harness = row["harness"] or "-"
-            lines.append(f"{row['name']:<24} {tier:<10} adapter {harness}")
+            tier = envelope.one_line(str(row["tier"] or "-"))
+            harness = envelope.one_line(str(row["harness"] or "-"))
+            lines.append(f"{name:<24} {tier:<10} adapter {harness}")
         else:
-            lines.append(f"{row['name']:<24} not running")
+            lines.append(f"{name:<24} not running")
     if value.get("front"):
         words = front_words(value["front"], value.get("late_replies") or 0,
                             value.get("urgent") or 0)
@@ -319,7 +325,8 @@ def render_check_messages(value: Mapping[str, Any]) -> str:
     """`check_messages` text rendered only from its structured value."""
     if value["cleared"]:
         senders = sorted(value["cleared_by"].items(), key=lambda item: (-item[1], item[0]))
-        named = [f"{count} from {name}" for name, count in senders[:3]]
+        named = [f"{count} from {envelope.one_line(str(name))}"
+                 for name, count in senders[:3]]
         if len(senders) > 3:
             named.append(f"{sum(count for _, count in senders[3:])} from "
                          f"{len(senders) - 3} others")
@@ -369,7 +376,8 @@ def render_send_and_wait(value: Mapping[str, Any]) -> str:
                     f"{sent}")
     else:
         reply = value["reply"]
-        text = f"Reply from {reply['from']['name']}:\n{_render_message(reply)}"
+        who = envelope.one_line(str(reply["from"]["name"]))
+        text = f"Reply from {who}:\n{_render_message(reply)}"
         if value["other_unread"]:
             count = value["other_unread"]
             text += f"\n{count} other unread message{'' if count == 1 else 's'}."
@@ -439,7 +447,8 @@ class Tools:
         if self.link.state in (link_mod.HELD, link_mod.REFUSED):
             return self.on_refused("name-held" if self.link.state == link_mod.HELD
                                 else "identity-refused",
-                                HELD_TEXT.format(detail=self.link.detail or "it is held"),
+                                HELD_TEXT.format(detail=envelope.one_line(
+                                    str(self.link.detail or "it is held"))),
                                 holder=self.link.holder)
         return self.on_refused("offline", OFFLINE_TEXT)
 
@@ -1139,7 +1148,7 @@ class Tools:
     def _read_refused(self, e: Exception):
         if isinstance(e, DaemonOffline):
             return self.on_refused("offline", OFFLINE_TEXT)
-        reason = (getattr(e, "data", None) or {}).get("reason") or str(e)
+        reason = envelope.one_line(str((getattr(e, "data", None) or {}).get("reason") or e))
         return self.on_refused("refused", f"comms refused the read: {reason}")
 
 
@@ -1151,7 +1160,7 @@ _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",
 
 def _clean(text: str) -> str:
     """A body as returned: each line scrubbed of control and format characters."""
-    return "\n".join(scrub(line.rstrip("\r")) for line in str(text).split("\n"))
+    return "\n".join(envelope.scrub(line.rstrip("\r")) for line in str(text).split("\n"))
 
 
 def _spoken_old(age_s) -> str:
@@ -1191,13 +1200,23 @@ def _render_sent(value: Mapping[str, Any]) -> str:
     said = [f"Sent, msg {value['message_id']}."]
     for recipient in value["recipients"]:
         delivery = recipient["delivery"]
-        said.append(f"{recipient['name']}: {SPOKEN.get(delivery, delivery)}.")
+        name = envelope.one_line(str(recipient["name"]))
+        said.append(f"{name}: {envelope.one_line(str(SPOKEN.get(delivery, delivery)))}.")
     return " ".join(said)
+
+
+def _framed(head: str, message: Mapping[str, Any]) -> str:
+    """One message in its envelope: `head` and a colon on a line of comms' own, the
+    text's lines indented (`envelope.body`, so no line of it reaches the left margin
+    whatever breaks it holds), and the line that ends it (`END_TEXT`)."""
+    return "\n".join([envelope.one_line(head) + ":",
+                      *envelope.body(str(message["text"] or "")),
+                      envelope.one_line(END_TEXT.format(id=message["id"]))])
 
 
 def _render_message(message: Mapping[str, Any]) -> str:
     """One message as read aloud, from its structured fields."""
-    who = message["from"]["name"] + frame_marks(message["from"])
+    who = str(message["from"]["name"]) + frame_marks(message["from"])
     bits = [f"From {who}", sending.spoken_ago(message["age_s"]),
             f"msg {message['id']}"]
     if message["reply_to"]:
@@ -1207,12 +1226,12 @@ def _render_message(message: Mapping[str, Any]) -> str:
         bits.append(ask)
     if message["may_repeat"]:
         bits.append("may repeat")
-    return ", ".join(bits) + ":\n" + message["text"]
+    return _framed(", ".join(bits), message)
 
 
 def _render_front(message: Mapping[str, Any]) -> str:
     """One front message, labelled with why it came first."""
-    who = message["from"]["name"] + frame_marks(message["from"])
+    who = str(message["from"]["name"]) + frame_marks(message["from"])
     age = sending.spoken_ago(message["age_s"])
     if message["why"] == "reply":
         asked = sending.spoken_ago(message["reply_to_age_s"])
@@ -1222,7 +1241,7 @@ def _render_front(message: Mapping[str, Any]) -> str:
         head = f"Urgent from {who}, {age}"
     if message["may_repeat"]:
         head += ", may repeat"
-    return head + ":\n" + message["text"]
+    return _framed(head, message)
 
 
 def _with_front(text: str, value: Mapping[str, Any]) -> str:

@@ -115,10 +115,10 @@ the way is in git without reading the reason; its reason reads as an occupant's,
 
 The tracked check asks git once per folder that holds an occupant. Each git call gets 10
 seconds, or, with `plan`'s `git_s=`, the plan's git calls get that many seconds in
-all. When git doesn't answer in time, the occupant stays cause `occupant`, never
-`tracked`, and its reason says git did not answer: a slow git can only leave `tracked`
-out, never put it in. A marked folder this ledger lacks is then read as git not tracking
-it, as it is without git.
+all. When git doesn't answer in time, or is ended before it answers, the occupant stays
+cause `occupant`, never `tracked`, and its reason says git did not answer: a slow git can
+only leave `tracked` out, never put it in. A marked folder this ledger lacks is then read
+as git not tracking it, as it is without git.
 
 `plan` never raises for a cause that belongs to one item: each item yields exactly one
 step of its own, among the first `len(items)`, and one more per other listed account's
@@ -231,7 +231,7 @@ _AUTO_JUNCTION = False
 _BUILT_IN = ("claude", "codex")
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_")
 _GIT_SECONDS = 10.0
-#: What `_git_files` gives for a folder when git did not answer in time.
+#: What `_git_files` gives for a folder when git did not answer: out of time, or ended.
 _NO_ANSWER = object()
 _BLOCK = 64 * 1024
 
@@ -836,7 +836,7 @@ class _Planner:
 
     def _tracked(self, key: str) -> bool | None:
         """Whether git tracks `key` or anything under it: one `git ls-files` per folder.
-        None when git did not answer in time."""
+        None when git did not answer."""
         import time
 
         parent_dir, base = os.path.split(key)
@@ -894,40 +894,32 @@ def _entry_item(key: str, entry: dict) -> Item:
 
 
 def _git_files(repo_dir: str, seconds: float | None = None) -> frozenset | None | object:
-    """The paths git tracks under `harness_dir`, relative to it, or None outside a work tree
-    or without git, or `_NO_ANSWER` when git did not answer in time. `seconds` is how long
-    both git calls may take together; None gives each 10 seconds."""
-    import shutil
-    import subprocess
+    """The paths git tracks under `repo_dir`, relative to it, or None outside a work tree
+    or without git, or `_NO_ANSWER` when git ran out of time or was ended before it
+    answered. `seconds` is how long both git calls may take together; None gives each 10
+    seconds."""
     import time
 
-    from . import proc
+    from . import git
 
-    if not os.path.isdir(repo_dir) or shutil.which("git") is None:
+    if not os.path.isdir(repo_dir):
         return None
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     end = None if seconds is None else time.monotonic() + seconds
 
-    def git(*argv):
-        timeout = _GIT_SECONDS if end is None else min(_GIT_SECONDS, end - time.monotonic())
-        if timeout <= 0:
-            raise subprocess.TimeoutExpired(argv, 0)
-        return proc.run(["git", "-C", repo_dir, *argv], timeout_s=timeout, env=env)
+    def ask(*argv):
+        left_s = _GIT_SECONDS if end is None else min(_GIT_SECONDS, end - time.monotonic())
+        return git.run(repo_dir, *argv, timeout_s=left_s)
 
-    try:
-        inside = git("rev-parse", "--is-inside-work-tree")
-        if inside.returncode != 0 or inside.stdout.strip() != b"true":
+    answer = ask("rev-parse", "--is-inside-work-tree")
+    if answer.ok:
+        if answer.line != "true":
             return None
-        listed = git("ls-files", "-z")
-    except subprocess.TimeoutExpired:
+        answer = ask("ls-files", "-z")
+    if not answer.answered and answer.state != git.NOT_RUN:
         return _NO_ANSWER
-    except OSError:
+    if not answer.ok:
         return None
-    if listed.returncode != 0:
-        return None
-    return frozenset(p.decode("utf-8", "surrogateescape")
-                     for p in listed.stdout.split(b"\0") if p)
+    return frozenset(path for path in answer.text.split("\0") if path)
 
 
 # -- the disk -----------------------------------------------------------------------------

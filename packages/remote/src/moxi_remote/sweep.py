@@ -3,7 +3,8 @@
 The sweep sends the same far script a run's start sweep sends, through machines' recorded
 ssh. With names it sweeps those machines; with none, every machine reached by ssh that
 holds a role of `sweep.roles`. The far script names each child of `work_dir` it met and
-what it did with it; `line` turns that into one line per machine.
+what it did with it, and with `sweep.prune_uv_cache` on what it did with uv's cache
+there; `line` turns that into one line per machine.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -26,9 +28,13 @@ from . import far, run, settings
 
 #: How long one machine's sweep may take before it counts as not reached.
 SWEEP_TIMEOUT_S = 300
+#: The same while the sweep clears uv's cache too: a prune takes minutes on a slow disk.
+UV_SWEEP_TIMEOUT_S = 1800
 #: What the far script says it did with a child, in the order a line names them.
 KINDS = ("removed", "would-remove", "live", "failed", "young", "first-seen", "unmarked",
          "link")
+#: What the far script says it did with uv's cache.
+UV_KINDS = ("cleared", "would-clear", "live", "in-use", "failed", "no-uv", "other", "link")
 _FAR_PREFIX = "moxi remote run: "
 # What the far guard says of a work_dir no run has made yet: nothing there to sweep.
 _MISSING = "work_dir does not exist: "
@@ -47,6 +53,18 @@ class Child:
 
 
 @dataclass(frozen=True)
+class UvCache:
+    """What the far sweep did with uv's cache: one of `UV_KINDS`, and its words.
+
+    `detail` is a count of editable builds removed (and, for `cleared`, the bytes that
+    came free or `-`), the live folders, the cache folder, or what uv said.
+    """
+
+    kind: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class Result:
     """One machine's sweep: what it found, or why it wasn't swept.
 
@@ -62,6 +80,7 @@ class Result:
     missing: bool = False
     reason: str | None = None
     fix: str | None = None
+    uv: UvCache | None = None
 
     @property
     def swept(self) -> bool:
@@ -186,6 +205,15 @@ def parse(stdout: bytes) -> tuple[Child, ...]:
     return tuple(found)
 
 
+def parse_uv(stdout: bytes) -> UvCache | None:
+    """What the far sweep's uv line says it did with uv's cache, or None without one."""
+    for line in stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.rstrip("\r").split("\t", 2)
+        if len(parts) == 3 and parts[0] == "uv" and parts[1] in UV_KINDS:
+            return UvCache(parts[1], parts[2])
+    return None
+
+
 def sweep_machine(machine, *, dry_run: bool = False,
                   env: Mapping[str, str] | None = None) -> Result:
     """Sweep one machine already resolved through machines' record."""
@@ -195,18 +223,22 @@ def sweep_machine(machine, *, dry_run: bool = False,
         refused = _refusal(exc, "remote config")
         return Result(machine.name, None, reason=refused.reason, fix=refused.fix)
     payload = far.script(machine.os, "sweep", work_dir=machine_settings.work_dir,
-                         age_hours=machine_settings.age_hours, dry_run=dry_run)
+                         age_hours=machine_settings.age_hours, dry_run=dry_run,
+                         uv_cache=machine_settings.prune_uv_cache)
+    timeout_s = (UV_SWEEP_TIMEOUT_S if machine_settings.prune_uv_cache and not dry_run
+                 else SWEEP_TIMEOUT_S)
     argv = machines.ssh_argv(machine, far.command(machine.os), options=run.KEEPALIVE)
     work_dir = machine_settings.work_dir
     try:
         done = subprocess.run(argv, input=far.packet(payload), capture_output=True,
-                              timeout=SWEEP_TIMEOUT_S, check=False)
+                              timeout=timeout_s, check=False,
+                              env=dict(os.environ))
     except OSError as exc:
         found = machines.unreached(machine, error=exc)
         return Result(machine.name, work_dir, reason=found.reason, fix=found.fix)
     except subprocess.TimeoutExpired:
         return Result(machine.name, work_dir,
-                      reason=f"the sweep gave no answer in {SWEEP_TIMEOUT_S} s",
+                      reason=f"the sweep gave no answer in {timeout_s} s",
                       fix=machines.unreached(machine).fix)
     said = tuple(line.strip().removeprefix(_FAR_PREFIX)
                  for line in done.stderr.decode("utf-8", errors="replace").splitlines()
@@ -221,7 +253,8 @@ def sweep_machine(machine, *, dry_run: bool = False,
                       reason="; ".join(said) or f"the far sweep exited {done.returncode}",
                       fix=f"correct work_dir for {machine.name} in the file moxi config "
                           "remote path prints")
-    return Result(machine.name, work_dir, parse(done.stdout), said)
+    return Result(machine.name, work_dir, parse(done.stdout), said,
+                  uv=parse_uv(done.stdout))
 
 
 def sweep(machine_list: Sequence, *, dry_run: bool = False,
@@ -233,6 +266,43 @@ def sweep(machine_list: Sequence, *, dry_run: bool = False,
 def _names(children: list[Child]) -> str:
     return ", ".join(child.name + (" (made by hand)" if child.by_hand else "")
                      for child in children)
+
+
+def _size(count: int) -> str:
+    if count >= settings.GIB:
+        return f"{count / settings.GIB:.2f} GiB"
+    return f"{count / (1024 * 1024):.0f} MiB"
+
+
+def _builds(count: str) -> str:
+    return f"{count} editable build" + ("" if count == "1" else "s")
+
+
+def uv_words(found: UvCache) -> str:
+    """The part of a machine's line that says what the sweep did with uv's cache."""
+    head = "uv's cache: "
+    if found.kind == "cleared":
+        removed, _, freed = found.detail.partition(" ")
+        came = ("free space not read" if not freed.isdigit()
+                else f"{_size(int(freed))} came free")
+        return f"{head}removed {_builds(removed)} and pruned; {came}"
+    if found.kind == "would-clear":
+        return f"{head}would remove {_builds(found.detail)} and prune"
+    if found.kind == "live":
+        return f"{head}left for the next sweep while a run is live: {found.detail}"
+    if found.kind == "in-use":
+        if found.detail in ("", "0"):
+            return f"{head}another uv uses it, left for the next sweep"
+        return (f"{head}removed {_builds(found.detail)}; another uv uses it, so the prune "
+                "is left for the next sweep")
+    if found.kind == "failed":
+        return f"{head}uv cache prune failed: {found.detail}"
+    if found.kind == "no-uv":
+        return f"{head}no uv there"
+    if found.kind == "link":
+        return f"{head}{found.detail} is a link: left"
+    where = f" in {found.detail}" if found.detail != "-" else ""
+    return f"{head}no editable builds folder{where}: left"
 
 
 def line(result: Result, *, dry_run: bool = False) -> str:
@@ -257,6 +327,8 @@ def line(result: Result, *, dry_run: bool = False) -> str:
         children = [child for child in result.children if child.kind == kind]
         if children:
             parts.append(f"{heads[kind]} {_names(children)}")
+    if result.uv is not None:
+        parts.append(uv_words(result.uv))
     parts += [f"said: {note}" for note in result.notes]
     if result.missing:
         parts.append(f"nothing to sweep: {result.work_dir} does not exist there")
@@ -302,6 +374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return codes.ERROR if found.problem else codes.OK
 
 
-__all__ = ["KINDS", "RESULT_FILE", "RESULT_VERSION", "SWEEP_TIMEOUT_S", "Child",
-           "Result", "TimedMachine", "TimedRun", "line", "main", "parse", "read_timed",
-           "result_path", "sweep", "sweep_machine", "targets", "timed", "write_timed"]
+__all__ = ["KINDS", "RESULT_FILE", "RESULT_VERSION", "SWEEP_TIMEOUT_S", "UV_KINDS",
+           "UV_SWEEP_TIMEOUT_S", "Child", "Result", "TimedMachine", "TimedRun", "UvCache",
+           "line", "main", "parse", "parse_uv", "read_timed", "result_path", "sweep",
+           "sweep_machine", "targets", "timed", "uv_words", "write_timed"]

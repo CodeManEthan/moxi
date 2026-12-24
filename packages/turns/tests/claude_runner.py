@@ -8,10 +8,10 @@ import itertools
 import json
 import os
 import queue
-import socket
 import threading
 
 from moxi_turns import claude_leg as leg
+from moxi_turns import unix_link
 
 #: A line only a test writes, through the endpoint's own line writer: the runner's reader
 #: parks on it until `resume()`, so the endpoint's next lines fill the pipe and block.
@@ -24,9 +24,8 @@ class UnixHTTP(http.client.HTTPConnection):
         self.unix_path = path
 
     def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock = unix_link.connect(self.unix_path, self.timeout)
         sock.settimeout(self.timeout)
-        sock.connect(self.unix_path)
         self.sock = sock
 
 

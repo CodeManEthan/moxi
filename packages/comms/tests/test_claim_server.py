@@ -347,3 +347,22 @@ def test_a_claim_socket_outside_comms_runtime_dir_is_never_asked(
                 stray.stop()
         else:
             stray.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the gate process is POSIX's; Windows "
+                                                     "starts the program suspended")
+def test_the_gate_starts_with_dash_p(servers, monkeypatch):
+    from moxi_comms import claimhold
+
+    real_popen = subprocess.Popen
+    started: list = []
+
+    def popen(argv, *args, **kwargs):
+        started.append(list(argv))
+        return real_popen(argv, *args, **kwargs)
+
+    _, archivist = servers
+    monkeypatch.setattr(claimhold.subprocess, "Popen", popen)
+    child = archivist.spawn([sys.executable, "-c", "pass"])
+    assert child.wait(timeout=30) == 0
+    assert started[0][:3] == [sys.executable, "-P", "-c"]

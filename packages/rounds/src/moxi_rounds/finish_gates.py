@@ -52,13 +52,14 @@ answer.
     a private file of the repo: a `path` the build's event records `brought`, or an
     entry of the repo's `private_files` now (`private_files.held`, read into `Seen`).
 
-12. **Done when.** The stage's done-when line is answered at `T` by its owner
-    (`done_when.owner`): its `done-when` step done at `T`, the run of its `done_run`
-    passing there; or the newest build report's `[done_when]`, `yes` or `wait` with
-    `until`, while the verification counts at `T`. A stage with no line on record holds
-    it; so does one whose line is the tests form, which gate 3 holds, and one whose
-    checker the flow does not ask (no `verify-build` step, or one skipped for the
-    stage), the skip of the verification taking the line with it.
+12. **Done when.** The stage's done-when line is answered at `T`. Its owner answers
+    while that owner's step is there and not skipped: the `done-when` step done at `T`,
+    the run of its `done_run` passing there; the check, for the tests form, which gate
+    3 holds; or the newest build report's `[done_when]`, `yes` or `wait` with `until`,
+    while the verification counts at `T`. Where that step is skipped or absent, an
+    answer given before the skip stands while the step, skip left out, still reads
+    done; otherwise the lead's answer is asked, and a landing with none is refused.
+    A stage with no line on record passes.
 
 Gates 9, 10 and 11 are not steps, so no skip meets them, and nothing here reads a skip of
 `finish`: the operator can't skip it.

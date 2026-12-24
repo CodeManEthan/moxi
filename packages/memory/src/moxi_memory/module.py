@@ -29,6 +29,8 @@ OPTIONAL = {
                  "launcher, which runs its chat-recall child.",
     "notes": "The notes a recall reads beside past sessions: the session's notes "
              "directory, or the notes root.",
+    "projects": "The project a chat's identifier names, so the connector's Recent "
+                "sessions section lists that project's sessions beside the chat's own.",
     "repo": "The commit and push of a project's export (moxi memory export) through "
             "repo's committer, and a memory snapshot's clones of the repos it freezes. "
             "Without it the export writes its files for you to commit, and a snapshot "

@@ -55,7 +55,8 @@ back. Both are acts on the process, of a round.
 of a question names the question and holds what it becomes (its state, what a parked
 one waits for, what it holds up), and the fold changes the question from that event
 alone. An answer to a level question (`level_asks`) that chose an option also sets the
-level of every build the question was put for, with a `build.level` line each in the
+level of every build the question was put for, and so does an answer to a hurry question,
+at the level its option names, with a `build.level` line each in the
 same append, and moves those waiting in the merge queue. So a verb stopped right after
 its append has recorded the whole ruling, and run again it is refused as already ruled.
 
@@ -571,11 +572,13 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                   for line in (result or ()))]
 
     def levels_set(view):
-        # An answer to a level question sets the level of every build it was put for.
+        # An answer to a level or hurry question sets the level of every build it was
+        # put for.
         if standing or chose is None or not _QUESTION.fullmatch(form.rules or ""):
             return []
         question = questions.find(view.state, form.rules)
-        if not level_asks.is_level_question(question):
+        if not (level_asks.is_level_question(question)
+                or level_asks.is_hurry_question(question)):
             return []
         loaded = own.load() if settings is None else settings
         configured = levels.configured(loaded)

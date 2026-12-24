@@ -32,11 +32,15 @@
   stops on it.
 - export: each project of config `export.dirs` with its export folder, and the sets an
   export redacts with. `fail` when a set can't run (every export stops on it); `warn` for
-  a folder that isn't there, or, with repo installed, isn't the top of a git clone with
-  an `origin` to push to, and when repo isn't installed (an export writes its files and
-  the user commits and pushes them). While the index came from an export (config
-  `import.from`), the row says so: ingest is off. `off` with no project set and no
-  import.
+  a project folder or an export folder that isn't there, for an export folder that is the
+  project's own checkout or, with repo installed, isn't the top of a git clone with an
+  `origin` to push to, when a push address of that origin reads with no credentials or is
+  an address of the project's own repo, when a remote host could not be asked, when git
+  can't say one of these (in its words), and when repo isn't installed (an export writes
+  its files and the user commits and pushes them). The ask is repo's `reads_anonymously`,
+  which stops at its own time limit, so the row makes no network call of its own. While
+  the index came from an export (config `import.from`), the row says so: ingest is off.
+  `off` with no project set and no import.
 - start: memory is on turns' start list for each harness it reads that turns has a start
   for (the others are passed by), and its listener rows import. `warn` when it is off the list (no start line, no lists); `fail` when a row
   doesn't import.
@@ -395,10 +399,20 @@ def _export(config) -> Row:
         if not os.path.isdir(place):
             problems.append(f"{out_dir} isn't there: clone the project's private export "
                             "repo there")
-        elif repo.ready and os.path.realpath(export.git_top(place) or "") != place:
-            problems.append(f"{out_dir} isn't the top of a git clone")
-        elif repo.ready and not _has_origin(place):
-            problems.append(f"{out_dir} has no {export.REMOTE} remote to push to")
+            continue
+        real_root = os.path.realpath(os.path.expanduser(root))
+        if not os.path.isdir(real_root):
+            problems.append(f"{root} is not a folder")
+            continue
+        own, unread = export._own_checkout(place, real_root)
+        if own:
+            problems.append(export._own_checkout_refusal(out_dir))
+        elif repo.ready and (problem := _clone_problem(out_dir, place)) is not None:
+            problems.append(problem)
+        else:
+            reader = repo.api.reads_anonymously if repo.ready else None
+            found = export._push_place(place, real_root, unread=unread, reader=reader)
+            problems += [line for line in (found.refused, found.held, *found.unread) if line]
     text = f"{_plural(len(dirs), 'project')} ({'; '.join(parts)}), redacted with " \
            f"{', '.join(sets)}"
     if not repo.ready:
@@ -409,17 +423,28 @@ def _export(config) -> Row:
     return Row(MODULE, "export", "ok", text + "; each pushed through repo's committer")
 
 
-def _has_origin(out_dir: str) -> bool:
-    import subprocess
+def _clone_problem(out_dir: str, place: str) -> str | None:
+    """Why export folder `out_dir`, resolved to `place`, is no git clone an export can push
+    from, or what git couldn't say about it; None when it is one."""
+    import os
+
+    from moxi import git
 
     from . import export
 
-    try:
-        done = subprocess.run(["git", "-C", out_dir, "remote", "get-url", export.REMOTE],
-                              capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and bool(done.stdout.strip())
+    top = export.git_top(place)
+    if not top.ok and top.state != git.NO_REPO:
+        return (f"git can't say whether {out_dir} is the top of a git clone "
+                f"({export._words(top)})")
+    if not top.ok or os.path.realpath(top.line) != place:
+        return f"{out_dir} isn't the top of a git clone"
+    origin = git.run(place, "remote", "get-url", export.REMOTE)
+    if origin.ok and origin.out.strip():
+        return None
+    if origin.ok or origin.code == 2:  # git's exit for a remote that isn't there
+        return f"{out_dir} has no {export.REMOTE} remote to push to"
+    return (f"git can't say whether {out_dir} has an {export.REMOTE} remote "
+            f"({export._words(origin)})")
 
 
 # -- start ------------------------------------------------------------------------------

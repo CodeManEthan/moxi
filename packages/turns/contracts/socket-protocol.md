@@ -463,7 +463,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
-| `chat` | `{since?}` | `{items, cursor}` |
+| `chat` | `{since?}` | `{items, cursor, more}` |
 | `options` | `{}` | `{options}` |
 | `options.set` | `{config_id, value}` | `{taken}` |
 | `cancel` | `{}` | `{result}` |
@@ -1082,9 +1082,21 @@ for its own answers. A permission takes one of its own `option` ids; a question 
 
 ### `chat`
 
-`chat {since?}` answers `{items, cursor}`: the chat items that changed after cursor
-`since` (0 when absent), each at its latest state with the `cursor` of that change, and
-the newest cursor. The chat lives in the host's memory and starts empty with each host.
+`chat {since?}` answers `{items, cursor, more}`: the chat items that changed after
+cursor `since` (0 when absent), each once, at its latest state with the `cursor` of that
+change, in cursor order, and the newest cursor, with `more` false. One answer carries at
+most 4 MiB less 64 KiB of items, measured as the line encodes them, so that it fits one
+`moxi.ipc` line. When the items that changed don't fit, it carries those that do, from
+the oldest change on, `cursor` is the cursor of the last one it carries, and `more` is
+true: the reader asks again from that cursor until `more` is false. An item that changes
+between two such reads comes again in a later answer, at its new state. A reader that
+doesn't know `more` loses nothing for good: its next read from the `cursor` it was given
+brings the rest. An item that alone is over the bound comes with `cut: true`: its largest
+text is shortened from its end, and a larger field that still doesn't fit is left out;
+its `id`, `kind`, `at` and `cursor` always stay. A host from before `more` answers
+without it, which reads as false. The chat lives in the host's memory and starts empty
+with each host: a `since` from an earlier host, past this host's newest cursor, finds
+nothing until this host's chat passes it.
 On the first read of a session the host resumed with `session/load`, it asks the agent to
 replay once, so the chat shows what came before; a replay that fails is asked again on
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
@@ -1095,7 +1107,8 @@ subagent's call still open when the prompt's response comes, or when a turn the 
 is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
 it says neither that the call finished nor that it runs, and a later update for the call
 changes it again), `interaction` (the whole interaction
-record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel`, `goes-on` or `release`;
+or `retry`,
 one line for a failed model request the harness retries, whose `state` is `retrying`,
 then `retried` once the retry is under way, or `ended` when the prompt's response, or the
 release of a turn the agent began, came
@@ -1115,7 +1128,10 @@ offers it.
 
 `cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
 command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
-or `refused` when no turn is open. The turn ends when the agent's prompt ends.
+or `refused` when no turn is open. The turn ends when the agent's prompt ends. On a turn
+the agent began that the harness's cancel can't stop (OpenCode 2), its work may go on: the
+first `cancel` of that turn adds a `moxi` chat item `goes-on` saying so and that a release
+ends the turn.
 `turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
 signal when it is idle, and answers `{taken}`, false when that turn is not open.
 

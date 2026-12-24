@@ -29,14 +29,15 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
-     * place for a component that reports facts about things another row draws. Null for a
-     * block placed on the Modules page and for a component that is no home block. */
-    home_as: "main" | "row" | "facts" | null;
-    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
-     * thing it draws and takes facts about: a session (by launch id) or a harness (by
-     * name). Null on any other component, and on a row that takes no facts. */
-    about: "session" | "harness" | null;
+    /** Where Home places a `home` block: its one main spot, a row under it, a hidden place
+     * for a component that reports facts about things another row draws, or one of the
+     * desk's sections. Null for a block placed on the Modules page and for a component that
+     * is no home block. */
+    home_as: "main" | "row" | "facts" | "agents" | "projects" | "tools" | "log" | null;
+    /** On a `facts` component, the kinds of thing its facts are about; on a `row` or section
+     * component, the kinds of thing it draws and takes facts about: a session (by claim)
+     * or a harness (by name). Null on any other component, and on one that takes no facts. */
+    about: Array<"session" | "harness"> | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
     /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -274,6 +275,21 @@ export interface FormElement extends HTMLElement {
  *   `moxi-row-toggle`, which bubbles and carries no detail. Line one is the tab stop, a
  *   button whose `aria-expanded` follows `open`; Enter or Space on it sends the event
  *   too. The row does not open itself: the page sets `open`.
+ *
+ * With `layout="table"` it is a row of a table instead, and reads only `name`, `note`,
+ * `toggles` and `open`:
+ *
+ * - its cells are the page's children with `slot="cell"` and `role="cell"`, one per
+ *   column, in order, on the grid of `--moxi-row-columns` (each column a fixed length or
+ *   `minmax(0, <n>fr)`), which the page sets on its table; the row adds a 36 px column.
+ * - with `toggles`, that column holds the chevron, a button and the row's one control,
+ *   named `Open <name>` or `Close <name>`, its `aria-expanded` following `open`. It and a
+ *   click on the line send `moxi-row-toggle`; a click that starts on a link, button or
+ *   field in a cell, or ends a selection, sends nothing.
+ * - its line is a `role="row"`; `note`, the problem line under it, and the default slot's
+ *   content while `open`, are each a row of one cell across the columns.
+ * - at 720 px and under the line stacks into a card, a cell a line, the chevron at the
+ *   right of the first.
  */
 export interface RowElement extends HTMLElement {
 }
@@ -283,8 +299,9 @@ export interface RowElement extends HTMLElement {
  * carry and reads nothing:
  *
  * - a mark's `state` is one of `done`, `none`, `yours`, `failed`, `owed`, `waiting`,
- *   `todo` and `child`, each its own shape; unset, the cell draws no marker and the line
- *   passes through. `word` is written under the marker, `count` at its corner, and
+ *   `todo` and `child`, and the row states `running`, `scheduled`, `idle`, `held` and
+ *   `off`, each its own shape; unset, the cell draws no marker and the line passes
+ *   through. `word` is written under the marker, `count` at its corner, and
  *   `label` is its accessible name and hover title, used as given (else the state in
  *   words). `key` is opaque and comes back in the event.
  * - a mark's flags: `settled`, `here` (`▼` over the marker), `open` (a ring and
@@ -303,7 +320,9 @@ export interface RowElement extends HTMLElement {
 export interface RailElement extends HTMLElement {
 }
 /** `<moxi-ui-mark>`, one cell of `<moxi-ui-rail>`; its attributes are listed there. Its
- * `focus()` focuses its marker. */
+ * `focus()` focuses its marker. With the flag `plain` it stands alone, in a row's state
+ * cell before the state word: its state's shape, inline in an 11 px box, no button, line,
+ * word or count, hidden from assistive tech. */
 export interface MarkElement extends HTMLElement {
 }
 /** The detail of `moxi-rail-mark`: the pressed mark's `key`, null when it has none. */
@@ -452,6 +471,46 @@ export interface HarnessElement extends HTMLElement {
 export interface SparkElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-icon>`, one small line glyph, defined by this script. `name` is one of
+ * `ICON_NAMES`, or `chevron`, the arrow of a disclosure, which points down and is turned
+ * by whoever places it. It is drawn on a 16 px grid in a 1.6 px stroke of `currentColor`,
+ * `--moxi-icon-size` (16px) square, and is always hidden from assistive tech: an icon
+ * never carries a meaning alone, so the word beside it says it. A name it doesn't know
+ * draws nothing and takes no room.
+ */
+export interface IconElement extends HTMLElement {
+}
+/** The names of `<moxi-ui-icon>`'s set, in the order the kit page shows them. */
+export declare const ICON_NAMES: readonly string[];
+/**
+ * `<moxi-ui-empty>`, what a section with nothing in it draws, defined by this script: one
+ * box on `--moxi-bg-sunken`, the `icon` (a name of `ICON_NAMES`) in a 40 px ring, the bold
+ * `line` saying what is empty, the dim `detail` saying what shows here and when, and the
+ * page's act in the `act` slot, drawn only when the page puts one there. For empty data
+ * only: a missing module or fact draws nothing.
+ */
+export interface EmptyElement extends HTMLElement {
+}
+/**
+ * `<moxi-ui-notice>`, one framed notice, defined by this script. `kind` is `failure` (the
+ * problem icon in `--moxi-state-failed`) or `waiting` (the amber diamond); the box is
+ * neutral and only that mark takes a colour. Then the bold `summary` and the dim `cause`.
+ * What the page puts in the `detail` slot is folded behind a button reading `more`
+ * ("Show the detail" when unset; "Show" becomes "Hide" while unfolded), beside a Copy
+ * button that copies the detail's text, each child of a slotted element a line.
+ */
+export interface NoticeElement extends HTMLElement {
+}
+/**
+ * The kit's stylesheet, for a page to add to its own shadow root (first in a Lit page's
+ * `static styles`): the page's column, header and toolbar, sections and their box, the
+ * table frame, its label row and group rows, chips, buttons, tiles and links, each a class
+ * starting `moxi-`. It draws only with the theme's tokens. On the stacked card at 720 px
+ * and under, a cell's `data-label` is shown before its content: the page sets it, the row
+ * knows nothing of it.
+ */
+export declare const kitStyles: CSSStyleSheet;
+/**
  * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
  * by this script. It shows while it is in the document and decides nothing:
  *
@@ -516,6 +575,9 @@ declare global {
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
         "moxi-ui-harness": HarnessElement;
+        "moxi-ui-icon": IconElement;
+        "moxi-ui-empty": EmptyElement;
+        "moxi-ui-notice": NoticeElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;

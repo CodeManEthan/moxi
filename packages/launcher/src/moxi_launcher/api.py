@@ -632,8 +632,13 @@ class LaunchRequest:
     #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
     #: checkbox, `off_posture`, stays the consent. A launch asked on Home (its preview and a
     #: recent launch included) is a person's, so it is never refused for its name
-    #: (`seat_names`).
+    #: (`seat_names`), and over ACP it takes a saved `[defaults]` mode where nothing asks
+    #: (`seat_names.is_persons_launch`).
     from_page: bool = False
+    #: Whether `moxi launcher`'s own command line asks for it (`run` and `preview`): set
+    #: only there. Such a launch is a person's where the core's person test holds and no
+    #: queue stamps its environment (`seat_names.is_persons_launch`).
+    from_cli: bool = False
     cwd: str | None = None
     request_id: str | None = None
     session_id: str | None = None
@@ -769,7 +774,13 @@ class ReplayRequest:
     `replacing` is the session id of the session the replay takes over, for `check`
     before a relaunch exits it: comms' name held by that session, and the slot whose run
     pane is the row's own, are not refused. A holder that has reported no session id
-    can't be told apart from another session, so its name is still refused."""
+    can't be told apart from another session, so its name is still refused.
+
+    `from_page` and `from_cli` mark a replay the launcher page or `moxi launcher`'s own
+    command line asks for, as `LaunchRequest`'s do (`resume.resume` sets them); a replay
+    the launcher makes itself carries neither. They decide whether a row's
+    `mode_from_defaults` mark gives the host its mode again
+    (`seat_names.is_persons_launch`)."""
 
     row: store.LaunchRow
     relaunch_of: str | None = None
@@ -796,6 +807,8 @@ class ReplayRequest:
     wall_clock_s: int | None = None
     handoff_to: str | None = None
     warn_at: str | None = None
+    from_page: bool = False
+    from_cli: bool = False
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -1361,7 +1374,7 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True, rewritten_allowed: bool = True):
     if getattr(request, "replay", False):
-        return _replayed(request)
+        return _replayed(request, env)
     resolved = accounts.apply(
         presets.resolve(request, env=env, draw_name=draw_name), env,
         choice=getattr(request, "account_choice", None),
@@ -1565,14 +1578,16 @@ PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: launcher cannot judge: `words`, each with its reason.
 PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
-#: record of the mode and the rows it left out, `--off-posture` and the prompts-off
-#: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
+#: record of the mode and the rows it left out, `--off-posture`, the prompts-off
+#: grant's `needs_guards` mark and the saved mode's `mode_from_defaults` mark, which each
+#: go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
 #: which belongs to the launch made for the step, the name sequence of a drawn name,
 #: which a replay keeps or replaces but never draws, and the record that a run billed the
 #: person's API key, which each launch works out from its own environment.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
-                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
+                 presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
+                 "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1845,7 +1860,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         passed_words_kept=passed_words_kept, settings=given)
 
 
-def _replayed(request: ReplayRequest) -> Replayed:
+def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A replay's resolved values: the stored row's `values_json` as they are, its brief
     the replay's (none but a resume's), its handoff the replay's, its slot the replay's,
     its model the replay's `model_pin` when the stored values name none, with the mode
@@ -1853,7 +1868,8 @@ def _replayed(request: ReplayRequest) -> Replayed:
     again for the modules installed now. A comms identity is dropped, with a warning, when
     comms is no longer installed, as a fresh launch's is. A recorded `warn_at` that names
     no mark the usage here warns at is set to unset, with one warning (`_unmarked`). A
-    fork's are `_forked`'s."""
+    row's `mode_from_defaults` mark is kept, and asks again whether a person makes the
+    replay (`_saved_mode_again`). A fork's are `_forked`'s."""
     if request.fork_of:
         return _forked(request)
     row = request.row
@@ -1894,6 +1910,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
+    marked = stored.get(presets.MODE_FROM_DEFAULTS) is True
+    persons, said = _saved_mode_again(request, values, marked=marked, env=env)
+    warnings += said
     passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
         harness, mode, values, row.cwd)
     warnings += said
@@ -1921,12 +1940,36 @@ def _replayed(request: ReplayRequest) -> Replayed:
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
         needs_guards=stored.get("needs_guards") is True,
+        mode_from_defaults=marked, persons_launch=persons,
         links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
+
+
+def _saved_mode_again(request: ReplayRequest, values: Mapping[str, object], *,
+                      marked: bool, env: Mapping[str, str] | None = None
+                      ) -> tuple[bool, list[str]]:
+    """Whether a person makes the replay of a row whose ACP mode carries the
+    `mode_from_defaults` mark (`seat_names.is_persons_launch`), with its line: the
+    recorded mode goes to the host again for a person, and is left out for anyone else,
+    the row keeping both. A row whose launch carried `--off-posture` replays its mode as
+    it did, whoever asks, so it asks nothing; so does a row without the mark."""
+    from .compose import acp
+
+    row = request.row
+    if (not marked or row.target != acp.TARGET or row.harness not in acp.ACP_MODE_VALUES
+            or row.values.get("off_posture")):
+        return False, []
+    from . import seat_names
+
+    persons = seat_names.is_persons_launch(request, env=env)
+    value = values.get(acp.ACP_MODE_VALUES[row.harness][0])
+    line = acp.saved_mode_line(row.harness, value,
+                               acp.SAVED_APPLIED if persons else acp.SAVED_UNWATCHED)
+    return persons, [line] if line else []
 
 
 def _drop_passed_words(
@@ -2230,7 +2273,7 @@ def _with_ids(request, harness: str, target: str = ""):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
-             "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
+             "from_cli", "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
              "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
              "child", "queue_dirs", "queue_dirs_line")
     names += ("scratch_job",)
@@ -2462,17 +2505,22 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     are optional. A time without an offset is refused.
 
     Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
-    `ended_at` and `level`, and from interface 16 `reason` and `requeues`. `round`,
-    `stage`, `step` and `ended_at` are None where the job records no round step or has
-    not ended. `reason` is the job's reason, None for none: a re-queued job's reads
-    `requeued <cause>` until the tick holds it `requeued-until <time>`. `requeues` is how
-    many times the queue re-queued the job for a reason not its work's fault. `level` is the name of the urgency level the
-    queue's walk takes the job at: its build's, the plain level's for a build with none,
-    or for a job with no build the level `queue add --level` gave it; None for an ended
-    job, a job with no build and no level of its own, and where the levels can't be read
-    or rounds offers none. The levels are read from rounds once the launch log is closed,
-    one call per round; a failure to read them fails nothing. Times are UTC ISO 8601
-    text as the queue stores them. Jobs stay in added order.
+    `ended_at` and `level`, from interface 16 `reason` and `requeues`, and from interface
+    17 `requeued` and `requeue_at`. `round`, `stage`, `step` and `ended_at` are None where
+    the job records no round step or has not ended. `reason` is the job's reason, None for
+    none: a re-queued job's reads `requeued <cause>` until the tick holds it
+    `requeued-until <time>`. `requeues` is how many times the queue re-queued the job for
+    a reason not its work's fault. `requeued` is True while the job waits because the
+    queue re-queued it, for any cause, a quota card's (not counted) included;
+    `requeue_at` is the earliest time such a job may run again, None for a job that
+    doesn't wait re-queued, for a quota card's re-queue, and once `queue release` let it
+    go. Both go once the job launches or ends. `level` is the name of the urgency level
+    the queue's walk takes the job at: its build's, the plain level's for a build with
+    none, or for a job with no build the level `queue add --level` gave it; None for an
+    ended job, a job with no build and no level of its own, and where the levels can't be
+    read or rounds offers none. The levels are read from rounds once the launch log is
+    closed, one call per round; a failure to read them fails nothing. Times are UTC ISO
+    8601 text as the queue stores them. Jobs stay in added order.
 
     This opens an existing launch log read-only, without migrating it or taking a lock
     a queue writer waits for. It returns an empty tuple when there is no launch log or

@@ -80,7 +80,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 
-from moxi import harnesses as harness_table, paths, proc
+from moxi import git, harnesses as harness_table, paths, proc
 
 from . import shell
 
@@ -473,17 +473,13 @@ def run(command: str, data: bytes, *, cwd: str, env: Mapping[str, str],
 
 
 def _git(repo_dir: str, branch: str, env: Mapping[str, str]) -> bool:
-    """Make `repo_dir` a repository on `branch`. False without `git`, or when it fails."""
-    git = shutil.which("git", path=env.get("PATH"))
-    if git is None:
+    """Make `repo_dir` a repository on `branch`, whatever repository git's own variables
+    in `env` name. False without `git`, or when it fails."""
+    program = shutil.which("git", path=env.get("PATH"))
+    if program is None:
         return False
-    try:
-        done = subprocess.run([git, "init", "-q", "-b", branch], cwd=repo_dir, env=dict(env),
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT,
-                              check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 0
+    return git.run(repo_dir, "init", "-q", "-b", branch, env=env, program=program,
+                   timeout_s=LIMIT, grace_s=0).ok
 
 
 def _make_root(tmp: str, draw: Draw) -> str:

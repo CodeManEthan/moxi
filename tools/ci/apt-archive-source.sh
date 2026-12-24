@@ -391,6 +391,122 @@ finish_dpkg() {
   rm -f "$log"
 }
 
+# The official Ubuntu archive hosts a later try may move to, after the ones the mirror
+# list names. Each serves the whole archive, every pocket, and apt checks what it fetches
+# from any of them with the sources' own Signed-By keyring.
+FALLBACK_HOSTS=(archive.ubuntu.com security.ubuntu.com)
+mirror_uri_list=()
+mirror_ring=()
+mirror_at=-1
+
+# The apt folder the retry reads and moves: the runner's own, or a stand-in's under
+# MOXI_CI_APT_ROOT.
+retry_apt_dir() {
+  path_under "${MOXI_CI_APT_ROOT:-/}" /etc/apt
+}
+
+# The URIs of a mirror list, one a line, lowest priority number first as apt orders
+# them; a line without a priority counts as the list's last.
+mirror_uris() {
+  awk '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      priority = 1000000
+      for (at = 2; at <= NF; at++) {
+        if ($at ~ /^priority:[0-9]+$/) priority = substr($at, 10) + 0
+      }
+      printf "%d\t%d\t%s\n", priority, NR, $1
+    }
+  ' "$1" | sort -t "$(printf '\t')" -k1,1n -k2,2n | cut -f3
+}
+
+# The host of a URI: what stands between :// and the next slash.
+uri_host() {
+  local rest="${1#*://}"
+  printf '%s' "${rest%%/*}"
+}
+
+# Whether a URI is one of Ubuntu's own archive hosts serving the ubuntu archive.
+official_uri() {
+  [[ "$1" =~ ^https?://([a-z0-9-]+\.)*ubuntu\.com/ubuntu/?$ ]]
+}
+
+# Sets mirror_uri_list to the mirror list's URIs and mirror_ring to the hosts a try can
+# move through, in order: the list's official ones, then each fallback host it lacks.
+read_mirrors() {
+  local mirrors="$1" uri host
+  mirror_uri_list=()
+  mirror_ring=()
+  while read -r uri; do
+    [[ -n "$uri" ]] || continue
+    mirror_uri_list+=("$uri")
+    official_uri "$uri" && mirror_ring+=("$uri")
+  done < <(mirror_uris "$mirrors")
+  for host in "${FALLBACK_HOSTS[@]}"; do
+    if [[ ${#mirror_ring[@]} -gt 0 ]]; then
+      for uri in "${mirror_ring[@]}"; do
+        [[ "$(uri_host "$uri")" == "$host" ]] && continue 2
+      done
+    fi
+    mirror_ring+=("http://$host/ubuntu/")
+  done
+}
+
+# Says which host try 1 uses, and sets mirror_at to that host's place in the ring.
+first_mirror() {
+  local mirrors at
+  mirrors="$(retry_apt_dir)/apt-mirrors.txt"
+  mirror_at=-1
+  if [[ ! -s "$mirrors" ]]; then
+    echo "try 1 uses the hosts the apt sources name: no mirror list at $mirrors"
+    return
+  fi
+  read_mirrors "$mirrors"
+  if [[ ${#mirror_uri_list[@]} -eq 0 ]]; then
+    echo "try 1 uses the hosts the apt sources name: $mirrors names no host"
+    return
+  fi
+  for ((at = 0; at < ${#mirror_ring[@]}; at++)); do
+    if [[ "${mirror_ring[at]}" == "${mirror_uri_list[0]}" ]]; then
+      mirror_at="$at"
+      break
+    fi
+  done
+  echo "try 1 uses $(uri_host "${mirror_uri_list[0]}"), the first of $mirrors"
+}
+
+# Before a later try, puts the next host of the ring at the head of the mirror list, so
+# that try fetches from another official host than the one before; the list's other
+# hosts follow in their order, for apt to fall back on. It says which host the try uses.
+move_mirror() {
+  local attempt="$1"
+  local apt_dir mirrors chosen uri priority body
+  apt_dir="$(retry_apt_dir)"
+  mirrors="$apt_dir/apt-mirrors.txt"
+  if [[ ! -s "$mirrors" || ${#mirror_uri_list[@]} -eq 0 ]]; then
+    echo "try $attempt uses the hosts the apt sources name: no mirror list to move"
+    return
+  fi
+  mirror_at="$(((mirror_at + 1) % ${#mirror_ring[@]}))"
+  chosen="${mirror_ring[mirror_at]}"
+  body="$(printf '%s\tpriority:1' "$chosen")"
+  priority=2
+  for uri in "${mirror_uri_list[@]}"; do
+    [[ "$uri" == "$chosen" ]] && continue
+    body="$body"$'\n'"$(printf '%s\tpriority:%d' "$uri" "$priority")"
+    priority="$((priority + 1))"
+  done
+  if [[ "${MOXI_CI_APT_ROOT:-/}" == "/" ]]; then
+    printf '%s\n' "$body" | sudo -n tee "$mirrors" >/dev/null || {
+      echo "try $attempt could not move $(uri_host "$chosen") to the head of $mirrors"
+      return
+    }
+  else
+    printf '%s\n' "$body" > "$mirrors"
+  fi
+  echo "try $attempt uses $(uri_host "$chosen"), now the first of $mirrors"
+}
+
 retry() {
   local mode="$1"
   shift
@@ -403,6 +519,7 @@ retry() {
   started="$(date +%s)"
   end_s="$((started + ${MOXI_CI_APT_WINDOW_S:-720}))"
   attempt=1
+  first_mirror
   while :; do
     log="$(mktemp)"
     run_try "$log" "$try_s" run_once "$mode" "$@"
@@ -452,6 +569,7 @@ retry() {
       echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
     fi
     sleep "$pause_s"
+    move_mirror "$attempt"
   done
 }
 

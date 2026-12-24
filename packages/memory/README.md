@@ -298,7 +298,22 @@ moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory", "~/cod
 
 The export folder is never the project's own checkout, a folder that holds it, or a
 folder anywhere in a work tree of its repo, a linked worktree included (of a bare repo
-too): the export refuses one, so it never goes to the project's own repo.
+too): the export refuses one, so it never goes to the project's own repo. With the
+push on, it also refuses a push address of the folder's `origin` that is an address of
+the project's own repo. The https form and the ssh form of one address are the same,
+and so are a trailing slash, a trailing `.git` and another case of its letters. A public
+repo is refused too: an
+address that reads with no credentials. The refusal names the address without its
+credentials. A local path is pushed as before.
+
+With the push on, the export also pushes nothing while one of these isn't known: whether
+a remote host's address reads with no credentials, whether the export folder is in a work
+tree of the project's repo, where its `origin` pushes to, or which addresses the project's
+remotes have. That is so when the host could not be asked, or when git gives no answer or
+refuses to read a folder. The files are written, nothing is committed, the line says why
+in git's words, the exit code is 1, and the next export asks again. `--no-push` writes the
+files and asks nothing about `origin`. With it, or without repo, the export goes on and a
+line says what git couldn't say.
 
 Which sessions:
 
@@ -336,8 +351,10 @@ writes anything.
 The commit and push: with repo installed (`moxi install memory --with repo`), the folder
 must be the top of a git clone, and the export ends with one pass of repo's committer,
 which commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its
-line is repo's. `--no-push` writes the files only. Without repo, the export writes the
-files and says to commit and push them. The export repo gets no notes gate. Where notes
+line is repo's. `--no-push` writes the files only and does not ask where `origin`
+points. Without repo, the export writes the files and says to commit and push them,
+except when `origin` is an address of the project's own repo, which is refused before
+anything is written. The export repo gets no notes gate. Where notes
 and repo are both installed you can add notes' gates to it as to any repo, with `moxi repo
 git-hooks add <folder> <piece>`, naming the pieces `moxi repo git-hooks available` lists.
 
@@ -1156,7 +1173,12 @@ none.
 **What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: its
 tool list (read and search, `moxi memory search`, `moxi sessions read`,
 and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
-cap (120 seconds, past which the launcher ends the headless session). Change any of them
+cap (120 seconds, past which the launcher ends the headless session). Its brief tells it
+to read the notes folders and past sessions, but the tool list names tools, not folders:
+its read and search reach any file your account can read, not only your notes. What
+holds is the tool list itself (no edit, no other command) and the chat redaction on the
+way out, which hides known kinds of keys but not ordinary text. Chat recall is off by
+default; weigh that before you turn it on. Change any of them
 for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
 model included; the keys you leave out keep the shipped values:
 
@@ -1325,6 +1347,7 @@ trigger = "none"
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
 | launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
+| projects | `projects` (`moxi-projects`) | the connector's `Recent sessions` section lists the project a chat's identifier names beside the chat's own sessions | the section lists the chat's own sessions only |
 | repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer, and a snapshot clones each repo it freezes | an export writes its files and you commit and push them; a snapshot freezes no repo |
 
 Two sessions share an identity only when comms' qualified names are the same, so
@@ -1345,7 +1368,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
-| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a folder that isn't there or, with repo, isn't the top of a git clone with an `origin`, and when repo isn't installed; `fail` when an export set can't run |
+| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a project folder or an export folder that isn't there, for an export folder the export would refuse or push nothing from (it isn't the top of a git clone with an `origin`, it or its `origin` is the project's own repo, the `origin` is public, or git or the host can't say), and when repo isn't installed; `fail` when an export set can't run |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `recall` | the chat recall: off, or on, as the launcher's `chat-recall` child preset; left out while memory's config can't be read | `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
 
@@ -1562,6 +1585,25 @@ seconds and then refuses `busy`, and a call still running at 20 seconds refuses
 is missing, broken or too old to say who wrote each message; the `memory search` row
 says which), `busy`, `timeout`, and `not-started` for a call before the host has
 started the provider, which the host never makes.
+
+**Recent sessions.** On a connector that offers interface 6, memory gives `startup` a
+section, `Recent sessions`, keyed by the call's identifier: the list a session on this
+machine gets at its start, read from the session table alone. At most 4 lines, 2 of the
+identifier's own sessions (`yours: <session id>, <time>`, from any project) and 2 of its
+project's (`<project>: <session id>, <time>, <agent or harness>`), the other half filling
+up when one has fewer. Each id is one `read_session` opens. The project is the one the
+projects module gives for the identifier: the project of that key, else the only project
+that names it as lead or associated agent, labelled as its root folder is; with no such
+project, two that name it, or without the `projects` extra, the section lists the chat's
+own sessions only. Scratch, fork and unsettled sessions are left out, as from the start
+lists. A chat has no session in the table, so none is left out, and a chat that calls
+`startup` again after its first session was stored sees that session too.
+Every line passes the chat redaction, the project's and agent's names included. The state
+store is opened read-only, each step capped as the start lists' are, so a locked or slow
+store never holds `startup`. The section shows nothing (`off`) with no store, a store
+another version of memory wrote, one that doesn't answer in time, the redaction unable to
+run, or nothing to list. It stands after every other section, so a full `startup` drops
+it first.
 
 **Status.** `moxi connector status` and `moxi doctor connector` show a `memory search`
 row (the index's generation and rows, with a warning while it fills, at an old schema,

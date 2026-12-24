@@ -719,9 +719,13 @@ honest:
 ## Context and the restart point
 
 `moxi usage context SESSION` prints how full a session's context is, from its newest
-request: `context 412,330 / 1,000,000 (41%)`. The tokens are the whole prompt; the window
-is the one the harness wrote on the request (Codex does), else the model table's, and when
-neither is known the line says `window unknown`. `--agent ID` reads one of the session's
+size: `context 412,330 / 1,000,000 (41%)`. The tokens are the size the harness wrote,
+cached tokens included: on most harnesses the newest request's whole prompt, on Grok Build
+the size on its newest tool call, which holds that call's output too (Grok writes a
+request only when a turn ends, as a sum over the turn, which is no context). The window is
+the one the harness wrote on the newest request (Codex does), else the model table's for
+the model that request names (on Grok the last finished turn's), and when neither is
+known the line says `window unknown`. `--agent ID` reads one of the session's
 agents from its own file, `--harness` names the harness (else Claude Code, Codex and
 OpenCode are all asked, and a session more than one holds is refused, naming each
 harness and where it holds the session). It exits 0 whenever it names the context's
@@ -1099,7 +1103,7 @@ switch, which compares `HEAD` with an earlier call's, doesn't act in a new proce
 ## The worker ceiling
 
 With turns installed, usage offers turns a guard, `usage.ceiling`, that stops a subagent
-whose context has grown too far since its first request. It is off until you turn it on,
+whose context has grown too far since its first model call. It is off until you turn it on,
 with `ceiling.enabled` (the install asks) or by adding `usage.ceiling` to turns' `guards.run`,
 and it acts only when `ceiling.warn_tokens` and `ceiling.hard_tokens` are both above 0
 (both start at 0):
@@ -1140,7 +1144,7 @@ window. On a model the table can't price both marks are estimates, as the stop's
 and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
 If `match` captures a group named `root`, an existing absolute folder in that group is an
 extra hand-off root for the agent. The list starts empty, so existing installations keep
-the fixed token rule.
+the fixed token rule. A Grok agent always keeps them (below).
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
@@ -1150,9 +1154,40 @@ call of a subagent, the child conversation sessions lists for it, and reads
 `run_command` as the shell tool (its `command`, else its `CommandLine`) and `write_file`
 and `edit_file` as the hand-off writes (their `file_path`, else their `Path`); a call whose
 two fields differ is refused. Antigravity's `read_file` is not read as a hand-off read, so a
-latched Antigravity agent can't read its hand-off file back. The ceiling doesn't cover
-Grok: sessions lists no Grok subagents, so the ceiling couldn't read a Grok subagent's
-context and every one of its calls would run unchecked.
+latched Antigravity agent can't read its hand-off file back.
+
+On Muse Code the guard covers each call of a subagent over turns' ACP host: the child its
+session's `child_session_bound` line names, its context the input of its newest model
+call, cached tokens included. A latched Muse agent's `bash` is the shell tool (its
+`command`, and its `workdir`, held to the same directory rule), and `write_file` and
+`edit_file` are the hand-off writes, by their `path`. `read_file` is refused, as on
+Antigravity, and so is `powershell`, since the guard reads shell text as `sh`: on Windows a
+latched Muse agent can write its hand-off file but can't commit. A `muse` typed in a
+terminal isn't covered: turns places no hook in Muse's own folder.
+
+On Grok Build the guard covers each call of a subagent, over turns' ACP host and through
+turns' hook in Grok's own folder. A Grok subagent is a session of its own, and the guard
+reads the record of that session, by the subagent's id, whichever way the call came in;
+one whose record isn't found is a failed check. Its context is the size Grok writes on
+each tool call (`totalTokens`), input with cached tokens plus that call's output, so both
+the current size and the first hold an output, and the growth is off by the difference of
+the two outputs. The sum Grok writes when a turn ends is never read as a context. A latched
+Grok agent's `run_terminal_command` and `Shell` are the shell tool, judged by its working
+directory alone, and `write` and `search_replace` are the hand-off writes, by their
+`file_path`; Grok has no hand-off read here. On Grok `ceiling.scopes` don't apply, since a
+scope's marks are worked out from priced requests and Grok writes none while a turn runs:
+a Grok agent is judged by `ceiling.warn_tokens` and `ceiling.hard_tokens`, and with either
+at 0 one whose first prompt matches a scope is a failed check ("scopes can't be worked out
+on Grok while a turn runs"). turns' hook in Grok's folder names the ceiling, which takes
+every Grok tool, only when the hook is written with the ceiling on: after turning it on,
+run `moxi install turns` once; until then `moxi doctor turns` names `usage.ceiling` as a
+guard the hook leaves out. Over ACP a Grok agent reads the warning right after the call that
+crossed the mark, since Grok drops text added before one. On OpenCode, Antigravity, Muse and Grok, a tool of the
+harness's own spelled as one of the allowlist's (`Bash`, `Write`, `Edit`, `Read`,
+`apply_patch`) is refused as `<harness>'s <name>`.
+
+The ceiling doesn't cover Copilot or Pi, where it can't read a subagent's own size while
+the subagent runs: turns' launch line and `moxi doctor turns` say it covers no call there.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -1175,8 +1210,9 @@ The agent reads nothing about it: usage's guards file names the ceiling in
 older than this tells the model in one line.) As with the stop, a check that turns' plugin
 in Claude Code can't send, or gets no answer to in time, is only in Claude Code's debug
 log. The judge raises when usage's
-config doesn't read, when the session's or the agent's record can't be found or read,
-when a scope's mark can't be worked out (no price and no estimate, a price row that gives
+config doesn't read, when the session's or the agent's record can't be found or read, or a
+size it should give isn't there (a Grok record with tool calls and no size on any),
+when a Grok agent a scope matches has a fixed mark at 0, when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
 so every one of the agent's calls runs unchecked. An agent already refused stays
@@ -1184,11 +1220,12 @@ refused when its record can't be read: this process's memory shows it, or the ma
 `ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
 gives, so a new process refuses by it once the record reads. An agent the record shows past
 its hard mark is refused even when its marker can't be read or written. The ceiling off,
-both marks at 0, a return tool, the main session's own calls, an agent below its marks
-and a new agent whose record isn't written yet are let through as before: on Claude Code
-an agent counts as not written yet when the session's list of subagents reads whole, the
-agent isn't on it, this process hasn't read the agent before and no marker of it is on
-disk.
+both marks at 0, a return tool, the main session's own calls, an agent below its marks,
+a new agent whose record isn't written yet, and an agent that has made no model call yet
+are let through as before: on Claude Code an agent counts as not written yet when the
+session's list of subagents reads whole, the agent isn't on it, this process hasn't read
+the agent before and no marker of it is on disk. On Grok no agent counts as not written
+yet: Grok writes a call's size before the call is checked.
 
 The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
 agent's whole record, which takes about that long at 80 MB; past the limit the call runs

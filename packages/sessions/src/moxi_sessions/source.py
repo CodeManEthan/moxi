@@ -1,7 +1,8 @@
 """What a read names and what it returns beside its records: `Source`, `Header`, the roots.
 
 A `Source` names one record store unit: a Claude Code transcript or subagent file, a Codex
-rollout, or OpenCode's database (with the session read in it). A `Header` holds the
+rollout, OpenCode's database (with the session read in it), or one agent's lines in a
+Copilot session's file. A `Header` holds the
 session facts a read found beside its records, taken from the same snapshot as them.
 
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
@@ -10,7 +11,8 @@ config key that names it when one does, else the harness's own default over the
 environment the caller hands in (this process's when it hands in none). Each configured
 account in the core `accounts` list adds the root the harness uses under that account's
 environment. No reader reaches a root its caller did not give or configure. Pi's root is
-read by `pi_root`, from config `pi.root` or Pi's own rule.
+read by `pi_root`, from config `pi.root` or Pi's own rule, and Copilot's by
+`copilot_root`, from config `copilot.sessions` or `${COPILOT_HOME:-~/.copilot}/session-state`.
 
 **The cut list.** When sessions' config names a cut list (`cut_list`,
 `moxi_sessions.cutlist`), past sessions are read only from it: `roots()` gives the
@@ -41,10 +43,10 @@ from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
 from moxi.config import ConfigError
 
-from . import claude, codex, grok, pi
+from . import claude, codex, copilot, grok, pi
 from .errors import Unreadable
-from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
-                    UNKNOWN)
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
+                    PI, UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
 #: many lines and this many bytes. A fact not written there is unknown.
@@ -59,9 +61,13 @@ class Source(NamedTuple):
     """One record store unit: `(harness, path, session_id, agent_id)`.
 
     `path` is the file, or OpenCode's database. `session_id` is the session the records
-    belong to (a Claude subagent's file carries its parent session's id; None reads an
-    OpenCode database whole in `records_since`). `agent_id` is the subagent's id for a
-    subagent's file or an OpenCode child session, else None.
+    belong to (a Claude or Muse subagent's file carries its parent session's id; None
+    reads an OpenCode database whole in `records_since`). `agent_id` is the subagent's id
+    for a subagent's file (a Muse helper's `subagent_id`), an OpenCode child session or a
+    Grok helper session (its own session id), else None. A Copilot helper has no file of
+    its own: its source is its session's file, with the session's id and the helper's
+    `agentId` as `agent_id`, and a read of it gives that helper's lines alone, as a read
+    of the session (`agent_id` None) gives the main agent's alone.
 
     A read of a `Source` on its own has no listed-size bound: it reads up to the size the
     file has when the read opens it. Only a read of a listing entry (from `sources()` or
@@ -147,6 +153,7 @@ class Header:
       session's id); `version` stays `UNKNOWN`, since line 1 writes the session format's
       version, not Pi's; `extra` holds that format version as "format_version" and,
       for a fork, the parent's file as line 1 names it as "parent_session".
+    * Copilot: see `copilot_header`; a helper's header has its session as `parent`.
 
     A fact the source did not write is `UNKNOWN`; an object a harness never has is None.
     """
@@ -418,6 +425,42 @@ def grok_header(source: Source, handle: BinaryIO, end: int) -> Header:
                   extra=extra)
 
 
+def copilot_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Copilot session's header from its `session.start` line, among the file's first
+    lines: the session id, cwd, start time and Copilot's version (the line's own format
+    version as "format_version" in `extra`), and the title `workspace.yaml` beside the
+    file names (`copilot.workspace_name`). A helper's header has the session as its
+    `parent`."""
+    found: dict[str, Any] = {}
+    for entry in _head_entries(handle, end):
+        data = entry.get("data")
+        if entry.get("type") != "session.start" or not isinstance(data, dict):
+            continue
+        context = data.get("context") if isinstance(data.get("context"), dict) else {}
+        for key, name in (("sessionId", "session_id"), ("copilotVersion", "version")):
+            if isinstance(data.get(key), str) and data[key]:
+                found[name] = data[key]
+        if isinstance(context.get("cwd"), str) and context["cwd"]:
+            found["cwd"] = context["cwd"]
+        started = claude.parse_timestamp(data.get("startTime"))
+        if started is not None:
+            found["started"] = started
+        if isinstance(data.get("version"), int) and not isinstance(data["version"], bool):
+            found["format_version"] = data["version"]
+        break
+    title = copilot.workspace_name(Path(source.path).parent)
+    session_id = found.get("session_id", source.session_id)
+    extra = ({"format_version": found["format_version"]}
+             if "format_version" in found else {})
+    return Header(harness=copilot.COPILOT, session_id=session_id,
+                  agent_id=source.agent_id, cwd=found.get("cwd", UNKNOWN),
+                  title=title if title is not None else UNKNOWN,
+                  version=found.get("version", UNKNOWN),
+                  started=found.get("started", UNKNOWN),
+                  parent=session_id if source.agent_id is not None else None,
+                  extra=extra)
+
+
 def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """A Muse or Antigravity file's identity and first recorded time."""
     started = None
@@ -525,7 +568,7 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
                 MUSE: muse_header, GROK: grok_header, ANTIGRAVITY: simple_header,
-                PI: pi_header}
+                PI: pi_header, COPILOT: copilot_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
@@ -534,7 +577,7 @@ FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database", MUSE: "muse.sessions",
              GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions",
-             PI: "pi.root"}
+             PI: "pi.root", COPILOT: "copilot.sessions"}
 #: The built-in rows' home variables whose presence `root_origin` reports.
 CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
@@ -597,6 +640,21 @@ def grok_root(env: Mapping[str, str] | None = None) -> Path:
     home = _os_home(env)
     base = env.get("GROK_HOME")
     return (_expand(base, home) if base else Path(home) / ".grok") / "sessions"
+
+
+def copilot_root(env: Mapping[str, str] | None = None) -> Path:
+    """Copilot's sessions root: `session-state` in `COPILOT_HOME` when that is set and not
+    empty, else in `.copilot` in the home (`USERPROFILE` on Windows, else `HOME`), over
+    `env`. With None, config `copilot.sessions` when it is set, else the rule over this
+    process's environment."""
+    if env is None:
+        configured = _configured(COPILOT)
+        if configured is not None:
+            return configured
+        env = os.environ
+    home = _os_home(env)
+    base = env.get("COPILOT_HOME")
+    return (_expand(base, home) if base else Path(home) / ".copilot") / copilot.STATE_DIR
 
 
 def muse_root(env: Mapping[str, str] | None = None) -> Path:
@@ -721,7 +779,7 @@ def pi_session_dir(work_dir: str, env: Mapping[str, str] | None = None) -> Path:
 
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
     """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`,
-    `pi_root`)."""
+    `pi_root`, `copilot_root`)."""
     if harness == CLAUDE:
         return claude.projects_root(env)
     if harness == CODEX:
@@ -736,6 +794,8 @@ def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
         return antigravity_root(env)
     if harness == PI:
         return pi_root(env)
+    if harness == COPILOT:
+        return copilot_root(env)
     raise ValueError(f"{harness!r} is not a harness sessions reads")
 
 
@@ -801,6 +861,12 @@ def root_origin(harness: str) -> RootOrigin:
         return RootOrigin(harness, path, "default", "~/.gemini/antigravity-cli")
     if harness == PI:
         return _pi_origin(path)
+    if harness == COPILOT:
+        if os.environ.get("COPILOT_HOME"):
+            return RootOrigin(harness, path, "environment", "COPILOT_HOME/session-state")
+        default = "%USERPROFILE%/.copilot/session-state" if sys.platform == "win32" \
+            else "~/.copilot/session-state"
+        return RootOrigin(harness, path, "default", f"{default} (COPILOT_HOME is unset)")
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")
@@ -1273,6 +1339,8 @@ __all__ = [
     "codex_header",
     "codex_root",
     "configured_cut",
+    "copilot_header",
+    "copilot_root",
     "file_header",
     "grok_header",
     "grok_root",

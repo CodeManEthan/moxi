@@ -1508,7 +1508,8 @@ class GuardsOnly:
 
     def make_dir(self) -> Path:
         """Make a directory of its own (0700) under version 2's root, named as an
-        endpoint's: it holds no `hello.json`, so no caller finds it."""
+        endpoint's: it holds no `hello.json`, so no caller finds it. On Windows both are
+        made as `Endpoint.prepare` makes them."""
         from moxi.paths import Layout
 
         from . import config as turns_config
@@ -1516,10 +1517,17 @@ class GuardsOnly:
 
         root = protocol.v2_root(Layout(turns_config.MODULE).runtime_dir(self.env,
                                                                         create=True))
+        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
+        if sys.platform == "win32":
+            from moxi import files
+
+            protocol.private_real_dir(root)
+            files.private_dir(endpoint_dir)
+            self.endpoint_dir = endpoint_dir
+            return endpoint_dir
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
-        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
         endpoint_dir.mkdir(mode=0o700)
         os.chmod(endpoint_dir, 0o700)
         self.endpoint_dir = endpoint_dir
@@ -1664,6 +1672,17 @@ def mod_sock_path(ep) -> str:
     return protocol.endpoint_socket(ep.dir, protocol.MOD_SOCK)
 
 
+def serve_private(harness, sock: str) -> None:
+    """Have `harness` listen on `mod.sock` at `sock`. On Windows the socket's own access
+    list is then read back (`moxi.files.is_private`): one that grants anyone but this
+    user raises `PermissionError`, and the harness's close ends the server."""
+    from moxi import files
+
+    harness.serve(sock)
+    if sys.platform == "win32" and not files.is_private(sock):
+        raise PermissionError(f"{sock} grants access to others than this user")
+
+
 def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
@@ -1718,11 +1737,20 @@ def main(argv: list[str] | None = None) -> int:
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
                                        "error": str(exc)})
         return 2
-    ep.prepare()
+    from moxi import files
+
+    try:
+        ep.prepare()
+    except (OSError, files.LockTimeout) as exc:
+        log.error("cannot make the endpoint's directory %s: %s", ep.dir, exc)
+        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
+                                       "error": f"the endpoint's directory: {exc}"})
+        ep.stop(f"the endpoint's directory: {exc}")
+        return 2
     sock: str | None = None
     try:
         sock = mod_sock_path(ep)
-        harness.serve(sock)
+        serve_private(harness, sock)
     except OSError as exc:
         log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
@@ -1751,7 +1779,7 @@ def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
         from . import protocol
 
         sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
-        harness.serve(sock)
+        serve_private(harness, sock)
     except OSError as exc:
         log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

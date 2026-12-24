@@ -1035,7 +1035,7 @@ def _run(registry: Registry, e: Entry, event: SessionEvent, wait_s: float,
     try:
         proc = subprocess.Popen([str(e.program), event.source or ""], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                env=dict(event.env) or None, cwd=cwd, **group)
+                                env=dict(event.env) or dict(os.environ), cwd=cwd, **group)
     except OSError as exc:
         _log_once(registry, e.entry, f"it cannot start: {exc}")
         return

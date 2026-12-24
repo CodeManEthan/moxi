@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -148,6 +149,33 @@ class WrapperHandle:
 
     def close(self) -> None:
         pass
+
+
+class StartFails:
+    """A stand-in for an adapter whose start raises `cause`, for a wrapper's `serve`: it
+    has what `serve` sets and reads before the start, and `HARNESS`."""
+
+    def __init__(self, cause: BaseException, *, harness: str = "", qualified="planner@proj-a"):
+        self.cause, self.HARNESS = cause, harness
+        self.agent = types.SimpleNamespace(qualified=qualified)
+        self.tool_token = object()
+        self.exit_requested = threading.Event()
+        self.stopped = False
+
+    def start(self) -> None:
+        raise self.cause
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def startup_failure_logged(caplog, adapter: StartFails) -> list[str]:
+    """The lines `serve` logged for `adapter`'s failed start, after checking they came
+    from the wrappers' shared logger, which names no harness."""
+    lines = [r for r in caplog.records if "failed during startup" in r.getMessage()]
+    assert [r.name for r in lines] == ["comms.wrapper"], caplog.text
+    assert adapter.stopped
+    return [r.getMessage() for r in lines]
 
 
 #: The mark of a test that makes a Unix socket of its own (a 0.2 daemon or holder, a

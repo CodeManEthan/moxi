@@ -2562,7 +2562,7 @@ class _Tick:
         try:
             program = targets.find(job.command[0], child_env, cwd=job.cwd)
         except targets.NoCommand:
-            exc = targets.NoCommand(job.command[0], "the command")
+            exc = targets.NoCommand(job.command[0], "the command", cwd=job.cwd)
             self._fail_command(job, exc.code, _words(exc), expect=("launching",),
                                request_id=request_id)
             return None
@@ -3634,7 +3634,8 @@ def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
     try:
         found = subprocess.run(
             ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S, check=False)
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S,
+            check=False, env=dict(os.environ))
     except (OSError, subprocess.SubprocessError):
         return None
     if found.returncode != 0:
@@ -3681,7 +3682,7 @@ def pre_merge(work_dir: str, refs: Sequence[str], *,
         merging = subprocess.Popen(
             ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", "--", *refs],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True)
+            text=True, env=dict(os.environ))
     except OSError as exc:
         return str(exc)
     try:
@@ -3751,7 +3752,7 @@ def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
                                stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
-                               check=False)
+                               check=False, env=dict(os.environ))
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None

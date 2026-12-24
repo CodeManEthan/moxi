@@ -441,7 +441,8 @@ def installed() -> bool:
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, check=False,
-                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                          timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                          env=dict(os.environ))
 
 
 def _json_list(claude: str, *args: str) -> list:
@@ -721,6 +722,12 @@ def reach(timeout_s: float = REACH_TIMEOUT_S) -> str | None:
       the runner listed with `enabled` false (SETUP leaves that as it is), or
       `endpoint.json` naming another executable command, which may be the one another
       environment gives.
+
+    On Windows that one command runs through `moxi.proc.run` with `end_leftovers`, so
+    a `claude` that hangs, one whose child holds the output open, and one that isn't
+    there each give an answer within the bound, and nothing they started is left
+    running. On Linux and macOS it runs in a process group of its own, which is killed
+    at the bound.
     """
     claude = _claude()
     if claude is None:
@@ -753,13 +760,20 @@ def _is_executable(path: str) -> bool:
 
 
 def _bounded_plugin_list(claude: str, timeout_s: float) -> list | None:
-    """`claude plugin list --json`'s list, or None when it failed, printed no list or did
-    not finish within `timeout_s`.
+    """`claude plugin list --json`'s list, or None when it failed, printed no list, could
+    not be started, or did not finish within `timeout_s`.
 
-    The command runs in a process group of its own, and the whole group is killed at the
-    bound, so a child of `claude` that holds its output open can't keep the read past it.
-    Where the platform has no POSIX process groups the command is not run, and the reach
-    reads None."""
+    On Linux and macOS the command runs in a process group of its own, and the whole
+    group is killed at the bound, so a child of `claude` that holds its output open
+    can't keep the read past it. Where those systems have no POSIX process groups the
+    command is not run, and the reach reads None.
+
+    On Windows the command runs through `moxi.proc.run` with `end_leftovers`, which
+    holds it in a job and ends that job when the command ends and at the bound. A
+    `claude` that hangs, one whose child holds the output open, and one that isn't
+    there each read None within the bound, and nothing they started is left running."""
+    if os.name == "nt":
+        return _bounded_plugin_list_windows(claude, timeout_s)
     if not hasattr(os, "killpg"):
         return None
     try:
@@ -789,6 +803,29 @@ def _bounded_plugin_list(claude: str, timeout_s: float) -> list | None:
     try:
         data = json.loads(out)
     except ValueError:
+        return None
+    return data if isinstance(data, list) else None
+
+
+def _bounded_plugin_list_windows(claude: str, timeout_s: float) -> list | None:
+    """The Windows plugin list: `moxi.proc.run` with `end_leftovers`, or None when the
+    command can't be started, fails, prints no list, or runs past `timeout_s`."""
+    from moxi.proc import run
+
+    try:
+        done = run([claude, "plugin", "list", "--json"], timeout_s=timeout_s,
+                   end_leftovers=True)
+    except subprocess.TimeoutExpired:
+        log.info("`claude plugin list --json` did not finish within %g s", timeout_s)
+        return None
+    except OSError as exc:
+        log.info("`claude plugin list --json` could not start: %s", exc)
+        return None
+    if done.returncode != 0 or not done.stdout:
+        return None
+    try:
+        data = json.loads(done.stdout)
+    except (ValueError, UnicodeError):
         return None
     return data if isinstance(data, list) else None
 

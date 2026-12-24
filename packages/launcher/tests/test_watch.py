@@ -782,6 +782,39 @@ def test_an_open_stop_gets_no_runs_again_line_while_the_config_is_wrong_typed():
     assert [t.key[0] for t in comms.api.tells] == ["queue-stop"]
 
 
+def test_a_told_stop_stays_open_while_paused_lines_come():
+    turn_on()
+    write_runs(*every_minute(30, 3), *[run_line(m, "not-started", 127) for m in (2, 1, 0)])
+    write_stamp(3)
+    comms = teller()
+    assert queue_pass(comms).reading.code == watch.FAILING
+    write_runs(*[run_line(-m, "paused") for m in (1, 2)])
+    found = queue_pass(comms, now=NOW + 150)
+    assert found.reading is None and found.stop is not None and found.stop.told
+    assert [t.key[0] for t in comms.api.tells] == ["queue-stop"]
+    write_runs(run_line(-3))
+    queue_pass(comms, now=NOW + 200)
+    assert [t.key[0] for t in comms.api.tells] == ["queue-stop", "queue-runs"]
+
+
+def test_paused_lines_with_no_stop_open_read_as_no_stop():
+    turn_on()
+    write_runs(*every_minute(30, 1), *[run_line(0, "paused")])
+    write_stamp(1)
+    comms = teller()
+    assert queue_pass(comms).reading is None and comms.api.tells == []
+
+
+def test_unreadable_pause_records_name_the_file_and_the_operators_resume():
+    lines = [{**run_line(m, "unreadable", 3), "pause_file": "/s/pauses/launcher-queue.json"}
+             for m in (2, 1, 0)]
+    found = watch.stop_reading(lines, None, now=NOW, stop_minutes=10, failed_runs=3,
+                               seen_on=True)
+    assert found.code == watch.FAILING
+    assert "/s/pauses/launcher-queue.json" in found.words
+    assert "moxi services resume launcher/queue" in found.words
+
+
 # -- a tick module that won't import -----------------------------------------------------
 
 

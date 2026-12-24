@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 19, the module other Moxi modules import
+"""sessions' interfaces 2 to 21, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -59,6 +59,15 @@ Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`), wheth
 plugin started a subagent (`Subagent.plugin_steered`), whether a cut list holds a session
 (`cut_list_holds`), and a copy of a cut session the harness can resume
 (`copy_cut_session`).
+Interface 20 is interface 19 plus a prompt typed while the agent worked, read as the
+person's message, and `Message.sent`. Interface 21 is interface 20 plus Grok Build's and
+Muse Code's helpers in `subagents()` and in `sources()` (a Grok helper, once listed as a
+main session, is a `subagent` with its parent), `ToolCall.context_tokens`, a size
+read (`last_context`, `first_context` and `ContextSize`), and GitHub Copilot CLI as a
+harness (`copilot`): its sessions found, listed and read, a helper's lines read as the
+helper's source (the session's file and its `agent_id`), its helpers in `subagents()`,
+and `helpers=True` on `records` and `records_since`, which reads every agent's lines of
+a Copilot file, each record naming its agent.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -106,13 +115,20 @@ Finding sessions:
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
-* `records(source, *, kinds=None, keep_raw=False)`: every record, forward.
+* `records(source, *, kinds=None, keep_raw=False, helpers=False)`: every record,
+  forward; `helpers` (interface 21) reads a Copilot file's every agent, and changes
+  nothing for another harness.
 * `records_back(source, *, kinds=None, block=BLOCK, limit=BACK_LIMIT, read_head=False)`: the
   records newest first.
 * `last_request(source, *, synthetic=False, limit=BACK_LIMIT)`: the newest request on the
   source's own chain.
-* `records_since(source, cursor=None, *, kinds=None, max_bytes=None)`: the records
-  written since a cursor (`CURSOR_VERSION`), and the cursor to hand back.
+* `last_context(source, *, limit=BACK_LIMIT)` and `first_context(source)` (interface 21):
+  the newest and the first size the source's own chain gives, a `ContextSize(tokens,
+  time, holds_output, ended)`: on Grok Build a tool call's `context_tokens`, elsewhere a
+  request's input count.
+* `records_since(source, cursor=None, *, kinds=None, max_bytes=None, helpers=False)`: the
+  records written since a cursor (`CURSOR_VERSION`), and the cursor to hand back;
+  `helpers` as `records` takes it.
 * `window(source, *, turns=5, before=None, limit=WINDOW_LIMIT)`: the last turns, with a
   position to page back.
 
@@ -174,9 +190,11 @@ is read), with `exceptions`, `strict` and the two other calls in interface 14:
 Each harness's transcript retention (interface 3):
 
 * `retention(env=None)`: how long each harness keeps its transcripts, as set: Claude
-  Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
-  sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
-  It reads and changes nothing else.
+  Code's `cleanupPeriodDays` and Codex's compression switch and its archive folder, for
+  each config folder sessions reads (the environment's, then each configured account's),
+  Muse Code's and Grok Build's settings, that Pi deletes no session by age, and that
+  sessions reads no setting for OpenCode and Antigravity (`Retention`, with the lines a
+  setup prints). It reads and changes nothing else.
 
 Uploads (interface 16; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
 
@@ -322,6 +340,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("ended_tasks", "ended_subagent"), "catalog"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
+                     "ContextSize", "first_context", "last_context",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",

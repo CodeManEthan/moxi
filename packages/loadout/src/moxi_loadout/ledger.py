@@ -21,6 +21,13 @@
   compared; Moxi's own record of the terminal's environment replaced it, and the next
   write drops both keys.
 
+While the ledger holds anything loadout placed or wrote (`holds`), or the core placer
+holds a placement of loadout's, a manifest that isn't there is not an empty one:
+`missing_manifest` gives the lines that refuse the run, and install, status, every
+manifest write, adoption and setup use them, so a moved folder, a disk that isn't
+mounted or a mistyped `source` setting takes nothing out. A `loadout.toml` that is there
+and lists nothing still removes everything.
+
 The file is written whole, through `moxi.files.atomic_write` (0600), under the core
 lock: `install` reads and writes it under `install.lock` and then the core lock, and
 `SETUP`, which runs under an install's claim on the core lock and never takes
@@ -37,6 +44,8 @@ from pathlib import Path
 
 #: The section name a record of the user section carries.
 USER = "user"
+#: The placer's owner name of loadout's placements.
+OWNER = "loadout"
 #: Keys earlier releases wrote, which a write drops.
 RETIRED = ("homes", "git")
 
@@ -83,6 +92,57 @@ def write(data: Mapping) -> None:
                  json.dumps(whole, indent=1, sort_keys=True) + "\n")
 
 
+def holds(data: Mapping) -> bool:
+    """Whether ledger `data` records something loadout placed or wrote: a placement, or a
+    harness entry that wasn't the user's first."""
+    return bool(data.get("placed")) or any(
+        isinstance(e, Mapping) and not e.get("prior") for e in data.get("entries") or ())
+
+
+def missing_manifest(path: str | os.PathLike, data: Mapping | None = None) -> list[str]:
+    """The lines that refuse a run while the manifest at `path` isn't there and loadout
+    holds what it placed (`holds` over `data`, the ledger read when None, or a placement
+    of loadout's in the core placer's ledger); empty when the manifest is there or loadout
+    holds nothing. They name the folder, the `source` setting and what to do when the
+    folder moved, when its disk isn't mounted, and to take everything out."""
+    from moxi import place
+
+    from moxi_loadout import stores
+
+    path = Path(path)
+    if os.path.exists(path):
+        return []
+    if data is None:
+        data = read()
+    if not holds(data) and not place.status(OWNER):
+        return []
+    loadout_dir = path.parent
+    where = (f"{loadout_dir} has no {path.name}" if os.path.isdir(loadout_dir)
+             else f"the loadout folder {loadout_dir} isn't there")
+    setting = ("the source setting is empty, so it is loadout's default folder"
+               if _same(loadout_dir, stores.default_source())
+               else "the source setting names it; moxi config loadout shows it")
+    return [f"{where}, and loadout holds what it placed from it: install changes nothing",
+            f"  {setting}",
+            "  if the folder moved: moxi config set loadout source DIR, then install again",
+            "  if its disk isn't mounted: mount it, then install again",
+            f"  to take out everything loadout placed: create an empty {path}, then "
+            "install again"]
+
+
+def _same(a: str | os.PathLike, b: str | os.PathLike) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def missing_reason(path: str | os.PathLike) -> str:
+    """A row's reason for a placement or entry that stays while the manifest at `path`
+    isn't there (`missing_manifest`)."""
+    path = Path(path)
+    where = (f"{path.parent} has no {path.name}" if os.path.isdir(path.parent)
+             else "the loadout folder isn't there")
+    return f"{where}; install leaves it"
+
+
 def item_record(item) -> dict:
     """A `moxi.place.Item` as plain data."""
     return {"source": os.fspath(item.source), "harness": item.harness, "name": item.name,
@@ -108,4 +168,5 @@ def item_of(record: Mapping):
         return None
 
 
-__all__ = ["USER", "LedgerError", "read", "write", "item_record", "item_of"]
+__all__ = ["USER", "LedgerError", "read", "write", "holds", "missing_manifest",
+           "missing_reason", "item_record", "item_of"]

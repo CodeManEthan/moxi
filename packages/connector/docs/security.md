@@ -128,8 +128,11 @@ Mint a new key with moxi connector key and give it to the app."
 `moxi connector revoke <id>` revokes one grant, a key included, and `moxi connector
 revoke --all` revokes every grant and key and forgets every client; either works with the
 process up or down, and takes effect on the next call. `moxi connector disable` revokes every grant before it turns the
-switch off, and the process does the same when it stops with the switch off, so no grant
-outlives the door it was made for.
+switch off, and the process does the same when it stops with the switch read as off, so no grant
+outlives the door it was made for. A stop that can't read the config file (a syntax error,
+an unknown key, a wrong type, a file it may not open) can't tell whether the switch is off,
+so it revokes nothing and logs why in one line; the next start refuses until the file
+reads, so the grants it kept stay behind a door that stays closed.
 
 ### Gemini's refresh tokens
 
@@ -192,11 +195,17 @@ secrets' redaction and other scanners catch a key pasted anywhere.
 
 ## What a caller without a token can do
 
-It can't take anything, and it can't push out state you are using: every open route keeps
-bounded state and refuses when full. At most 64 clients that never finished a sign-in
-exist, each dropped after 24 hours; at most 8 sign-ins are in progress, and a ninth is
-refused while the eight stay; codes are minted only through the gate. Per minute, the
-connector takes 10 registrations, 20 loads and 20 posts of the sign-in page, and 60 token
+It can't take anything, and it can't push out state you are using: every open route
+keeps bounded state and refuses when full. At most 64 clients that never finished a
+sign-in exist, each dropped after 24 hours. A client keeps only the fields the connector
+or the MCP library reads again (its name, callbacks, sign-in method, grant and response
+types, scope, and when its secret expires), each text at most 2,048 characters, at most
+8 callbacks, and at most 8 KiB in all as the grants file writes it, where a character
+outside ASCII takes 6 or 12 bytes; a registration past that is refused. So those 64
+clients add at most about 530 KB to the grants file, which the connector reads and
+writes whole in milliseconds. At most 8 sign-ins are in progress, and a ninth is refused
+while the eight stay; codes are minted only through the gate. Per minute, the connector
+takes 10 registrations, 20 loads and 20 posts of the sign-in page, and 60 token
 requests; past a cap it answers 429.
 
 It can still deny service:
@@ -214,7 +223,8 @@ It can still deny service:
   its own, its wrong codes count toward the burn at 20, which drops every live code,
   yours included, and writes a `code-burned` row.
 
-Each lasts only while the caller keeps going. `moxi connector disable` closes the door.
+Each lasts only while the caller keeps going, the client slots up to 24 hours longer.
+`moxi connector disable` closes the door.
 
 ## What crosses the door
 
@@ -228,7 +238,8 @@ notes, your agents' transcripts and memory's index of them, and usage's figures:
 windows, reset times and today's estimated cost, with the redacted names and folders of
 the day's dearest sessions. With memory's `recall`
 (below), it means the words and context the chat sends in, and the redacted pieces local
-agents found in those same places.
+agents wrote. Those agents are told to look in the same places, but they may read any file
+your account can (below).
 
 Before any answer goes out, the connector removes control characters (all but newline and
 tab), DEL, the C1 range and every Unicode format character (bidi controls, zero-width
@@ -543,10 +554,15 @@ memory's `connector` extra also serves `recall`, a chat's recall, which is not a
 read tool. While memory's `recall.chat.enabled` is on (it is off by default), each
 call with words starts an agent on your machine that spends tokens on your account: the
 launcher's `chat-recall` child preset, which memory ships, launched headless through the
-launcher with the chat's words and context as its context. It reads your notes folders
-and searches memory's index and past sessions for those words. Its tool list, its run
-limits, its hold cap and how many run at once are memory's and the preset's settings,
-not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
+launcher with the chat's words and context as its context. Its brief tells it to read
+your notes folders and search memory's index and past sessions for those words, but that
+is the brief, not a limit: its tool list names tools, not folders, so its `read` and
+`search` reach any file your account can read, not only those places, and the read
+tools' own limits above don't apply to it. What does hold is the tool list itself (no
+tool but those, so no edit and no other command) and the redaction on the way out,
+below, which hides known kinds of keys, not ordinary text. Weigh that before you turn it
+on. Its tool list, its run limits, its hold cap and how many run at once are memory's and
+the preset's settings, not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
 `moxi launcher presets show child.chat-recall` shows the preset as it resolves on your
 machine. turns enforces the tool list and the run limits inside the agent's
 session, and checks its report before the tool hands any of it back. What it hands back

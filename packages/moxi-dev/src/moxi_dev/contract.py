@@ -104,9 +104,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from moxi import names
+from moxi import git, names
 from moxi._harness_rows import ROWS as HARNESS_ROWS
 from moxi.modules import KNOWN, _check, _relative, _TooNew
+
+from moxi_dev import gitcalls
 
 # The test kit's prefix is also the prefix of the variables the contributors' package
 # reads, having no announcement to declare them in: the test tiers' and the check's own
@@ -136,6 +138,8 @@ CORE_MODULES = frozenset({
     "doctor",
     "exit",
     "files",
+    "git",
+    "github",
     "harnesses",
     "harnessfile",
     "ipc",
@@ -251,37 +255,42 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi-dev contract") 
 
 # --- reading the tree ----------------------------------------------------------------------
 
-def _git(root: Path, *args: str, staged: bool, data: bytes | None = None) -> bytes:
-    import os
-    import subprocess
+# Outside a hook's staged run each call cleans git's variables, so the path alone finds the
+# repo. A staged run keeps them, and with them the hook's index.
 
-    env = dict(os.environ)
-    if not staged:
-        # Outside a hook's staged run, find the repo by the path alone.
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
-            env.pop(name, None)
-    try:
-        done = subprocess.run(["git", "-C", str(root), *args], input=data,
-                              capture_output=True, env=env, check=False)
-    except OSError as exc:
-        raise CheckError(f"cannot run git: {exc}") from None
-    if done.returncode != 0:
-        raise CheckError(f"git {args[0]} failed in {root}: "
-                         f"{done.stderr.decode(errors='replace').strip()}")
-    return done.stdout
+def _refusal(root: Path, command: str) -> gitcalls.Refusal:
+    """What makes the error for a `git <command>` in `root` that isn't `ok`."""
+    def refusal(answer: git.Answer) -> CheckError:
+        if answer.state == git.NOT_RUN:
+            return CheckError(f"cannot run git: {answer.error}")
+        return CheckError(f"git {command} failed in {root}: {gitcalls.words(answer)}")
+
+    return refusal
 
 
-def _is_git(root: Path, *, staged: bool) -> bool:
-    try:
-        out = _git(root, "rev-parse", "--is-inside-work-tree", staged=staged)
-    except CheckError:
+def _index_git(root: Path, *args: str, data: bytes | None = None) -> bytes:
+    """What a git of a staged run prints."""
+    return gitcalls.read(root, *args, refusal=_refusal(root, args[0]), stdin_data=data).out
+
+
+def _in_work_tree(root: Path, *, staged: bool) -> bool:
+    """Whether git has `root` in a work tree. A git that gave no answer raises.
+
+    Without `staged` it asks whether git can list the files, so a folder git refuses to
+    read, or a machine with no git, is a no."""
+    answer = gitcalls.ask(root, "rev-parse", "--is-inside-work-tree", clean_env=not staged,
+                          tell_no_repo=staged)
+    if answer.ok:
+        return answer.out.strip() == b"true"
+    if (answer.state == git.NO_REPO if staged
+            else answer.answered or answer.state == git.NOT_RUN):
         return False
-    return out.strip() == b"true"
+    raise _refusal(root, "rev-parse")(answer)
 
 
 class _WorkTree:
-    """The files of a working tree: tracked and untracked-unignored in a git repo,
-    else every file outside hidden, build and environment directories."""
+    """The files of a working tree: tracked and untracked-unignored where git can list
+    them, else every file outside hidden, build and environment directories."""
 
     _SKIP = frozenset({"__pycache__", "build", "dist", "node_modules"})
 
@@ -289,11 +298,8 @@ class _WorkTree:
         if not root.is_dir():
             raise CheckError(f"{root} is not a directory")
         self.root = root
-        if _is_git(root, staged=False):
-            out = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-                       staged=False)
-            listed = sorted({p for p in out.decode("utf-8", "surrogateescape").split("\0")
-                             if p})
+        if _in_work_tree(root, staged=False):
+            listed = gitcalls.files(root, refusal=_refusal(root, "ls-files"), clean_env=True)
             self.paths = [p for p in listed if (root / p).is_file()]
         else:
             self.paths = sorted(self._walk(root, PurePosixPath()))
@@ -351,11 +357,11 @@ class _IndexTree:
     def __init__(self, root: Path):
         if not root.is_dir():
             raise CheckError(f"{root} is not a directory")
-        if not _is_git(root, staged=True):
+        if not _in_work_tree(root, staged=True):
             raise CheckError(f"{root} is not inside a git work tree, so it has no index "
                              "to check; drop --staged")
         self.root = root
-        out = _git(root, "ls-files", "-z", "--stage", staged=True)
+        out = _index_git(root, "ls-files", "-z", "--stage")
         self.blobs: dict[str, str] = {}
         self.links: dict[str, str] = {}
         self.unmerged: list[str] = []
@@ -381,7 +387,7 @@ class _IndexTree:
 
     def _target(self, link: str) -> str:
         if link not in self._targets:
-            raw = _git(self.root, "cat-file", "blob", self.links[link], staged=True)
+            raw = _index_git(self.root, "cat-file", "blob", self.links[link])
             self._targets[link] = raw.decode("utf-8", "surrogateescape")
         return self._targets[link]
 
@@ -452,8 +458,7 @@ class _IndexTree:
         if not self._cache:
             self._load()
         if found not in self._cache:
-            self._cache[found] = _git(self.root, "cat-file", "blob", self.blobs[found],
-                                      staged=True)
+            self._cache[found] = _index_git(self.root, "cat-file", "blob", self.blobs[found])
         return self._cache[found]
 
     def _load(self) -> None:
@@ -462,8 +467,9 @@ class _IndexTree:
         if not wanted:
             self._cache[""] = b""
             return
-        out = _git(self.root, "cat-file", "--batch", staged=True,
-                   data="".join(f"{self.blobs[p]}\n" for p in wanted).encode())
+        out = _index_git(
+            self.root, "cat-file", "--batch",
+            data="".join(f"{self.blobs[p]}\n" for p in wanted).encode())
         at = 0
         for path in wanted:
             end = out.index(b"\n", at)

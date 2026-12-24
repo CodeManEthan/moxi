@@ -3,7 +3,8 @@
 # composer launches it from this file alone. Modes: interactive (muse, in a terminal or
 # slot, its first turn on the command line), exec (muse exec --prompt-file, headless,
 # its first turn in a run file) and acp (muse acp under turns' shared ACP host, composed by
-# compose/acp.py, which passes a row's own flag to Muse and session_mode to the host). A
+# compose/acp.py, which passes a row's own flag to Muse, and session_mode and the model
+# to the host, which sets the model on the open session). A
 # slot launch trusts its folder for that run, which keeps
 # Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
 # the installed muse --help and muse exec --help.
@@ -17,7 +18,7 @@ fork = "copy"
 group = "model"
 label = "Model"
 flag = "--model"
-modes = ["interactive", "exec"]
+modes = ["interactive", "exec", "acp"]
 
 [effort]
 type = "enum"

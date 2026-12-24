@@ -1,8 +1,8 @@
 """`add --create`: the mint refuses before it makes anything, makes the root before the row,
 and never leaves a row whose root it failed to make.
 
-git is faked by a script on PATH, so these run without git; one test in the slow tier
-runs the real one.
+git is faked by a script on PATH, so these run without git; two tests run the real one, one
+of them in the slow tier.
 """
 
 from __future__ import annotations
@@ -151,6 +151,31 @@ def test_a_git_that_runs_past_the_given_timeout_is_stopped_and_leaves_no_row(
     assert f"git init {root}" in caught.value.fix
     assert f"moxi projects add slow --root {root}" in caught.value.fix
     assert root.is_dir() and api.list_projects() == []
+
+
+@posix_only
+@pytest.mark.parametrize("body, why", [
+    ("exit 3", "git exited 3"),
+    ("echo 'hint: a' >&2; echo 'fatal: b' >&2; exit 128", "exit 128: hint: a fatal: b"),
+    ("kill -TERM $$", "git was ended by SIGTERM"),
+])
+def test_a_git_that_fails_is_quoted_with_how_it_ended(tmp_path, monkeypatch, body, why):
+    monkeypatch.setenv("PATH", fake_git(tmp_path / "bin", body))
+    root = tmp_path / "web"
+    with pytest.raises(MintFailed) as caught:
+        acts.add("web", root=str(root), create=True)
+    assert f"`git init {root}` failed ({why}); " in caught.value.reason
+    assert api.list_projects() == []
+
+
+@posix_only
+def test_a_git_that_can_not_start_is_said_to_be_that(tmp_path, monkeypatch):
+    path = fake_git(tmp_path / "bin", "exit 0")
+    (tmp_path / "bin" / "git").write_text("#!/no/such/shell\n")
+    monkeypatch.setenv("PATH", path)
+    with pytest.raises(MintFailed, match=r"failed \(git could not run: "):
+        acts.add("web", root=str(tmp_path / "web"), create=True)
+    assert api.list_projects() == []
 
 
 def test_the_verb_gives_git_init_its_own_longer_bound(tmp_path, monkeypatch, capsys):
@@ -328,6 +353,17 @@ def test_a_real_add_create_makes_a_git_repository(tmp_path, capsys):
                           capture_output=True, text=True, check=False)
     assert done.stdout.strip() == "true"
     assert api.get("real").root == str(root)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+def test_a_git_dir_in_the_shell_does_not_draw_the_new_repository_away(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    root = tmp_path / "web"
+    acts.add("web", root=str(root), create=True)
+    assert (root / ".git" / "HEAD").is_file()
+    assert os.listdir(elsewhere) == []
 
 
 # --- the commands a message names --------------------------------------------------------

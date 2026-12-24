@@ -27,10 +27,16 @@ or down. `/token` touches only memory and that file, never the network or a prov
 (`moxi_connector.callbacks`) are kept, in the order sent, and the rest dropped; the stored
 client and the answer carry only the kept ones. With none kept the answer is 400
 `invalid_redirect_uri`. The `register` row counts what was kept and names up to
-`DROPPED_SHOWN` dropped URIs, each without its query or fragment. At most `grants.UNFINISHED_MAX` clients that never held a grant
-exist, each kept `grants.UNFINISHED_KEEP`; past that, 400 `invalid_client_metadata`. A client
-that has held a grant is kept until `moxi connector revoke --all`. A client secret rests only
-as its hash.
+`DROPPED_SHOWN` dropped URIs, each without its query or fragment. The stored client keeps
+only `grants.KEPT_FIELDS` of what was sent; a client whose kept fields go past the caps
+(`grants.misfit`: `grants.TEXT_MAX_CHARS` characters a text, `grants.CALLBACKS_MAX`
+callbacks, `grants.RECORD_MAX_BYTES` in all) is refused, 400 `invalid_redirect_uri` when
+its callbacks are what doesn't fit and `invalid_client_metadata` otherwise. The answer
+echoes the registration as the SDK builds it, with only the kept callbacks. At most
+`grants.UNFINISHED_MAX` clients that never held a grant exist, each kept
+`grants.UNFINISHED_KEEP`; past that, 400 `invalid_client_metadata`. A client that has held
+a grant is kept until `moxi connector revoke --all`. A client secret rests only as its
+hash.
 
 **Tokens.** An access token lives an hour. A refresh rotates the pair. A retired refresh
 token is answered once more while the pair that replaced it has never been used and less
@@ -128,6 +134,8 @@ NO_CALLBACK = ("redirect_uris holds no callback this connector allows; moxi conn
                "shows what was sent.")
 TOO_MANY_PENDING = "Too many sign-ins in progress. Try again in a few minutes."
 TOO_MANY_CLIENTS = "too many clients; try again later"
+TOO_LARGE = ("{field} holds more than this connector keeps for a client, or isn't of its "
+             "type")
 SLOW_DOWN = b"Too many requests. Try again in a minute.\n"
 
 _CHALLENGE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
@@ -589,8 +597,17 @@ class Provider:
             raise RegistrationError("invalid_redirect_uri", NO_CALLBACK)
         client_info.redirect_uris = [u for u in sent if str(u) in kept]
         secret = client_info.client_secret
-        metadata = client_info.model_dump(mode="json", exclude_none=True,
-                                          exclude={"client_id", "client_secret"})
+        metadata = grants.kept(client_info.model_dump(mode="json", exclude_none=True,
+                                                      exclude={"client_id", "client_secret"}))
+        field = grants.misfit(metadata)
+        if field is not None:
+            await self.oauth.event("register", collapse="register", client=None,
+                                   client_name=grants._shown(client_info.client_name),
+                                   auth_method=client_info.token_endpoint_auth_method,
+                                   kept=0, dropped=_dropped(dropped))
+            error = "invalid_redirect_uri" if field == "redirect_uris" else \
+                "invalid_client_metadata"
+            raise RegistrationError(error, TOO_LARGE.format(field=field))
         try:
             await asyncio.to_thread(self.store.add_client, client_info.client_id, metadata,
                                     grants.digest(secret) if secret else None)
@@ -846,4 +863,4 @@ __all__ = ["AUTH_METHODS", "Access", "AuthRequest", "BAD_REDIRECT", "CAPS", "COD
            "Code", "DROPPED_CHARS", "DROPPED_SHOWN", "HashedSecrets", "Limits",
            "NO_CALLBACK", "OAuth", "PENDING_LIFE", "PENDING_MAX", "PENDING_MISSES",
            "PageError", "Pending", "Provider", "RedirectError", "Refresh", "SCOPE", "SCOPES",
-           "TooMany", "UNKNOWN_CLIENT", "Under", "methods", "limited"]
+           "TOO_LARGE", "TooMany", "UNKNOWN_CLIENT", "Under", "methods", "limited"]

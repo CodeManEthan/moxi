@@ -209,6 +209,63 @@ def test_a_leftover_found_while_readying_the_carry_waits_without_an_event(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
+def _installs(configure, tmp_path, *, code: str) -> Path:
+    """Configure `generated_files` whose first command runs `code` with a log outside
+    the repo as its argument, and whose second would fail if it ran; the log."""
+    log = tmp_path / "install.log"
+    first = shlex.join([sys.executable, "-c", code, str(log)])
+    second = shlex.join([sys.executable, "-c", "import sys; sys.exit(9)"])
+    configure_with(configure, extra=(f"generated_files = {{ paths = [\"out/*\"], "
+                                     f"commands = [{json.dumps(first)}, "
+                                     f"{json.dumps(second)}] }}"))
+    return log
+
+
+LOG_CWD = ("import pathlib, sys; "
+           "open(sys.argv[1], 'a', encoding='utf-8').write(str(pathlib.Path.cwd()) + '\\n')")
+
+
+def test_the_carry_installs_by_the_first_generated_command_before_its_check(
+        repo, ready, fake, configure, lander_pass, tmp_path):
+    log = _installs(configure, tmp_path, code=LOG_CWD)
+    ready()
+    through(fake, lander_pass)
+    repo.commit("hand.txt", "a hand commit on main")
+
+    through(fake, lander_pass)
+
+    place = batching.carry_place_of(settings.load(), "proj-a")
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [Path(one) for one in log.read_text(encoding="utf-8").splitlines()] == [place]
+    assert (rebuilding.git_dir(place) / rebuilding.INSTALLED_FILE).exists()
+    assert len(fake.checks) == 1
+
+
+def test_a_failed_install_holds_the_carry_and_keeps_the_batch_and_its_run(
+        repo, ready, fake, configure, lander_pass, tmp_path):
+    gate = tmp_path / "install-works"
+    code = (LOG_CWD + "; sys.exit(0 if pathlib.Path(" + repr(str(gate)) + ").exists() "
+            "else 6)")
+    log = _installs(configure, tmp_path, code=code)
+    ready()
+    through(fake, lander_pass)
+    batch = queue().running()
+    repo.commit("hand.txt", "a hand commit on main")
+
+    said = through(fake, lander_pass)
+
+    assert any("the first command of generated_files could not install in" in line
+               and "exited 6" in line and "the check starts at a later pass" in line
+               for line in said)
+    assert queue().running().id == batch.id and queue().running().candidate == batch.candidate
+    assert carry_events() == [] and fake.checks == []
+
+    gate.write_text("", encoding="utf-8")
+    through(fake, lander_pass)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert len(log.read_text(encoding="utf-8").splitlines()) >= 2
+
+
 def test_a_rewritten_target_ends_the_batch_with_no_check(repo, ready, fake, lander_pass):
     ready()
     through(fake, lander_pass)
@@ -342,6 +399,90 @@ def test_paths_both_changes_hold_end_the_carry_before_a_merge_and_the_rebuild_ej
     assert len(fake.pushes) == pushed
     assert queue().member(ROUND, "B1").state == queue_file.EJECTED
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["reason"].startswith("conflict")
+
+
+def test_a_running_batch_main_s_move_meets_ends_at_once_and_is_built_again(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    base, _candidate, _branch, head = moved(repo, ready, lander_pass, name="work.txt",
+                                            text="a different line")
+    pushed = len(fake.pushes)
+
+    said = lander_pass()
+
+    (carried,) = carry_events()
+    assert carried["carried"] is False and carried["reading"] == ci.PENDING
+    assert carried["why"] == "the batch and main both change work.txt"
+    assert carried["onto"] == head and carried["base"] == base
+    assert carried["meeting"] == ["work.txt"] and carried["shared"] == []
+    assert queue().batches[0].why == batching.MOVED_WHY
+    assert fake.checks == [] and fake.started == []
+    assert any("can't be carried past the batch's" in line for line in said)
+    lander_pass()
+    assert len(fake.pushes) == pushed
+    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
+
+
+def test_a_running_batch_main_s_move_holds_a_shared_path_ends_at_once(
+        repo, ready, fake, configure, lander_pass):
+    configure_with(configure, extra='bookkeeping = { paths = ["docs/*"] }')
+    fake.word = ci.PENDING
+    moved(repo, ready, lander_pass, name="uv.lock", text="main changes uv.lock")
+
+    lander_pass()
+
+    (carried,) = carry_events()
+    assert carried["why"] == "main's change holds a shared path: uv.lock"
+    assert carried["reading"] == ci.PENDING
+    assert queue().batches[0].why == batching.MOVED_WHY
+
+
+def test_a_running_batch_main_s_move_can_be_carried_past_waits_and_is_carried(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
+
+    lander_pass()
+    lander_pass()
+
+    assert carry_events() == []
+    assert queue().batches[0].ended is False
+    fake.word = ci.GREEN
+    through(fake, lander_pass)
+    (carried,) = carry_events()
+    assert carried["carried"] is True and "reading" not in carried
+    assert carried["onto"] == head
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_running_batch_on_a_rewritten_target_waits_for_its_run(
+        repo, ready, fake, lander_pass):
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    repo.git("checkout", "--quiet", "main")
+    repo.git("commit", "--amend", "--allow-empty", "--quiet", "-m", "rewritten")
+
+    lander_pass()
+
+    assert carry_events() == [] and queue().batches[0].ended is False
+    fake.word = ci.GREEN
+    through(fake, lander_pass)
+    assert carry_events()[-1]["why"].startswith("the target was rewritten under ")
+
+
+def test_a_running_batch_the_rule_cannot_read_goes_on(
+        repo, ready, fake, lander_pass, monkeypatch):
+    fake.word = ci.PENDING
+    moved(repo, ready, lander_pass, name="work.txt", text="a different line")
+
+    def unreadable(*_args, **_kwargs):
+        raise batching.GitError(["git", "diff"], "exited 128")
+
+    monkeypatch.setattr(batching._Pass, "carry_rule", unreadable)
+    lander_pass()
+
+    assert carry_events() == [] and queue().batches[0].ended is False
 
 
 def test_a_bookkeeping_path_both_sides_change_meets_on_nothing_and_merges_by_union(
@@ -581,9 +722,9 @@ def test_a_check_the_machine_ended_leaves_the_batch_and_the_third_refuses(
 
     (carried,) = carry_events()
     assert carried["carried"] is False
-    # Each pass merges again, so the third merge's hash differs from the first's once
-    # the passes cross a second of the clock.
-    commit = carried["commit"]
+    # The merge is made once and kept: each pass checks that same commit again.
+    assert carried["commit"] == commit
+    assert {one["values"]["tip"] for one in fake.checks} == {commit}
     assert carried["why"] == (f"the check at {commit[:12]} ended for the machine 3 times: "
                               f"the check at {commit[:12]} {reason}")
     assert queue().batch(batch.id).why == batching.MOVED_WHY
@@ -1328,10 +1469,10 @@ def test_an_update_ends_a_waiting_local_check_and_lets_its_ticket_go_before_the_
     assert [one["exit_code"] for one in queue().batch(batch.id).runs
             if one.get("kind") == batching.LOCAL] == [0]
 
-def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_nothing(
+def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_on_the_merge(
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
-    lower, _upper = make_stack(ready, fake, lander_pass)
+    lower, upper = make_stack(ready, fake, lander_pass)
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     head = repo.rev("main")
@@ -1347,12 +1488,19 @@ def test_the_check_starts_at_the_carrys_step_and_the_rest_of_the_pass_builds_not
 
     lander_pass(1.0)
 
-    assert order == ["merge", "start", "main afterwards"]
+    # The rest of the pass merges the upper batch onto the lower one's merge ahead, and
+    # builds and pushes the waiting member on that; it takes no place of the check lock.
+    assert order == ["merge", "start", "build", "main afterwards"]
     (started,) = carry_checks(lower.id)
     assert started["onto"] == head and not fake.started[0].ended()
     assert carry_events() == [] and wait_events() == []
-    assert (len(queue().batches), len(fake.pushes)) == (built, pushes)
-    assert queue().member("proj-a/c-round", "B1").state == queue_file.QUEUED
+    (ahead,) = [one for one in queue().batch(upper.id).runs
+                if one.get("kind") == batching.CARRY_MERGE]
+    assert ahead["onto"] == started["commit"] and ahead["base"] == lower.candidate
+    assert (len(queue().batches), len(fake.pushes)) == (built + 1, pushes + 1)
+    third = queue().batch(queue().member("proj-a/c-round", "B1").batch)
+    assert third.on == upper.id and third.main == ahead["commit"]
+    assert fake.pushes[-1][0] == third.candidate
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     assert repo.rev("main") == head
     assert fake.checks[-1]["place"] == batching.carry_place_of(settings.load(), "proj-a")
@@ -1363,6 +1511,7 @@ def test_a_short_pass_reads_ci_and_takes_the_red_paths_short_steps_with_short_bo
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
+    configure_cap(configure, 1)  # at 1 nothing more stacks, during the check too
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN
@@ -1414,6 +1563,7 @@ def test_back_to_back_carries_put_off_what_follows_each_start_until_a_pass_start
         repo, ready, fake, lander_pass, configure, monkeypatch):
     configure_cap(configure, 3)
     lower, upper = make_stack(ready, fake, lander_pass)
+    configure_cap(configure, 1)  # at 1 nothing more stacks, during the checks too
     gate = gated(fake)
     repo.commit("hand.txt", "main moved")
     fake.words[str(lower.candidate)] = ci.GREEN
@@ -1696,7 +1846,9 @@ def test_a_process_an_ended_landers_check_left_that_cant_be_ended_holds_the_carr
     assert sum("the last process of the check at" in line and "has ended" in line
                for line in said) == 1
     assert [one.get("left") for one in ended_checks()] == [[4321], None]
-    assert merges == ["merge"] and len(carry_checks()) == 2
+    # The check starts again at the merge the first one was given, merged no second time.
+    assert merges == [] and len(carry_checks()) == 2
+    assert len({one["commit"] for one in carry_checks()}) == 1
     assert fake.started[-1].wait(fake.GATE_S)
     lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
