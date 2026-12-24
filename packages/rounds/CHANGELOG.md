@@ -4,7 +4,8 @@
 
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
-  the base commit. `stage_build`'s `origin_why` says the root has no origin remote only
+  the base commit; it also takes a submodule's path, and a path in a partial clone that
+  can't fetch the file. `stage_build`'s `origin_why` says the root has no origin remote only
   when git says so, and else why git couldn't read it. A bundle for a lane counts as empty
   by the commits it would hold, not by git's English words, so a lane that lacks nothing
   is served with a git in any language.

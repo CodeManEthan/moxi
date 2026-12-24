@@ -387,15 +387,16 @@ class Git:
         return found
 
     def holds_at(self, commit: str, path: str, *, timeout_s: float | None = None) -> bool:
-        """Whether `commit` holds a file or a folder at `path` (`/`-separated, from the
-        repo's top). Raises `GitError` when git can't read the commit."""
-        code, _out = self._run("cat-file", "-e", f"{commit}:{path}", ok=(0, 1, 128),
-                               timeout_s=timeout_s)
-        if code == 128:
-            # git ends with 128 for a path the tree lacks and for a repo or a commit it
-            # can't read; only the second fails this too.
-            self._run("rev-parse", "--verify", f"{commit}^{{tree}}", timeout_s=timeout_s)
-        return code == 0
+        """Whether `commit` holds a file, a folder or a submodule at `path`
+        (`/`-separated, from the repo's top, and never read as a pattern). Raises
+        `GitError` when git can't read the commit or its folders."""
+        if {".", ".."} & set(path.split("/")):
+            return False  # no entry of a commit has such a name
+        # `ls-tree` reads the commit's folders and no file's content, which a partial
+        # clone may lack. Any output is a yes: with no pattern in play it lists only what
+        # is at the path, and git on macOS may spell an accent in it another way.
+        return bool(self._done(("--literal-pathspecs", "ls-tree", "--full-tree", "-z",
+                                commit, "--", path), (0,), timeout_s=timeout_s).out)
 
     def file_count(self, commit: str) -> int:
         """How many files `commit` tracks: every entry of its tree and the trees under

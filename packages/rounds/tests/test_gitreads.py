@@ -274,3 +274,38 @@ def test_a_path_a_commit_holds_is_told_from_one_it_lacks_and_from_no_answer(
             Git(root).holds_at(commit, "src/a.txt")
     with pytest.raises(gitreads.GitError, match="gave no answer in 0 seconds"):
         git.holds_at(head, "src/a.txt", timeout_s=0)
+
+
+def test_a_path_whose_content_a_partial_clone_can_t_fetch_is_still_held(
+        git_repo, tmp_path):
+    head = git_repo.commit("src/a.txt")
+    git_repo.git("config", "uploadpack.allowFilter", "true")
+    clone = GitRepo(tmp_path / "partial")
+    git_repo.git("clone", "-q", "--no-checkout", "--filter=blob:none",
+                 git_repo.root.as_uri(), str(clone.root))
+    clone.git("remote", "set-url", "origin", (tmp_path / "gone").as_uri())
+    git = Git(clone.root)
+    with pytest.raises(gitreads.GitError):
+        git.text_at(head, "src/a.txt")
+
+    assert git.holds_at(head, "src/a.txt") and git.holds_at(head, "src")
+    assert not git.holds_at(head, "src/b.txt")
+
+
+def test_a_submodule_s_path_is_held_and_a_path_inside_it_is_not(git_repo):
+    git_repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},libs/sub")
+    git_repo.git("commit", "-q", "-m", "a submodule")
+    git = Git(git_repo.root)
+
+    assert git.holds_at(git_repo.rev(), "libs/sub")
+    assert not git.holds_at(git_repo.rev(), "libs/sub/a.txt")
+
+
+def test_a_path_is_looked_for_as_written_and_never_as_a_pattern(git_repo):
+    head = with_files(git_repo, git_repo.commit("src/a.txt"),
+                      {b":(glob)a": b"x\n", b"[b].txt": b"x\n", b"b.txt": b"x\n"})
+    git = Git(git_repo.root)
+
+    assert git.holds_at(head, ":(glob)a") and git.holds_at(head, "[b].txt")
+    for path in (":(glob)b*", ":/src", "*.txt", "src/*", ".", "src/../b.txt", "../b.txt"):
+        assert not git.holds_at(head, path), path
