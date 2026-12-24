@@ -749,7 +749,11 @@ the shell adds its own.
 
 The shell starts each module's page server on the first request for its page, as
 `python -P -m moxi_ui.loopback.serve <module>`, and reads every module's route table with
-`python -P -m moxi_ui.loopback.export <module>...`. Both run on loopback, ui's
+`python -P -m moxi_ui.loopback.export <module>...`. It knows the modules from `moxi
+modules --json`, which has 10 seconds a run, and 30 for each run until one has listed the
+modules: the first after a cold start can take 20 seconds on a loaded Windows machine.
+Until then, a request for a module's address answers 503 with `{"error": "listing",
+"module": <name>}` and `Retry-After: 2` rather than 404. Both run on loopback, ui's
 page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
@@ -768,6 +772,9 @@ place), except a fetch started by another module's script already in the page, s
 a Home row reading its own module on a timer: the check tells those apart by the call
 stack that started each fetch. A fetch from an element of another module that the
 component placed itself still counts.
+
+A test shell's start waits, up to its `start_timeout`, until the shell has listed its
+modules without an error, and raises `ShellError` with that error when it hasn't.
 
 `TestShell(kept=…)`, and the `kept` key of `ui_shell_options`, writes a doctor run to ui's
 `checks.json` before the shell starts, so Home's Health row and the Modules page read a run
