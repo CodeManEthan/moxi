@@ -73,7 +73,9 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
+from moxi_loadout import opencode_rules
 from moxi_loadout.manifest import USER, expand, expand_command
+from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row
 
 #: How long a harness CLI may take, in seconds.
@@ -81,9 +83,6 @@ CLI_SECONDS = 30.0
 _MISSING = object()
 #: The kinds whose entry is one member of a list (or a line of a text file).
 MEMBERS = ("permission", "instructions", "global-line")
-#: The kind of an entry in OpenCode's `permission`, and where its shell rules are.
-OPENCODE_RULE = "opencode-permission"
-BASH = ["permission", "bash"]
 #: Each permission list and its decision in the Codex and OpenCode forms.
 DECISIONS = {"allow": ("allow", "allow"), "ask": ("prompt", "ask"),
              "deny": ("forbidden", "deny")}
@@ -330,7 +329,7 @@ def _permissions(item, name, table, h) -> list[Entry]:
         for key, value in native.items():
             if key == BASH[-1]:
                 out += [Entry(item, h, path, OPENCODE_RULE, [*BASH, pattern], action)
-                        for pattern, action in _patterns(value).items()]
+                        for pattern, action in opencode_rules.patterns(value).items()]
             else:
                 out.append(Entry(item, h, path, OPENCODE_RULE, ["permission", key], value))
     return out
@@ -716,9 +715,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
     table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
-    records = _by_pattern(records)
+    records = opencode_rules.by_pattern(records)
     want, carried = wanted(manifest, loadout_dir, table, run, records)
-    want = _strictest_first(want)
+    want = opencode_rules.strictest_first(want)
     _open_bash(run, want, records)
     claims = {} if claims is None else claims
     for where in want + [r for r in records
@@ -988,24 +987,6 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
 
 # -- OpenCode's permission rules and their order ---------------------------------------------
 
-def _patterns(value) -> dict:
-    """A `bash` value as `{pattern: action}`: OpenCode reads one action as `"*"`'s."""
-    return value if isinstance(value, dict) else {"*": value}
-
-
-def _by_pattern(records: list) -> list:
-    """`records`, each of a whole `bash` table (as an older loadout kept an item's own)
-    made one record per pattern."""
-    out = []
-    for r in records:
-        if r.get("kind") == OPENCODE_RULE and r.get("key") == BASH:
-            out += [{**r, "key": [*BASH, pattern], "written": action}
-                    for pattern, action in _patterns(r.get("written")).items()]
-        else:
-            out.append(r)
-    return out
-
-
 def _open_bash(run: Run, want: list[Entry], records: list) -> None:
     """Read a `bash` that is one action as an object with that action under `"*"`, when it
     is an item's own: one loadout wrote, or the same as an item wants. The file keeps its
@@ -1019,25 +1000,6 @@ def _open_bash(run: Run, want: list[Entry], records: list) -> None:
         found = _MISSING if doc is None else _get(doc, OPENCODE_RULE, BASH)
         if isinstance(found, str) and value in (None, found):
             _set(doc, OPENCODE_RULE, BASH, {"*": found})
-
-
-def _strictness(value) -> int:
-    """0 for an allow, 2 for a deny, 1 for an ask or a table of several."""
-    actions = list(value.values()) if isinstance(value, dict) else [value]
-    return next((rank for rank, action in ((0, "allow"), (2, "deny"))
-                 if all(a == action for a in actions)), 1)
-
-
-def _strictest_first(want: list[Entry]) -> list[Entry]:
-    """`want` with the strictest entry first among those for one key of OpenCode's
-    `permission`, so that the entry which leads there is never the laxer one."""
-    first: dict[tuple, int] = {}
-    keyed = []
-    for i, e in enumerate(want):
-        rule = e.kind == OPENCODE_RULE
-        keyed.append((first.setdefault(e.location(), i) if rule else i,
-                      -_strictness(e.value) if rule else 0, i, e))
-    return [e for *_, e in sorted(keyed, key=lambda k: k[:3])]
 
 
 def _written_for_another(file, kind, key, found, records: list) -> bool:
@@ -1073,22 +1035,9 @@ def _own_rules(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
         else:
             continue
         if _get(doc, OPENCODE_RULE, key) == value and (
-                not prior or (_strictness(value) == 2 and key[-1] != "*")):
+                not prior or (opencode_rules.strictness(value) == 2 and key[-1] != "*")):
             out.add(tuple(key))
     return out
-
-
-def _ordered(node: dict, own: set) -> list:
-    """`node`'s keys in the order that holds, `own` the ones placed as loadout's."""
-    rest = [k for k in node if k not in own]
-    if "*" in own:
-        rest.insert(0, "*")
-    after = rest.index("*") + 1 if "*" in rest else 0
-    ranked: list[list] = [[], [], []]
-    for k in node:
-        if k in own and k != "*":
-            ranked[_strictness(node[k])].append(k)
-    return rest[:after] + ranked[0] + ranked[1] + rest[after:] + ranked[2]
 
 
 def _put_in_order(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
@@ -1101,7 +1050,7 @@ def _put_in_order(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
         if not isinstance(node, dict):
             continue
         mine = {k for k in node if (*path, k) in own}
-        order = _ordered(node, mine)
+        order = opencode_rules.ordered(node, mine)
         now = {k: i for i, k in enumerate(node)}
         then = {k: i for i, k in enumerate(order)}
         if now == then:
