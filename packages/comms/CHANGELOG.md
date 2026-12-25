@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- comms offers memory the caller's own name and the session behind a name in a small module
+  of their own, `moxi_comms.session_names`, through the extension group
+  `moxi.memory.session_names`, so memory can ask for them without loading the rest of
+  comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
+  memory with comms: `moxi install comms --with memory`.
 - The README and the reason for the missing Windows classifier no longer say that turns'
   Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
   Code sessions there, but mail into them isn't proved yet, so the status table still says

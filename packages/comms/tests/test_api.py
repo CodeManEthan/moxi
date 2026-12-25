@@ -13,6 +13,7 @@ verb's output for the same send.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -202,6 +203,19 @@ def test_load_finds_comms_and_its_api():
     assert not modules.load("comms", interface=14).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
+
+
+def test_a_comms_whose_api_does_not_import_is_broken(monkeypatch):
+    """A caller goes on without a comms that reads broken, so an API that can't be
+    imported is found by the load itself, not at the first use of a name."""
+    monkeypatch.setitem(sys.modules, "moxi_comms.api", None)
+    modules.reset()
+    try:
+        found = modules.load("comms", interface=2)
+    finally:
+        modules.reset()
+    assert found.state == modules.BROKEN and found.api is None
+    assert "importing its API module moxi_comms.api failed" in found.reason
 
 
 def test_interface_2_holds_its_names():
@@ -595,6 +609,29 @@ def test_loading_the_api_loads_no_launch_wrapper():
                           env=dict(os.environ), timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_the_entry_memory_reads_loads_none_of_the_rest_of_the_api():
+    """The caller's name, the session behind a name and their errors come through the
+    entry in memory's group without `moxi_comms.api` and what it loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "(entry,) = modules.extensions('moxi.memory.session_names', module='comms')\n"
+            "names = entry.load()\n"
+            "assert names.caller_identity({}) is None\n"
+            "try:\n"
+            "    names.session_of('nobody')\n"
+            "except names.DaemonOffline:\n"
+            "    pass\n"
+            "print(sorted(n for n in sys.modules if n.startswith('moxi_comms.')))\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = set(ast.literal_eval(done.stdout))
+    assert "moxi_comms.session_names" in loaded
+    assert not loaded & {f"moxi_comms.{name}" for name in (
+        "adapters", "api", "cache", "checks", "config", "directory", "grants", "mcp",
+        "record", "ring", "sending", "store", "teller")}, loaded
 
 
 def test_api_tokens_holds_the_store_calls():

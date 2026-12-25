@@ -55,6 +55,9 @@ OPTIONAL = {
                "off and a ring carries only Moxi's notice, with no names.",
     "services": "One list of every daemon and timer: with it, a doctor row whose cure is a "
                 "restart of comms' daemon names `moxi services restart comms/daemon`.",
+    "memory": "Past sessions by comms name: memory keeps which name each session ran "
+              "under, so an agent's list of its own past sessions follows its name from "
+              "one session to the next.",
 }
 GATED = {"moxi-comms-codex": "codex"}
 #: Each variable of comms' prefix it reads outside moxi.paths and moxi.config, and why.
