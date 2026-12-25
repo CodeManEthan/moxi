@@ -630,13 +630,85 @@ def test_no_allow_goes_into_the_persons_bash_under_their_wildcard_deny(lo, there
 
 def test_an_ask_already_under_the_persons_wildcard_deny_stays(lo):
     older({"a": {"git push *": "ask"}})
-    have({"ba*": "deny", "bash": {"git *": "allow", "git push *": "ask"}})
+    have({"ba*": "deny", "bash": {ORIGIN: "allow", "git push *": "ask"}})
     items(lo, a=rule("ask", "git push"))
     assert states(install.install()) == {("a", "blocked")}
     assert decides("git push") == "ask"
     have({**permission(), "*h": "allow"})
     [note] = named(install.install())
     assert '"git push *": "ask"' in note and 'your "*h": "allow"' in note
+
+
+PUSH, ORIGIN = ("ask", "git push"), "git push origin *"
+
+
+@pytest.mark.parametrize("wide", ["ba*", "*h"])
+@pytest.mark.parametrize("limit, mine, listed, gives", [
+    ("deny", {"*": "allow"}, PUSH, {"git push x": "ask", "ls": "allow"}),
+    ("deny", {"git *": "allow"}, PUSH, {"git push": "ask", "git x": "allow", "ls": "deny"}),
+    ("deny", {"*push*": "allow"}, PUSH, {"git push": "ask", "git": "deny"}),
+    ("deny", {"git *": "allow"}, ("allow", "git status"), {"git status": "allow", "ls": "deny"}),
+    ("deny", {"git *": "ask"}, ("allow", "git status"), {"git status": "ask", "ls": "deny"}),
+    ("ask", {"*": "ask"}, ("allow", "ls"), {"ls": "allow", "rm": "ask"}),
+    ("ask", {"?s *": "allow"}, ("allow", "ls"), {"ls x": "allow", "rm": "ask"})])
+def test_a_rule_the_persons_own_entry_covers_is_written_after_their_wildcard(
+        lo, wide, limit, mine, listed, gives):
+    have({wide: limit, "bash": mine})
+    items(lo, a=rule(*listed))
+    out = install.install()
+    ok(out)
+    assert {c: decides(c) for c in gives} == gives and not named(out)
+    assert dict(bash()) == {**mine, f"{listed[1]} *": listed[0]}
+    assert list(permission()) == [wide, "bash"]
+    ok(install.status())
+    items(lo, "none", none="")
+    ok(install.install())
+    assert permission() == {wide: limit, "bash": mine}
+
+
+@pytest.mark.parametrize("wide", ["ba*", "*h"])
+@pytest.mark.parametrize("limit, mine, listed, command", [
+    ("deny", {ORIGIN: "allow"}, PUSH, "git push"), ("deny", {"ls *": "allow"}, PUSH, "git push"),
+    ("deny", {ORIGIN: "allow", "git push": "allow"}, PUSH, "git push x"),
+    ("ask", {"ls -l *": "allow"}, ("allow", "ls"), "ls")])
+def test_a_rule_the_persons_entries_cover_in_part_waits_until_they_write_it(
+        lo, wide, limit, mine, listed, command):
+    have({wide: limit, "bash": mine})
+    items(lo, a=rule(*listed))
+    out = install.install()
+    waits_for(out, "a", f'your "{wide}": "{limit}"')
+    assert permission() == {wide: limit, "bash": mine} and decides(command) == limit
+    assert "write it into your bash yourself" in out.rows[0].reason
+    have({wide: limit, "bash": {f"{listed[1]} *": listed[0], **mine}})
+    ok(install.install())
+    ok(install.status())
+    assert decides(command) == listed[0]
+
+
+@pytest.mark.parametrize("last, state", [
+    ({"*h": "allow"}, "ok"), ({"*": "ask"}, "ok"), ({"*h": {"git *": "ask"}}, "ok"),
+    ({"web*": "allow"}, "blocked"), ({"*h": {"git push x": "ask"}}, "blocked")])
+def test_a_wildcard_that_a_later_one_of_the_persons_decides_over_holds_nothing_back(
+        lo, last, state):
+    mine = {"ba*": "deny", "bash": {"ls *": "allow"}, **last}
+    have(mine)
+    was = decides("git push")
+    items(lo, a=rule(*PUSH))
+    out = install.install()
+    assert states(out) == {("a", state)} and decides("git push") == was
+    assert len(named(out)) == (last == {"*h": "allow"})
+    assert (permission() == mine) == (state == "blocked")
+
+
+@pytest.mark.parametrize("star", ["a", "b"])
+def test_an_items_own_star_covers_nothing_for_the_person(lo, star):
+    mine = {"ba*": "deny", "bash": {"ls *": "allow"}}
+    have(mine)
+    text = {"a": rule(*PUSH), "b": ""}
+    text[star] += native('bash = { "*" = "allow" }')
+    items(lo, **text)
+    assert install.install().code == 3
+    assert permission() == mine and decides("git push") == "deny"
 
 
 # -- an allow and a limit that need `bash` on different sides of a wildcard --------------------------------
@@ -776,6 +848,16 @@ def test_a_wildcard_a_scoped_install_adds_overrules_no_deny_that_stands(lo):
     ("ab", "?", False), ("curl *", "wget *", False), ("a\\b *", "a/b c", True)])
 def test_two_patterns_overlap_when_some_text_matches_both(one, other, meets):
     assert opencode_rules.overlap(one, other) is opencode_rules.overlap(other, one) is meets
+
+
+@pytest.mark.parametrize("one, other, surely", [
+    ("*", "git *", True), ("git *", "git push *", True), ("git *", "git", True),
+    ("git *", "git *", True), ("git", "git *", False), ("git push *", "git *", False),
+    ("*push*", "git push *", True), ("*push *", "git push *", True), ("g?t *", "git *", True),
+    ("git *", "g?t *", False), ("g?t", "g*t", False), ("git*", "git *", True),
+    ("git *", "git*", False), ("a/*", "a\\b *", True), ("", "*", False), ("*", "", True)])
+def test_a_pattern_covers_another_when_it_matches_all_the_other_does(one, other, surely):
+    assert opencode_rules.covers(one, other) is surely
 
 
 # -- what a preview shows ------------------------------------------------------------------------------
@@ -980,6 +1062,26 @@ def every_limit_can_hold(found: dict, own: set) -> bool:
                for o in orders)
 
 
+def lifts_a_limit(found: dict, own: set, pattern: str, action: str) -> bool:
+    """Whether the rule `pattern` for `bash`, put back into `found` wherever in `bash`, lifts
+    a limit above `bash` that decides over a call. Of loadout's own rules only the wildcards
+    above `bash` count. What stands after `bash` counts where `bash` is the person's: one of
+    loadout's own could stand elsewhere."""
+    keys = [k for k in found if k != "bash"]
+    position = list(found).index("bash") if "bash" in found else len(keys)
+    shell = [(p, a) for p, a in found.get("bash", {}).items()
+             if ("permission", "bash", p) not in own]
+    above = {k: found[k] for k in keys[:position]}
+    later = {k: found[k] for k in keys[position:] if shell and ("permission", k) not in own}
+
+    def lifts(rules: list) -> bool:
+        old, new = ({**above, "bash": dict(x), **later} for x in (shell, rules))
+        return any(ruling(old, *c)[0] in above and limit_at(old, *c) > rank_at(new, *c)
+                   for c in CALLS if ruling(old, *c) is not None)
+
+    return all(lifts([*shell[:i], (pattern, action), *shell[i:]]) for i in range(len(shell) + 1))
+
+
 def install_and_judge(scope) -> None:
     """Install, and hold the outcome against OpenCode's own reading of the file."""
     before, was = permission() if path().exists() else {}, records()
@@ -1020,6 +1122,11 @@ def install_and_judge(scope) -> None:
             base = limit is not None and limit[:2] == ("bash", "*") and new[0] == "bash"
             if limit is not None and not base and rank < ACTIONS.index(limit[2]):
                 assert is_named(limit, text), (tool, command, limit, new)
+    for a in entries.plan(manifest.load(machine.source), machine.source, ledger.read(),
+                          scope=scope).actions:
+        if a.entry is not None and "stands above bash" in (a.reason or ""):
+            assert lifts_a_limit(after, set(written()), a.entry.key[-1], a.entry.value), (
+                a.entry.key, a.entry.value, before, after)
     now, copies = path().read_bytes() if path().exists() else b"", backups()
     install.install(scope)
     assert (path().read_bytes() if path().exists() else b"", backups()) == (now, copies)

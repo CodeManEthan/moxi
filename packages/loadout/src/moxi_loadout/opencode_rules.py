@@ -117,6 +117,30 @@ def _meet(one: str, other: str) -> bool:
     return False
 
 
+def covers(one: str, other: str) -> bool:
+    """Whether every text that matches `other` surely matches `one` too, read as `overlap`
+    reads them. Two ways to write one pattern, such as `*?` and `?*`, can answer no."""
+    ends = [[p, p[:-2]] if p.endswith(" *") else [p] for p in map(_folded, (one, other))]
+    return all(any(_contains(a, b) for a in ends[0]) for b in ends[1])
+
+
+def _contains(one: str, other: str) -> bool:
+    todo, seen = [(0, 0)], set()
+    while todo:
+        i, j = pair = todo.pop()
+        if pair in seen:
+            continue
+        seen.add(pair)
+        a, b = one[i:i + 1], other[j:j + 1]
+        if not a and not b:
+            return True
+        if a == "*":   # it ends here, or takes one more of the other, a star of its too
+            todo += [(i + 1, j), (i, j + 1)] if b else [(i + 1, j)]
+        elif a and b and (a == b or (a == "?" and b != "*")):
+            todo.append((i + 1, j + 1))
+    return False
+
+
 def undoes(later: Rule, earlier: Rule) -> bool:
     """Whether `later` lifts a limit `earlier` sets. `"*"` sets none: it is the base that
     the other rules are exceptions to, in `permission` and in `bash`."""
@@ -203,10 +227,12 @@ def held_back(permission: dict, own: set, free: set) -> dict[tuple, Rule]:
     """The rules in `bash` that aren't to be written, each with the limit it would lift.
     `own` are the keys of loadout's rules, `free` those of them that may be left out.
 
-    One is a rule in a `bash` of the person's that stands after a wildcard of theirs for
-    `bash`. The other is an allow without which a limit of loadout's holds: a wildcard for
-    `bash` is a limit on one side of it and overrules the denies in it on the other, so
-    where an allow and a deny in `bash` want different sides, the deny has its way."""
+    One is a rule in a `bash` of the person's that stands after a wildcard for `bash`.
+    Where one entry of theirs, in `bash` or after it, covers all it matches, the wildcard
+    decides none of that already, so the rule lifts nothing and is written. The other is an
+    allow without which a limit of loadout's holds: a wildcard for `bash` is a limit on one
+    side of it and overrules the denies in it on the other, so where an allow and a deny in
+    `bash` want different sides, the deny has its way."""
     shell = permission.get(BASH[-1])
     if not isinstance(shell, dict):
         return {}
@@ -215,16 +241,18 @@ def held_back(permission: dict, own: set, free: set) -> dict[tuple, Rule]:
         k: a for k, a in shell.items() if k not in allows}}, own)
     lost = [{(rule, r) for rule, later in overruled(p, own) for r in later}
             for p in (_arranged(permission, own), without)]
-    if loadouts_bash(permission, own) and lost[0] <= lost[1]:
+    placed = loadouts_bash(permission, own)
+    if placed and lost[0] <= lost[1]:
         return {}
-    before = []
-    for tool, value in without.items():
-        if tool == BASH[-1]:
-            break
-        before += rules({tool: value})
+    position = list(without).index(BASH[-1])
+    before = rules(dict(list(without.items())[:position]))
+    # What the person has that decides after those over every command it matches.
+    theirs = [] if placed else [r for r in rules(dict(list(without.items())[position:]))
+                                if r.key not in own and covers(r.tool, BASH[-1])]
     found = {}
     for rule in rules({BASH[-1]: shell}):
-        if rule.key in own & free:
+        if rule.key in own & free and not any(
+                covers(r.pattern, rule.pattern) for r in theirs):
             limit = _lifts(rule, before, own)
             if limit is not None and (rule.rank == 0 or limit.key not in own):
                 found[rule.key] = limit

@@ -43,9 +43,11 @@ command. A `bash` loadout adds goes before the user's ask or deny whose wildcard
 `bash` and that a rule in it would lift. The user's entries stay as they are and in their
 order, one an item lists too. A rule of loadout's in another place reads `stale`. In a
 `bash` of the user's that stands after such a wildcard of theirs, a laxer rule isn't written
-and its item reads `blocked`; so does an allow that would put a `bash` of loadout's where a
-wildcard overrules a deny or ask in it, or that would lift a wildcard of loadout's own
-(`opencode_rules.held_back`). A rule that a later, laxer one overrules is named in a note.
+and its item reads `blocked`, unless one entry of theirs, there or later, covers all it
+matches and so decides over the wildcard already. An allow that would put a `bash` of
+loadout's where a wildcard overrules a deny or ask in it, or that would lift a wildcard of
+loadout's own, reads `blocked` too (`opencode_rules.held_back`). A rule that a later, laxer
+one overrules is named in a note.
 An item's own `bash` table is one entry per pattern, so it goes in the same order beside
 other items' rules. Of two items' rules for one key the stricter leads. Writing a rule
 ends every other record of its key that says otherwise, so loadout takes a rule for its own
@@ -1089,16 +1091,17 @@ def _check_order(run: Run, scope) -> None:
         held = opencode_rules.held_back(permission, own, _free_rules(run, file, scope))
         placed = opencode_rules.loadouts_bash(permission, own)
         for key, limit in held.items():
+            there = _get(doc, OPENCODE_RULE, list(key))
             if limit.key in own:
                 above, way = limit.text, "one of the two has to go from its item"
-            elif placed:
+            elif placed or there not in (_MISSING, "allow"):
                 above, way = f"your {limit.text}", "take yours out to have this one"
             else:
-                above, way = f"your {limit.text}", "move yours below bash, or take it out"
+                above = f"your {limit.text}"
+                way = "write it into your bash yourself to have it, or take yours out"
             _hold_back(run, doc, file, list(key), (
                 f"{above} stands above bash, and OpenCode goes by the last rule that matches, "
                 f"so this rule would lift it; {way}"))
-            there = _get(doc, OPENCODE_RULE, list(key))
             if there in (_MISSING, "allow"):
                 _delete(then, OPENCODE_RULE, list(key))
             else:   # an ask or deny there stays
