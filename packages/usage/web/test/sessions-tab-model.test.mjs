@@ -181,7 +181,7 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
                    ["Session", "Project", "Started", "Requests", "Context", "Cost", "Cache", "To resume"]);
   assert.equal(run.rows[0].name, "builder");
   assert.equal(run.rows[0].cache, "warm 56 m more");
-  assert.equal(run.rows[0].resume.text, "warm, no cost");
+  assert.equal(run.rows[0].resume.text, "no cost", "the Cache cell beside it says warm");
 });
 
 test("a row's context bar ticks at each of the session's marks, with past 2× naming the highest passed", () => {

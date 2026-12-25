@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 
 import {
-  cacheState, cacheWords, clockOf, coldAt, isCold, lengthWords, NO_PRICE, parseClocks, resumeCell, resumeOf, timed, WARM_NO_COST,
+  cacheState, cacheWords, clockOf, coldAt, isCold, lengthWords, NO_COST, NO_PRICE, parseClocks, resumeCell, resumeOf, timed,
 } from "../src/cache-model.ts";
 
 const NOW = 1_800_000_000;
@@ -72,7 +72,8 @@ test("To resume: the resume's dollars once cold, no price with why, warm with no
   const cold = { cold: true, at: NOW - 60, estimated: false };
   assert.deepEqual(resumeCell(cold, priced), { text: "$3.25", title: "The context written again at the 1-hour cache-write price of opus" });
   assert.deepEqual(resumeCell(cold, unpriced), { text: NO_PRICE, title: "the newest request names no model" });
-  assert.deepEqual(resumeCell({ cold: false, at: NOW + 60, estimated: false }, priced), { text: WARM_NO_COST, title: null });
+  assert.deepEqual(resumeCell({ cold: false, at: NOW + 60, estimated: false }, priced), { text: "no cost", title: null });
+  assert.equal(NO_COST, "no cost");
   assert.equal(resumeCell(null, priced), null);
   assert.equal(resumeCell(cold, resumeOf({ tokens: 1, window: null })), null);
   assert.equal(resumeOf(null), null);

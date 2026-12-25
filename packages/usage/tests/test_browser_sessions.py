@@ -539,13 +539,14 @@ def test_from_1280_px_a_row_is_one_line_and_the_table_does_not_scroll_sideways(c
     resume too where cache is installed, each row's cells hold one line, and the table
     needs no sideways scroll. `cached` holds the widest times, `today 11:xx AM` beside
     `yesterday 10:xx AM` on the 12-hour clock; an unpriced row draws no cost meter, and warm
-    cache reads `warm N m more`."""
+    cache reads `warm N m more`, with `no cost` beside it under To resume."""
     page = ui_contexts(cached, viewport={"width": width, "height": 900}).pages[0]
     _panel, tab = sessions(page)
     expect(tab.locator(".moxi-box table.moxi-table[data-table=sessions-tab]")).to_have_count(1)
     columns = ["session", "project", "started", "active", "requests", "output", "context", "cost"]
     if has_cache():
         expect(rows_of(tab).first.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm \d+ m more$"))
+        expect(rows_of(tab).first.locator("td[data-col=resume]")).to_have_text("no cost")
         expect(rows_of(tab).nth(1).locator("td[data-col=cache]")).to_have_text("cold 1 h")
         columns += ["cache", "resume"]
     heads = table_of(tab).locator("thead th")

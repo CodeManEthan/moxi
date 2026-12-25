@@ -1663,10 +1663,11 @@ in heavy words past 2×, with no warning colour) and Cost (a bar); Running now l
 Active and Output.
 Where the cache module is
 installed, two more: Cache (`warm 56 m more`, `cold 9 h`) and To resume, what a cold
-resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
-it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
-a box of their own, in the kit's table look, that draws only those in view; from 1280 px a
-row is one line, and on a phone the columns it has no room for are left out. With no
+resume would pay to write the context to the cache again (`$3.25`, `no cost` while it is
+warm, as Cache says beside it). A header sorts by it, highest first, and again the other
+way. The rows sit in a box of their own, in the kit's table look, that draws only those
+in view; from 1280 px a row is one line, and on a phone the columns it has no room for are
+left out. With no
 session to list the box gives way to `No session here.` They are read 500 at a time: the
 next 500 are read as you scroll near the end of those read, or on `Load more` under the
 box. A row opens its
