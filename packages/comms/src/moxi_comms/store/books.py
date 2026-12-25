@@ -357,7 +357,12 @@ class Books:
     def routed_through(self) -> int | None:
         """The highest message id routed, or None when nothing has been."""
         with self._lock:
-            return routed_through(self._conn)
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                                     (META_ROUTED_THROUGH,)).fetchone()
+        try:
+            return None if row is None else int(row[0])
+        except (TypeError, ValueError):
+            return None
 
     def on_routed(self, message_id) -> None:
         """A message was routed: the high mark rises to it, and never falls."""
@@ -1071,17 +1076,6 @@ def read_archive_skipped(*, path=None, env=None) -> tuple[int, int] | None:
         return None
     finally:
         conn.close()
-
-
-def routed_through(conn) -> int | None:
-    """The highest message id routed, or None when nothing has been, read on `conn`, any
-    connection to comms.db."""
-    row = conn.execute("SELECT value FROM meta WHERE key = ?",
-                       (META_ROUTED_THROUGH,)).fetchone()
-    try:
-        return None if row is None else int(row[0])
-    except (TypeError, ValueError):
-        return None
 
 
 def dropped_by_message(conn, ids) -> dict[str, dict[str, str]]:

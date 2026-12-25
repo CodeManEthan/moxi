@@ -513,13 +513,30 @@ def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools
         unbound = send(tools, ["later-one"], "waits", new_name=True)
         unbound = unbound.structured_content["message_id"]
         bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
-        assert rig.daemon.books.routed_through() < int(unbound)
+        assert rig.daemon.routed_to() < int(unbound)
         assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
     finally:
         let_go.set()
     assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
     assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
     assert state_of(tools, first) == "delivered"
+
+
+def test_a_message_handed_over_above_a_held_mark_reads_as_delivered(rig, planner,
+                                                                    reviewer, tools):
+    """The stored mark stays below a message that wasn't routed, until a rescan. A later
+    message is routed all the same."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(first),
+                      LIVE_S)
+    rig.daemon._hold_routed()
+    later = send(tools, ["reviewer"], "later").structured_content["message_id"]
+    unbound = send(tools, ["later-one"], "waits", new_name=True)
+    unbound = unbound.structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, later) == "delivered", LIVE_S)
+    assert wait_until(lambda: rig.daemon.routed_to() >= int(unbound), LIVE_S)
+    assert rig.daemon.books.routed_through() < int(later), "the mark is held"
+    assert state_of(tools, unbound) == "waiting"
 
 
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):

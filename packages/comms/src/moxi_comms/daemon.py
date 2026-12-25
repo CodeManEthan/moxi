@@ -538,6 +538,9 @@ class Daemon:
         #: boot, too) still finds it. `_skips` counts every such skip, so a rescan knows
         #: whether the block skipped anything while it ran. Both under `_lock`.
         self._unrouted: int | None = None
+        #: How far routing has come in this process. The stored mark can stand lower,
+        #: held below a message that `block` or a failed rescan kept back.
+        self._routed_to = 0
         self._skips = 0
         #: Set under `_lock` by `stop()` before anything closes. From then on a register
         #: is answered with a close.
@@ -3431,10 +3434,18 @@ class Daemon:
             if self._unrouted is None or through + 1 < self._unrouted:
                 self._unrouted = through + 1
 
+    def routed_to(self) -> int:
+        """The highest message id routing is done with, 0 when it has done none: a
+        message above it was given to nobody yet, and no queue has a row for it."""
+        stored = self.books.routed_through() if self.books.is_open else None
+        with self._lock:
+            return max(self._routed_to, stored or 0)
+
     def _raise_routed(self, through: int) -> None:
         """Raise the routed mark to `through`, but never to or past a message the block
         kept from routing: a rescan must still find that one."""
         with self._lock:
+            self._routed_to = max(self._routed_to, through)
             hold = self._unrouted
         if hold is not None:
             through = min(through, hold - 1)
