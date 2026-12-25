@@ -383,6 +383,48 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shel
     ui_render(page, module="comms")
 
 
+#: A row's cells that carry a label and show something: each one's label, and what its
+#: `::before` draws.
+CELL_LABELS = """(row) => [...row.querySelectorAll(':scope > [role="cell"][data-label]')]
+  .filter((cell) => cell.checkVisibility() && cell.textContent.trim() !== "")
+  .map((cell) => [cell.dataset.label, getComputedStyle(cell, "::before").content])"""
+
+
+def test_the_roster_drops_where_under_960_px_and_is_a_card_at_390_px(page_shell, rig, ui_contexts):
+    rig.shim(**PLANNER)
+    rig.shim(**REVIEWER)
+    bound(rig, P, R)
+    ask_him(rig, "critic", "Which branch?")
+    shell = page_shell()
+    roster_kit.current(shell, holding([P, R]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    table = root.get_by_role("table", name="Agents")
+    labels = table.locator(".moxi-labels")
+    where_label = labels.locator(".c-where")
+    critic = agent(root, "critic")
+    expect(critic.locator(".c-fact .moxi-need")).to_have_text("waiting for your reply")
+    expect(where_label).to_be_visible()
+    assert {content for _, content in critic.evaluate(CELL_LABELS)} == {"none"}
+    # The table's box is narrower than 960 px: Where goes from the labels and every row.
+    page.set_viewport_size({"width": 900, "height": 900})
+    expect(where_label).to_be_hidden()
+    expect(labels).to_be_visible()
+    for one in table.locator("moxi-ui-row").all():
+        expect(one.locator(".c-where")).to_be_hidden()
+    # At 390 px the column labels go; each cell that shows something says its own label first.
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(labels).to_be_hidden()
+    shown = critic.evaluate(CELL_LABELS)
+    assert [label for label, _ in shown] == ["State", "Mail and cache"], shown
+    assert all(content == f'"{label}"' for label, content in shown), shown
+    # Stacked: the state under the name, its acts under the state.
+    name, state, acts = (critic.locator(cls).bounding_box() for cls in (".c-name", ".c-state", ".c-acts"))
+    assert state["y"] >= name["y"] + name["height"] - 1, (name, state)
+    assert acts["y"] >= state["y"] + state["height"] - 1, (state, acts)
+    expect(critic.get_by_role("button", name="Reply")).to_be_visible()
+
+
 # --- M1: who can I message, and in which session ------------------------------------------------
 
 @needs_launcher

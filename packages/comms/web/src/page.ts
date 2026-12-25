@@ -137,7 +137,6 @@ const STYLES = css`
   .moxi-box > .grps { margin-top: 0; border-top: 0; }
   .moxi-box > .grps > .grp:last-child { border-bottom: 0; }
   .moxi-box > .grps .grp { padding: 5px 12px; }
-  .moxi-box > .down { padding: 9px 12px; }
   .notices { display: grid; gap: 8px; }
   .notices ul { margin: 0; padding: 0 0 0 18px; }
   .notices li { overflow-wrap: anywhere; }

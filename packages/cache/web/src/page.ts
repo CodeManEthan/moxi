@@ -1,11 +1,11 @@
 // <moxi-cache-page route="...">: cache's panel, in the kit's frame. Under the shell's top
 // line, from top to bottom: the title `Cache` over a line of the counts; the Watcher's box
 // when the watcher is not reading or cannot list an account's sessions; the section
-// `Sessions`, one boxed table whose groups `N warm` and `N cold` are heading rows over their
-// rows, a plain mark before each state, and the heading row for the sessions with no clock
-// time, which shows and hides their rows; the empty state in that box where the page has
-// it; the foot, `Last reading <time>` and `Cache settings`; then the page's last lines, one for
-// each read that failed.
+// `Sessions`, drawn while it has a row or the empty state, one boxed table whose groups
+// `N warm` and `N cold` are heading rows over their rows, a plain mark before each state,
+// and the heading row for the sessions with no clock time, which shows and hides their
+// rows; the empty state in that box where the page has it; the foot, `Last reading <time>`
+// and `Cache settings`; then the page's last lines, one for each read that failed.
 //
 // It places what the page's model (`model.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
@@ -46,7 +46,7 @@ import type { KeepWarms, Launched } from "./launched.ts";
 import {
   Arrivals, COPIED, COPIED_MS, COPY, COPY_ID, commandParts, countsOf, factText, keep, keyOf, ModelReads, NAMES_EVERY_MS,
   NamesFeed, namesBy, openedModel, pageModel, parsePageClocks, rowMark, SESSION_LABEL, SESSIONS_LINK, sessionPath,
-  SETTINGS_LINK, SETTINGS_ROUTE, timed, todayOf, WAITING_MS, WATCHER_LABEL,
+  sessionsShown, SETTINGS_LINK, SETTINGS_ROUTE, timed, todayOf, WAITING_MS, WATCHER_LABEL,
 } from "./model.ts";
 import type {
   GroupModel, Kept, LastLine, Others, PageClocks, PageModel, RowModel, UntimedModel, WatcherRow,
@@ -338,7 +338,7 @@ export class CachePage extends LitElement {
     return html`<div class="moxi-page">
       ${title}
       ${page.watcher !== null ? this.#watcher(page.watcher) : nothing}
-      <section class="moxi-section" data-part="groups" aria-labelledby="sessions-head">
+      ${sessionsShown(page) ? html`<section class="moxi-section" data-part="groups" aria-labelledby="sessions-head">
         <div class="moxi-section-head"><h2 id="sessions-head"><moxi-ui-icon name="cache"></moxi-ui-icon>Sessions</h2>${
           count > 0 ? html`<span class="moxi-chip moxi-count">${count}</span>` : nothing}</div>
         <div class="moxi-box">${this.#sentences(page.sentences)}${table ? html`<div class="moxi-table clocks" role="table"
@@ -348,7 +348,7 @@ export class CachePage extends LitElement {
           class="moxi-visually-hidden">Open</span></div></div>
           ${repeat(page.groups, (group) => group.kind, (group) => this.#group(group))}
           ${page.untimed !== null ? this.#untimed(page.untimed) : nothing}</div>` : nothing}</div>
-      </section>
+      </section>` : nothing}
       ${page.foot !== null ? html`<div class="cfoot" data-part="foot"><span data-line="reading">${page.foot.reading ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>` : nothing}
       ${this.#last(page.last)}</div>`;

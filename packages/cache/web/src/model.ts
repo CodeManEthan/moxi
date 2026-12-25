@@ -897,6 +897,13 @@ export interface Count {
   words: string;
 }
 
+/** Whether the page draws its `Sessions` section: while it has a group, the line of the
+ * sessions with no clock time, or the empty state's sentences. A Watcher with none of them
+ * stands alone. */
+export function sessionsShown(page: PageModel): boolean {
+  return page.groups.length > 0 || page.untimed !== null || page.sentences.length > 0;
+}
+
 /** The summary line's counts, from the clocks answer: warm, cold, and those with no cache
  * reading, each only when some are. */
 export function countsOf(page: PageModel): Count[] {

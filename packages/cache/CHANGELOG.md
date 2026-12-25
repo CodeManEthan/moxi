@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Watcher that is stopped or not reading, with no session to list, stands alone on the
+  Cache page: no `Sessions` heading over an empty box.
 - The Cache page takes the kit's look: a title over a line of counts, the sessions as one
   boxed table grouped warm and cold with a status mark before each state and a chevron
   that opens a row in place, the empty state inside the table's box, and the Watcher in a
