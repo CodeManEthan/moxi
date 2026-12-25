@@ -12,7 +12,10 @@ rounds that are open no longer, each with how it ended and when, and for a dropp
 one by whom and on what pointer. An open round also has the stages that have read
 ready with nobody on them for its project's `ready_notice_days`, from the record of
 the notice pass's last pass, less any its index summary knows to be on hold or to
-have a build open or finished. A round whose
+have a build open or finished; each open build that is not plain, with its level in
+`levels.words` (one at the level that never runs is in the data and left out of the
+line, which says it on hold); and each kind a standing ruling of the round opens.
+Both are read from the index (`index.LEVEL`), so no log is read for them. A round whose
 log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
@@ -64,9 +67,9 @@ from datetime import datetime
 
 from moxi import store, times
 
-from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
-               notices, on_hold, open_builds, questions, small_fixes, steps, switches,
-               waits)
+from . import (builds, checking, decisions, export, flows, folders, index, leads, levels,
+               log, notices, on_hold, open_builds, questions, small_fixes, steps,
+               switches, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -104,7 +107,7 @@ def _parked(summary: index.Summary, project: Project) -> int:
 #: summary and its project. A count that can't be known is None.
 COUNTS: tuple[tuple[str, str, Callable[[index.Summary, Project], int | None]], ...] = (
     ("open", "open questions", _open),
-    ("parked", "parked", _parked))
+    ("parked", "parked questions", _parked))
 
 
 def _step(summary: index.Summary, project: Project,
@@ -197,6 +200,12 @@ class Round:
     #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
     #: past the small fixes' list; None for any other.
     broken: Mapping | None = None
+    #: Each open build of it that is not plain (`levels.is_plain`), in the plan's
+    #: order, as `{"stage", "level", "kind", "rank", "old_urgent"}`, with `runs` as its
+    #: level's `as_set` says.
+    levels: tuple[Mapping, ...] = ()
+    #: Each kind a standing ruling of the round opens.
+    kinds_ruled: tuple[str, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -213,6 +222,10 @@ class Round:
                 "ready_stages": [dict(one) for one in self.ready_stages],
                 "on_hold": [dict(one) for one in self.on_hold],
                 "broken": None if self.broken is None else dict(self.broken),
+                "levels": [{key: one[key] for key in
+                            ("stage", "level", "kind", "rank", "old_urgent")}
+                           for one in self.levels],
+                "kinds_ruled": list(self.kinds_ruled),
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -306,6 +319,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                             summary.name, now=now, settings=one.settings,
                             folded=stall_record() if stalls_on else None)),
                     on_hold=() if ended else on_hold.listed(summary, own_log),
+                    levels=() if ended else _levels(summary),
+                    kinds_ruled=() if ended else _kinds_ruled(summary),
                     broken=next((dict(item.body)
                                  for item in summary.of(index.BROKEN)), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
@@ -319,6 +334,36 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                   unreadable=tuple(one.unreadable.reason for one in found
                                    if one.unreadable is not None),
                   unplaced=unplaced)
+
+
+def _levels(summary: index.Summary) -> tuple[dict, ...]:
+    """The round's open builds that are not plain, from its index summary, in the plan's
+    order, each as `{"stage", "level", "kind", "rank", "old_urgent", "runs"}`."""
+    found = {item.id: item.body for item in summary.of(index.LEVEL)
+             if not item.id.startswith(levels.KIND_RULED)}
+    order = [*(item.id for item in summary.of(index.STAGE) if item.id in found),
+             *found]
+    return tuple({"stage": stage, **found[stage]} for stage in dict.fromkeys(order))
+
+
+def _kinds_ruled(summary: index.Summary) -> tuple[str, ...]:
+    """Each kind a standing ruling of the round opens, from its index summary."""
+    return tuple(item.id[len(levels.KIND_RULED):] for item in summary.of(index.LEVEL)
+                 if item.id.startswith(levels.KIND_RULED))
+
+
+def levels_said(one: Round) -> str:
+    """The levels and the kinds ruled of a round's line: `   levels: B2 critical (kind
+    red-main), B3 urgent (marked before levels)` with each open build that is not plain,
+    less those at the level that never runs, then `   kind ruled: ruled`; nothing with
+    neither."""
+    named = [f"{row['stage']} " + levels.words(row["level"], row["kind"], row["rank"],
+                                               old_urgent=row["old_urgent"])
+             for row in one.levels if row.get("runs") != on_hold.NEVER]
+    said = "" if not named else f"   levels: {', '.join(named)}"
+    if one.kinds_ruled:
+        said += f"   kind ruled: {', '.join(one.kinds_ruled)}"
+    return said
 
 
 def led_by(listed: Rounds, lead: str) -> Rounds:
@@ -382,6 +427,7 @@ def rounds_as_text(listing: Rounds) -> str:
         if one.ready_stages:
             held += "   " + ", ".join(_ready_said(row, listing.computed)
                                       for row in one.ready_stages)
+        held += levels_said(one)
         waits = ("" if not one.on_hold
                  else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
         broken = small_fixes.broken_line(one.broken)
@@ -1045,7 +1091,7 @@ def _error(error: RoundsError) -> dict:
 
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
-           "led_by", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
+           "led_by", "levels_said", "rounds_as_text", "Kind", "ASKS_ANSWER", "ASKS_MARK", "ASKS_STEP", "SwitchRow", "switch_asks",
            "operator_owes",
            "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
            "waiting_as_text", "COUNTED", "counted_rows", "Summary", "summary", "summary_as_text",
