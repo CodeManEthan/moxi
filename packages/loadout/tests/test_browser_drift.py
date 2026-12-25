@@ -6,7 +6,7 @@ view, and the 360 px width check.
 
 The loadout folder, its manifest and every `moxi` command here use the shell's own
 environment, so loadout's config, ledger and every harness file are under the shell's
-home. The shell has a fake `claude` and `codex` first on its `PATH`, which fail if run (no
+home. The shell has the harness stand-ins first on its `PATH`, which fail if run (no
 item here needs them), and a global git config of the test's own with no system config.
 """
 
@@ -18,8 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import loadout_kit
 import pytest
-from moxi_dev.testing import console_script
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
@@ -31,18 +31,13 @@ DRIFT = "/m/loadout/api/drift"
 FINE = {"ok", "off"}
 #: The event loadout's page sends on the document when an act has ended.
 CHANGED = "moxi-loadout-changed"
-FAKE_CLI = ("import os, sys\n"
-            "name = os.path.splitext(os.path.basename(sys.argv[0]))[0]\n"
-            "sys.exit(f'fake {name}: no test here runs it')\n")
 
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    """A fake `claude` and `codex` first on the shell's `PATH`, which its page servers
+    """The harness stand-ins first on the shell's `PATH`, which its page servers
     inherit, and git with the test's own global config and no system config."""
-    bin_dir = tmp_path_factory.mktemp("fake-clis")
-    for name in ("claude", "codex"):
-        console_script(bin_dir, name, FAKE_CLI)
+    bin_dir = loadout_kit.stand_ins(tmp_path_factory).path
     gitconfig = tmp_path_factory.mktemp("git") / "gitconfig"
     gitconfig.write_text("[user]\n\tname = sample-bot\n\temail = bot@example.invalid\n",
                          encoding="utf-8")
