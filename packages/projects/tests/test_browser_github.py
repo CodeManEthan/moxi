@@ -85,8 +85,8 @@ def test_a_root_with_no_repo_has_no_github_row(shell, ui_contexts):
 
 @pytest.mark.render
 def test_a_very_long_repo_wraps_inside_a_phone(shell, ui_contexts, ui_render):
-    from moxi_ui.testing.browser import check_width
-
+    check_width = pytest.importorskip("moxi_ui.testing.browser",
+                                      reason="ui is not installed").check_width
     page = ui_contexts(shell).pages[0]
     page.set_viewport_size({"width": PHONE_PX, "height": 844})
     item = opened(page, "long")
