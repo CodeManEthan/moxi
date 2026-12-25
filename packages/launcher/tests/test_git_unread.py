@@ -856,3 +856,33 @@ def test_reading_the_work_tree_writes_no_submodule_s_index(tmp_path):
     before = index.read_bytes()
     assert tick.work_tree(str(work)) == tree(work)
     assert index.read_bytes() == before
+
+
+# -- the words ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("length_s", "words"), [
+    (20.0, "20 seconds"), (19.98664, "20 seconds"), (9.98664, "10 seconds"),
+    (9.94, "9.9 seconds"), (1.99783, "2 seconds"), (1.02, "1 second"),
+    (0.1, "0.1 seconds")])
+def test_a_limit_is_named_in_a_time_a_person_reads(length_s, words):
+    assert tick._seconds(length_s) == words
+
+
+def test_a_second_try_with_a_cut_limit_names_no_raw_number(
+        usage, brief, tmp_path, monkeypatch, clock):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_job(usage, brief, tmp_path, "j")
+    monkeypatch.setattr(tick, "START_GIT_S", 2 * tick.GIT_WAIT_S - 0.01336)
+    silent(monkeypatch, everything, clock=clock)
+    run_tick(usage)
+    said = find("j").runs[0]["git_unread"]["said"]
+    assert re.fullmatch(r"git gave no answer in (10|9\.\d) seconds", said), said
+
+
+def test_a_read_with_next_to_no_time_left_starts_no_git(tmp_path, monkeypatch, clock):
+    starts = silent(monkeypatch, everything, clock=clock)
+    reads = tick.GitReads(str(tmp_path), budget_s=5.02, at="end")
+    assert reads.ask("rev-parse", "HEAD", wait_s=5.0) is None
+    assert len(starts) == 1
+    assert reads.said == "its git reads used their 5 seconds"

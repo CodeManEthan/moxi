@@ -318,8 +318,8 @@ once. Every headless run carries its job id (`queue_job`).
 
 A run's start gives its git reads `START_GIT_S` in all (`GitReads`, which counts git's
 own time and none between two reads): its branch and HEAD, its baseline, its work tree.
-`--pre-merge` keeps its own limit; with one, the baseline comes before the merge, which
-changes what it counts, with half that time, and the rest is read after. The run
+`--pre-merge` keeps its own limit. The merge changes what the baseline counts, so with one
+the baseline is read before it, in half that time at most, and the rest after it. The run
 starts as before when git gives no answer, recording `git_unread` at `start`; a run with
 no starting HEAD so recorded asks git nothing at its settle, its branch and commits
 (and a build job's `progress`) not known. A run whose last run's branch git left
@@ -327,8 +327,9 @@ unanswered at its end, starting in the same folder on another branch, tells the 
 once (`moved_unseen`). A tick waits out a silent git once: after a settle whose reads ran
 out of time it settles no other ended run, whose end is written already, and picks
 no job; after such a start it starts no other agent job (`git_silent`). The next tick
-goes on. A git that couldn't be started took no time and holds back nothing. A message sent about a run whose commits git didn't list says so, naming the
-branch too unless git read it (`_unchecked_words`); `queue show` names those runs.
+goes on. A git that couldn't be started took no time and holds back nothing. A message
+sent about a run whose commits git didn't list says so, naming the branch too unless git
+read it (`_unchecked_words`); `queue show` names those runs.
 
 Every run of a job, agent or command, works with the job's one scratch folder,
 `job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
@@ -3760,6 +3761,19 @@ def _stall_words(reason: str) -> str:
     return reason
 
 
+def _seconds(length_s: float) -> str:
+    """A time limit for a person: "10 seconds", "1 second", or under ten with one decimal
+    where it has one, "2.5 seconds"."""
+    shown = f"{length_s:.0f}" if round(length_s, 1) >= 10 else \
+        f"{length_s:.1f}".removesuffix(".0")
+    return f"{shown} {'second' if shown == '1' else 'seconds'}"
+
+
+#: The least time worth starting a git for: with less of its limit left, a read is out of
+#: time.
+LEAST_TRY_S = 0.1
+
+
 class GitReads:
     """All the git reads of one settle or one start, in one folder, in the order they are
     asked: a read gets its own limit, cut to what is left of `budget_s` for them all. Only
@@ -3798,8 +3812,8 @@ class GitReads:
         found: git.Answer | None = None
         while self.said is None:
             left_s = self.budget_s - self.used_s
-            if left_s <= 0:
-                self.run_out(f"its git reads used their {self.budget_s:g} seconds")
+            if left_s < LEAST_TRY_S:
+                self.run_out(f"its git reads used their {_seconds(self.budget_s)}")
                 break
             extra_env = env_of_try() if env_of_try is not None else None
             asked_at = time.monotonic()
@@ -3812,7 +3826,8 @@ class GitReads:
                 return found
             self._timed_out = self._timed_out or found.state == git.TIMED_OUT
             if self._asked_again:
-                self._go_silent(found.said)
+                self._go_silent(f"git gave no answer in {_seconds(found.timeout_s)}"
+                                if found.state == git.TIMED_OUT else found.said)
                 break
             self._asked_again = True
         return None
@@ -3890,12 +3905,6 @@ def where(work_dir: str, reads: GitReads | None = None) -> Where:
                          or not os.path.isdir(work_dir))
         found.append(answer.shown.strip())
     return Where(branch=found[0], head=found[1])
-
-
-def git_at(work_dir: str, reads: GitReads | None = None) -> dict[str, str]:
-    """The branch and HEAD of `work_dir`'s git repository (`where`), or nothing outside
-    one or when git doesn't name them."""
-    return where(work_dir, reads).record()
 
 
 def uncommitted(work_dir: str,
@@ -5254,8 +5263,8 @@ def work_tree(work_dir: str, reads: GitReads | None = None) -> str | None:
             # The index the step before this one left: its last try's, which git answered.
             left = indexes[-1]
             left_s = TREE_WAIT_S - (reads.answered_s - answered_before_s)
-            if left_s <= 0:
-                reads.run_out(f"git gave no answer in {TREE_WAIT_S:g} seconds")
+            if left_s < LEAST_TRY_S:
+                reads.run_out(f"git gave no answer in {_seconds(TREE_WAIT_S)}")
                 return None
             try:
                 found = reads.ask(*quiet, *step, wait_s=left_s, env_of_try=copy_index)
@@ -6339,7 +6348,7 @@ __all__ = ["ACTS",
            "began_on",
            "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
-           "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
+           "end_of", "follow_slot", "handoff_path", "handoff_result", "held_place",
            "held_screen_end_s",
            "job_commits",
            "job_place", "launch_request", "left_unread", "listing", "lock_path", "main",

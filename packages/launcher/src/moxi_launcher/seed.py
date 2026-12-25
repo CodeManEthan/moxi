@@ -237,17 +237,10 @@ def common_dir_of(cwd: str | os.PathLike, *,
     --git-common-dir`), as git names it joined to `cwd`, in the case git gives, or git's
     answer when it names none: outside a repository, a git that refused, or one that
     gave no answer (not `answered`). Its two readers make what they need of the path:
-    `_common_dir` resolves it, `forkbase.common_dir` folds its case too."""
+    `read_trust` resolves it, `forkbase.common_dir` folds its case too."""
     found = git.run(cwd, "rev-parse", "--git-common-dir", timeout_s=timeout_s)
     common = found.line.strip() if found.ok else ""
     return os.path.join(os.fspath(cwd), common) if common else found
-
-
-def _common_dir(cwd: str | os.PathLike) -> Path | None:
-    """The git folder `cwd`'s checkout shares with its main checkout, resolved, or None
-    where `common_dir_of` names none."""
-    shared = common_dir_of(Path(cwd).resolve())
-    return None if isinstance(shared, git.Answer) else Path(shared).resolve()
 
 
 def _done(root: Path, path: Path) -> Callable[[str], Seeded]:

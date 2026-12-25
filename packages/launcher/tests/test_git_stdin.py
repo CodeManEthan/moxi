@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -62,7 +63,8 @@ def test_a_trust_roots_git_starts_with_stdin_closed(repo, git_calls):
 
 
 def test_a_trust_readings_common_dir_starts_git_with_stdin_closed(repo, git_calls):
-    assert seed._common_dir(repo) == (repo / ".git").resolve()
+    shared = seed.common_dir_of(repo)
+    assert isinstance(shared, str) and Path(shared).resolve() == (repo / ".git").resolve()
     _all_closed(git_calls)
 
 
