@@ -174,8 +174,10 @@ the newest 2 of 43 (--limit for more)
   `--project LABEL` lists a project's (its label, as `search --project` takes it), each
   with the agent that ran it, or `-`. Both list every session they find, the one you are
   in too.
-- With no name (no comms, or a session comms gave none) you get the sessions of the
-  project the command runs in, and a first line says so. With no project either, it names
+- Where comms gives no name for the session, you get the sessions of the project the
+  command runs in, and a first line says so. That is a session with no name or a machine
+  without comms, and also a session whose comms is offline: it still has its name, and
+  `--agent NAME` lists its sessions meanwhile. With no project either, the command names
   the two options and exits 2.
 - comms is waited for half a second at most. A name that comes later is not taken for no
   name: the command says it was late and exits 1; run it again or give `--agent`.

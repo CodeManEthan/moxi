@@ -7,13 +7,15 @@ lists is, in this order:
 1. the agent or the project the caller names;
 2. the caller's own name, which comms gives (`ask_caller`), with the caller's live session
    left out where comms knows its id;
-3. for a caller with no name, the project of the working folder.
+3. where comms gives no name, the project of the working folder.
 
 A named agent or project asks comms nothing, and leaves no session out.
 
 comms is asked in a daemon thread and waited for `CALLER_WAIT_S` in all, loading it
 included. A name that isn't there by then raises `NameLate`, since it is not the same as
-no name; a session id that isn't leaves nothing out.
+no name; a session id that isn't leaves nothing out. comms gives no name to a session that
+has none, and also to one whose adapter has lost the daemon or is gone, and doesn't say
+which: what a list says of it holds for both.
 
 The rows are `table.agent_sessions`' and `table.project_sessions`': subagents, scratch and
 fork launches and sessions memory hasn't read an answer of are never in them. `total`
@@ -59,7 +61,7 @@ class NameLate(ListRefused):
 
 
 class NobodyNamed(ListRefused):
-    """The caller has no name and its folder is in no project."""
+    """comms gives the caller no name and its folder is in no project."""
 
     kind = "nobody-named"
 
@@ -77,7 +79,7 @@ class TableUnreadable(ListRefused):
 
 
 class Caller(NamedTuple):
-    """Who is asking, as comms says: the name (None for none), the live session id behind
+    """Who is asking, as comms says: the name (None when it gives none), the live session id behind
     it (None when comms gave none in time), whether the name is late, and why comms
     couldn't be asked (empty when it could)."""
 
@@ -177,11 +179,12 @@ def read(*, agent: str | None = None, project: str | None = None, limit: int = L
         if agent is None:
             project = _project_here(cwd)
             why = (f"comms couldn't give your name ({caller.failed})" if caller.failed
-                   else "you have no agent name here")
+                   else "comms gives no name for this session")
             if project is None:
                 raise NobodyNamed(f"{why}, and this folder is in no project; give "
                                   "--agent NAME or --project LABEL")
-            note = f"{why}, so this is project {project}"
+            note = (f"{why}, so this is project {project} (--agent NAME lists an "
+                    "agent's)")
     rows, total, cap = _read_table(agent, project, leave_out, limit, env)
     return Listing(agent, project, tuple(rows), total, total >= cap, note)
 

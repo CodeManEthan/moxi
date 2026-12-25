@@ -2,6 +2,7 @@
 who is calling, what it opens, and its times over a made-up history."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -17,6 +18,9 @@ from moxi_memory import cli, clock, index, links, listing, settings, state, tabl
 
 #: The ask itself, which the `comms` fixture replaces with one that waits longer.
 ASK_CALLER = listing.ask_caller
+#: What a list says first where comms gives no name.
+NO_NAME = ("comms gives no name for this session, so this is project shop (--agent NAME "
+           "lists an agent's)")
 
 
 class FakeComms:
@@ -56,6 +60,25 @@ def comms(monkeypatch):
         monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, fake))
         return fake
     return use
+
+
+@pytest.fixture
+def claim(monkeypatch):
+    """comms' own claim holder, on its real socket with no daemon, holding `planner@shop`
+    for this process and those it starts."""
+    claimhold = pytest.importorskip("moxi_comms.claimhold")
+    membership = pytest.importorskip("moxi_comms.membership")
+    paths = pytest.importorskip("moxi_comms.paths")
+    monkeypatch.setattr(listing, "ask_caller", lambda: ASK_CALLER(timeout_s=60))
+    held = claimhold.ClaimHolder(kind="codex", key="memory-list",
+                                 socket_path=paths.claim_socket("memory-list"),
+                                 roots=[membership.root_of(os.getpid())])
+    held.start_launch({"name": "planner", "scope": "shop", "qualified": "planner@shop"})
+    held.listen()
+    held.bound({})
+    monkeypatch.setenv(claimhold.CLAIM_SOCKET_ENV, str(held.socket_path))
+    yield held
+    held.close()
 
 
 @pytest.fixture
@@ -134,7 +157,7 @@ def test_a_caller_with_no_name_gets_its_project_and_is_told(comms, conn, shop):
     comms(FakeComms(None))
     got = listing.read(cwd=shop)
     assert ids(got) == ["s1"] and got.project == "shop" and got.agent is None
-    assert got.note == "you have no agent name here, so this is project shop"
+    assert got.note == NO_NAME
 
 
 def test_without_comms_the_caller_has_no_name(monkeypatch, conn, shop):
@@ -143,7 +166,7 @@ def test_without_comms_the_caller_has_no_name(monkeypatch, conn, shop):
     listed(conn, "claude", "s1")
     got = listing.read(cwd=shop)
     assert ids(got) == ["s1"]
-    assert got.note == "you have no agent name here, so this is project shop"
+    assert got.note == NO_NAME
 
 
 def test_a_comms_that_cant_be_asked_is_said_not_taken_for_no_name(monkeypatch, conn, shop):
@@ -153,13 +176,30 @@ def test_a_comms_that_cant_be_asked_is_said_not_taken_for_no_name(monkeypatch, c
     got = listing.read(cwd=shop)
     assert ids(got) == ["s1"]
     assert got.note == ("comms couldn't give your name (loading comms failed), so this is "
-                        "project shop")
+                        "project shop (--agent NAME lists an agent's)")
+
+
+@pytest.mark.parametrize("lose", [
+    lambda held: held.went_offline(), lambda held: held.close(remove_file=False)],
+    ids=["offline", "gone"])
+def test_a_caller_whose_adapter_cant_give_its_name_is_not_told_it_has_none(claim, conn, shop,
+                                                                           lose):
+    listed(conn, "claude", "mine", identity="planner@shop", newest=2.0)
+    listed(conn, "claude", "other", identity="builder", newest=1.0)
+    got = listing.read(cwd=shop)
+    assert (ids(got), got.agent, got.note) == (["mine"], "planner@shop", "")
+    lose(claim)
+    got = listing.read(cwd=shop)
+    assert (ids(got), got.agent, got.project) == (["mine", "other"], None, "shop")
+    assert got.note == NO_NAME
 
 
 def test_no_name_and_no_project_names_both_options(comms, conn, tmp_path):
     comms(FakeComms(None))
-    with pytest.raises(listing.NobodyNamed, match="--agent NAME or --project LABEL"):
+    with pytest.raises(listing.NobodyNamed) as refused:
         listing.read(cwd=tmp_path.anchor)
+    assert str(refused.value) == ("comms gives no name for this session, and this folder is "
+                                  "in no project; give --agent NAME or --project LABEL")
 
 
 # -- the wait for comms ------------------------------------------------------------------
@@ -337,7 +377,7 @@ def test_an_empty_list_says_whose_it_is(comms, conn, shop):
     assert listing.lines(listing.read(agent="planner")) == ["no past sessions of planner"]
     comms(FakeComms(None))
     assert listing.lines(listing.read(cwd=shop)) == [
-        "you have no agent name here, so this is project shop",
+        NO_NAME,
         "no past sessions in project shop"]
 
 
@@ -383,7 +423,7 @@ def test_the_commands_json(capsys, comms, conn, shop, monkeypatch):
     assert code == 0 and json.loads(out) == {
         "agent": None, "project": "shop", "sessions": [row], "total": 1,
         "total_at_least": False,
-        "notes": ["you have no agent name here, so this is project shop"]}
+        "notes": [NO_NAME]}
 
 
 @pytest.mark.parametrize("raised, kind, code", [
