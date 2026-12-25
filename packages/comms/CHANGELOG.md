@@ -8,9 +8,11 @@
   comms. A send whose questions rounds recorded, all or some of them, is marked in the
   store as kept by it (schema step 13, `kept_asks`), and `/api/mail-state` gives that
   ask `kept_by`, so it is counted once. A new `session-facts` component tells Home which
-  names wait on the operator's reply (`@<name>`, `waiting on you`). The rows layout and
-  the phone's Home are unchanged. Needs the moxi-ui released with it. comms.db moves to
-  schema step 13 at its next write; an older comms can't open it afterwards.
+  names wait on the operator's reply (`@<name>`, `waiting on you`). `/api/mail` leaves
+  out the operator's names, so messages to the operator do not show as a name nobody
+  runs. The rows layout and the phone's Home are otherwise unchanged. Needs the moxi-ui
+  released with it. comms.db moves to schema step 13 at its next write; an older comms
+  can't open it afterwards.
 - comms asks git for the project's folder through the core's `moxi.git.run`, so it needs
   the core version that has it. The folder decides, not a `GIT_DIR` in the environment. A
   git that gives no answer in 5 seconds, or can't start, no longer makes the project

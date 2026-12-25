@@ -343,6 +343,24 @@ def test_the_mail_leaves_out_a_bound_name_and_keeps_an_unbound_one(monkeypatch):
         {"qualified": "curator@proj-a", "name": "curator", "count": 2, "since": 200.0}]}
 
 
+def test_the_mail_leaves_out_the_operators_names(monkeypatch, rig):
+    from moxi.store import transaction
+    from moxi_comms import store
+
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.execute("UPDATE operators SET name = ?", ("the-desk",))
+    finally:
+        conn.close()
+    stub_roster(monkeypatch, waiting=[("operator", 2, 100.0), ("the-desk", 1, 150.0),
+                                      ("curator@proj-a", 1, 200.0)])
+    status, body = run(get(served(), "/api/mail"))
+    assert status == 200
+    assert body == {"state": "up", "detail": None, "waiting": [
+        {"qualified": "curator@proj-a", "name": "curator", "count": 1, "since": 200.0}]}
+
+
 def test_the_mail_puts_the_newest_since_last():
     found = api.Roster(waiting=(api.Waiting("scout", 1, 300.0),
                                 api.Waiting("coder@proj-b", 2, 100.0),
