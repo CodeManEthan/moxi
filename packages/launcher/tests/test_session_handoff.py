@@ -519,6 +519,9 @@ OTHERS = "About this session: another session's"
     f"```markdown\n# lead handoff\n{OTHERS}\n```",
     f"   `````\n{OTHERS}\n```\n{OTHERS}\n~~~~~\n{OTHERS}\n  ``````  ",
     f"~~~ `md`\n{OTHERS}\n~~~ md\n{OTHERS}\n    ~~~\n{OTHERS}\n~~~",
+    f"- ```\n  {OTHERS}\n  ```",
+    f"12. ~~~sh\n    {OTHERS}\n\n    ~~~",
+    f"  - * ```\n      {OTHERS}\n      ```",
 ])
 def test_a_line_inside_a_fenced_block_does_not_count(block):
     assert handoffs.about_session(write(text=f"# lead\n{block}\nThe work.\n")) == ""
@@ -534,6 +537,11 @@ def test_a_fence_never_closed_runs_to_the_end():
 @pytest.mark.parametrize("before", ["``` one `line` of code ```", "    ```", "``", "~~ ~"])
 def test_what_opens_no_fenced_block_hides_nothing(before):
     path = write(text=f"{before}\nAbout this session: {LINE}\n")
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
+def test_a_block_opened_in_a_list_item_ends_with_the_item():
+    path = write(text=f"- ```\n  {OTHERS}\n\nAbout this session: {LINE}\n")
     assert handoffs.about_session(path) == f" {LINE}"
 
 

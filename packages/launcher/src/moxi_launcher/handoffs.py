@@ -101,9 +101,10 @@ ABOUT_READ_BYTES = 64 * 1024
 #: and its text.
 _ABOUT = re.compile(r"[ \t]*(?P<marks>(?:(?:[#>+*_-]|\d+[.)])[ \t]*)*)about this session"
                     r"(?P<closed>[*_]*)[ \t]*:(?P<text>.*)", re.IGNORECASE | re.DOTALL)
-#: A line that opens or closes a fenced code block, as Markdown reads one: the fence and
-#: what follows it.
-_FENCE = re.compile(r" {0,3}(?P<fence>`{3,}|~{3,})(?P<rest>.*)", re.DOTALL)
+#: A line that opens a fenced code block, as Markdown reads one: the list marks before the
+#: fence, the fence and what follows it.
+_FENCE = re.compile(r"(?P<item> {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+)?(?: {0,3})"
+                    r"(?P<fence>`{3,}|~{3,})(?P<rest>.*)", re.DOTALL)
 #: How many other seats' handoffs a start lists before it counts the rest.
 OTHERS_SHOWN = 5
 
@@ -430,16 +431,22 @@ def about_session(path: str | Path) -> str:
         ends = (data.rfind(end, 0, ABOUT_READ_BYTES) for end in (b"\n", b"\r"))
         data = data[:max(ends) + 1]
     text = data.decode("utf-8-sig", errors="replace")
-    open_fence = ""
+    open_fence, column = "", 0
     for line in text.replace("\r", "\n").split("\n"):
-        fenced = _FENCE.fullmatch(line)
         if open_fence:
-            # Only a bare fence of the same mark, at least as long, closes a block.
-            if fenced and fenced["fence"].startswith(open_fence) and not fenced["rest"].strip():
-                open_fence = ""
-            continue
+            words, indent = line.strip(), len(line) - len(line.lstrip(" "))
+            # A block opened in a list item ends with the item: at the first words that
+            # start left of the item's own.
+            if not words or indent >= column:
+                # Only a bare fence of the same mark, at least as long, closes a block.
+                if (words.startswith(open_fence) and not words.strip(open_fence[0])
+                        and indent <= column + 3):
+                    open_fence = ""
+                continue
+            open_fence = ""
+        fenced = _FENCE.fullmatch(line)
         if fenced and not (fenced["fence"][0] == "`" and "`" in fenced["rest"]):
-            open_fence = fenced["fence"]
+            open_fence, column = fenced["fence"], len(fenced["item"] or "")
             continue
         match = _ABOUT.fullmatch(line)
         if match is not None:
