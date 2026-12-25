@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,6 +30,12 @@ def git(cwd, *args, check=True):
 
 def said(cwd, *args):
     return git(cwd, *args).stdout.decode()
+
+
+#: What git says of a commit, a branch or a path that isn't there.
+MISSING = re.compile(rb"unknown revision|did not match|not a commit|not a valid|invalid reference"
+                     rb"|invalid upstream|bad revision|could not resolve|no such|does not exist"
+                     rb"|needed a single revision|not something we can merge")
 
 
 def write(path, text):
@@ -84,6 +91,16 @@ def made_export(tmp_path_factory):
     return top.parent
 
 
+@pytest.fixture(scope="session")
+def made_shallow(made_export, tmp_path_factory):
+    """The same with a shallow clone, which has the newest commit and nothing before it."""
+    top = tmp_path_factory.mktemp("shallow")
+    shutil.copytree(made_export / "origin", top / "origin")
+    git(top, "clone", "-q", "--depth", "1", (top / "origin").as_uri(), "clone")
+    git(top / "clone", "remote", "set-url", "origin", "../origin")
+    return top
+
+
 def _make_writable(remove, path, _):
     """Windows removes none of the files git writes read-only."""
     os.chmod(path, 0o700)
@@ -93,8 +110,9 @@ def _make_writable(remove, path, _):
 class Session:
     """A clone, the watcher's memory of it and what is home."""
 
-    def __init__(self, tmp_path, made_export):
+    def __init__(self, tmp_path, made_export, *, is_shallow=False):
         self.origin, self.path = tmp_path / "origin", tmp_path / "clone"
+        self.is_shallow = is_shallow
         shutil.copytree(made_export, tmp_path, dirs_exist_ok=True)
         # The copies' times aren't those the index has, and git hides no file it finds changed.
         git(self.path, "update-index", "-q", "--refresh", check=False)
@@ -173,7 +191,12 @@ class Session:
                 self.unreadable = {f"notes/{name}" for name in rest}
             elif word == "clone":
                 shutil.rmtree(self.path, onexc=_make_writable)
-                git(self.path.parent, "clone", "-q", *rest, "origin", "clone")
+                depth = ("--depth", "1") if self.is_shallow else ()
+                git(self.path.parent, "clone", "-q", *depth, *rest,
+                    self.origin.as_uri() if depth else "origin", "clone")
+                if git(self.path, "rev-parse", "-q", "--verify", "origin/main",
+                       check=False).returncode:
+                    pytest.skip("a shallow clone of another branch doesn't have origin's main")
                 self.begin()
             elif word == "upstream":
                 self.upstream(**{name: tuple(text.split("/")) if "/" in text else (text, "1")
@@ -189,6 +212,8 @@ class Session:
             sorted(path.as_posix() for path in self.path.parent.glob(arg.removeprefix("../")))
             if "*" in arg else [arg])]
         ran = subprocess.run(["git", *args], cwd=self.path, capture_output=True, input=answer)
+        if self.is_shallow and ran.returncode and MISSING.search(ran.stderr):
+            pytest.skip(f"a shallow clone doesn't have what `git {' '.join(args)}` reaches for")
         if sign:
             (self.path / name).write_bytes(ran.stdout)
 
@@ -1263,6 +1288,200 @@ CASES = [
           "git commit -qm r"]),
 ]
 
+WORK_TREE = "git worktree add -q --detach ../other"
+#: The branch moves here with no line in HEAD's log: another work tree moved it.
+MOVED = [WORK_TREE, "git -C ../other update-ref refs/heads/main origin/older"]
+OLD_TEXT = "git checkout -q HEAD~1 -- notes/a.md"
+
+#: Small differences in what git did, each of which decides what goes home.
+NEAR_MISSES = [
+    case("a saved note git ignores since written anew on another branch",
+         ["git checkout -qb x", "write n.md mine", "git add -A", "git commit -qm c", "look",
+          TO_MAIN, "look", "put .gitignore n.md",
+          "write n.md later"], {"n.md": "mine", "n.copy-2.md": "later"}),
+    case("a text the clone began with whose branch is gone",
+         ["git checkout -qb x", "write a.md theirs", COMMIT, "git push -q origin x",
+          "clone -b x", "look", "git push -q origin --delete x", TO_MAIN, "look",
+          "git checkout -q x"]),
+    case("an edit undone by hand and a second commit on a detached head",
+         ["write b.md mine", COMMIT, "look", "git checkout -q --detach", "look",
+          "write b.md later", "look", "git checkout -q -- notes/b.md", "write k.md later",
+          COMMIT], {"b.md": "later", "k.md": "later"}),
+    case("two commits after an edit and a stash of another note in one look",
+         ["write b.md mine", MINE, "look", "git stash push -q -- notes/b.md",
+          "write a.md second", COMMIT, "write a.md third",
+          COMMIT], {"a.md": "third", "b.md": "mine"}),
+    case("a deletion put into the last commit",
+         [*HOME_EDIT, "delete k.md",
+          "git commit -q --amend -a --no-edit"], {"a.md": "mine", "k.md": None}),
+    case("a patch with an older text",
+         [TO_OLDER, "look", SOFT, "look", "git checkout -qb x", "git commit -qm old", "look",
+          TO_MAIN, "look", "git format-patch -q -1 x -o ../p", "git am -q ../p/*"]),
+    case("an edit undone by hand while a squash waits for its commit",
+         ["git checkout -q -b side", "write k.md theirs", COMMIT, TO_MAIN,
+          "git merge -q --squash side", "look", "write b.md mine", "look",
+          "git checkout -q -- notes/b.md"], {"k.md": "theirs"}),
+    case("a stash a pull and a pop that clashes settled with the pulled text",
+         [MINE, "look", STASH, "upstream a=up", "git pull -q", POP, "look",
+          "git checkout -q --ours notes/a.md"], {"a.md": "mine"}),
+    case("an edit undone by hand while a stash holds another note",
+         ["write b.md mine", "look", STASH, "look", MINE, "look",
+          "git checkout -q -- notes/a.md"], {"b.md": "mine"}),
+    case("an older text committed then a hard reset from a branch without the notes",
+         [OLD_TEXT, "git commit -qm c", "look", {"a.md": "olda"}, TO_BARE, "look",
+          f"{HARD} origin/main"], {"a.md": "olda"}),
+    case("a second copy deleted and a note of its name written then a hard reset",
+         [TO_OLDER, "look", MINE, "look", {"a.copy-2.md": "mine"}, "delete a.md", "look",
+          "write a.copy-2.md own", "look", HARD], {"a.copy-2.md": "own"}),
+    case("a second copy deleted and the note written anew then a hard reset",
+         ["git checkout -qb x origin/older", "look", MINE, COMMIT, "look", TO_MAIN, "look",
+          "delete a.md", COMMIT, "look", "git checkout -q x", "look", "delete a.md", COMMIT,
+          "look", {"a.md": None}, "write a.md later", "git add -A", "git commit -qm c",
+          "look", {"a.md": "later"}, TO_BARE, "look",
+          f"{HARD} origin/main"], {"a.md": "later"}),
+    case("an older text reset away and put in again with a stash of another note",
+         [OLD_TEXT, "look", HARD, "look", "write b.md mine", "look", OLD_TEXT,
+          "git stash push -q -- notes/b.md"], {"b.md": "mine"}),
+    case("an older text stashed and dropped then put in again with a stash of another note",
+         [OLD_TEXT, "look", STASH, "look", "git stash drop -q", "write b.md mine", "look",
+          OLD_TEXT, "git stash push -q -- notes/b.md"], {"b.md": "mine"}),
+    case("an older text stashed then an edit undone and the pop in one look",
+         [OLD_TEXT, "look", STASH, "look", MINE, "look", "git checkout -q -- notes/a.md",
+          POP], {"a.md": "mine"}),
+    case("a merge that stops reset past the last commit",
+         [*HOME_EDIT, "write b.md mine", COMMIT, "look", "upstream a=up", MERGE, "look",
+          "write a.md both", "look", f"{HARD} HEAD~1"], {"a.md": "both", "b.md": "mine"}),
+    case("a merge that stops ended by a forced checkout",
+         [*HOME_EDIT, "upstream a=up", MERGE, "look", "write a.md both", "look",
+          "git checkout -q -f main"], {"a.md": "both"}),
+    case("a settled merge stashed",
+         [*HOME_EDIT, "upstream a=up", MERGE, "look", "write a.md both", "git add -A", "look",
+          STASH], {"a.md": "both"}),
+    case("a merge aborted and the note written anew in one look",
+         [*HOME_EDIT, "upstream a=up", MERGE, "look", "write a.md both", "look",
+          "git merge --abort", "write a.md fresh"], {"a.md": "fresh"}),
+    case("an older text a merge aborted then a reset",
+         [OLD_TEXT, "git commit -qm c", "look", {"a.md": "olda"}, "upstream a=up", MERGE,
+          "look", "write a.md both", "look", {"a.md": "both"}, "git merge --abort", "look",
+          {"a.md": "olda"}, f"{HARD} HEAD~1"]),
+    case("an edit right before a merge that stops put back at its abort",
+         [*HOME_EDIT, "upstream a=up", "write b.md mine", MERGE, "look", "write b.md later",
+          "look", {"a.md": "mine", "b.md": "later"}, "write b.md mine",
+          "git merge --abort"], {"a.md": "mine", "b.md": "mine"}),
+    case("two patches the second stops and is aborted",
+         ["git checkout -q -b side", "write k.md side", COMMIT, "write a.md side", COMMIT,
+          "git format-patch -q -2 -o ../p", "look", TO_MAIN, MINE, COMMIT, "look",
+          "git am -q -3 ../p/*", "look", "write a.md both", "look",
+          "git am --abort"], {"k.md": "side", "a.md": "side", "a.copy-2.md": "mine"}),
+    case("a soft reset and an edit of the older text in one look",
+         [TO_OLDER, "look", SOFT, "write a.md later"], {"a.copy-2.md": "later"}),
+    case("a commit reset away and an edit of another note in one look",
+         ["write b.md mine", COMMIT, "look", f"{HARD} HEAD~1",
+          "write a.md later"], {"b.md": "mine", "a.md": "later"}),
+    case("a stash then an edit committed on an older branch in one look",
+         [MINE, "look", STASH, TO_OLDER, "write a.md later",
+          COMMIT], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a commit then a stash in one look",
+         [MINE, "look", "write a.md second", COMMIT, "write a.md third",
+          STASH], {"a.md": "second"}),
+    case("a new note stashed and written anew in one look",
+         ["write n.md mine", "look", "git stash -q -u",
+          "write n.md later"], {"n.md": "mine", "n.copy-2.md": "later"}),
+    case("a rebase that leaves no commit then one in one look",
+         [*HOME_EDIT, "upstream a=mine/up", REBASE, "write a.md later up",
+          COMMIT], {"a.md": "up/later"}),
+    case("a rebase that leaves no commit a plain reset and an edit in one look",
+         [*HOME_EDIT, "upstream a=mine/up", REBASE, "git reset -q",
+          "write a.md later up"], {"a.md": "up/later"}),
+    case("a rebase of another branch then an edit in one look",
+         [*HOME_EDIT, "git branch side origin/older", "git rebase -q origin/main side",
+          "write a.md later"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a pull that takes a pushed edit back then an edit in one look",
+         [*HOME_EDIT, "git push -q origin HEAD:main", "upstream a=newa", "git pull -q",
+          "write a.md later"], {"a.md": "later"}),
+    case("a later branch without the edit checked out then an edit in one look",
+         [*HOME_EDIT, "git push -q origin HEAD:main", "upstream a=newa", "git fetch -q",
+          "git checkout -q -b x origin/main",
+          "write a.md later"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a stash popped on another branch and edited in one look",
+         ["git checkout -q -b x", "write b.md side", COMMIT, MINE, "look", STASH, TO_MAIN,
+          "look", POP, "write a.md later"], {"a.md": "later", "b.md": "side"}),
+    case("a merge settled and committed in one look where home has the other side",
+         ["git checkout -q -b side", MINE, COMMIT, "look", TO_MAIN, "upstream a=up",
+          "git pull -q", "look", "git merge -q side", "write a.md both",
+          "git commit -qam m"], {"a.md": "both"}),
+    case("a pulled note edited and committed in one look",
+         ["upstream a=pulled", "git pull -q", "look", MINE, COMMIT], {"a.md": "mine"}),
+    case("an older branch a soft reset an edit and a commit",
+         [TO_OLDER, "look", SOFT, "look", "write a.md later",
+          COMMIT], {"a.copy-2.md": "later"}),
+    case("a rebase quit then a new edit of the other text",
+         [*HOME_EDIT, "upstream a=up", REBASE, "look", "git rebase --quit", HARD, "look",
+          "write a.md later"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a new text that stands in another note",
+         [*HOME_EDIT, "write a.copy-2.md other", "look", "write a.md other"],
+         {"a.md": "mine", "a.copy-2.md": "other"}),
+    case("a stash popped and edited whose text stands in another note",
+         [*HOME_EDIT, "write a.md other", STASH, "write a.copy-2.md other", "look", POP,
+          "write a.md later"], {"a.md": "later", "a.copy-2.md": "other"}),
+    case("a merged note changed by a pull then edited",
+         ["git checkout -q -b side", MINE, COMMIT, "look", TO_MAIN, "write b.md mine", COMMIT,
+          "git merge -q side", "look", "git push -q origin main",
+          "git -C ../origin reset -q --hard", "upstream a=up", "git pull -q", "look",
+          "write a.md later"], {"a.md": "later", "b.md": "mine"}),
+    case("another branch's text committed and deleted in one look",
+         ["git checkout -q -b x", "write a.md theirs", COMMIT, "git push -q origin x",
+          "clone", "look", TO_OLDER, "look", "upstream a=v1", "git fetch -q", SOFT, "look",
+          "git checkout -q origin/x -- notes/a.md", "git commit -qm t",
+          "git rm -q notes/a.md"], {"a.md": None}),
+    case("a staged edit hidden in one look",
+         [MINE, "git add -A", "git update-index --skip-worktree notes/a.md",
+          "delete a.md"], {"a.md": "mine"}),
+    case("a hidden note no longer hidden and not written yet",
+         ["git sparse-checkout set --no-cone nothing", "look",
+          "git update-index --no-skip-worktree notes/a.md"]),
+    case("a note a merge brings hidden and written anew",
+         ["git checkout -q -b side", MINE, "write b.md side", COMMIT, "look", TO_MAIN,
+          "write b.md other", COMMIT, "look", "git sparse-checkout set --no-cone nothing",
+          "look", "git merge -q side", "look",
+          "write a.md later"],
+         {"a.md": "mine", "a.copy-2.md": "later", "b.md": "side", "b.copy-2.md": "other"}),
+    case("a conflict whose file is deleted",
+         [*HOME_EDIT, "upstream a=up", MERGE, "look", "delete a.md"], {"a.md": "mine"}),
+    case("a file the look couldn't read then deleted two looks later",
+         [*HOME_EDIT, "unreadable a.md", TO_OLDER, "look", "unreadable", TO_MAIN, "look",
+          "look", "delete a.md"], {"a.md": None}),
+    case("an edit undone by hand and a commit on a head detached in one look",
+         ["write b.md mine", "look", "git checkout -q --detach",
+          "git checkout -q -- notes/b.md", "write k.md later",
+          COMMIT], {"b.md": "mine", "k.md": "later"}),
+    case("an older text committed pushed and built on in one look on a detached head",
+         ["git -C ../origin reset -q --hard", "git checkout -q --detach", "look",
+          "git checkout -q origin/older -- notes/b.md", "git commit -qm c",
+          "git push -q origin HEAD:main", "git -C ../origin reset -q --hard",
+          "upstream k=theirs", "git fetch -q"], {"b.md": "oldb"}),
+    case("a new note deleted before the first commit of an orphan branch in one look",
+         ["git checkout -q --orphan o", "look", "write n.md fresh", "look", "delete n.md",
+          "git add -A", "git commit -qm c"], {"n.md": "fresh"}),
+    case("a branch moved from another work tree and a deletion in one look",
+         [*MOVED, "delete a.md"]),
+    case("a branch moved from another work tree and a deletion committed in one look",
+         [*MOVED, "delete a.md", COMMIT]),
+    case("a branch moved from another work tree then an edit committed in one look",
+         [*MOVED, HARD, MINE, COMMIT], {"a.copy-2.md": "mine"}),
+    case("two picks the second stops and is aborted",
+         ["git checkout -q -b side", "write k.md side", COMMIT, "write a.md side", COMMIT,
+          "look", TO_MAIN, MINE, COMMIT, "look", "git cherry-pick side~1 side", "look",
+          "write a.md both", "look", {"k.md": "side", "a.md": "side", "a.copy-2.md": "both"},
+          "git cherry-pick --abort"], {"k.md": "side", "a.md": "side", "a.copy-2.md": "mine"}),
+    case("a deletion committed before the first look at a clone of another branch",
+         ["git checkout -q -b x", "write a.md theirs", COMMIT, "git push -q origin x",
+          "clone -b x", "git rm -q notes/b.md", "git commit -qm d"], {"b.md": None}),
+    case("a commit and one with an older text in one look",
+         [*HOME_EDIT, "write a.md second", COMMIT, "git checkout -q HEAD~2 -- notes/a.md",
+          COMMIT], {"a.md": "newa", "a.copy-2.md": "second"}),
+]
+
 
 @pytest.mark.parametrize("steps, home", CASES)
 def test_what_a_session_does_comes_home(session, steps, home):
@@ -1274,8 +1493,16 @@ def test_what_a_session_does_comes_home(session, steps, home):
     assert session.at_home() == expected(home)
 
 
+@pytest.mark.parametrize("steps, home", CASES)
+def test_the_same_comes_home_from_a_shallow_clone(tmp_path, made_shallow, steps, home):
+    if any(isinstance(step, str) and re.match(r"write \S+ old", step) for step in steps):
+        pytest.skip("a shallow clone can't tell that a text written by hand is an older one")
+    test_what_a_session_does_comes_home(
+        Session(tmp_path, made_shallow, is_shallow=True), steps, home)
+
+
 @pytest.mark.parametrize("steps, home", [
-    *MOVES, *COMMITS, *DELETIONS, *UNDONE, *MERGES, *COPIES])
+    *MOVES, *COMMITS, *DELETIONS, *UNDONE, *MERGES, *COPIES, *NEAR_MISSES])
 def test_what_goes_home(session, steps, home):
     session.look()
     session.run([*steps, "look"])
@@ -1316,15 +1543,21 @@ def test_a_look_right_after_or_during_a_git_command_does_not_count(session, monk
 @pytest.mark.parametrize("command", [
     ("checkout", "-q", "older"), ("commit", "-q", "--allow-empty", "-m", "c"),
     ("reset", "-q", "--hard", "HEAD"), ("switch", "-q", "--orphan", "o"),
-    ("add", "notes/a.md")])
+    ("add", "notes/a.md"), ("reset", "-q", "--soft", "HEAD"),
+    ("-C", "../other", "update-ref", "refs/heads/main", "origin/older"), ()])
 def test_a_git_command_inside_a_look_spoils_it(session, monkeypatch, command):
-    session.run([MINE, COMMIT, "look"])
+    """The last but one moves the branch from another work tree, which leaves no line in
+    HEAD's log here; the last one has only begun."""
+    session.run([MINE, COMMIT, "look", "git worktree add -q --detach ../other"])
     before = session.at_home()
     read = notesedits._read_files
 
     def slowly(*args, **kwargs):
         found = read(*args, **kwargs)
-        git(session.path, *command)
+        if command:
+            git(session.path, *command)
+        else:
+            Path(f"{session.clone.index}.lock").touch()
         return found
 
     monkeypatch.setattr(notesedits, "_read_files", slowly)
@@ -1445,8 +1678,20 @@ def test_links_and_nested_repositories_are_named_and_not_carried(session, tmp_pa
     assert session.seen.not_carried == ("notes/a.md", "notes/folder", "notes/link.md",
                                         "notes/nested")
     assert session.at_home() == START
+    named = session.seen.not_carried
     session.run(["git add -A", "git commit -qm c", "look", "look"])
-    assert session.at_home() == START
+    assert session.seen.not_carried == named and session.at_home() == START
+    session.run([TO_OLDER, "look"])
+    # git leaves the nested repository's folder there.
+    assert session.seen.not_carried == ("notes/nested",)
+
+
+def test_a_nested_repository_the_export_has_itself_is_not_named(session):
+    tip = said(session.path, "rev-parse", "HEAD").strip()
+    session.run([f"git update-index --add --cacheinfo 160000,{tip},notes/nested",
+                 "git commit -qm c", "git push -q origin HEAD:main",
+                 "clone", MINE, "look"])
+    assert session.seen.not_carried == () and session.at_home() == expected({"a.md": "mine"})
 
 
 @pytest.mark.parametrize("setting", ["false", "input", "true"])
@@ -1474,6 +1719,20 @@ def test_names_git_would_quote(session):
     assert {f"notes/{name}" for name in names} <= session.home.texts.keys()
     assert all(session.text(session.home.texts[f"notes/{name}"]) == f"{name}\n".encode()
                for name in names)
+
+
+def test_merged_lines_are_read_one_after_the_other(session, monkeypatch):
+    """Also when their commits took turns: a text of this line isn't lost to an older one
+    that the other line put back."""
+    session.run(["git branch side"])
+    for day, (branch, text) in enumerate((("side", "other"), ("main", "mine"),
+                                          ("side", "newa"), ("main", "later")), 1):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"2030-01-0{day}T00:00:00Z")
+        session.run([f"git checkout -q {branch}", f"write a.md {text}", COMMIT])
+    session.run(["git merge -q -s ours side"])
+    past = session.clone.history(session.clone.commit("HEAD"), "notes/a.md")
+    assert {session.text(blob) for blob in past} == {
+        body(text).encode() for text in ("later", "mine", "newa", "olda")}
 
 
 def test_two_names_that_differ_in_case_only():
@@ -1597,6 +1856,14 @@ def test_a_deletion_of_a_text_home_never_had_is_named(session):
     assert session.at_home() == START and session.memory.refused["notes/a.md"] is None
     session.run([HARD, "look"])
     assert session.at_home() == START and "notes/a.md" not in session.memory.refused
+
+
+def test_an_older_text_is_named_only_while_home_lacks_it(session):
+    session.look()
+    session.run([TO_OLDER, "look"])
+    assert sorted(session.memory.refused) == ["notes/a.md", "notes/b.md", "notes/k.md"]
+    session.run([TO_MAIN, "look"])
+    assert session.memory.refused == {}
 
 
 def test_a_log_that_lost_the_last_line_read_is_another_clone(session):

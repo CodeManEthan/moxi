@@ -405,9 +405,8 @@ class Memory:
     commits_read: list[str] = field(default_factory=list)
     stash: list[str] = field(default_factory=list)
     opens: list[str] = field(default_factory=list)
-    #: An open rebase: `before`, HEAD before it, until a look has read that; `old`, the tip
-    #: its branch had; `tips`, the commits its lines brought, and `own`, how many of them
-    #: up to its last own line.
+    #: An open rebase: `before`, HEAD before it, until a look has read that; `tips`, the
+    #: commits its lines brought, and `own`, how many of them up to its last own line.
     rebase: dict | None = None
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
@@ -569,7 +568,6 @@ class Look:
     #: The commit an open command keeps as the one before it.
     stood_on: str | None
     in_rebase: bool
-    rebased_tip: str | None
     #: The commits an open merge or rebase brings.
     brings: tuple[str, ...]
     #: An index lock older than `LEFT_LOCK_S` is there.
@@ -634,7 +632,7 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
     brings = [clone.commit(name) for name, is_open in
               (("MERGE_HEAD", "MERGE_HEAD" in there), ("REBASE_HEAD", rebase_dir)) if is_open]
     files = _read_files(clone, head, {*home, *memory.differs, *clone.texts(memory.head)},
-                        left_lock=left_lock)
+                        clone.others(head) - clone.others(memory.base), left_lock=left_lock)
     look = Look(
         head=head, is_detached=not (before[0] or b"").startswith(b"ref:"),
         lines=tuple(map(read_line, raw_lines[memory.lines:])),
@@ -642,7 +640,6 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
         has_log=has_log, stash=clone.stash_entries(), opens=frozenset(there - {_REVERTING}),
         in_command=bool(there - {_SQUASHED}), stood_on=stood_on,
         in_rebase=rebase_dir is not None,
-        rebased_tip=_first_word(clone.git_dir / rebase_dir / "orig-head") if rebase_dir else None,
         brings=tuple(filter(None, brings)), left_lock=left_lock, **files)
     if _marks(clone) != (lock, before):
         raise NotCounted("a git command ran meanwhile")
@@ -662,14 +659,16 @@ def _read_index(clone: Clone) -> dict[str, tuple[str, str]]:
     return out
 
 
-def _read_files(clone: Clone, head: str | None, known: set[str], *, left_lock: bool) -> dict:
+def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozenset[str], *,
+                left_lock: bool) -> dict:
     """What a `Look` says of the notes' files. git's status only saves reading: a note of
-    `known` it doesn't name is read from the disk."""
+    `known` it doesn't name is read from the disk. `linked` are the links and nested
+    repositories the session committed."""
     raw = clone.read("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
                      "--ignored=traditional", "--ignore-submodules=none", "--", NOTES_DIR)
     codes: dict[str, str] = {}
     states: dict[str, str | None] = {}
-    ignored, unmerged, changing, not_carried = set(), set(), set(), set()
+    ignored, unmerged, changing, not_carried = set(), set(), set(), set(linked)
     links: dict[str, bool] = {}
     for row in filter(None, raw.split(b"\0")):
         code, path = row[:2].decode("ascii"), os.fsdecode(row[3:])
@@ -696,9 +695,6 @@ def _read_files(clone: Clone, head: str | None, known: set[str], *, left_lock: b
         except OSError:
             found = None
         if found is not None and stat.S_ISDIR(found.st_mode):
-            if os.path.lexists(clone.path / path / ".git"):
-                not_carried.add(path)
-                continue
             found = None
         if found is None and code in _UNMERGED:
             unmerged.add(path)
@@ -899,7 +895,7 @@ class _Judge:
         look, was = self.look, self.was
         if not self.is_quiet or note in was.unread or note in self.refused:
             return False
-        if state is None and (note in was.hidden or was.is_first and note in self.head):
+        if state is None and was.is_first and note in self.head:
             return False
         # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, a
         # `--skip` of a command that stops again at once, a merge that fails.
@@ -923,7 +919,7 @@ class _Judge:
                 continue
             if line.step == "start":
                 self._quit_rebase()
-                self.rebase = {"before": line.old, "old": None, "tips": [line.new], "own": 1}
+                self.rebase = {"before": line.old, "tips": [line.new], "own": 1}
             elif self.rebase:
                 self._go_on_rebase(line)
             else:
@@ -936,7 +932,7 @@ class _Judge:
             self.steps.append(Line(
                 rebase["before"] or was.head, rebase["tips"][-1], "", "rebase", step="open",
                 loose=last is not None and last.loose))
-            self.rebase = {**rebase, "before": None, "old": look.rebased_tip or rebase["old"]}
+            self.rebase = {**rebase, "before": None}
         else:
             self._quit_rebase()
 
@@ -955,7 +951,7 @@ class _Judge:
             return
         whole = replace(line, old=rebase["before"] or self.was.head)
         if line.step == "finish":
-            old = self.clone.old_tip(line) or rebase["old"]
+            old = self.clone.old_tip(line)
             self.tips.append((tips, old))
             whole = replace(whole, same_branch=old is not None and old == rebase["before"])
         self.steps.append(whole)
@@ -1027,7 +1023,8 @@ class _Judge:
             if line is until:
                 return True
             if not (line.made_commit or line.stays or line.same_branch
-                    or line.kind == "move" and self.clone.is_ancestor(line.old, line.new)):
+                    or line.kind == "move" and not line.said.startswith("checkout:")
+                    and self.clone.is_ancestor(line.old, line.new)):
                 return False
         return until is not None or position == self.look.head
 
@@ -1119,8 +1116,7 @@ class _Judge:
                      if other.note == one.note and one.text in other.before]
             if any(other.is_new or other.is_held for other in after):
                 continue
-            if after and not self.is_quiet:
-                # An older text was put back over it, by whom isn't known: it goes beside.
+            if after:       # an older text was put back over it: it goes beside
                 self._put(one.note, one.text, [], None)
                 continue
             made_from, made_on = list(one.made_from), one.made_on
@@ -1283,7 +1279,6 @@ class _Judge:
                                        "put": None}
             return
         if self.home.holder(note, text):
-            self.given_up.pop(note, None)
             return
         if copies:
             copy = note if note in copies else copies[0]
