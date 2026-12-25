@@ -11,7 +11,7 @@ var j=globalThis,B=j.ShadowRoot&&(j.ShadyCSS===void 0||j.ShadyCSS.nativeShadow)&
   moxi-ui-notice { display: block; margin-bottom: var(--moxi-space-5); }
   .moxi-section { margin-bottom: 0; }
 
-  .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr) 112px; }
+  .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr) 128px; }
   .time { white-space: nowrap; }
   /* A narrow box drops Harness, then Where; above 720 px only, as the card shows every cell. */
   @media (min-width: 721px) {

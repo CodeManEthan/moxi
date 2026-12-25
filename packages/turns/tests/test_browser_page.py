@@ -489,9 +489,11 @@ def test_the_page_stands_in_the_kits_frame_as_one_table_whose_chevron_opens_a_ro
         expect(row(root, key).get_by_role("button")).to_have_count(1)
     expect(cell(row(root, key_of(quiet)), "where")).to_have_text("")
     expect(cell(row(root, key_of(planner)), "where")).to_have_text("slot 2 · kestrel-web")
-    # One line per row at this width.
-    heights = rows(root).evaluate_all("(rows) => rows.map((r) => r.getBoundingClientRect().height)")
-    assert all(height <= 41 for height in heights), heights
+    # One line per row, at this width and at 1280 px.
+    for width in (1440, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        heights = rows(root).evaluate_all("(rows) => rows.map((r) => r.getBoundingClientRect().height)")
+        assert all(height <= 41 for height in heights), (width, heights)
 
     planned = row(root, key_of(planner))
     named = planned.get_attribute("name")
