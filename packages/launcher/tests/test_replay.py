@@ -1209,6 +1209,14 @@ def test_a_relaunch_launch_is_told_after_its_relaunch(work, harness, no_exec, re
         "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
 
 
+def test_a_relaunch_goes_without_the_start_texts_its_launch_named(work, harness, no_exec):
+    api.launch(request(work, start_text_off=["memory", "machines"]))
+    replayed, new = replayed_row(row("r1"))
+    assert list(replayed.values["start_text_off"]) == ["memory", "machines"]
+    assert common.option_stamps(new.values)["MOXI_TURNS_START_TEXT_OFF"] == (
+        '["memory", "machines"]')
+
+
 def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness, no_exec,
                                                                   recyclable, monkeypatch):
     old = slot_row(work, recycle_at_limit="relaunch",

@@ -53,7 +53,8 @@ from moxi import paths
 from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
-                own_key, presets, scratch, settings, skills, slots, store)
+                own_key, presets, scratch, settings, skills, slots, start_text,
+               store)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
@@ -444,6 +445,9 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     composes as the resume of that session, refused when its composer can't resume one.
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
+
+    A launch whose `start_text_off` names a text that can't be left out carries a warning
+    for it (`start_text.warnings`), last.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -487,10 +491,15 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                  persons=bool(getattr(resolved, "persons_launch", False)))
     ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
-        return compose(values, ctx)
-    if ctx.seat.copy_of and ctx.seat.copy_id is None:
-        return _resuming(values, ctx, session_id)
-    return _on_seat(values, ctx)
+        composition = compose(values, ctx)
+    elif ctx.seat.copy_of and ctx.seat.copy_id is None:
+        composition = _resuming(values, ctx, session_id)
+    else:
+        composition = _on_seat(values, ctx)
+    told = start_text.warnings(composition.values, env=env)
+    if not told:
+        return composition
+    return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
 
 
 def _resuming(values: dict[str, object], ctx: Context,

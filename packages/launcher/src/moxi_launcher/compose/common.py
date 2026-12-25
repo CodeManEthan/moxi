@@ -965,9 +965,10 @@ def option_stamps(values: Mapping[str, object], *,
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
     the old-code line (`selfrecycle.OLD_CODE_LINE`) under turns' `OLD_CODE_LINE_ENV`, where
-    turns offers it."""
+    turns offers it. The names of `start_text_off`, when it has any, are stamped as a JSON
+    list under turns' `START_TEXT_OFF_ENV` on every harness, where turns offers it."""
     env: dict[str, str] = {}
-    from .. import parent_refuse
+    from .. import parent_refuse, start_text
 
     env.update(parent_refuse.stamps(values))
     if values.get("keep_warm") == "on":
@@ -1006,6 +1007,9 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
+    text_off = start_text.stamp_value(values)
+    if text_off is not None:
+        _stamp(env, "turns", start_text.TURNS_INTERFACE, "START_TEXT_OFF_ENV", text_off)
     env.update(safety_stamp())
     return env
 
