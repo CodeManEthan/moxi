@@ -369,7 +369,7 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     ui_times.check(panel)
 
 
-def test_under_960_px_the_where_column_goes_and_the_opened_row_still_names_the_folder(full, ui_contexts):
+def test_under_960_px_the_where_column_goes_and_the_opened_row_still_says_where_it_runs(full, ui_contexts):
     page = ui_contexts(full, viewport={"width": 1920, "height": 1080}).pages[0]
     panel, _ = open_page(page)
     slot = row(panel, SLOT)
