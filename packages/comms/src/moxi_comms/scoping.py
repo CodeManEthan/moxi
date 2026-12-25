@@ -13,7 +13,6 @@ from .constants import PROJECT_ENV
 
 import os
 import re
-import subprocess
 from pathlib import Path
 
 GLOBAL = "global"
@@ -21,30 +20,32 @@ AUTO_NAME_RE = re.compile(r"^agent-\d+$")
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The operator's identity, a name the daemon keeps for the operator.
 OPERATOR_NAME = "operator"
+#: The seconds git gets to name the project's folder.
+PROJECT_READ_S = 5.0
 #: The word a bind gives to ask the daemon for an `agent-N` name; it names no one.
 AUTO_WORD = "auto"
 
 
-def project_key(cwd: str | Path | None = None, env=None) -> str:
-    """git-root basename of cwd; MOXI_COMMS_PROJECT wins; `global` when there is no repo.
+def project_key(cwd: str | Path | None = None, env=None) -> str | None:
+    """git-root basename of cwd; MOXI_COMMS_PROJECT wins; `global` when git names no
+    work tree there; None when git gave no answer, so the project isn't known. A session
+    launched then carries no `MOXI_COMMS_PROJECT`, and what runs in it asks git again.
 
-    The `git` gets the null device for stdin: a caller's own stdin can be a pipe one of
-    its threads reads (the page server's lifeline), and on Windows a child that shares
-    it never comes back."""
+    The core's call closes git's stdin: a caller's own stdin can be a pipe one of its
+    threads reads (the page server's lifeline), and on Windows a child that shares it
+    never comes back."""
     env = env if env is not None else os.environ
     if override := env.get(PROJECT_ENV):
         return override
+    from moxi import git
+
     start = Path(cwd) if cwd is not None else Path.cwd()
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-        )
-        if out.returncode == 0 and out.stdout.strip():
-            return Path(out.stdout.strip()).name
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return GLOBAL
+    answer = git.run(start, "rev-parse", "--show-toplevel", timeout_s=PROJECT_READ_S,
+                     grace_s=0)
+    if not answer.answered:
+        return None
+    top = answer.shown.strip() if answer.ok else ""
+    return Path(top).name if top else GLOBAL
 
 
 def qualify(name: str, scope: str) -> str:

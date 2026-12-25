@@ -169,7 +169,11 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
     top, why = _top(key, root)
     if top is None:
         return _refused(why, how=how)
-    url = git.origin(top)
+    origin = git.ask_origin(top)
+    if origin.unread:
+        return _refused(f"git can't say what the origin of {top} is: {origin.unread}",
+                        how=how)
+    url = origin.value
     if url is None:
         return _refused(f"{top} has no origin remote; start needs one that names a GitHub "
                         f"repo: {REMOTE_FORMS}", how=how)
@@ -252,10 +256,12 @@ def _top(key: str | None, root: str | os.PathLike | None) -> tuple[str | None, s
         base = os.fspath(root)
     if not os.path.isdir(base):
         return None, f"{base} is not a folder"
-    top = git.top(base)
-    if top is None:
+    top = git.ask_top(base)
+    if top.unread:
+        return None, f"git gives no work tree for {base}: {top.unread}"
+    if top.value is None:
         return None, f"{base} is in no git work tree"
-    return top, ""
+    return top.value, ""
 
 
 def link(repos_in_order: tuple[str, ...], *, environment: str = "",  # noqa: MX3 -- the cloud environment's name
@@ -493,12 +499,20 @@ def check_loadout(loadout_repo: str) -> list[Line]:
     if not source:
         return [Line(piece, WARNING, "loadout: not checked (loadout's source is not set: "
                                      "moxi config set loadout source <folder>)")]
-    top = git.top(source) if os.path.isdir(source) else None
+    told = git.ask_top(source) if os.path.isdir(source) else git.Told(None)
+    if told.unread:
+        return [Line(piece, NOT_CHECKED, f"loadout: not checked: git gives no work tree "
+                                         f"for {source}: {told.unread}")]
+    top = told.value
     if top is None:
         return [Line(piece, WARNING, f"loadout: {source} is in no git work tree, so the "
                                      f"session can't get it from {loadout_repo}; fix: make "
                                      f"it a clone of {loadout_repo}")]
-    remote = next((name for name, url in git.remotes(top)
+    remotes = git.ask_remotes(top)
+    if remotes.unread:
+        return [Line(piece, NOT_CHECKED, f"loadout: not checked: git can't list the "
+                                         f"remotes of {top}: {remotes.unread}")]
+    remote = next((name for name, url in remotes.value or ()
                    if (github.repo_of_remote(url, resolve_alias=True) or "").lower()
                    == loadout_repo.lower()), None)
     if remote is None:
