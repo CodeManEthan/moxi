@@ -81,13 +81,13 @@ BACK = """
 
 
 class History:
-    def __init__(self, d, name, environ):
+    def __init__(self, d, name, patch):
         self.merged = set()  # (note, text) that only a merge commit held
         self.gave = {}  # note -> (texts home gave up to the hand, what the hand put)
         self.d, self.o, self.c = d, d / "o", d / "c"
         self.up, self.n = {}, 0  # id -> the ids it was made from
         self.blobs = {}
-        self.environ = environ
+        self.patch = patch
         self.names = list(NAMES)
         o = self.o
         git(d, "init", "-q", "-b", "main", "o")
@@ -616,7 +616,7 @@ class History:
         before = self.files()
         stood = self.standing()
         for who in ("AUTHOR", "COMMITTER"):
-            self.environ.setenv(f"GIT_{who}_DATE", f"{1700000000 + self.step * 60} +0000")
+            self.patch.setenv(f"GIT_{who}_DATE", f"{1700000000 + self.step * 60} +0000")
         hd = self.head()
         # an older tree that a reset left under a newer commit: what git merges from it is which the rule leaves out
         self.reverts += [
