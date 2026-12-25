@@ -124,12 +124,14 @@ moxi-launcher-watch = "moxi_launcher.watch:main"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's components in a real shell; its testing extra brings
-# the browser. The browser tests import Playwright themselves, so it is named too.
+# the browser. The browser tests import Playwright themselves, so it is named too. The tests that
+# launch Codex go through turns' host for it, which needs websockets.
 dev = [
     "moxi-dev",
     "moxi-ui[testing]",
     "playwright>=1.56,<2",
     "pytest",
+    "websockets>=17.0.1",
 ]
 
 [build-system]
