@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
-import { agentsOf, authorsWords, cacheWords, CASES, launchRoute, leadOf, namedInFull, noteText, operatorAddresses,
-         parseMailState, parsePageRoster } from "../src/agents-model.ts";
+import { agentsOf, authorsWords, cacheWords, CASES, countsOf, launchRoute, leadOf, markOf, namedInFull, noteText,
+         operatorAddresses, parseMailState, parsePageRoster } from "../src/agents-model.ts";
 import { parseRoster } from "../src/feed.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
@@ -162,7 +162,7 @@ test("an owed author with no other fact is a row of its own, with Reply", () => 
   assert.equal(got.lead, "tester@atlas");
   assert.equal(got.case, "owed");
   assert.deepEqual(got.fact, { text: "waiting for your reply", heavy: true });
-  assert.deepEqual(got.line, { lead: "wrote to you 18:02, wants one reply", heavy: false, more: null });
+  assert.deepEqual(got.line, { lead: "wrote to you 18:02", heavy: false, more: null });
   assert.deepEqual(got.acts, [{ kind: "reply", to: "tester@atlas", message_id: "1000000000000000001" },
                               { kind: "message", to: "tester@atlas" }]);
 });
@@ -175,7 +175,7 @@ test("Reply writes to the asker's own address when it is not the lead", () => {
   // The oldest ask is answered, at the address that asked.
   assert.deepEqual(got.acts, [{ kind: "reply", to: "planner@kestrel-web", message_id: "7" },
                               { kind: "message", to: "planner" }]);
-  assert.equal(got.line.lead, "wrote to you 18:02, wants one reply");
+  assert.equal(got.line.lead, "wrote to you 18:02");
 });
 
 // --- the lead address -------------------------------------------------------------------------
@@ -229,7 +229,7 @@ test("each line-two case, read off the lead", () => {
                     { lead: "waiting on builder-1's reply since 18:28", heavy: false,
                       more: "builder-1 hasn't read it yet" }]);
   assert.deepEqual([byName["claude-app"].case, byName["claude-app"].fact, byName["claude-app"].line],
-                   ["idle", null, { lead: "no mail waiting", heavy: false, more: "last message 18:21" }]);
+                   ["idle", null, { lead: "no mail", heavy: false, more: "last message 18:21" }]);
 });
 
 test("a held row and an awaiting row have no idle line three; held over awaiting gives awaiting", () => {
@@ -260,7 +260,7 @@ test("an owed row whose lead is bound with nothing waiting: the idle case on lin
   const got = only(r, mail({ owed: [owed("planner", "19:02")], last: [{ qualified: "planner", at: at("19:02") }] }));
   assert.equal(got.case, "owed");
   assert.equal(got.second, "idle");
-  assert.equal(noteText(got), "warm until 20:04 · no mail waiting · last message 19:02");
+  assert.equal(noteText(got), "warm until 20:04 · no mail · last message 19:02");
 });
 
 test("awaiting with no ask in the read says only whose reply; a read ask drops the second part", () => {
@@ -365,7 +365,7 @@ test("an owed row whose lead is bound and awaiting: the awaiting case on line th
   const m = mail({ owed: [owed("planner", "19:02")],
                    asks: [{ asker: "planner", awaited: "builder-1", message_id: "9", at: at("18:28"), read: false }] });
   const got = only(r, m);
-  assert.equal(got.line.lead, "wrote to you 19:02, wants one reply");
+  assert.equal(got.line.lead, "wrote to you 19:02");
   assert.equal(noteText(got), "warm until 20:04 · waiting on builder-1's reply since 18:28 · builder-1 hasn't read it yet");
 });
 
@@ -458,7 +458,7 @@ test("the connector's binding has comms' words for it as its where, with or with
   assert.deepEqual(got.rows.map((x) => [x.name, x.where]), [["claude-app", CONNECTOR], ["builder-1", null]]);
   const claude = got.rows[0];
   assert.equal(claude.fact, null);
-  assert.equal(claude.line.lead, "no mail waiting");
+  assert.equal(claude.line.lead, "no mail");
   // Launcher's where for another row stays its own; the binding's words win on its own row.
   const join = new Map([["builder-1", launched({ fact: null, uncovered: false, waits: null })],
                         ["claude-app", launched({ where: "terminal · elsewhere", fact: null, uncovered: false, waits: null })]]);
@@ -541,4 +541,24 @@ test("a mail state that is an error reads as none", () => {
   const r = roster([bound("planner")]);
   const got = only(r, { ...mail({ owed: [owed("x", "10:00")] }), state: "error" });
   assert.equal(got.case, "idle");
+});
+
+test("a row's mark: the diamond and heavier words for a name that waits on you, else its session's state", () => {
+  const mark = (r, m, options) => markOf(only(r, m, options));
+  assert.deepEqual(mark(roster([bound("critic")]), mail({ owed: [owed("critic", "18:00")] })),
+                   { state: "yours", need: true });
+  assert.deepEqual(mark(roster([row("builder")], [waiting("builder", 2, "18:30")])), { state: "yours", need: true });
+  assert.deepEqual(mark(roster([bound("planner")], [waiting("planner", 1, "18:30")])),
+                   { state: "running", need: false });
+  assert.deepEqual(mark(roster([bound("planner", { awaiting: ["reviewer"] })])), { state: "running", need: false });
+  assert.deepEqual(mark(roster([bound("planner")])), { state: "idle", need: false });
+});
+
+test("the summary counts the agents, those waiting on you and those in a session", () => {
+  const { rows } = agents(roster([bound("planner"), row("builder")], [waiting("builder", 2, "18:30")]));
+  assert.deepEqual(countsOf(rows), [{ n: 2, words: "agents" }, { n: 1, words: "waiting on you" },
+                                    { n: 1, words: "in a session" }]);
+  assert.deepEqual(countsOf([]), [{ n: 0, words: "agents" }]);
+  const one = agents(roster([bound("planner")])).rows;
+  assert.deepEqual(countsOf(one), [{ n: 1, words: "agent" }, { n: 1, words: "in a session" }]);
 });

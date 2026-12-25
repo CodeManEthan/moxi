@@ -284,4 +284,4 @@ the `moxi` command and lists the other modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-machines-v0.1.0/packages/machines/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-machines-v0.1.1/packages/machines/LICENSE).

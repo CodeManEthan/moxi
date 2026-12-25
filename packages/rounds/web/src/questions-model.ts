@@ -101,11 +101,13 @@ export interface CountedBoard extends Board {
 }
 
 /** What the row knows of the layout and the read: whether Home is the desk layout,
- * whether the last read failed, and the last board read in `state` `up`. */
+ * whether the last read failed, the last board read in `state` `up`, and whether the
+ * server is still reading its first board. */
 export interface Seen {
   desk?: boolean;
   failed?: boolean;
   good?: CountedBoard | null;
+  reading?: boolean;
 }
 
 const object = (data: unknown): data is Record<string, unknown> =>
@@ -258,10 +260,12 @@ function readReport(board: CountedBoard): QuestionsReport | null {
  * open question; else the line, `needs` 20, the figure, the items and `also`.
  *
  * On the desk layout: the report of the board, or, while the board couldn't be read
- * (`failed`, or a board in `state` `error`), that of the last good board (`good`) with
- * `unread`, `{parts: [], unread: true}` when there is none. Null with nothing to say.
+ * (`failed`, or a board in `state` `error`) or the server still reads its first board
+ * (`reading`), that of the last good board (`good`) with `unread`, `{parts: [], unread:
+ * true}` when there is none. Null with nothing to say.
  */
-export function questionsReport(board: CountedBoard | null, { desk = false, failed = false, good = null }: Seen = {}):
+export function questionsReport(board: CountedBoard | null,
+                                { desk = false, failed = false, good = null, reading = false }: Seen = {}):
   QuestionsReport | null {
   if (!desk) {
     if (board === null || board.state !== "up" || board.waiting.questions.length === 0) return null;
@@ -270,6 +274,8 @@ export function questionsReport(board: CountedBoard | null, { desk = false, fail
   }
   const read = lastGood(good, board);
   const report = read === null ? null : readReport(read);
-  if (failed || (board !== null && board.state !== "up")) return { ...(report ?? { parts: [] }), unread: true };
+  if (failed || reading || (board !== null && board.state !== "up")) {
+    return { ...(report ?? { parts: [] }), unread: true };
+  }
   return report;
 }

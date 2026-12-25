@@ -75,7 +75,7 @@ def test_the_guard_names_the_settings_it_reads(monkeypatch):
 
 def test_the_guards_load_with_a_loader_that_knows_only_guards():
     """turns' loader takes the file by its `GUARDS` alone, as the loader of turns 0.2.11,
-    the floor, does: it reads no other name of the file, so one that knows no
+    the first on PyPI, does: it reads no other name of the file, so one that knows no
     `SETTING_KEYS` takes the same guard."""
     read = []
 

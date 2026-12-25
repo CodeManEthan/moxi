@@ -455,6 +455,36 @@ export interface Failure {
 /** How many times a 503 (the page server's in-flight cap) is read again, 1 s apart. */
 export const RETRIES = 3;
 export const RETRY_MS = 1000;
+/** How long after a `reading` answer the route is read again. */
+export const READING_AGAIN_MS = 2000;
+/** How long a board marked `behind` waits for the next mark before the route is read
+ * again, while the page is shown. */
+export const BEHIND_AGAIN_MS = 30000;
+
+/** How far the page server's first reading of the rounds is. */
+export interface Reading {
+  done: number;
+  of: number;
+}
+
+/** The route's `reading` or the topic's, or null when it isn't one. */
+export function parseReading(data: unknown): Reading | null {
+  if (!object(data)) return null;
+  const { done, of } = data;
+  return typeof done === "number" && typeof of === "number" ? { done, of } : null;
+}
+
+/** A mark's `<start>`, the word of one start of the server; null when there is none. */
+function startOf(mark: unknown): string | null {
+  return typeof mark === "string" && mark.includes(".") ? mark.slice(0, mark.lastIndexOf(".")) : null;
+}
+
+/** A time the server wrote, ISO, in epoch seconds; null when it isn't one. */
+function seconds(data: unknown): number | null {
+  if (typeof data !== "string") return null;
+  const at = Date.parse(data);
+  return Number.isFinite(at) ? at / 1000 : null;
+}
 
 const object = (data: unknown): data is Record<string, unknown> =>
   typeof data === "object" && data !== null && !Array.isArray(data);
@@ -520,32 +550,52 @@ async function readPatiently(read: () => Promise<ApiResult>, wait: Wait,
 
 /**
  * The board, kept current. `refresh()` reads the route; `topic()` takes a topic event.
- * `onChange` is called after every change.
+ * `onChange` is called after every change. Its users get a whole board or none.
  *
- * - A 200 with a readable body gives the value and the offset of the server's clock.
+ * - A 200 with a readable body gives the value, its `mark`, whether it is `behind` a
+ *   newer one being made, the time its files were read and the offset of the server's
+ *   clock. A board `behind` is read again when the next mark comes, or after
+ *   `BEHIND_AGAIN_MS` while the page is shown.
+ * - A 200 that is `reading` (no board yet) is no value and no failure: the value stays
+ *   what it was, null before the first, `reading` says how far the server is, and the
+ *   route is read again after `READING_AGAIN_MS`.
  * - A 503 is read again after 1 s, up to three times; then it is a failure.
  * - A 404 means the module went away while the page was open: `gone`.
  * - Every other answer (any other status, a network failure, a body that isn't JSON or
  *   isn't the route's shape) is a failure. The last value is kept, and the next topic
  *   event or `refresh()` reads the route again.
- * - A topic event replaces the value at once while the last read succeeded; otherwise it
- *   reads the route again, which also sets the clock's offset.
+ * - A topic event says that the board changed: one with another mark reads the route;
+ *   one with the mark of the value shown is taken as that board read again at the
+ *   event's `read_at`, with no read. Any event reads the route while there is no value,
+ *   after a failure, and when it isn't one this feed can read (an older server's whole
+ *   board), which also sets the clock's offset. One that comes during the first read
+ *   waits for it, and reads the route again only when that read gave another board.
+ * - A count of the server's first reading, the route's or the topic's, never goes down
+ *   while it is of the same start of the server; another start's is taken as it is.
  */
 export class Feed<V> {
-  /** The last value read, or null before the first. */
+  /** The last whole board read, or null before the first. */
   value: V | null = null;
   /** The last request's failure, null once a read succeeds. */
   failure: Failure | null = null;
   /** The route answered 404. */
   gone = false;
-  /** No read has finished yet. */
+  /** No board has been read and no read has failed yet. */
   loading = true;
   /** The server's clock minus this browser's, in seconds; null before the first read. */
   offset: number | null = null;
-  /** When the value was last read, on the server's clock. Null before the first read. */
+  /** When the files of the board shown were read, on the server's clock, in epoch
+   * seconds. Null before the first board. */
   readAt: number | null = null;
-  /** How many values the feed has taken, a read's or a topic event's. Each is new, also
-   * when the board's `read_at`, which is to the second, is the same as the last one's. */
+  /** The board's mark (`<start>.<n>`), as the route or the topic last gave it. */
+  mark: string | null = null;
+  /** Whether the board shown is the last whole one while the server makes a newer one. */
+  behind = false;
+  /** How far the server's first reading is, while it answers `reading`; else null. */
+  reading: Reading | null = null;
+  /** How many values the feed has taken: a read's, or an event with the mark shown.
+   * Each is new, also when the board's `read_at`, which is to the second, is the same
+   * as the last one's. */
   taken = 0;
 
   #read: () => Promise<ApiResult>;
@@ -553,18 +603,27 @@ export class Feed<V> {
   #onChange: () => void;
   #wait: Wait;
   #clock: () => number;
+  #shown: () => boolean;
   #running: Promise<void> | null = null;
   #again = false;
   #closed = false;
+  /** The start of the server that `reading` is of. */
+  #countedStart: string | null = null;
+  /** The last event with a finished board that came while the first read ran. */
+  #told: Record<string, unknown> | null = null;
+  /** Counts the answers taken, so a later read of its own runs only after the last. */
+  #answers = 0;
 
   constructor(read: () => Promise<ApiResult>, parse: (data: unknown) => V | null,
               onChange: () => void,
-              { wait = sleep, clock = () => Date.now() / 1000 }: { wait?: Wait; clock?: () => number } = {}) {
+              { wait = sleep, clock = () => Date.now() / 1000, shown = isShown }:
+                { wait?: Wait; clock?: () => number; shown?: () => boolean } = {}) {
     this.#read = read;
     this.#parse = parse;
     this.#onChange = onChange;
     this.#wait = wait;
     this.#clock = clock;
+    this.#shown = shown;
   }
 
   /** The server's time now, in epoch seconds, or null before the first read. */
@@ -588,6 +647,7 @@ export class Feed<V> {
         do {
           this.#again = false;
           await this.#once();
+          this.#takeTold();
         } while (this.#again && !this.#closed);
       } finally {
         this.#running = null;
@@ -599,47 +659,110 @@ export class Feed<V> {
   /** One topic event. */
   topic(data: unknown): void {
     if (this.#closed) return;
-    const value = this.#parse(data);
-    if (value === null || this.offset === null || this.failure !== null || this.gone) {
+    const event = object(data) && typeof data.mark === "string" && !("today" in data) ? data : null;
+    if (event === null || this.value === null || this.offset === null || this.failure !== null
+        || this.gone || event.mark !== this.mark) {
+      if (event !== null && this.value === null && this.failure === null) {
+        const reading = parseReading(event.reading);
+        if (reading !== null) {
+          this.#count(event.mark, reading);
+          this.#onChange();
+          return;
+        }
+        if (this.#running) {
+          this.#told = event;
+          return;
+        }
+      }
       void this.refresh();
       return;
     }
-    this.value = value;
+    this.readAt = seconds(event.read_at) ?? this.readAt;
+    this.behind = false;
     this.taken += 1;
-    this.readAt = this.now();
     this.#onChange();
+  }
+
+  /** Takes a count of the server's first reading, unless it is behind the one shown, of
+   * the same start: the route's answer and the topic's event can pass each other. */
+  #count(mark: unknown, reading: Reading): void {
+    const start = startOf(mark);
+    const shown = this.reading;
+    if (shown !== null && start !== null && start === this.#countedStart
+        && (reading.done < shown.done || reading.of < shown.of)) return;
+    this.reading = reading;
+    this.#countedStart = start;
+  }
+
+  /** Takes the event that waited for the first read: nothing more to read when that read
+   * gave the event's own board. */
+  #takeTold(): void {
+    const event = this.#told;
+    this.#told = null;
+    if (event === null || this.#closed) return;
+    if (this.value === null || this.failure !== null || event.mark !== this.mark) this.#again = true;
+    else if ((seconds(event.read_at) ?? 0) > (this.readAt ?? 0)) this.topic(event);
+  }
+
+  /** Reads the route again after `ms`, unless another answer came first, the feed was
+   * closed or, with `whileShown`, the page is hidden. */
+  async #later(ms: number, whileShown: boolean): Promise<void> {
+    const answers = this.#answers;
+    await this.#wait(ms);
+    if (this.#closed || answers !== this.#answers || (whileShown && !this.#shown())) return;
+    if (!whileShown || this.behind) void this.refresh();
   }
 
   async #once(): Promise<void> {
     const answer = await readPatiently(this.#read, this.#wait, () => this.#closed);
     if (this.#closed) return;
     const at = this.#clock();
-    this.loading = false;
+    this.#answers += 1;
     const data = answer.data as Record<string, unknown> | null;
     const value = answer.status === 200 ? this.#parse(data) : null;
     const now = data?.now;
-    if (value !== null && typeof now === "number" && Number.isFinite(now)) {
-      this.value = value;
-      this.taken += 1;
+    const reading = answer.status === 200 && value === null && object(data) ? parseReading(data.reading) : null;
+    if ((value !== null || reading !== null) && typeof now === "number" && Number.isFinite(now)) {
       this.offset = now - at;
-      this.readAt = now;
       this.failure = null;
       this.gone = false;
+      this.mark = typeof data!.mark === "string" ? data!.mark : null;
+      if (reading !== null) this.#count(this.mark, reading);
+      else this.reading = null;
+      if (value !== null) {
+        this.value = value;
+        this.loading = false;
+        this.taken += 1;
+        this.readAt = seconds(data!.read_at) ?? now;
+        this.behind = data!.behind === true;
+        if (this.behind) void this.#later(BEHIND_AGAIN_MS, true);
+      } else {
+        void this.#later(READING_AGAIN_MS, false);
+      }
     } else if (answer.status === 404) {
+      this.loading = false;
       this.gone = true;
       this.failure = null;
     } else {
+      this.loading = false;
       this.failure = { status: answer.status, why: failureWhy(answer.status) };
     }
     this.#onChange();
   }
 }
 
+/** Whether the page is shown: true where there is no document. */
+function isShown(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
 /** What one read of `/api/record` gave: the record, `gone` when what it names is no
- * longer open, or the failure. */
+ * longer open, `reading` while the server reads its first board (what was asked is
+ * kept, and read again once the board is whole), or the failure. */
 export type RecordRead =
   | { kind: "record"; record: RecordValue }
   | { kind: "gone" }
+  | { kind: "reading" }
   | { kind: "failed"; failure: Failure };
 
 /** Reads one record, with the board's 503 retries. */
@@ -648,6 +771,7 @@ export async function readRecord(read: () => Promise<ApiResult>,
   const answer = await readPatiently(read, wait);
   const data = answer.data as Record<string, unknown> | null;
   if (answer.status === 200 && object(data) && typeof data.gone === "boolean") {
+    if (data.reading === true && !object(data.record)) return { kind: "reading" };
     if (data.gone || !object(data.record)) return { kind: "gone" };
     return { kind: "record", record: data.record as RecordValue };
   }

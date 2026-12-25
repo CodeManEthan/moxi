@@ -201,10 +201,10 @@ unit = "seconds"
 [connector.ring_chat]
 type = "bool"
 default = true
-doc = "Ring a connector name's chat when a verified agent's mail reaches it, at most once a minute: by claude to the address the chat recorded, or, for a name with a wake route (moxi comms wake set), by its webhook. Off, the mail waits for check_messages."
+doc = "Ring a connector name's chat when a verified agent's mail reaches it, at most once every ten seconds: by claude to the address the chat recorded, or, for a name with a wake route (moxi comms wake set), by its webhook. Off, the mail waits for check_messages."
 read = "start"
 label = "Ring the chat with agents' mail"
-line = "A ring is a turn of the chat, or a run of a webhook's app, counted toward your usage; at most 60 an hour per name."
+line = "A ring is a turn of the chat, or a run of a webhook's app, counted toward your usage; at most 360 an hour per name."
 
 [connector.ring_text]
 type = "bool"
