@@ -201,6 +201,9 @@ def test_the_hand_off_returns_at_once_while_both_locks_are_held_and_the_child_re
 
     def spawn(argv, **kw):
         pid = real_spawn(argv, **kw)
+        # An earlier test's child whose end nobody read may have had this pid, and its code
+        # would be answered first; Windows gives a free pid out again soon.
+        monkeypatch.setattr(proc, "_codes", type(proc._codes)())
         pids.append(pid)
         return pid
 

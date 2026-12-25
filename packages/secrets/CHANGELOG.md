@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-24)
+
 - `redact` carries a hit that ends inside a run of the rule's value characters through
   the end of that run. Those characters are the positive classes of the rule's secret;
   a space, a quote, a bracket or a comma ends the run. `scan`'s hits are unchanged.

@@ -90,8 +90,8 @@ input and output, no agent harness (Claude Code, Codex or OpenCode) above the ru
 process walk that finds nothing of Moxi's above it and nothing it can't place. Their
 turn-on acts at once and records an approval of the row as it then stands. Any other run
 of `moxi services` (an agent's session, a pipe, a unit, a scheduled run, a run with no
-terminal) goes through only on an approval of the row as it is now; the page is the
-exception, below. Without one, `add` adds the row off, and
+terminal) goes through only on an approval of the row as it is now, and so does the page,
+unless it carries your mark (below). Without one, `add` adds the row off, and
 services records a request, prints a block that says what the row runs, where and when,
 with a two-word code, names the ways to approve that work here, and exits 3. Once the
 operator has approved it, the same command goes through. A row has one request at a time;
@@ -243,10 +243,10 @@ it or it is turned off; any other is stored off and left as the supervisor has i
 and `list --json` give each timer's and daemon's approval state: `none`, `waiting`,
 `declined`, `approved`, `running without approval`, `changed since approved` or `ended`,
 and a waiting request's launcher RID where it has one.
-The page asks for no approval yet. Until it has its own mark of the operator, any session
-signed in to the page, an agent's included, can turn a timer or a daemon on from it (its
-Enable, its act enable, or Add with enable on) with no request. The page's own enable,
-disable and add record no approval; its disable ends one.
+The page asks for approval too. On a page that carries the operator's mark, turning a row
+on, or adding one turned on, acts at once and records their approval. A page without the
+mark, one an agent's session opened included, asks for approval as an agent's `enable`
+does, and its turn-off only pauses an approval ("Approving on the page", below).
 
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
@@ -619,4 +619,4 @@ the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.4/packages/services/LICENSE).

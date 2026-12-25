@@ -106,7 +106,7 @@ config`.
 
 A module's schema decides how its settings look on the page with page fields (`label`,
 `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal`, `elsewhere`;
-the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
+the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
@@ -192,7 +192,7 @@ Home hands them, by key, to the rows and sections whose `about` names that kind.
 desk, once a `tools` component is installed, Home is the desk layout: a count line of what
 runs and what needs the user, whose button opens the counted items in place, then the main
 piece and the sections; the phone, and a desk without one, keep the rows. A main piece that opens a panel at the window's right edge sends
-`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
+`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/home.md)
 has the fields, how rows are ordered and opened, the items and figures, the facts join,
 the desk layout and its count line, the `needs` and `order` scales and the side panel's event.
 
@@ -201,7 +201,7 @@ is drawn while a section fills it. With no section installed, Home keeps the lay
 has today. With one, each side opens and closes to a 44 px strip, and the page's column
 centres in the room the sides leave. `panels` in `/m/ui/client.js` answers whether the
 right side is showing a section and opens it there.
-[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/panels.md)
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md)
 has the widths, what is kept, and the call.
 
 ## The row of a list
@@ -215,7 +215,7 @@ unset, and a row opens by its lines only when it carries `toggles`. Every row bu
 in its parent draws a 1 px `--moxi-border` bottom divider; leave a hidden row out of the
 list rather than hiding it with `hidden`, so the last shown row draws no divider beside
 the list's own bottom edge.
-[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
+[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
 ## A table whose rows open
@@ -287,7 +287,7 @@ bundles nothing. A marker is a button that sends `moxi-rail-mark` with the mark'
 and the page sets `open` on the mark while it shows that step; its hover title is its
 accessible name. A small rail is a picture for a card, and a vertical one stacks the steps
 for a phone.
-[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
+[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
 A mark also stands alone before a state word in a row: `<moxi-ui-mark plain
@@ -634,7 +634,7 @@ gateway's worker passed on.
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
 act: it runs at most once, and only after the user says yes on a sheet the shell draws. The page declares it in its route table with `confirmed=True` and
-the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md), "Confirmed acts",
+the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md), "Confirmed acts",
 has the route's whole shape. For example:
 
 ```python
@@ -770,7 +770,7 @@ marks `gateway=True`, with marked fields redacted, and every request is in an au
 A text that may name a path, such as a check's name, reaches the phone with each path
 that starts a word, or follows `:` or `=`, with `/` or `~` cut to its last folder name, up
 to the next space; a path in another form is sent as it is
-([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md)
+([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md)
 has the rule).
 
 To set it up, outside Moxi: a Tailscale account, Tailscale on the computer and the phone,
@@ -859,7 +859,7 @@ modules --json`, which has 10 seconds a run, and 30 for each run until one has l
 modules: the first after a cold start can take 20 seconds on a loaded Windows machine.
 Until then, a request for a module's address answers 503 with `{"error": "listing",
 "module": <name>}` and `Retry-After: 2` rather than 404. Both run on loopback, ui's
-page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
+page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
 ## Testing a module's pages
@@ -1036,4 +1036,4 @@ and `psutil`, which the shell uses to watch its page servers.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/LICENSE).

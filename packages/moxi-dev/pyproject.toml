@@ -1,6 +1,6 @@
 [project]
 name = "moxi-dev"
-version = "0.1.2"
+version = "0.1.3"
 description = "Moxi's contributor tools: the moxi-dev command, which checks a change and starts a new package."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -27,15 +27,15 @@ classifiers = [
 # moxi-secrets reads the contributor's private-names list for the machine-text step.
 # moxi-machines is an extra, not a dependency: timed schedule checks a --take host's name
 # against its record when it is there, and the timed runs work without it.
-dependencies = ["moxi>=0.1.14,<0.2", "psutil>=5.9", "pytest", "pytest-xdist>=3.2", "pytest-timeout", "import-linter", "deptry",
-                "packaging", "ruff>=0.17,<0.18", "moxi-publishing>=0.1,<0.2",
-                "moxi-secrets>=0.1.1,<0.2"]
+dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9", "pytest", "pytest-xdist>=3.2", "pytest-timeout", "import-linter", "deptry",
+                "packaging", "ruff>=0.17,<0.18", "moxi-publishing>=0.1.1,<0.2",
+                "moxi-secrets>=0.1.2,<0.2"]
 
 [project.optional-dependencies]
 # machines: with it, timed schedule --take checks each host's name against the machines
 # record, so a timed host is named as the record names it. Without it no name is
 # checked; moxi-dev reaches it only through moxi.modules.load("machines", interface=1).
-machines = ["moxi-machines>=0.1,<0.2"]
+machines = ["moxi-machines>=0.1.1,<0.2"]
 
 [project.scripts]
 moxi-dev = "moxi_dev.cli:main"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.4 (2026-12-24)
+
+- The first version of comms on PyPI. The dated versions below were never published there;
+  this one holds their changes too. `moxi install comms` by name needs moxi 0.1.17 or
+  later; the README has the commands for an older one.
 - Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
   `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
   A post that fails is said as before.
@@ -35,9 +40,6 @@
   later is installed from its release. Such a connector can give its own version as 0.1.2
   too, so go by the failed row, not the number. The listed names' wait under it and its
   refusal, `needs-interface-6`, are gone.
-- The README says how to install comms today, from the repository's main branch with
-  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
-  comms is released. Before, it gave only those, which `moxi install` refuses until then.
 - `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
   ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
   started before and its adapter waited for the name, so a headless launch's brief went
@@ -73,7 +75,7 @@
 - On Windows the Comms page's send box sends again. Its check of a message (and the
   send itself) asked `git` for the project with the page server's own stdin, and that
   `git` never came back there, so after 30 s the page said the page server didn't answer
-  and Send stayed off. This was broken in 0.3.1, 0.3.2 and 0.3.3.
+  and Send stayed off.
 - `moxi comms wake set NAME --webhook URL`, `wake list` and `wake remove` give a
   connector name a webhook to ring in place of `claude`, such as a Grok Bot routine's.
   The key is read from a prompt, kept in the credential chain with its URL's hash, and
@@ -122,8 +124,8 @@
   `--off-posture`, and hands them to turns' ACP host as given; `--dry-run` prints them.
   Each `--agent-arg` reaches the host as one word, `--agent-arg=WORD`, so a word that
   starts with a dash reaches the agent. An Antigravity launch in `auto` mode that carries
-  comms' tools is stamped `MOXI_COMMS_SHELL_REACH=off` and taught the tools only. comms
-  offers API interface 12 now: interfaces 10 and 11 and `api.ACP_WRAPPER_FLAGS`, the
+  comms' tools is stamped `MOXI_COMMS_SHELL_REACH=off` and taught the tools only. Comms
+  API interface 12 adds interfaces 10 and 11 together and `api.ACP_WRAPPER_FLAGS`, the
   options the wrapper hands to the host.
 - A send to a session in its own terminal whose terminal host says it holds more than one
   session open (Grok after `/clear`, `/new` or a `/resume` back) adds `It may be in the
@@ -142,8 +144,8 @@
   `waiting`. A message sent again says so in its frame line. `moxi comms agents` shows why
   such a session's mail waits, while some does, and `explain` and `agents` read that
   reason for mail pushed to it too; a sighting clears it. The daemon's `session` answer
-  carries `asks`. comms offers API interface 10 now: interface 9 and
-  `api.TERMINAL_WRAPPER`. `DaemonClient.bind` takes `asks`.
+  carries `asks`. Comms API interface 10 adds `api.TERMINAL_WRAPPER`. `DaemonClient.bind`
+  takes `asks`.
 - A chat is rung at most once every ten seconds, where it was once a minute, so an answer
   that comes soon after the last ring wakes the chat in seconds. A ring still running
   holds the next until it ends, and one ring still carries all the mail that waits. The
@@ -164,7 +166,8 @@
   after the adapter, and `moxi doctor comms` warns once for each marked binding. A bind of
   kind `connector` and an auto-named one aren't asked. With no launcher, an older one, or
   presets that can't be read, the bind goes on as before.
-- A message whose turn you stopped in a Claude Code session no longer goes in again by itself: it waits for the session's next turn end.
+- A message whose turn you stopped in a Claude Code session no longer goes in again by
+  itself: it waits for the session's next turn end.
 - The connector's `startup` line counts each of the name's unread messages once, from
   the daemon's `unread` read, mail held back or in an open digest included, instead of
   at most the 64 pushed to the connector, and a second line counts its late replies and
@@ -191,8 +194,8 @@
   capability `person-mark`; `attributed_message` gives `person`. comms.db's step 11
   adds `messages.person`, so older messages carry no mark. A caller of the API sends
   none. Comms API interface 11 adds `attributed`'s `person` and
-  `api.keeps_person_mark()`; this version doesn't offer interface 10. The mark is as
-  strong as the operator's credential and no stronger (`docs/security.md`).
+  `api.keeps_person_mark()`. The mark is as strong as the operator's credential and no
+  stronger (`docs/security.md`).
 - The connector's `send` tool and a session's comms `send` and `reply` tools take the
   operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
   question as it was put), which go on the message's `::words` line after its text and
@@ -214,8 +217,8 @@
   apart and three times more at most, as the Comms page reads a 503 again. A held
   message's receipt then says how many now wait. The message is still sent once.
 - Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
-  connector holds the identity, an address is recorded and a ring to that chat has
-  worked. Its result contains no session id, rings nothing and writes nothing.
+  connector holds the identity, an address is recorded and the last ring to that chat was
+  accepted. Its result contains no session id, rings nothing and writes nothing.
 - `[connector] account` names the Claude account, by its id in the core's accounts list
   (`moxi.accounts`), that the ring runs `claude -p --cloud` as: the ring runs with that
   account's environment, or the default Claude account's when it is empty, which with no
@@ -262,11 +265,10 @@
   link; none, or one that names no listed name, acts for `identity` as before, and a
   malformed one is refused `bad-input`. On a connector older than provider interface
   6 the listed names are provisioned and wait unbound, and a call naming one is
-  refused `needs-interface-6`. While names are listed, `startup`'s mail line names no
-  name and `startup` records no chat's session, and each name's sends count as the
-  chat's for the asks gate. With `identities` empty nothing changes but the refusal of
-  a malformed identifier.
-
+  refused `needs-interface-6`. On such a connector, while names are listed, `startup`'s
+  mail line names no name and `startup` records no chat's session. Each name's sends count
+  as the chat's for the asks gate. With `identities` empty nothing changes but the refusal
+  of a malformed identifier.
 - A message is booked as handed only when the current binding also retains its complete
   payload. A failed author or room read, or a delivery-book write that cannot complete,
   leaves the mail waiting for another release point instead of hiding it. The connector's
@@ -287,14 +289,10 @@
   keychain in a desktop login, aren't checked yet.
 - The README says what works on Windows and what doesn't. Checked there with the real
   `claude.exe`: the launch, the adapter's replacement, Ctrl-C, Ctrl-Break and a closed
-  console; and with the real OpenCode, its window and a closed console. No mail reaches a Claude Code session there yet, and the Codex wrapper
-  doesn't start.
+  console; and with the real OpenCode, its window and a closed console. No mail reaches a
+  Claude Code session there yet, and the Codex wrapper doesn't start.
 - The keychain step's failure line says how to unlock the login keychain when macOS
   refuses a write over SSH (error -25308), not only when `keyring` calls it locked.
-- The end-to-end smoke (`scripts/smoke.py`) runs in CI on Linux, macOS and Windows.
-  Its session roots now record the shim's pid in the shim's log, and the shim gets no
-  stdin: on Windows a shim that inherited its root's command pipe could block before
-  it ran, so the second session never registered.
 - A send to a session whose cache reads limit-blocked is held for it, not refused.
 - A message can carry the operator's exact words on its last line, `::words {"said": [...],
   "asked": "..."}`. Comms API interface 8 adds `operator_words(message_id)`, which returns
@@ -322,8 +320,6 @@
 - A session id the chat gives `startup` no longer replaces one that works for good until a
   ring to it is accepted: if it is refused as archived or not found, the earlier id takes
   its place and the same mail rings it at once.
-- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
-  version holds its changes too.
 
 ## 0.3.2 (2026-12-18)
 
@@ -1155,8 +1151,6 @@
   `timeout_s`; `moxi_comms.cache.Clock`: `age_seconds` is now `age_s`;
   `moxi_comms.cache.Clock`: `ttl_seconds` is now `ttl_s`.
 
-The first public release on PyPI.
-
 - The README is the package's PyPI page, and its links work from there. It says that the
   daemon serves comms' tools on `127.0.0.1:8450` by default and how to turn that off,
   defines "operator" and "director", lists `cache`, `whoami`, `reserved renew` and
@@ -1236,7 +1230,7 @@ The first public release on PyPI.
 
 ## 0.1.0 (2026-10-21)
 
-The first public release of Moxi comms: messages between AI coding agents on one
+The first version of Moxi comms: messages between AI coding agents on one
 machine, delivered into each recipient's session at a turn boundary.
 
 - A local daemon, `moxi-comms-daemon`, that routes messages between named agents over a

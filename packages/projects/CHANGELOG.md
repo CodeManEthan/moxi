@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-24)
+
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when

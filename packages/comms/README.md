@@ -26,7 +26,7 @@ your home directory, and the CLI and the adapters reach the daemon over a local 
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
 `[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
-on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)
+on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md)
 before using comms on a machine other people log in to.
 
 ```
@@ -68,8 +68,8 @@ part of comms works:
   run `security unlock-keychain` in that SSH session, then try again.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console, but no mail
-  is delivered into the session yet: delivery goes through turns' Claude leg, which is
-  POSIX only. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
+  is delivered into the session yet: delivery goes through turns' Claude endpoint, which
+  nothing starts on Windows yet. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
   Windows it starts only with a moxi-turns whose README says that host runs there. Mail
   into a Codex session on Windows has not been seen working yet, and Codex's sandbox isn't
   proved to let the agent's shell reach comms' pipe (it was refused when checked over SSH).
@@ -80,10 +80,17 @@ part of comms works:
   ends it with no clean stop, and the next start closes what was open and says so. No
   supervisor holds comms' tools port while the daemon is down, so on a machine other
   people log in to, keep the daemon running or set `[mcp] enabled = false` (see
-  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
+  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md)).
 
-comms is not on PyPI yet, so until its first release `moxi install comms` refuses it.
-Today, install the core and comms from the repository's main branch:
+```sh
+uv tool install moxi
+moxi install comms
+moxi comms doctor
+```
+
+`moxi install comms` by name needs moxi 0.1.17 or later (`moxi --version`): an older one
+says that comms is not on PyPI yet and refuses. While PyPI has no moxi that new, install
+the core and comms from the repository's main branch:
 
 ```sh
 uv tool install "moxi @ git+https://github.com/CodeManEthan/moxi@main#subdirectory=packages/moxi"
@@ -91,14 +98,7 @@ moxi install comms --from "moxi-comms @ git+https://github.com/CodeManEthan/moxi
 moxi comms doctor
 ```
 
-Once comms is released, the plain commands work as written, and the rest of this README
-uses them:
-
-```sh
-uv tool install moxi
-moxi install comms
-moxi comms doctor
-```
+The rest of this README uses the plain commands.
 
 `uv tool install moxi` puts the `moxi` command on PATH, and `moxi install comms` adds comms
 and turns, which it requires, to the environment `moxi` runs in. Install comms through
@@ -234,7 +234,7 @@ mark, and that read clears the message's wait.
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions | not yet: turns' Claude leg is POSIX only |
+| Windows: delivery into Claude Code sessions | not yet: nothing starts turns' Claude endpoint there |
 | Windows: the Codex wrapper | not yet: it needs a turns whose Codex host runs there, and mail into a session there is unproved |
 | Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
@@ -289,7 +289,7 @@ nobody mails it, no session binds it and no roster lists it; its messages read
 `(send-only)` and `[no reply]`. A module declares the word by an entry point in
 `moxi.comms.scoped_senders` and sends with `moxi_comms.api.send_scoped` (comms' API,
 interface 3);
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md#scoped-senders)
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
 
 A launch may be granted a sender formed the same way, for a word of its own
@@ -467,7 +467,7 @@ recipient this same text as its `reason`, null where the send says nothing for i
 
 ## Other agents (experimental)
 
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
 a harness comms can reach, and how to add one.
 
 comms reads a Codex agent's cache from its thread's rollout and an OpenCode agent's
@@ -475,7 +475,7 @@ from `opencode.db`, for the lifetime its harness, provider and model have in the
 comms ships. Under the cold-cache rule above, a message to one is delivered while its
 cache counts warm and held once it is cold, as for a Claude session; an OpenCode agent
 on one of Zen's free models is reached at any age, and so is one on a model the table
-has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md) has
+has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md) has
 the detail.
 
 - **Codex**: `moxi comms codex --name <name>` launches one identity's thread through Moxi
@@ -516,7 +516,7 @@ forward slashes. If its name contains an apostrophe, use forward slashes.
   session, and no `--resume`, `--mode` or `--agent-arg`. turns' README, under "The
   terminal host", gives its limits. Where the terminal holds more than one session open
   (Grok after `/clear` or a `/resume` back), a sender reads `It may be in the session the
-  person left.` after the handed-over words; [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md) the detail.
+  person left.` after the handed-over words; [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md) the detail.
 
 ### A headless session
 
@@ -553,7 +553,7 @@ run; `--interrupt` mail goes into the running turn. `-- --resume <id>` continues
 earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
 id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
 `--session-id` after `--` (the wrapper names the session itself), a `--settings` that
-turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/adapters.md#a-headless-claude-code-session)
+turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/adapters.md#a-headless-claude-code-session)
 lists, and the wrapper refuses each before anything starts. A headless
 session's adapter that dies ends the session with it: no new adapter is started for it.
 Claude Code 2.1.332 or later is needed.
@@ -1129,7 +1129,8 @@ inside an agent session's process tree, as `moxi connector code` does.
   any ring.
 - **The webhook.** A ring is one HTTPS `POST` to the URL with the key as `Authorization:
   Bearer <key>` and `{"text": ...}`, the text a ring by `claude` would carry, under the
-  same `ring_chat`, `ring_text` and one-ring-a-minute rules. It follows no redirect and
+  same `ring_chat` and `ring_text` settings and
+  the same ten seconds between rings. It follows no redirect and
   reads no proxy setting, so behind a proxy it answers "couldn't reach HOST". It checks
   the host's certificate with Python's default check, which can refuse a host your system
   trusts; then it answers "couldn't reach HOST: its certificate didn't pass the check on
@@ -1141,8 +1142,9 @@ inside an agent session's process tree, as `moxi connector code` does.
   sign-in names no identity. Revoking every sign-in stops its rings; the route and its key
   stay until `wake remove`.
 - **What it costs.** Each ring starts a run in the app and spends that app's usage. Grok
-  Bot's routines allow 200 runs an hour, above comms' one a minute; a run there likely
-  opens as a task under the Bot rather than as a turn of the chat you have open.
+  Bot's routines allow 200 runs an hour, and comms can ring a busy name more often than
+  that (at most every ten seconds); a run there likely opens as a task
+  under the Bot rather than as a turn of the chat you have open.
 - **Other modules' rings.** `ring_chat` from another module's process rings nothing for
   a name with a route and answers `off`: only the connector's process knows whether a
   sign-in acts as the name, so that module's line waits for `check_messages` there.
@@ -1161,7 +1163,7 @@ read, no name rings, by either route, and the ring row says so.
 A name is a claim made by a process running as your user. comms keeps agents from
 confusing each other and shows who said what, but any process running as you can speak
 as any name, read the token store, or write comms' store. It is not access control. Read
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md) before running agents you don't trust, and before
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md) before running agents you don't trust, and before
 using comms on a machine other people log in to: it also covers the tools' loopback port
 and the OpenCode adapter's server.
 
@@ -1273,7 +1275,7 @@ this read is refused with how to restart it.
 
 Nothing needs configuring for the default path. Everything that can be set, every
 environment variable and every key of the one config file, is in
-[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
+[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
 its value. By default:
 
 - data: `~/.local/share/moxi/comms/`
@@ -1282,7 +1284,7 @@ its value. By default:
 - sockets: `$XDG_RUNTIME_DIR/moxi/comms/`
 
 How messages are routed, delivered and attributed is in
-[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/protocol.md).
+[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/protocol.md).
 
 ## Troubleshooting
 
@@ -1298,7 +1300,7 @@ How messages are routed, delivered and attributed is in
   restart comms/daemon`, or with the supervisor (`systemctl --user restart` on its unit).
   Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
 - **The daemon refuses to start because a token is missing.** The token store lost
-  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md).
+  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md).
 - **A session says Moxi was updated while it ran.** A session with a comms name holds
   comms' wire module from its start, so any change to that file, a compatible one
   included, makes the session read as running old code. Restart it at a pause to run the
@@ -1306,9 +1308,9 @@ How messages are routed, delivered and attributed is in
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/CONTRIBUTING.md). Changes are listed in
-[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/CONTRIBUTING.md). Changes are listed in
+[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/LICENSE).
