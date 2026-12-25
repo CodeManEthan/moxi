@@ -155,7 +155,7 @@ def test_a_repository_that_is_really_gone_is_off_branch_as_today(
     assert "git_unread" not in job.runs[0]
 
 
-def test_a_folder_git_refuses_fails_with_git_s_words(tmp_path):
+def test_a_work_dir_git_refuses_fails_with_git_s_words(tmp_path):
     work = tmp_path / "w"
     work.mkdir()
     git(work, "init", "-q", "-b", "main")
