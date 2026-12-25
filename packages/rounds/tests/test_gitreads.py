@@ -11,8 +11,9 @@ import sys
 import pytest
 from conftest import GitRepo
 
+from moxi import git as core_git
 from moxi import proc
-from moxi_rounds import checking, gitreads, log
+from moxi_rounds import checking, ci_refs, cloud_check, gitreads, log, queue_ci
 from moxi_rounds.gitreads import Git
 
 
@@ -322,3 +323,71 @@ def test_a_commit_whose_message_is_not_utf_8_still_gives_its_date(git_repo):
     assert git.committed_at(head) == at
     assert checking.committed_stamp(git, head) == log.stamp(at)
     assert checking.first_commit_at(git, base, head) == log.stamp(at)
+
+
+# -- the calls that reach a remote ---------------------------------------------------------
+
+SLEEPS = "import time\ntime.sleep(60)\n"
+
+
+def test_a_call_to_a_remote_starts_one_git_with_the_caller_s_variables_added(
+        only_git, tmp_path, monkeypatch, counted):
+    for name in ("GIT_DIR", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT",
+                 gitreads.PASSED_ENV):
+        monkeypatch.setenv(name, "0")
+    only_git("import os, sys\nprint(*sys.argv[1:], sep=',')\n"
+             "print(*sorted(name for name in os.environ if name.startswith(('GIT_', "
+             f"'PUSH_')) or name == {gitreads.PASSED_ENV!r}), sep=',')\n")
+    answer = gitreads.remote(tmp_path, "push", "origin", "main", timeout_s=60,
+                             extra_env={"PUSH_WORD": "said", "GIT_TRACE": "0"})
+    assert answer.ok and gitreads.printed(answer) == (
+        f"-C,{tmp_path},push,origin,main\nGIT_TRACE,PUSH_WORD")
+    assert len(counted) == 1  # none for the user's own ssh
+
+
+def test_a_push_and_a_fetch_past_their_limit_say_so(only_git, tmp_path):
+    only_git(SLEEPS)
+    pushed = gitreads.remote(tmp_path, "push", "origin", "main", timeout_s=0.3)
+    assert (pushed.state, pushed.answered) == (core_git.TIMED_OUT, False)
+    assert gitreads.told(pushed, "push") == "git push gave no answer in 0.3 seconds"
+    fetch = ["git", "fetch", "--quiet", "origin", "main"]
+    with pytest.raises(cloud_check.ReadFailed) as failed:
+        cloud_check._git(fetch, tmp_path, timeout_s=0.3)
+    assert (failed.value.argv, failed.value.why) == (fetch, "gave no answer in 0.3 s")
+
+
+def test_a_remote_ref_git_gives_no_answer_for_is_left_with_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci_refs, "TIMEOUT_S", 0)
+    assert (ci_refs._listed(tmp_path, "origin", "refs/heads/ci/*")
+            == "git ls-remote gave no answer in 0 seconds")
+
+
+def test_no_git_is_told_apart_from_a_git_that_refused(only_git, tmp_path):
+    only_git(None)
+    answer = gitreads.remote(tmp_path, "push", "origin", "main", timeout_s=60)
+    assert answer.state == core_git.NOT_RUN and isinstance(answer.error, FileNotFoundError)
+    assert gitreads.told(answer, "push").startswith("git could not run: [Errno 2] ")
+    with pytest.raises(cloud_check.ReadFailed, match="^could not run: "):
+        cloud_check._git(["git", "cat-file", "-e", "HEAD"], tmp_path, ok=(0, 1, 128))
+    said = queue_ci._said(["git", "push", "origin"], cwd=tmp_path, timeout_s=60)
+    assert said.code == 1 and said.said.startswith("git push origin could not run: ")
+
+
+def test_a_folder_that_is_gone_is_told_apart_from_an_object_git_lacks(git_repo, tmp_path):
+    asked = ["git", "cat-file", "-e", "1" * 40]
+    assert cloud_check._git(asked, git_repo.root, ok=(0, 1, 128))[0] in (1, 128)
+    gone = tmp_path / "gone"
+    with pytest.raises(cloud_check.ReadFailed, match="^could not run: .*gone"):
+        cloud_check._git(asked, gone, ok=(0, 1, 128))
+    said = queue_ci._said(["git", "push", "origin"], cwd=gone, timeout_s=60)
+    assert said.code == 1 and said.said.startswith("git push origin could not run: ")
+    refused = gitreads.remote(git_repo.root, "push", "nowhere", "main", timeout_s=60)
+    assert refused.code == 128 and gitreads.entered(git_repo.root, refused) is refused
+
+
+def test_what_git_printed_is_its_output_then_its_errors_with_plain_line_ends(
+        only_git, tmp_path):
+    only_git("import sys\nsys.stdout.buffer.write(b'one\\r\\ntwo\\n')\nsys.stdout.flush()\n"
+             "sys.stderr.buffer.write(b'n\\xe3o\\rdone\\n')\nsys.exit(1)\n")
+    answer = gitreads.remote(tmp_path, "push", timeout_s=60)
+    assert gitreads.told(answer, "push") == "one\ntwo\nn\ufffdo\ndone"

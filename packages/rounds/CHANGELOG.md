@@ -60,6 +60,10 @@
   `stage_build`'s origin (`step_launch`), the landings `throughput` reads and a trial
   merge (`trial`). On Windows, output of git's that is not UTF-8 now fails the read, where
   it was read as empty.
+- Every git call of rounds that reaches a remote goes through one function,
+  `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
+  reads and fetches of a cloud result, and the listing and removal of CI's refs. The time
+  limits, the environment and the words stay as they were.
 - A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
   stops a command with a decoding error: the commit still gives its date, the diff counts
   as more than version lines, and the blob as one that holds no holder's line.

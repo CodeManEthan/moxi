@@ -133,6 +133,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, checking, ci_refs, cut_notices, finish_actions, finish_gates,
@@ -972,11 +973,12 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     remote = str(action["remote"])
     ref = (f"{landing}:refs/heads/{build.target}" if landing is not None
            else f"{tip}:refs/heads/{build.branch}")
-    done = _remote_git(root, "push", remote, ref)
-    said = (f"{done.said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
-            if done.ran_out else done.said)
-    if done.code == 0 or landing is None:
-        return Action(action["id"], own.PUSH, OK if done.code == 0 else FAILED,
+    answer = gitreads.remote(root, "push", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    said = gitreads.told(answer, "push")
+    if answer.state == core_git.TIMED_OUT:
+        said = f"{said}; {checking.by_hand(root, ['git', 'push', remote, ref])}"
+    if answer.ok or landing is None:
+        return Action(action["id"], own.PUSH, OK if answer.ok else FAILED,
                       output=said)
     there = _remote_holds(root, remote, build.target, landing)
     if there is None:
@@ -984,31 +986,6 @@ def _push(root: Path, build: builds.Build, tip: str, action: Mapping, *,
     return Action(action["id"], own.PUSH, OK,
                   output=f"{remote}'s {build.target} is at {there[:12]}, which holds "
                          f"{landing[:12]} already: nothing was pushed")
-
-
-@dataclass(frozen=True)
-class _Said:
-    code: int
-    said: str
-    ran_out: bool = False
-
-
-def _remote_git(root: Path, *args: str) -> _Said:
-    """Run a git command that reaches a remote, in the repo's root, for at most
-    `PUSH_TIMEOUT_S`: its exit code, 1 for a git that gave no answer or could not run,
-    and what it printed."""
-    argv = ["git", "-C", str(root), *args]
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except subprocess.TimeoutExpired:
-        return _Said(1, f"git {args[0]} gave no answer in {PUSH_TIMEOUT_S:g} seconds",
-                     ran_out=True)
-    except OSError as exc:
-        return _Said(1, f"git could not run: {exc}")
-    said = "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
-                     if part.strip())
-    return _Said(done.returncode, said)
 
 
 def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | None:
@@ -1019,17 +996,17 @@ def _remote_holds(root: Path, remote: str, target: str, landing: str) -> str | N
     `refs/remotes/<remote>/<target>` from it, as a push that succeeds does; it changes
     no other ref."""
     ref = f"refs/heads/{target}"
-    listed = _remote_git(root, "ls-remote", remote, ref)
-    heads = [line.split()[0] for line in listed.said.splitlines()
-             if listed.code == 0 and line.split()[1:] == [ref]]
+    listed = gitreads.remote(root, "ls-remote", remote, ref, timeout_s=PUSH_TIMEOUT_S)
+    heads = [line.split()[0] for line in listed.shown.splitlines()
+             if listed.ok and line.split()[1:] == [ref]]
     if len(heads) != 1 or not gitreads.is_id(heads[0]):
         return None
     head = heads[0]
     git = Git(root)
     try:
         if not git.present([head]):
-            _remote_git(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-                        remote, ref)
+            gitreads.remote(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                            remote, ref, timeout_s=PUSH_TIMEOUT_S)
             if not git.present([head]):
                 return None
         return head if git.is_ancestor(landing, head) else None
