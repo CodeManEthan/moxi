@@ -327,9 +327,10 @@ unanswered at its end, starting in the same folder on another branch, tells the 
 once (`moved_unseen`). A tick waits out a silent git once: after a settle whose reads ran
 out of time it settles no other ended run, whose end is written already, and picks
 no job; after such a start it starts no other agent job (`git_silent`). The next tick
-goes on. A git that couldn't be started took no time and holds back nothing. A message
-sent about a run whose commits git didn't list says so, naming the branch too unless git
-read it (`_unchecked_words`); `queue show` names those runs.
+goes on. A git that couldn't be started took no time and holds back nothing, and neither
+does a job whose settle faulted in the pass before. A message sent about a run whose
+commits git didn't list says so, naming the branch too unless git read it
+(`_unchecked_words`); `queue show` names those runs.
 
 Every run of a job, agent or command, works with the job's one scratch folder,
 `job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
@@ -1447,7 +1448,7 @@ class _Tick:
                 new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                              env=self.env, at=self.at, limit=entry_limit,
                              result_api=self._result_reader(),
-                             on_git_timed_out=partial(self._met_silent_git, "end"))
+                             on_git_timed_out=partial(self._met_silent_settle, job))
                 self._finished("settle", job)
             self._settled(new)
             return
@@ -1480,7 +1481,7 @@ class _Tick:
                 return
             new = settle(self.conn, job, row, end, room_api=self.room_api, env=self.env,
                          at=self.at, limit=entry_limit, result_api=self._result_reader(),
-                         on_git_timed_out=partial(self._met_silent_git, "end"))
+                         on_git_timed_out=partial(self._met_silent_settle, job))
             self._finished("settle", job)
         self._settled(new)
 
@@ -1489,6 +1490,14 @@ class _Tick:
         a start (`start`) of this tick."""
         if self.git_silent != "end":
             self.git_silent = met_at
+
+    def _met_silent_settle(self, job: queue_store.Job) -> None:
+        """Keep that git ran out of time at `job`'s settle, unless its settle faulted in
+        the last pass too: one that faults at every pass would hold back every other
+        ended job for good, and with no other through the act it would never be told."""
+        kept = job.settings.get(queue_store.FAULTS)
+        if not (isinstance(kept, Mapping) and kept.get("step") == "settle"):
+            self._met_silent_git("end")
 
     def _settles_later(self, job: queue_store.Job) -> bool:
         """Whether `job`'s ended run is settled at the next tick, not this one: a settle

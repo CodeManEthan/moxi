@@ -679,6 +679,34 @@ def test_a_settle_whose_status_alone_is_unread_records_it_and_is_the_tick_s_last
         assert not any("checked" in text for text in notice_texts(find(job_id).seq))
 
 
+def test_a_settle_that_faults_every_pass_holds_back_no_other_ended_run_for_good(
+        usage, brief, tmp_path, monkeypatch, clock):
+    write_rotation(("a1", HARNESS_A, 2))
+    for job_id in ("j", "k"):
+        repo_job(usage, brief, tmp_path, job_id)
+    run_tick(usage)
+    for job_id, state in (("j", "state: left"), ("k", "state: done")):
+        write_handoff(find(job_id), state)
+        end_row(find(job_id).request_id, 0)
+    silent(monkeypatch, status, clock=clock)
+    decide = tick.requeue.decide
+
+    def broken(job, *args, **kwargs):
+        if job.job_id == "j":
+            raise RuntimeError("no verdict on j")
+        return decide(job, *args, **kwargs)
+
+    monkeypatch.setattr(tick.requeue, "decide", broken)
+    run_tick(usage)
+    assert [find(one).state for one in ("j", "k")] == ["running", "running"]
+    run_tick(usage)
+    assert [find(one).state for one in ("j", "k")] == ["running", "done"]
+    assert not notice_texts(find("j").seq)
+    run_tick(usage)
+    [told] = notice_texts(find("j").seq)
+    assert "no verdict on j" in told
+
+
 def test_a_git_that_cannot_be_started_holds_back_no_other_job(
         usage, brief, tmp_path, monkeypatch):
     write_rotation(("a1", HARNESS_A, 2))

@@ -3,14 +3,15 @@
 ## Unreleased
 
 - A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
-  starts as before when git gives no answer; a slow `git status` costs it only the count
-  of uncommitted paths, not its branch and HEAD. A run with no starting HEAD asks git
-  nothing at its settle. A tick in which git ran out of time settles no other ended run
-  and picks no job (after a start, starts no other agent job): the next tick does. A git
-  that can't be started takes no time and holds back nothing. The tender is told once
-  when a folder whose branch git didn't read at a run's end is on another branch at the
-  next start. A message about a run whose commits git didn't list says what wasn't
-  checked, and `queue show` names those runs (`commits_not_known` in its data).
+  starts as before when git gives no answer; a slow `git status` can cost it the count of
+  uncommitted paths and a build job's progress, but not its branch and HEAD. A run with no
+  starting HEAD asks git nothing at its settle. A tick in which git ran out of time
+  settles no other ended run and picks no job (after a start, starts no other agent job):
+  the next tick does. A git that can't be started takes no time and holds back nothing,
+  nor does a job whose settle failed in the tick before. The tender is told once when a
+  folder whose branch git didn't read at a run's end is on another branch at the next
+  start. A message about a run whose commits git didn't list says what wasn't checked, and
+  `queue show` names those runs (`commits_not_known` in its data).
 - A queue run whose progress git gave no answer about counts nothing: it adds nothing to
   the hand-off loop, which steps over it and names the three hand-offs it counted, and a
   build or fix job's context end spends nothing of `queue.context_handoffs`. The third
