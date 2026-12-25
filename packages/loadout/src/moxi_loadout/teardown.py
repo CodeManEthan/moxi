@@ -180,6 +180,8 @@ def _crossed(run) -> list[str]:
 
 
 def _unreadable(run) -> list[str]:
+    from moxi.harnessfile import NOT_JSON
+
     out = []
     for a in run.actions:
         if a.op != "stand" or not a.reason or a.record is None:
@@ -188,7 +190,7 @@ def _unreadable(run) -> list[str]:
         if r.get("kind") == "mcp" and a.reason.startswith("no "):
             out.append(f"{_label(r)}: {a.reason}; put {r.get('harness')} on PATH, or "
                        "remove the server by hand")
-        elif "is not plain JSON" in a.reason:
+        elif a.cause == NOT_JSON:
             out.append(f"{_label(r)}: {a.reason}; make the file plain JSON again, or "
                        "moxi uninstall loadout --skip-teardown leaves loadout's entries "
                        "in it")

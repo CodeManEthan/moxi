@@ -1948,17 +1948,18 @@ def test_the_linux_reader_splits_entries_and_skips_what_is_not_one(tmp_path):
     fake = tmp_path / "12"
     fake.mkdir()
     (fake / "environ").write_bytes(b"A=1\0B=x=y\0junk\0C=\0=nokey\0D=\xff\0")
-    assert proc._linux_env(12, str(tmp_path)) == {
+    assert proc._linux_read_env(12, str(tmp_path)) == {
         "A": "1", "B": "x=y", "C": "", "D": "\ufffd"}
-    assert proc._linux_env(13, str(tmp_path)) is None
+    with pytest.raises(ProcessLookupError):
+        proc._linux_read_env(13, str(tmp_path))
 
 
 @LINUX
 @pytest.mark.parametrize("stat, read", [
-    (b"12 (a) b) Z 1 12", None),            # a zombie: some kernels read it as empty
-    (b"12 (a) b) X 1 12", None),            # dead
+    (b"12 (a) b) Z 1 12", ProcessLookupError),  # a zombie: some kernels read it as empty
+    (b"12 (a) b) X 1 12", ProcessLookupError),  # dead
     (b"12 (a) Z) S 1 12", {}),              # asleep, its name holding ") Z"
-    (None, None),                           # gone before its state was read
+    (None, ProcessLookupError),             # gone before its state was read
 ])
 def test_the_linux_reader_reads_an_empty_env_by_the_process_state(tmp_path, stat,
                                                                           read):
@@ -1967,7 +1968,11 @@ def test_the_linux_reader_reads_an_empty_env_by_the_process_state(tmp_path, stat
     (fake / "environ").write_bytes(b"")
     if stat is not None:
         (fake / "stat").write_bytes(stat)
-    assert proc._linux_env(12, str(tmp_path)) == read
+    if isinstance(read, dict):
+        assert proc._linux_read_env(12, str(tmp_path)) == read
+    else:
+        with pytest.raises(read):
+            proc._linux_read_env(12, str(tmp_path))
 
 
 def _procargs(argc: int, path: bytes, argv: list[bytes], env: list[bytes],
@@ -1982,45 +1987,54 @@ def _procargs(argc: int, path: bytes, argv: list[bytes], env: list[bytes],
     return out
 
 
+def _procargs_env(raw: bytes) -> dict[str, str]:
+    """The environment in the `KERN_PROCARGS2` answer `raw`, as `proc._env` reads it."""
+    return proc._pairs(proc._procargs2_parts(raw)[1])
+
+
 def test_a_procargs2_answer_gives_the_env_and_not_the_system_strings():
     raw = _procargs(2, b"/usr/bin/python3", [b"python3", b"-c"],
                     [b"A=1", b"B=x=y", b"junk", b"C="],
                     [b"executable_path=/usr/bin/python3", b"ptr_munge="])
-    assert proc._procargs2(raw) == {"A": "1", "B": "x=y", "C": ""}
+    assert _procargs_env(raw) == {"A": "1", "B": "x=y", "C": ""}
 
 
 def test_a_procargs2_answer_with_no_env_is_empty():
-    assert proc._procargs2(_procargs(1, b"/bin/x", [b"x"], [], [b"apple=1"])) == {}
+    assert _procargs_env(_procargs(1, b"/bin/x", [b"x"], [], [b"apple=1"])) == {}
     raw = 1 .to_bytes(4, sys.byteorder) + b"/bin/x\0\0x\0"
-    assert proc._procargs2(raw) == {}
+    assert _procargs_env(raw) == {}
 
 
 @pytest.mark.parametrize("path", [b"/bin/x", b"/usr/bin/python"], ids=["padded", "unpadded"])
 def test_a_procargs2_answer_keeps_an_empty_first_argument(path):
     # "/usr/bin/python" and its NUL fill 16 bytes; "/bin/x" and its NUL need one more.
     raw = _procargs(2, path, [b"", b"-c"], [b"A=1"], [b"apple=1"])
-    assert proc._procargs2(raw) == {"A": "1"}
+    assert _procargs_env(raw) == {"A": "1"}
     raw = _procargs(1, b"/usr/bin/python3", [b""], [b"A=1"], [b"apple=1"])
-    assert proc._procargs2(raw) == {"A": "1"}
+    assert _procargs_env(raw) == {"A": "1"}
 
 
 def test_a_procargs2_answer_padded_short_of_a_pointer_skips_every_nul():
     raw = _procargs(1, b"/usr/bin/python3", [b"python3"], [b"A=1"], [], pad=3)
-    assert proc._procargs2(raw) == {"A": "1"}
+    assert _procargs_env(raw) == {"A": "1"}
 
 
-def test_a_procargs2_answer_cut_short_is_none():
-    assert proc._procargs2(b"\x01") is None
-    assert proc._procargs2(2 .to_bytes(4, sys.byteorder) + b"/bin/x") is None
-    assert proc._procargs2(3 .to_bytes(4, sys.byteorder) + b"/bin/x\0\0a\0b") is None
-    assert proc._procargs2((-1).to_bytes(4, sys.byteorder, signed=True) + b"/x\0") is None
+@pytest.mark.parametrize("raw", [
+    b"\x01",
+    2 .to_bytes(4, sys.byteorder) + b"/bin/x",
+    3 .to_bytes(4, sys.byteorder) + b"/bin/x\0\0a\0b",
+    (-1).to_bytes(4, sys.byteorder, signed=True) + b"/x\0",
+], ids=["count", "path", "arguments", "negative"])
+def test_a_procargs2_answer_cut_short_is_refused(raw):
+    with pytest.raises(OSError, match="cut short"):
+        proc._procargs2_parts(raw)
 
 
 @MACOS
 def test_env_on_macos_reads_a_same_user_process_through_the_kernel():
     child = _child_with({"PATH": "/usr/bin:/bin", "MOXI_TEST_MAC": "here"})
     try:
-        read = proc._mac_env(child.pid)
+        read = proc.process_env(child.pid)
     finally:
         _end(child)
     assert read is not None and read["MOXI_TEST_MAC"] == "here"
@@ -2030,7 +2044,7 @@ def test_env_on_macos_reads_a_same_user_process_through_the_kernel():
 def test_env_on_macos_reads_a_process_whose_first_argument_is_empty():
     child = _child_with({"PATH": "/usr/bin:/bin", "MOXI_TEST_MAC": "here"}, argv0="")
     try:
-        read = proc._mac_env(child.pid)
+        read = proc.process_env(child.pid)
     finally:
         _end(child)
     # Read one argument short, PATH (the first entry) would be taken for an argument.

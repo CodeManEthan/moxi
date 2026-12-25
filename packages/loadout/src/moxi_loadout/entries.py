@@ -116,7 +116,8 @@ class Action:
     `over` marks an `update` or `remove` that goes over an entry that isn't loadout's: one
     edited since loadout wrote it, one loadout didn't write that `--replace` takes over,
     or one the user had first (`prior`); the file is kept under `displaced/` before it is
-    written."""
+    written. `cause` is the refusal's (`moxi.harnessfile.Refused`) on a `stand` whose
+    `reason` is a refused file's line."""
 
     entry: Entry | None
     record: dict | None
@@ -129,6 +130,7 @@ class Action:
     follows: Action | None = None   # another item's action on the same entry
     shared: bool = False   # an `end` whose entry another wanted item keeps
     over: bool = False
+    cause: str | None = None
 
     @property
     def where(self) -> Entry | dict:
@@ -142,7 +144,7 @@ class Run:
     lines: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     docs: dict = field(default_factory=dict)
-    refused: dict = field(default_factory=dict)
+    refused: dict = field(default_factory=dict)   # file -> (line, cause)
     shown: dict = field(default_factory=dict)   # file -> (before, after) bytes
     #: The global file's notes and warns, `(level, line)` with level `note` or `warn`, for
     #: the doctor's global row; each line is also among `notes` or `lines`.
@@ -473,7 +475,7 @@ def _doc(run: Run, file: str, kind: str):
                 text = kind in ("global-line", "global-block", "rules")
                 run.docs[file] = hz.Doc(Path(file), "text" if text else "json")
         except hz.Refused as exc:
-            run.refused[file] = str(exc)
+            run.refused[file] = str(exc), exc.cause
             run.lines.append(str(exc))
             return None
     return run.docs[file]
@@ -707,8 +709,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
             continue
         doc = _doc(run, e.file, e.kind)
         if doc is None:
+            line, cause = run.refused[e.file]
             run.actions.append(Action(e, None if rec is None else records[rec], "stand",
-                                      run.refused[e.file]))
+                                      line, cause=cause))
             continue
         if e.kind == "mcp" and shutil.which(e.harness) is None:
             from moxi_loadout.homes import path_fix
@@ -729,7 +732,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
             continue
         doc = _doc(run, r.get("file", ""), r.get("kind", ""))
         if doc is None:
-            run.actions.append(Action(None, r, "stand", run.refused.get(r.get("file"), "")))
+            line, cause = run.refused.get(r.get("file"), ("", None))
+            run.actions.append(Action(None, r, "stand", line, cause=cause))
             continue
         if r.get("kind") == "mcp" and shutil.which(r.get("harness", "")) is None:
             run.actions.append(Action(None, r, "stand", f"no {r.get('harness')} on PATH"))
@@ -771,7 +775,7 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
             shape = "a list" if want is list else "an object"
             line = (f"{doc.path}: {'.'.join(map(str, path[:i + 1]))} is not {shape}; "
                     "loadout leaves it, so its entries for this harness are not written")
-            run.refused[file] = line
+            run.refused[file] = line, None
             run.lines.append(line)
             run.docs.pop(file, None)
             return

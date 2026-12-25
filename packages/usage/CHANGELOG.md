@@ -5,10 +5,33 @@
 - `session-facts` adds, after a session's `context` figure, `context 1.5x` and `context 2x`
   with the tokens at those marks, each only when the mark has a number above 0. The marks
   are not multiples of each other.
+- The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
+  lane, ranked after the live lanes and before the archives. A request a copy shares with
+  another lane's file is counted by that file, so a session teleported by hand counts once
+  and no account's figures move; a schema step claims every request again. An empty
+  listing of the store lets its rows go, and a copy whose folder changed has its project
+  looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
+  that figures counting a copy are a lower bound, with what sessions says a copy lacks.
 - usage's new `session-facts` component tells Home how full each recent session's context
   is: by session claim, one `context` figure, tokens over the window with the 1x mark as
   its tick, and no fact where the context or window is not known. It needs the moxi-ui
   released with it, which reads facts' figures.
+- Overview tells the models with no price as one notice under `Needs a look`, with `Price
+  it` under it (a line a model when there are several); Overview's and Windows' tables take
+  the kit's table look; and where the 13-window grid's first column's month name would
+  touch the next, the first gives way.
+- The page tells reads that failed for one cause once: one failure notice per cause, with the
+  reads' names folded behind `Show the N reads`, over the dim lines, in place of a line for each read.
+- The page opens with a header over its tabs: the title `Usage` and one line saying which
+  window leads, this window's cost so far and when the sessions were last read. The page
+  takes the kit's page width, and the band over the tabs is drawn in the page's own colours.
+- Overview shows one tile per plan window, each with its figure, meter and times and no
+  state colour; the curve and pace sit in one box under them, and each of Overview's and
+  Windows' groups is a section with its heading over a box. Windows keeps no width cap of
+  its own.
+- The 13-window grid leaves out a month's name that would print into the one before it,
+  the pace chart's end labels sit over its lines in a halo, and Token kinds' line wraps
+  rather than cut its words.
 - The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
   read from its own session, found by its own id over turns' ACP host and through turns'
   hook in Grok's own folder alike, and its context is the size Grok writes on each tool
