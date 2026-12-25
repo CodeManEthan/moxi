@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inside comms, `sender.post_as_operator`, which nothing called, is gone. The operator's
+  post goes through the daemon as before. What comms does is unchanged.
 - Inside comms, the adapters' base no longer has the hooks no adapter filled in: a delivery
   that asks to go back in the queue, one delivery at a time, a supervision pass of the
   adapter's own, a step after the daemon connection closes, and more words on the
