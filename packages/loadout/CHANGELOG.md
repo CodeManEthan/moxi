@@ -9,6 +9,19 @@
   question may ask you to sign in a second time. An address that doesn't answer within 90 s
   fails the push, with git's reason and the command that shows what git says. It needs
   repo's interface 4.
+- The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
+  and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
+  a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
+  heading row per module and per project. A row's chevron or line opens the item in the
+  pane and stands open while the pane reads it; `j`, `k`, Enter and Escape move, open and
+  close as before, and the focus goes back to the row. A read that fails after one that
+  didn't is a failure notice over the last shelf, dim and with no act.
+- A file `moxi loadout install --replace` moved aside and put back, because placing its own
+  failed, is no longer listed as a kept copy with a command to bring it back: nothing is
+  kept there.
+- The copies an install keeps, what it says of a harness file it can't use or that changed
+  while it planned, and uninstall's fix for one come from what the core tells loadout, no
+  longer from the core's sentences. This loadout needs the core that tells it.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Once loadout has placed something, a loadout folder that isn't there, or has no
   `loadout.toml`, stops `moxi loadout install` before it changes anything (exit 3). Its

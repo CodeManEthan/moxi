@@ -48,20 +48,46 @@ ruling, a skip or a drop (`after_writes`), at each pass of the round notice time
 launcher's `drive_due` with the queue jobs that ended, and by hand with `moxi rounds
 drive`. The sweep adds every open round of a project with a switch on to the due set,
 `drive-due.json` in rounds' state folder, at most every `drive.sweep_minutes`; each call
-drives up to `drive.per_tick` rounds from it. A round another process drives (its lock,
-`drive-<project>-<slug>.lock`, tried without waiting) is put back in the set.
+drives up to `drive.per_tick` rounds from it, oldest first. A round another process
+drives (its lock, `drive-<project>-<slug>.lock`, tried without waiting) is put back in the
+set with its time, and so is one past `drive.per_tick`.
+
+**A round it can't drive.** A drive that raises, or a job's end that can't be recorded or
+handed in, puts its round back in the due set at the time of this call, behind the rounds
+that wait, so a few broken rounds never take every call's turn. The due file's key
+`failed` counts, for each round, the calls in a row that put it back so (`count`, `since`,
+the streak's `id`, the newest `words`, and `told`, the names told). A round is counted only when another
+round's drive ran to its end in the same call, or in a call since the round was last put
+back (the due file's `through_at`, the time of the newest call with a drive that ran to
+its end), or once it is counted already; until then the fault is the call's own, and the
+notice timer's pass counts it at its step `sweep`, in words that name the round. At the
+`TELL_AT`th in a row its lead is told once for the streak, under
+`(FAILED_KEY, round, since, id)`, with the error's words. A round put back past
+`drive.per_tick` or for the lock, and one whose drive met a refusal it told (a verb's or
+the self-start's, or a `Refused` raised), neither counts nor clears. The notice timer's
+sweep leaves a round of a project with only the self-start on where it is in the due set,
+for a call that drives it. A count goes when its round's drive runs to its end, when a
+call finds the round gone or no longer wanted, and at a sweep that lists the round no
+more once it is no longer due; never while it is still due. An older rounds that writes
+the file drops `failed` and `through_at`, and the count starts again.
+
+**What it says.** Each error the driver stands is one line: through the timer's log in
+its pass, else on stderr as `rounds driver: ...`. No verb's stdout, `--json` output or
+exit code changes for it.
 """
 
 from __future__ import annotations
 
 import json
+import secrets
+import sys
 import time
 from datetime import datetime, timezone
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from moxi import files
+from moxi import files, times
 
 from . import (briefing, builds, checking, findings, fix_step, folders, hand_in, leads,
                log, next_step, paths, queue_file, queue_read, report_block, showing,
@@ -113,6 +139,17 @@ PER_TICK = "per-tick"
 
 #: The due set's file in rounds' state folder.
 DUE_FILE = "drive-due.json"
+#: The due file's key of the rounds put back with an error, and the calls in a row at
+#: which a round's lead is told.
+FAILED = "failed"
+TELL_AT = 3
+#: The due file's key of the time of the newest call in which a drive ran to its end.
+THROUGH_AT = "through_at"
+#: The first segment of the shared teller's key of a round the driver can't drive.
+FAILED_KEY = "drive-failed"
+#: The steps of the notice timer's pass that `notices_pass` runs.
+SELF_START_STEP = "self-start"
+SWEEP_STEP = "sweep"
 
 
 @dataclass(frozen=True)
@@ -196,12 +233,14 @@ def _switches_line(name: str) -> str:
 
 def drive(name: str, *, settings=None, dry_run: bool = False, start: bool = True,
           comms=telling.LOAD, say: Callable[[str], None] | None = None,
-          jobs_read: queue_read.Read | None = None) -> Driven:
+          jobs_read: queue_read.Read | None = None,
+          say_fault: Callable[[str], None] | None = None) -> Driven:
     """Drive the round `name`: row 1 (with `start`), then rows 3 to 6, each where its
     switch is on. With `dry_run` nothing is written or told, and each decision says what
     would be done. `comms` is comms' teller (`telling.LOAD` loads it, None sends
-    nothing), `say` a callback given each line told, and `jobs_read` the queue as read
-    once for several rounds.
+    nothing), `say` a callback given each line told, `jobs_read` the queue as read
+    once for several rounds, and `say_fault` the callback given the line of each error
+    the drive stands (stderr, as the driver, when left out).
 
     Raises `BadArgument` for a name that is no round, what `showing.show` raises for a
     round that can't be found, and `Refused` where the round's project has none of the
@@ -216,16 +255,17 @@ def drive(name: str, *, settings=None, dry_run: bool = False, start: bool = True
         raise Refused([Unmet(f"{home.project} has none of the driver's switches on "
                              f"({SETTING}, {starting.SETTING}, {LAND_COMMAND})",
                              _switches_line(name))])
+    fault = say_fault or _say
     if dry_run:
         return Driven(name, tuple(_decide(name, settings=settings, dry_run=True,
                                           start=start, api=None, say=None,
-                                          jobs_read=jobs_read)))
+                                          jobs_read=jobs_read, say_fault=fault)))
     api = telling.comms_api() if comms is telling.LOAD else comms
     try:
         with files.lock(drive_lock(home.project, slug), timeout_s=0):
             return Driven(name, tuple(_decide(name, settings=settings, dry_run=False,
                                               start=start, api=api, say=say,
-                                              jobs_read=jobs_read)))
+                                              jobs_read=jobs_read, say_fault=fault)))
     except files.LockTimeout:
         return Driven(name, put_back=LOCK)
 
@@ -247,10 +287,21 @@ class _Round:
     say: Callable[[str], None] | None
     seen: dict = field(default_factory=dict)
     lead: str | None = None
+    say_fault: Callable[[str], None] = field(default=lambda line: _say(line))
+
+
+def _say(line: str) -> None:
+    """Say one line of an error the driver stands, on stderr, as the driver."""
+    print(f"rounds driver: {line}", file=sys.stderr)
+
+
+def _words(exc: BaseException) -> str:
+    """An error's words: its reason where it has one, else its text or its type."""
+    return getattr(exc, "reason", None) or str(exc) or type(exc).__name__
 
 
 def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
-            jobs_read) -> list[Decision]:
+            jobs_read, say_fault) -> list[Decision]:
     made: list[Decision] = []
     project = name.partition("/")[0]
     if start and starting.is_on(settings, project):
@@ -268,7 +319,7 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
         return made
     lead = leads.of(found.state, found.project_lead)
     ctx = _Round(name, found, settings, dry_run, api, say,
-                 lead=None if lead is None else str(lead["name"]))
+                 lead=None if lead is None else str(lead["name"]), say_fault=say_fault)
     ctx.seen = checking.seen_of(found.state, name, settings=settings, run_trial=False)
     if jobs_read is None:
         jobs_read = queue_read.read(log.stamp(time.time() - 30 * 86400))
@@ -407,7 +458,9 @@ def _paused(ctx: _Round, build) -> bool:
         return False
     try:
         return bool(queue_file.read(build.repo).paused)
-    except (RoundsError, OSError):
+    except (RoundsError, OSError) as exc:
+        ctx.say_fault(f"{ctx.name} {build.stage}: {build.repo}'s merge queue can't be "
+                      f"read ({_words(exc)}), so finish is not queued")
         return True
 
 
@@ -587,7 +640,9 @@ def _tell(ctx: _Round, key: tuple[str, ...], text: str) -> None:
                      retry_reserved=True)
     except UnfencedTest:
         raise
-    except Exception:  # comms' teller retries its own keys
+    except Exception as exc:  # comms' teller retries its own keys
+        ctx.say_fault(f"{ctx.name}: {ctx.lead} can't be told yet ({_words(exc)}): "
+                      f"{text}")
         return
 
 
@@ -607,7 +662,8 @@ def _quiet(name: str, *, settings, comms, start: bool = False) -> Driven | None:
         return drive(name, settings=settings, start=start, comms=comms)
     except UnfencedTest:
         raise
-    except Exception:  # the sweep drives what this wake could not
+    except Exception as exc:  # the sweep drives what this wake could not
+        _say(f"{name}: it can't be driven now ({_words(exc)}); the sweep takes it up")
         return None
 
 
@@ -646,25 +702,39 @@ def after_writes(written: Iterable[write.Written], *, settings=None,
                 drive(name, settings=settings, comms=comms)
         except UnfencedTest:
             raise
-        except Exception:  # the sweep drives what this wake could not
+        except Exception as exc:  # the sweep drives what this wake could not
+            _say(f"{name}: it can't be driven now ({_words(exc)}); the sweep takes it up")
             continue
 
 
-def notices_pass(*, by: str, settings, comms, env=None) -> None:
+def notices_pass(*, by: str, settings, comms, env=None,
+                 say: Callable[[str], None] | None = None) -> list[tuple[str, str | None]]:
     """The round notice timer's part: the self-start for every project where it is on,
-    as each pass has run it, then the sweep for rows 3 to 6."""
+    as each pass has run it, then the sweep for rows 3 to 6. Gives each of its steps,
+    `SELF_START_STEP` and `SWEEP_STEP`, with None where it went through, else the words
+    of its fault, for the timer's record to count and say: an error it raised, or for
+    the sweep the round's name and the error of a round no other round's drive went
+    through beside (`_drive_due`). `say` is given the line of each error the sweep stands for one
+    round (stderr, as the driver, when left out); one step's fault stops neither."""
+    found: list[tuple[str, str | None]] = []
     try:
         starting.start_ready(by=by, settings=settings, comms=comms, env=env)
     except UnfencedTest:
         raise
-    except Exception:  # one failed start cannot stop the sweep
-        pass
+    except Exception as exc:  # one failed start cannot stop the sweep
+        found.append((SELF_START_STEP, f"{type(exc).__name__}: {_words(exc)}"))
+    else:
+        found.append((SELF_START_STEP, None))
     try:
-        _drive_due((), settings=settings, comms=comms, start=False, env=env)
+        _answers, _driven, fault = _drive_due((), settings=settings, comms=comms,
+                                              start=False, env=env, say=say)
     except UnfencedTest:
         raise
-    except Exception:  # the next pass sweeps again
-        pass
+    except Exception as exc:  # the next pass sweeps again
+        found.append((SWEEP_STEP, f"{type(exc).__name__}: {_words(exc)}"))
+    else:
+        found.append((SWEEP_STEP, fault))
+    return found
 
 
 # -- the due set and drive_due ----------------------------------------------------------
@@ -674,35 +744,78 @@ def due_file(env=None):
     return paths.state_dir(env) / DUE_FILE
 
 
-def _read_due(data: bytes | None) -> dict:
+def _read_due(data: bytes | None, say: Callable[[str], None] | None = None) -> dict:
+    """The due set from its file's bytes: `rounds` (each round's time, a bare number),
+    `sweep_at` and `failed`. A file that can't be read is said through `say` and starts
+    the set empty."""
     try:
         found = json.loads(data or b"{}")
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError) as exc:
+        if say is not None:
+            say(f"the due set's file can't be read ({exc}); it starts again empty")
         found = {}
     if not isinstance(found, dict):
         found = {}
     rounds = found.get("rounds")
     return {"rounds": dict(rounds) if isinstance(rounds, dict) else {},
             "sweep_at": found.get("sweep_at") if isinstance(found.get("sweep_at"),
-                                                             (int, float)) else None}
+                                                             (int, float)) else None,
+            THROUGH_AT: _number(found.get(THROUGH_AT)),
+            FAILED: _read_failed(found.get(FAILED))}
 
 
-def _update_due(fn: Callable[[dict], dict], env=None) -> dict:
+def _number(value) -> float | None:
+    """`value` when it is a number of seconds, else None."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        else None
+
+
+def _read_failed(raw) -> dict[str, dict]:
+    """The due file's `failed`, each entry `{count, since, id, words, told}`; an entry
+    that can't be read is left out."""
+    found: dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        return found
+    for name, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        count = entry.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            continue
+        told = entry.get("told")
+        found[str(name)] = {
+            "count": count,
+            "since": entry.get("since") if isinstance(entry.get("since"), str) else None,
+            "id": entry.get("id") if isinstance(entry.get("id"), str) else None,
+            "words": str(entry.get("words") or ""),
+            "told": ([str(one) for one in told if one] if isinstance(told, list)
+                     else None)}
+    return found
+
+
+def _update_due(fn: Callable[[dict], dict], env=None,
+                say: Callable[[str], None] | None = None) -> dict:
     kept: dict = {}
 
     def change(data):
         nonlocal kept
-        kept = fn(_read_due(data))
+        kept = fn(_read_due(data, say))
         return json.dumps(kept, sort_keys=True).encode("utf-8")
 
     files.update(due_file(env), change)
     return kept
 
 
-def open_rounds(settings=None, *, start: bool = True) -> list[str]:
+def open_rounds(settings=None, *, start: bool = True,
+                say: Callable[[str], None] | None = None,
+                leads_seen: dict[str, str | None] | None = None) -> list[str]:
     """Every open round of every project with a switch of the driver's on; without
-    `start`, of every project with a switch of rows 3 to 6 on."""
+    `start`, of every project with a switch of rows 3 to 6 on. A round that can't be
+    read is passed over, its line given to `say` (stderr, as the driver, when left
+    out); the doctor's row of its log names it. `leads_seen`, when given, gets the lead
+    of each open round as read here, so a tell of the same call reads no round again."""
     settings = own.load() if settings is None else settings
+    say = say or _say
     found = []
     homes, _unresolved = folders.homes(settings)
     for home in homes:
@@ -712,10 +825,19 @@ def open_rounds(settings=None, *, start: bool = True) -> list[str]:
             name = f"{home.project}/{slug}"
             try:
                 shown = showing.show(name, settings=settings, refresh=False)
-            except RoundsError:
+            except RoundsError as exc:
+                say(f"{name}: the sweep passes over it, as it can't be read "
+                    f"({_words(exc)})")
+                continue
+            if shown.unreadable is not None:
+                say(f"{name}: the sweep passes over it, as it can't be read "
+                    f"({_words(shown.unreadable)})")
                 continue
             if shown.state is not None and shown.state.status == states.OPEN:
                 found.append(name)
+                if leads_seen is not None:
+                    lead = leads.of(shown.state, shown.project_lead)
+                    leads_seen[name] = None if lead is None else str(lead["name"])
     return found
 
 
@@ -756,7 +878,7 @@ def record_ended(ended: Mapping, *, settings) -> bool:
     return bool(written.events)
 
 
-def _hand_in(ended: Mapping, *, settings) -> None:
+def _hand_in(ended: Mapping, *, settings, say: Callable[[str], None] = _say) -> None:
     """The hand-in of a build or fix job that ran, the first of: its run's hand-off
     file, when it can be read and holds a block; the round's build report when it holds
     a `## Hand-in` section and was written after the run started; else the end's own
@@ -766,10 +888,11 @@ def _hand_in(ended: Mapping, *, settings) -> None:
             or ended.get("state") == "removed":
         return
     name, stage = str(ended["round"]), str(ended["stage"])
-    file = _handoff_with_block(ended.get("handoff"))
+    file = _handoff_with_block(ended.get("handoff"), say=say)
     state = None
     if file is None:
-        file = _report_after(name, stage, ended.get("started"), settings=settings)
+        file = _report_after(name, stage, ended.get("started"), settings=settings,
+                             say=say)
     if file is None:
         state = {"continuing": "left"}.get(str(ended.get("state")), ended.get("state"))
         if state not in ("done", "failed", "left"):
@@ -779,31 +902,41 @@ def _hand_in(ended: Mapping, *, settings) -> None:
                         run=int(ended.get("run") or 1), settings=settings, state=state)
     except UnfencedTest:
         raise
-    except RoundsError:
+    except RoundsError as exc:
+        say(f"{name} {stage}: job {ended.get('job')} was not handed in ({_words(exc)})")
         return
 
 
-def _handoff_with_block(handoff: object) -> str | None:
+def _handoff_with_block(handoff: object, *,
+                        say: Callable[[str], None] = _say) -> str | None:
     """The run's hand-off file `handoff`, when it can be read and holds a block; else
-    None."""
+    None. A file that is there and can't be read is said."""
     if not handoff:
         return None
     try:
         text = Path(str(handoff)).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        say(f"the hand-off file {handoff} can't be read ({exc})")
         return None
     return str(handoff) if hand_in.parse(text) is not None else None
 
 
-def _report_after(name: str, stage: str, started: object, *, settings) -> str | None:
+def _report_after(name: str, stage: str, started: object, *, settings,
+                  say: Callable[[str], None] = _say) -> str | None:
     """The round's build report for `stage`, when it holds a `## Hand-in` section and
-    was written after `started` (an ISO time or epoch seconds); else None."""
+    was written after `started` (an ISO time or epoch seconds); else None. A report
+    that is there and can't be read is said."""
     project, slug = folders.split(name)
     path = Path(folders.home(project, settings).rounds_dir) / slug / briefing.report_name(stage)
     try:
         written = path.stat().st_mtime
         text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        say(f"{name} {stage}: its build report {path} can't be read ({exc})")
         return None
     since = _epoch(started)
     if since is None or written <= since:
@@ -848,27 +981,37 @@ def drive_rounds(*, settings=None, comms=telling.LOAD) -> list[Driven]:
     return _drive_due((), settings=settings, comms=comms, start=True)[1]
 
 
-def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
-               env=None) -> tuple[list[dict], list[Driven]]:
+def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=None,
+               say: Callable[[str], None] | None = None
+               ) -> tuple[list[dict], list[Driven], str | None]:
+    """`drive_due`'s work: the answers, each round taken up, and the call's own fault:
+    for a round put back with an error that no other round's drive went through beside,
+    nor since it was last put back, and that has no count yet, its name and the error's
+    words, else None. `say` is given the line of each error (stderr, as the driver, when
+    left out)."""
+    say = say or _say
     first: list[str] = []
     errors: dict[str, str] = {}
     for one in ended:
         name = str(one.get("round") or "")
         try:
             record_ended(one, settings=settings)
-            _hand_in(one, settings=settings)
+            _hand_in(one, settings=settings, say=say)
         except UnfencedTest:
             raise
         except (RoundsError, OSError, ValueError, KeyError) as exc:
-            errors[name] = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+            errors[name] = _words(exc)
+            say(f"{name}: the end of job {one.get('job')} can't be recorded or handed "
+                f"in ({errors[name]})")
         if name and name not in first:
             first.append(name)
     if not first and not _any_wanted(settings, start=start):
-        return [], []
+        return [], [], None
     now = time.time()
     minutes = settings["drive.sweep_minutes"]
-    swept = (open_rounds(settings, start=start)
-             if _sweep_due(_peek_due(env), now, minutes) else None)
+    seen: dict[str, str | None] = {}
+    swept = (open_rounds(settings, start=start, say=say, leads_seen=seen)
+             if _sweep_due(_peek_due(env, say), now, minutes) else None)
 
     def add(due):
         sweep = swept is not None and _sweep_due(due, now, minutes)
@@ -876,54 +1019,230 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool,
             due["rounds"].setdefault(name, now)
         if sweep:
             due["sweep_at"] = now
+            listed = {*first, *swept}
+            for name in [one for one in due[FAILED]
+                         if one not in listed and one not in due["rounds"]]:
+                due[FAILED].pop(name)
         return due
 
-    due = _update_due(add, env)
-    order = [*first, *sorted((name for name in due["rounds"] if name not in first),
+    due = _update_due(add, env, say)
+    order = [*first, *sorted((name for name in due["rounds"] if name not in first
+                              and not _start_alone(settings, name, start=start)),
                              key=lambda name: due["rounds"][name])]
     per_tick = max(int(settings["drive.per_tick"]), 1)
     answers: dict[str, str | None] = {}
     driven: list[Driven] = []
+    faulted: dict[str, str] = {}
+    neither: set[str] = set()
+    through = False
     for count, name in enumerate(order):
         if count >= per_tick:
             answers[name] = PER_TICK
             continue
         if name in errors:
-            answers[name] = errors[name]
+            answers[name] = faulted[name] = errors[name]
             driven.append(Driven(name, put_back=errors[name]))
             continue
         try:
             if _wanted(settings, folders.split(name)[0], start=start):
-                one = drive(name, settings=settings, start=start, comms=comms)
+                one = drive(name, settings=settings, start=start, comms=comms,
+                            say_fault=say)
                 answers[name] = one.put_back
                 driven.append(one)
+                if one.put_back is None:
+                    through = True
+                    if _refused_in(one):
+                        neither.add(name)
+                else:
+                    neither.add(name)
             else:
                 answers[name] = None
         except UnfencedTest:
             raise
         except NoRound:
             answers[name] = None
-        except Exception as exc:  # the round stays due and is driven again
-            answers[name] = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+        except Refused as exc:  # a gate's refusal: told where it is a verb's
+            answers[name] = faulted[name] = _words(exc)
+            neither.add(name)
             driven.append(Driven(name, put_back=answers[name]))
+            say(f"{name}: its drive was refused ({answers[name]}); it stays due")
+        except Exception as exc:  # the round stays due and is driven again
+            answers[name] = faulted[name] = _words(exc)
+            driven.append(Driven(name, put_back=answers[name]))
+            say(f"{name}: its drive failed ({type(exc).__name__}: {answers[name]}); it "
+                "stays due, behind the rounds that wait")
+    counted: set[str] = set()
+    owed: list[str] = []
 
     def settle(due):
+        counted.clear()
+        owed.clear()
+        later = max(time.time(), now)
+        stamp = log.stamp(now)
+        failed = due[FAILED]
+        since = due[THROUGH_AT]
+        put_back = dict(due["rounds"])
         for name, why in answers.items():
             if why is None:
                 due["rounds"].pop(name, None)
+                if name not in neither:
+                    failed.pop(name, None)
+            elif name in faulted:
+                due["rounds"][name] = later
             else:
                 due["rounds"].setdefault(name, now)
+        for name, words in faulted.items():
+            entry = failed.get(name)
+            if name in neither or not (through or entry or _through_since(
+                    since, put_back.get(name))):
+                continue
+            entry = dict(entry or {"count": 0, "since": stamp, "id": secrets.token_hex(6),
+                                   "told": None})
+            entry["count"] += 1
+            entry["words"] = words
+            failed[name] = entry
+            counted.add(name)
+            if entry["count"] >= TELL_AT and entry.get("told") is None:
+                owed.append(name)
+        if through:
+            due[THROUGH_AT] = now
         return due
 
-    _update_due(settle, env)
+    settled = _update_due(settle, env, say)
+    if owed:
+        _tell_failed(owed, settled[FAILED], settings=settings, comms=comms, env=env,
+                     say=say, seen=seen)
+    fault = next((f"{name}: {words}" for name, words in faulted.items()
+                  if name not in neither and name not in counted), None)
     return ([{"job": one.get("job"), "run": one.get("run"), "round": one.get("round"),
               "answer": DRIVEN if answers.get(str(one.get("round"))) is None else PUT_BACK,
-              "reason": answers.get(str(one.get("round")))} for one in ended], driven)
+              "reason": answers.get(str(one.get("round")))} for one in ended], driven,
+            fault)
+
+
+def _through_since(through_at: float | None, put_back: object) -> bool:
+    """Whether a drive ran to its end at `through_at` in a call after the round was put
+    back, or made due, at `put_back`."""
+    return through_at is not None and isinstance(put_back, (int, float)) \
+        and through_at > put_back
+
+
+def _refused_in(driven: Driven) -> bool:
+    """Whether a drive that ran to its end met a refusal it told: a verb's (`REFUSED`)
+    or the self-start's (a start with a code)."""
+    return any(one.act == REFUSED or (one.act == STARTED and one.code)
+               for one in driven.decisions)
+
+
+def _tell_failed(names: Sequence[str], failed: Mapping[str, dict], *, settings, comms,
+                 env, say: Callable[[str], None],
+                 seen: Mapping[str, str | None]) -> None:
+    """Tell the lead of each of `names` once for its streak in `failed`, and mark it
+    told in the due file; a round with no lead is marked told to nobody. `seen` holds
+    the leads the call's sweep read, so their rounds are not read again. Without comms
+    nothing is sent or marked: the doctor shows the count."""
+    try:
+        api = telling.comms_api() if comms is telling.LOAD else comms
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- the doctor shows the count
+        say(f"comms can't be loaded, so no round the driver can't drive is told: "
+            f"{_words(exc)}")
+        return
+    if api is None:
+        return
+    marks: dict[str, tuple[str | None, list[str]]] = {}
+    for name in names:
+        entry = failed.get(name) or {}
+        lead = seen[name] if name in seen else lead_of(name, settings=settings)
+        if lead is None:
+            say(f"{name}: nobody is named to hear that the driver can't drive it: its "
+                "round names no lead, nor does its project")
+            marks[name] = (entry.get("id"), [])
+            continue
+        key = (FAILED_KEY, name, str(entry.get("since") or ""), str(entry.get("id") or ""))
+        try:
+            api.tell(telling.MODULE, telling.SENDER, key, [lead], _failed_text(name, entry),
+                     retry_reserved=True, fields={"round_name": name})
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- not marked, so the next call tells it
+            say(f"{name}: {lead} can't be told yet that the driver can't drive it "
+                f"({_words(exc)})")
+            continue
+        marks[name] = (entry.get("id"), [lead])
+    if not marks:
+        return
+
+    def mark(due):
+        for name, (streak, told) in marks.items():
+            entry = due[FAILED].get(name)
+            if entry is not None and entry.get("id") == streak:
+                entry["told"] = told
+        return due
+
+    _update_due(mark, env, say)
+
+
+def _failed_text(name: str, entry: Mapping) -> str:
+    when = (times.near(entry["since"]) if isinstance(entry.get("since"), str)
+            else "an unknown time")
+    return (f"{name}: the driver could not drive it {entry.get('count')} times in a row, "
+            f"since {when}: {entry.get('words')}. It stays due and is tried again at each "
+            "call, behind the rounds that wait; this is said once until a drive of it "
+            f"goes through. Mend what the words name; moxi doctor's row notice timer "
+            f"names it, and moxi rounds drive {name} tries it now.")
+
+
+def lead_of(name: str, *, settings) -> str | None:
+    """The lead of the round `name` to tell (`leads.of`), read once; the project's lead
+    when the round can't be read, None when neither names one."""
+    try:
+        shown = showing.show(name, settings=settings, refresh=False)
+        if shown.state is not None:
+            found = leads.of(shown.state, shown.project_lead)
+            return None if found is None else str(found["name"])
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- the project's lead stands in
+        pass
+    try:
+        return folders.home(name.partition("/")[0], settings).lead
+    except UnfencedTest:
+        raise
+    except RoundsError:
+        return None
+
+
+def due_leads(*, settings, env=None) -> list[str]:
+    """The lead of each round in the due set, each once, oldest first: whom the notice
+    timer's failed passes are told to when no queue owner is set."""
+    due = _peek_due(env)
+    found = []
+    for name in sorted(due["rounds"], key=lambda one: due["rounds"][one]):
+        lead = lead_of(name, settings=settings)
+        if lead:
+            found.append(lead)
+    return list(dict.fromkeys(found))
+
+
+def failed_rounds(env=None) -> dict[str, dict]:
+    """The rounds the driver put back with an error, as the due file counts them, each
+    `{count, since, id, words, told}`; read without the file's lock."""
+    return _peek_due(env)[FAILED]
 
 
 def _wanted(settings, project: str, *, start: bool) -> bool:
     """Whether a drive with or without row 1 (`start`) has anything to do in `project`."""
     return any_on(settings, project) if start else _rows_on(settings, project)
+
+
+def _start_alone(settings, name: str, *, start: bool) -> bool:
+    """Whether the round `name` is one only a call with row 1 drives, and this is a call
+    without it: the call then leaves the round in the due set as it is, its count with
+    it, for a call that drives it."""
+    project = name.partition("/")[0]
+    return not start and any_on(settings, project) and not _rows_on(settings, project)
 
 
 def _any_wanted(settings, *, start: bool) -> bool:
@@ -937,11 +1256,16 @@ def _sweep_due(due: Mapping, now: float, minutes) -> bool:
     return bool(minutes) and (at is None or now - at >= minutes * 60)
 
 
-def _peek_due(env=None) -> dict:
-    """The due set as its file holds it now, read without its lock."""
+def _peek_due(env=None, say: Callable[[str], None] | None = None) -> dict:
+    """The due set as its file holds it now, read without its lock. A file that is
+    there and can't be read is said through `say`."""
     try:
-        return _read_due(due_file(env).read_bytes())
-    except OSError:
+        return _read_due(due_file(env).read_bytes(), say)
+    except FileNotFoundError:
+        return _read_due(None)
+    except OSError as exc:
+        if say is not None:
+            say(f"the due set's file can't be read ({exc})")
         return _read_due(None)
 
 
@@ -995,6 +1319,8 @@ __all__ = [
     "Decision",
     "Driven",
     "ENDED",
+    "FAILED",
+    "FAILED_KEY",
     "FIX_PASSES",
     "LAND_COMMAND",
     "LAND_FIELDS",
@@ -1006,10 +1332,14 @@ __all__ = [
     "PUT_BACK",
     "QUEUED",
     "REFUSED",
+    "SELF_START_STEP",
     "SETTING",
     "SLICES",
     "SPENDS",
     "STARTED",
+    "SWEEP_STEP",
+    "TELL_AT",
+    "THROUGH_AT",
     "TOLD",
     "WOULD_QUEUE",
     "after_finish",
@@ -1020,6 +1350,8 @@ __all__ = [
     "drive_lock",
     "drive_rounds",
     "due_file",
+    "due_leads",
+    "failed_rounds",
     "filled_command",
     "fix_passes",
     "held_by",
@@ -1027,6 +1359,7 @@ __all__ = [
     "is_on",
     "key_of",
     "land_command",
+    "lead_of",
     "lines",
     "notices_pass",
     "open_rounds",

@@ -143,7 +143,7 @@ def test_the_notes_repo_says_whether_it_still_pushes_and_what_runs_it(
     expect(push.locator("[data-line=fix]")).to_have_text("The next pass pushes.")
 
     row = kit.row(panel, notes)
-    expect(row).to_have_attribute("lead", re.compile(rf", last pushed {re.escape(pushed_word)}$"))
+    expect(row).to_have_attribute("note", re.compile(rf", last pushed {re.escape(pushed_word)}$"))
     auto = auto_commit(panel, notes, "notes/snapshot")
     expect(auto.locator("[data-line=doc]")).to_have_text(f" · {DOC}")
     expect(auto.locator("[data-line=state]")).to_have_text(

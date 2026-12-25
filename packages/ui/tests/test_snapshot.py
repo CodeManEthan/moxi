@@ -131,6 +131,30 @@ def test_a_home_as_that_does_not_fit_refuses_the_component(decl, reason):
     assert placed == [] and reason in refused[0]["reason"]
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_a_panel_block_keeps_its_side_order_and_icon(side):
+    kept = _one(_ok(panel=side, order=20, icon="start"))
+    assert (kept["panel"], kept["order"], kept["icon"], kept["home_as"]) == (side, 20, "start", None)
+    assert _one(_ok(panel=side))["order"] == 500
+    assert _one(_ok(panel=side))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(panel=side, icon=wrong))["icon"] is None
+    plain = _one(_ok(icon="start"))
+    assert (plain["panel"], plain["icon"]) == (None, None)
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(panel="top"), "its panel is 'top'"),
+    (_ok(panel=True), "its panel is True"),
+    (_ok(panel="left", place="inline"), "it has panel but is not a block"),
+    (_ok(panel="right", home=True, home_as="row"), "it also has home_as"),
+    (_ok(panel="right", attributes={"key": {"type": "string", "required": True}}), "has a required attribute"),
+])
+def test_a_panel_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
 @pytest.mark.parametrize("about", ["session", "harness"])
 def test_a_facts_component_and_a_row_keep_what_they_are_about_as_a_list(about):
     facts = _one(_ok(home=True, home_as="facts", about=about, order=40))
@@ -783,6 +807,8 @@ def test_the_modules_value_holds_only_declared_keys():
     assert set(value) == set(MODULES_SHAPE)
     assert set(value["core"]) == set(MODULES_SHAPE["core"].items)
     assert set(value["modules"][0]) == set(MODULES_SHAPE["modules"].items.items)
+    component = MODULES_SHAPE["modules"].items.items["components"].items.items
+    assert set(value["modules"][0]["components"][0]) == set(component)
     (extra,) = modules_value([_listed("ui", optional=[_extra("gateway")])], {}, {})["modules"]
     assert set(extra["optional"][0]) == set(MODULES_SHAPE["modules"].items.items["optional"].items.items)
 

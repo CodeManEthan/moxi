@@ -4,6 +4,14 @@
 
 ## 0.1.2 (2026-12-24)
 
+- A pulled cloud copy's row in the session table takes its identity from the entry of
+  sessions' list of cloud sessions with its store id (sessions' interface 18, read once in
+  a child's run that reads `claude`): the identifier the chat whose `startup` gave the id
+  named. So the copy is in that agent's own start list, with a folder or without one, and
+  is named in its project's. Each walk first writes the names on the rows it already has,
+  so a copy that hasn't changed is named too, and writes only where a name differs; an
+  entry without a name clears nothing. With an older sessions, or a list that can't be
+  read (one warning in the log), there are no names and the walk goes on.
 - A pulled cloud copy whose lines carry a folder gets its project label from it, so
   `search --project`, the project's start list and the export take it as a local session.
   Its label follows its folder: while the folder exists, a read that finds another label

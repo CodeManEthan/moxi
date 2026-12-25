@@ -1110,9 +1110,32 @@ the actor `driver`.
 It is woken after a finish, after `verdict`, `hand-in`, `rule` and `drop` in this
 process, at each pass of the round notice timer, and by `moxi rounds drive`. The sweep
 puts every open round of a project with a switch on in the due set at most every
-`drive.sweep_minutes`, and each call drives up to `drive.per_tick` rounds of it; a round
-another process drives is put back. With only `start_when_ready` on, a verb drives
+`drive.sweep_minutes`, and each call drives up to `drive.per_tick` rounds of it, oldest
+first; a round another process drives, and one past `drive.per_tick`, is put back with
+its time. With only `start_when_ready` on, a verb drives
 nothing in its process and the notice timer's sweep does nothing past the self-start.
+
+A round whose drive raises, or whose job's end can't be recorded or handed in, is put
+back at the time of the call, behind the rounds that wait, so a few broken rounds never
+take every call's turn. The due set's file (`drive-due.json` in rounds' state folder)
+counts, under `failed`, the calls in a row that put each round back so, with the
+newest error's words. A round is counted once another round's drive went through in the
+same call, or in a call since the round was last put back (the file's `through_at`, so
+`drive.per_tick = 1` blames too), or once it has a count; until then the fault is the
+call's, and the notice timer counts it as a failed pass at its step `sweep`, in words that
+name the round. At the third in a row the round's lead is told once, with the words, and
+not again until a drive of it goes through and it breaks anew; the launcher calls the
+driver each minute, so three in a row can be three minutes. A round put back past
+`drive.per_tick` or for another drive's lock, and one whose drive met a refusal it told,
+neither counts nor clears. The notice timer's sweep, which drives no round of a project
+with only `start_when_ready` on, leaves such a round in the due set for the launcher's
+call. A count goes only when the round's drive goes through or the round leaves the due
+set: a round that is gone or closed clears, and a sweep never clears a round that is
+still due, though it can't list it (a log it can't read, a project it can't find). The
+doctor's `notice timer` row names each counted round. An older rounds that writes the
+file drops `failed` and `through_at`, and the count starts again. Each error the
+driver stands is one line, in the timer's log in its pass and on stderr as `rounds
+driver: ...` after a verb, which changes no verb's output or exit code.
 Until the launcher calls the driver at the end of each queue job, a sweep or `moxi rounds
 drive` by hand is what wakes it after a job ends, and as no end is handed over, the
 claim of a queued builder or checker keeps holding: the driver goes no further than the
@@ -2817,7 +2840,12 @@ rounds next` and `moxi rounds queue` start one when a member waits and none runs
 say so, and record nothing for it; they start one too while a message is still being
 tried. The doctor starts none: it warns of a member waiting
 with no lander, and of a paused queue, read from the pid in the lock file without
-taking the lock. A lander is started in a transient user unit (`systemd-run --user
+taking the lock. The round notice timer starts none either, since its environment lacks
+what signing and pushing may need and on Windows what it starts ends with it: when two
+of its passes in a row find builds waiting in a queue that is not paused and no lander
+alive, it tells the lander's names (below) once, with `moxi rounds queue --repo KEY`,
+which starts one, and once more when a lander runs again or nothing waits (see The
+notice timer's own passes). A lander is started in a transient user unit (`systemd-run --user
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
@@ -3434,6 +3462,29 @@ session is cold or no session holds the name. Each stall names what to do next.
 
 A stage whose only jobs have been held for over 3 days is marked in `moxi rounds
 list` as `job held since DATE`. No message is sent for it.
+
+**The notice timer's own passes.** Each pass runs its steps in order, each guarded:
+`install steps`, `lander notices`, `stalls` (the stall notices comms holds, and the stall
+reading at the end), `driver` with its `self-start` and `sweep`, `small fixes` and
+`lander look`. A fault in one fails the pass at that step, is said in the timer's log,
+and the later steps still run, so the stalls are still told. The timer keeps its count
+in `passes/notices.json` in rounds' state directory, as the lander keeps its own (see A
+pass that fails, under The merge queue). At the third failed pass in a row comms' queue
+owner is told once, or, with none set, the lead of each round in the driver's due set,
+each once; the end of the streak goes to the same names, once the failed step goes
+through again. A pass that counted its fault exits 0, so an alert on failed timer runs
+doesn't tell it again; one whose config or comms can't be loaded exits 1. Each error a
+step stands is one line in the timer's log; an install record not done yet, the normal
+state of a source checkout, is not.
+
+The step `lander look` reads, for each queue project, whether a lander runs from the pid
+in its lock file, and the queue file only when none does. Builds wait while a member is
+queued or in a batch at a level that runs; a member put aside is none, and a paused
+queue counts for nothing. Two passes in a row that find builds waiting with no lander
+tell the queue owner and the project's `director`, or with neither set the lead of each
+waiting build, once, with `moxi rounds queue --repo KEY`; a lander that runs again, or
+nothing left waiting, is told to the same names once. Each repo's count is its own file,
+`passes/lander.look-<repo>.<digest>.json`, so no project's name meets another record's.
 
 **The ready list.** A stage that reads ready and that nobody has taken up is named
 once, in a list. Such a stage is in an open round's plan, its `commission` reads
@@ -5999,14 +6050,31 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with the server's clock |
-| `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
-| `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock and the board's `mark`; within 3 seconds, as the next paragraph says |
+| `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open, and `{"reading": true}` before the server's first whole board. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
+| `GET /api/events` | the stream, topic `rounds`: not the board, but that it changed: its `mark`, when its files were read (`read_at`) and how far the first reading is (`reading`) |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
 | `GET /api/agents` | the agents comms knows, for the To picker, and whether the server sends through comms |
 | `GET /api/drop` | what dropping one open build would remove and keep, read now |
 | `POST /api/answers` | the tray sent: a receipt for each draft, and the messages sent |
 | `POST /api/drop/build` | the operator's drop of one open build, and its receipt |
+
+The topic stays about 200 bytes at any number of rounds. Its `mark` is `<start>.<n>`:
+`start` a random word made when the server starts, `n` counting the boards that differ, so
+a gather that changed nothing moves `read_at` alone. A page reads the route at another
+mark and at the same mark only moves its foot's time.
+
+One gather runs at a time and every request shares it. `GET /api/rounds` waits up to 3
+seconds, looking at the files included, for a board that holds what they said when the
+request came, with at most 16 requests waiting; past that it gives the last whole board with `behind` true and its own
+`read_at`, and the page's foot says `Read 4:41 PM, reading again` until the next mark, or
+30 seconds while the page is shown. Before the first whole board it gives `reading`,
+`{done, of}`, and no board: the page shows `Reading 120 of 222 rounds` in place of the
+rows, a count that never goes down, then `Read 222 rounds, putting the page together`. It
+follows the topic from the start, beside its first read, and reads again every 2 seconds, an address waits until the board is whole, Home's
+questions row reports unread, and `GET /api/name` answers in `state` `error` with
+"rounds is still reading its rounds". A server started again under an open page keeps
+its board drawn as stale until the new one comes.
 
 The server reads again every 5 seconds only what changed since its last read: each
 round's log, its project's log, its `design.md` and the config file. Git can change with
@@ -6076,24 +6144,72 @@ the phone's gateway it draws nothing.
 ### The Questions row on Home
 
 rounds takes a row on Home, `Questions`, through its `questions` component (`home_as:
-"row"`, `order` 150). While a question waits on the operator it reports, by ui's row
-contract (ui's `docs/home.md`):
+"row"`, `order` 150). It counts what `moxi rounds list --waiting --summary` counts, as
+the board's `counted` gives it: each open question and each decision put to the operator,
+by holder and id, and how many jobs and switches. It reports, by ui's row contract (ui's
+`docs/home.md`):
 
-- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them;
-- `needs` 20, something that waits for the user;
-- one figure, `open questions`, the count;
-- one item, key `questions`, for every open question: its title the count, its words
-  `3 questions wait on you`, and its detail the first two questions, each after the name
-  of the round that holds it and cut at a word to 120 characters, then `and 1 more` when
-  there are more.
+- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them, with
+  one figure, `open questions`, the count; both speak of questions only;
+- one item for every counted question, then one for every counted decision: its key its
+  address on this page (`question/kestrel/billing-export/Q1`), linked there; its title the
+  item's text on one line, cut at a word to 120 characters; its words `waits for your
+  answer` or `waits for your ruling`; its detail the round that holds it;
+- `needs` 20, something that waits for the user, while there is an item;
+- `also`, what is held and not counted, linked to this page: `125 jobs and 66 switches
+  also wait on the Rounds page`, `1 job also waits on the Rounds page`.
 
-A round is named by its slug while the open rounds and the questions' holders are of one
-project, and as `<project>/<slug>` once they are of more than one; a project's own question
-shows the project's name, and counts that project even when none of its rounds is open. Parked questions are not counted. With no open question, or when rounds
-can't read its rounds, it reports nothing and the row is not on Home. The row sends no
-`href`, so it links to this page. It reads `/api/rounds` and follows the topic `rounds`.
-It sends only question texts, round names and counts. On the phone, which reaches no
-route of rounds', it reports nothing.
+A round is named by its slug while the open rounds and the holders are of one project, and
+as `<project>/<slug>` once they are of more than one; a project's own question shows the
+project's name, and counts that project even when none of its rounds is open. The line
+counts the questions' holders, the items the decisions' too. Parked questions, decisions
+not put to the operator and the fixes a rejected decision owes are not counted.
+
+Which layout Home is in comes from ui's topic `modules`: the desk layout while a present
+module declares a `tools` component, else the rows.
+
+- **On the desk layout** the row reports while it has a line, an item or an `also`: with
+  only jobs or switches, `also` alone. A read that fails, or a board rounds couldn't read
+  (`state` `error`), gives the last good report with `unread`, or `unread` alone when
+  there was none, until the next good read. A board that names some rounds it couldn't
+  read is not `unread`: this page names those.
+- **On the rows** the row reports only while a question waits, with the line, `needs` 20
+  and the figure, and never `unread`, since that Home draws a line for every report. With
+  no open question, or when rounds can't read its rounds, it reports nothing and the row
+  is not on Home; a read that fails keeps the last report.
+
+A route that answers 404 reports nothing. The row's own `href` is absent, so it links to
+this page. It reads `/api/rounds` and follows the topic `rounds`. It sends only item
+texts, round names and counts. On the phone, which reaches no route of rounds', it
+reports nothing.
+
+### The session facts on Home
+
+rounds' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)
+draws nothing. It tells Home, as facts by key, what a session works on, from the board's
+`work`, for the rows that draw sessions:
+
+- **A session that holds an open build**, by its claim, `<harness>/<session id>`: the
+  build's claims that have not ended and name a harness and a session, made by the
+  session's main loop or by an agent not known (a subagent's claim is not its session's
+  work). Its line is `billing-export B3 · building`: the round's slug, the stage and its
+  step, as `moxi rounds queue` files it (`building`, `being fixed`, `in checks`, `waiting
+  to land` or `quiet`), linked to that step on this page. A session with several such
+  claims shows the newest.
+- **A lead**, by `@<name>`, the round's lead or else its project's, as recorded:
+  `billing-export · 2 builds`, the builds of the round that have not ended and are not
+  quiet, linked to the round; with none, the slug alone. A name that leads several open
+  rounds is one fact: of its rounds, those with such a build, or all of them when none
+  has one; more than one reads `3 rounds · 5 builds` (or `3 rounds`), linked to this
+  page.
+
+A claim never starts with `@`, so the two kinds never meet; a reader that draws a session
+looks its claim up first. A round whose log has a time that doesn't read gives no fact.
+The component reads `/api/rounds` and follows the topic `rounds`; it reports only a change,
+and always once after its first read. A read that fails, a 404 and a board in `state`
+`error` report nothing. While the page is followed the server gathers at least once a
+minute, so a build that turns quiet shows within that minute. On the phone it reads and
+reports nothing.
 
 ### Acting from the page
 
@@ -6458,7 +6574,8 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `logs` | fails for each log that can't be read, with the file, the line and the way back |
 | `index` | warns when the index says something else than the logs do; `moxi rounds list` brings it up to them |
 | `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status` does not exit 0, with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
-| `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. Each pass of the lander fails at such a line; the doctor goes on with the other queues and rows. While passes of the lander fail in a row, warns with how many members wait, how many passes failed, at which step, since when and the last words, and names comms' `policy.queue_owner` and the project's `director` when nobody is named to hear of it (see A pass that fails, under The merge queue) |
+| `queue <repo>` | for each queue project: warns while its queue is paused, with `moxi rounds queue --repo KEY --resume`, and while a member waits with no lander running, with `moxi rounds queue --repo KEY`, saying, while `notices.timer` is off, that nobody is told of it; warns, naming the file and the fix, when the queue file can't be read: it ends in a cut-off line, or a line is not UTF-8, not JSON or no JSON object, named by its number. Each pass of the lander fails at such a line; the doctor goes on with the other queues and rows. While passes of the lander fail in a row, warns with how many members wait, how many passes failed, at which step, since when and the last words, and names comms' `policy.queue_owner` and the project's `director` when nobody is named to hear of it (see A pass that fails, under The merge queue) |
+| `notice timer` | warns while the notice timer's passes fail in a row, with how many, the step, since when and the last words, naming comms' `policy.queue_owner` and the leads when nobody is named to hear of it; and while the driver keeps a round due with an error, naming each round, how many calls in a row and the words. While `notices.timer` is off, a count left from when it ran is `ok` and said so. No row while there is nothing to say (see The notice timer's own passes) |
 | `finish locks` | warns for each finish lock older than an hour in a project's repo, with its holder and the one git command that clears it, for you to run after asking the holder |
 | `check lock` | the machine's check lock, read without taking a lock: each of its places (`check lock k of N` when there is more than one, a held place above `check_lock.at_once` included), who holds it, for how long, its output file's size and last write, or the orphaned run that keeps it taken; each run waiting in line, in the line's order, a lander's first; the first in line read as the line's own poll reads it, the first ticket that is live and touched within a minute, a lander's leaving out the places of pre-check parts and held commands as its own poll does; and when the window after a whole check holds it back, that; when it waits beside running checks for memory, the reading and the need, or for test workers, those in use and its own, or for memory pressure, the reading and the figure; when the gate before any start holds it, with or without a place held, the free memory under `check_lock.start_free_mib`, the load at or above the highest of `check_lock.start_spacing_s`, or the seconds between starts; whether places follow memory (`check_lock.by_memory`), with the core memory gate's pressure reading against `memory_gate.psi_some_avg60_max`, that the gate reads none on this system, or that no pressure limit is read while that figure is 0, the test workers the holders use against `check_lock.workers_max`, and the free disk against `check_lock.disk_need_mib`, or that a limit set is not read; a holder whose table says `alone` is named so, and a first in line that waits for disk or on a run that must run alone says so. Warns, for each place, when the holder's output has not been written for 30 minutes (it may be hung: end it, and the next in line takes the place), for a place held with no holder record, and for an orphan, a run whose rounds process is gone while it still runs, naming its pid; and for a waiter's ticket not touched for a minute (a waiter stopped or suspended, passed over until it runs again). A holder or waiter whose run another machine sent here, as a lane, names that machine |
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a tree of the project's newest branch when the lane holds one repository of it, else in an empty folder, where a line that exits other than 0 is said not to be tried, only one that can't start or runs past its limit warning (see The preflight). It never fails: a lane that is down costs only its own checks |

@@ -1,11 +1,13 @@
 // The shelf's sections and rows, from `/api/view` and `/api/items`, with each skill's use
-// from `use-model.ts`, and the kept lines from `/api/kept`. No DOM.
+// from `use-model.ts`, and the kept lines from `/api/kept`; the shelf's tables, the cells
+// of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
+import { harnessCounts, itemsView } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
 import type { SkillUse, Uses } from "./use-model.ts";
-import { harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
+import { counted, harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
 
 export type ShelfSort = "az" | "changed" | "used";
 export type ShelfOnly = "claude" | "unused" | null;
@@ -200,6 +202,93 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   const lens = show === null ? null
     : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
   return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens, unused };
+}
+
+/** One group of a shelf table's rows: what `data-shelf-section` names it (`yours`,
+ * `module:<name>`, `project:<key>`, `strays`), the words of its heading row (its module or
+ * project; null for the table's one group, which has none), and its rows. */
+export interface ShelfGroup {
+  key: string;
+  name: string | null;
+  rows: ShelfRow[];
+}
+
+/** One section of the shelf, drawn as one box with one table: its key, its heading, how
+ * many rows it holds, and its groups. Yours holds the global instructions too, first. */
+export interface ShelfTable {
+  key: "yours" | "modules" | "projects" | "strays";
+  label: string;
+  count: number;
+  global: boolean;
+  groups: ShelfGroup[];
+}
+
+/** The shelf's sections as tables, in its order: Yours, always, with the global
+ * instructions; From modules, with a group per module; Held by projects, with a group per
+ * project; and Loaded, but not in your loadout. A section with no row is left out, but
+ * Yours. */
+export function shelfTables(shown: Pick<Shelf, "sections">): ShelfTable[] {
+  const of = (prefix: string) => shown.sections.filter((section) => section.key.startsWith(prefix));
+  const grouped = (sections: ShelfSection[]): ShelfGroup[] =>
+    sections.map((section) => ({ key: section.key, name: section.sublabel, rows: section.rows }));
+  const table = (key: ShelfTable["key"], sections: ShelfSection[], global = false): ShelfTable | null => {
+    const groups = key === "yours" || key === "strays"
+      ? sections.map((section) => ({ key: section.key, name: null, rows: section.rows })) : grouped(sections);
+    const count = groups.reduce((sum, group) => sum + group.rows.length, 0) + (global ? 1 : 0);
+    if (count === 0) return null;
+    return { key, label: sections[0]?.label ?? YOURS, count, global, groups };
+  };
+  const yours = shown.sections.filter((section) => section.key === "yours");
+  return [
+    table("yours", yours.length > 0 ? yours : [{ key: "yours", label: YOURS, sublabel: null, rows: [] }], true),
+    table("modules", of("module:")), table("projects", of("project:")),
+    table("strays", shown.sections.filter((section) => section.key === "strays")),
+  ].filter((one): one is ShelfTable => one !== null);
+}
+
+/** The Yours section's heading. */
+export const YOURS = "Yours";
+
+/** A shelf row's cells, the Loads column's apart: its name, its kind's word (for a skill
+ * too), what it does (the description's first sentence, whole), its note (who doesn't get
+ * it, and `Not committed yet`, joined ` · `), and when it changed (its stamp, which the
+ * page words), each "" or null for none. */
+export interface RowCells {
+  name: string;
+  kind: string;
+  does: string;
+  note: string;
+  changed: string | null;
+}
+
+export function rowCells(row: ShelfRow): RowCells {
+  const note = [row.note, row.uncommitted ? NOT_COMMITTED : null].filter((part): part is string => part !== null);
+  return { name: row.name, kind: kindWord(row.kind), does: row.description ?? "", note: note.join(" · "),
+           changed: row.changed_at };
+}
+
+/** The note of an item git hasn't committed in the loadout folder. */
+export const NOT_COMMITTED = "Not committed yet";
+
+/** The global instructions' row: what it does says `Off`, or how many harness forms. */
+export function globalCells(view: Pick<View, "global">): RowCells {
+  return { name: GLOBAL, kind: "", does: view.global.mode === "off" ? "Off" : `${view.global.files.length} harness forms`,
+           note: "", changed: null };
+}
+
+/** The global instructions' name on the shelf. */
+export const GLOBAL = "Global instructions";
+
+/** The page header's summary line: how many items the loadout lists, how many placements
+ * need the user (left out with none, or while no problem stands), and how many items are
+ * for Claude Code alone (left out with none). `problems` counts what needs the user. */
+export function summaryOf(view: View, problems: number, claudeOnly: number): string {
+  const short = problems === 0 ? 0
+    : harnessCounts(itemsView(view)).reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const parts = [counted(view.items.length, "item")];
+  if (short > 0) parts.push(`${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`);
+  if (claudeOnly > 0) parts.push(`${claudeOnly} for ${harnessWord("claude")} alone`);
+  return parts.join(" · ");
 }
 
 /** One kept line: `Your edit to <target> is kept at <copy>`, with the way back as a command

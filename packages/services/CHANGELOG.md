@@ -7,6 +7,18 @@
 - The store moves to schema version 10, which adds requests, approvals, declines and the
   messages owed to the operator. `moxi install services` migrates it, and an older services
   refuses it.
+- A daemon that a Moxi module ships and the operator approved is no longer left alone
+  when it changes. When its unit starts another program than the one Moxi wrote, the
+  approval watch puts Moxi's back, copying each whole file first into services' state,
+  and tells the operator in one message that names the copies and says, by the files
+  put back, whether other edits in them went too. The running process is not stopped.
+  Another change (on systemd the environment wherever it is set, the working directory
+  or another command; on launchd another plist key) stays, reads changed since approved,
+  and is told once, in the put-back's own message when there is one. A change approved
+  as it stood that goes again is told as a version not approved; a change `moxi install`
+  wrote keeps the approval and is told, unless it adds a daemon under the approved
+  switch: then the approval stays as it was given, the row reads changed since approved,
+  both daemons run, and the operator is told once that approving covers both.
 - Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
   `told.about_json`, which nothing used, are gone, and so are two steps for a core older
   than the 0.1.14 services needs. What services does is unchanged.

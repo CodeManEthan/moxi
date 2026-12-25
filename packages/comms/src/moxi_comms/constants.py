@@ -25,10 +25,6 @@ TOKEN_ENV = "MOXI_COMMS_MCP_TOKEN"
 TOKEN_STORE_ENV = "MOXI_COMMS_TOKEN_STORE"
 URL_ENV = "MOXI_COMMS_MCP_URL"
 
-# --- send retry: retried, then loud ----------------------------------------------------
-RETRY_ATTEMPTS = 5     # total attempts, then a loud failure at the verb
-RETRY_MAX_SLEEP = 30.0  # cap on an honored Retry-After, per attempt
-
 # --- agent cards ---------------------------------------------------------------------
 # The LINE cap is the budget: 10 lines, because an unbudgeted document rots. The other
 # three are tunable calibrations -- judgements, not facts about anything on the wire --

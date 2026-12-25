@@ -8,6 +8,36 @@
   moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
   rounds refuses such a check, says what is missing and sends nothing;
   `moxi rounds check --local` runs it on this machine.
+- The round notice timer's pass and the driver tell what they stand. Each error the
+  driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
+  dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
+  a verb; an install step `installed` skipped is said too. The driver's due file gains a
+  key `failed`: the calls in a row that put each round back with an error, counted once
+  another round's drive went through in the same call or since the round was last put
+  back (`through_at`); at the third its lead is told once per streak, and a round put back
+  with an error goes behind the rounds that wait. A full call, another drive's lock and a
+  refusal already told neither count nor clear, and a sweep clears no count of a round
+  still due. A round's fault that is the timer pass's names the round. The
+  timer keeps a record of its passes (`passes/notices.json`): each of its steps is
+  guarded, a fault fails the pass at that step and the later steps still run, the third
+  failed pass in a row is told once to comms' queue owner (else the leads of the rounds
+  due) and its end once, and a pass that counted its fault exits 0 where a fault in the
+  stall reading ended it with 1. The timer's step `lander look` tells the lander's names
+  once when two passes in a row find builds waiting with no lander, and once when one runs
+  again or nothing waits. `pass_record.Telling` takes a loop's own words and count. The
+  doctor gains a `notice timer` row, and its queue row says, with `notices.timer` off,
+  that nobody is told of a member waiting with no lander.
+- The Rounds page updates live and never answers a first opening with a 504. The topic
+  `rounds` carries the board's `mark`, `read_at` and the first reading's count, not the
+  board, so it stays under ui's cap at any number of rounds. `GET /api/rounds` waits at
+  most 3 seconds for one shared gather, then gives the last whole board marked `behind`
+  with its own read time, or before the first board how far it is (`reading`).
+  `GET /api/record` answers `reading` and `GET /api/name` an error before the first
+  board. The page shows `Reading 120 of 222 rounds`, then `Read 222 rounds, putting the
+  page together`, until the board is whole, says
+  "reading again" in its foot while a newer board is made, and keeps an address, a round
+  block's step and a stale board until then; Home's questions row reports unread.
+
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
@@ -57,6 +87,16 @@
   A kind whose level differs from the level the round's kind goes in at needs
   `--reason`; the round's own kind needs none.
 
+- Home's Questions row gives one item for every open question and one for every decision
+  put to the operator, each linked to it on the Rounds page, and `also` for the jobs and
+  switches that wait there; on Home's desk layout it reports `unread` while the board
+  can't be read. The new `session-facts` component tells Home which build a session works
+  on and which rounds a lead leads. The board carries what of the operator's is counted
+  (`counted`, by the summary's own rule) and those facts (`work`). The items, `also`,
+  `unread` and `work` need the moxi-ui released with this.
+- `telling.undelivered` and `telling.stale` are gone: nothing called them. The queue's
+  display, the page and `--drop-undelivered` read `telling.unresolved`, as before, which
+  reads old queue records too.
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that

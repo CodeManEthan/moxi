@@ -830,7 +830,12 @@ local session's do. A local session keeps the label it first got; a copy's folde
 move, so while the folder exists its label is made from it at each read, on its row and on
 its lines, and a line a teleport by hand owns keeps its own. A copy with no folder (no
 repository, none checked out here, a host other than GitHub) has no project label: a
-search without `--project` finds it, and no start list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+search without `--project` finds it, and no project's start list or export takes it. A
+copy whose id a chat's `startup` gave carries the identifier that chat named (sessions'
+list of cloud sessions holds it, and each walk writes it on the copy's row where it
+differs), so the copy is in that agent's own start list, with a folder or without one, and
+is named in its project's. A copy whose entry has no name (one added by hand, or
+recorded without one) is in no agent's list. Its hits carry `cloud` beside the harness, and `is_cloud` true
 in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
 it opens any session. When a copy is removed, its rows stay searchable until `moxi
 memory reindex`.

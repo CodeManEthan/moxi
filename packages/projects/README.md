@@ -256,14 +256,24 @@ would run in a terminal, and refuses where that command refuses, before it makes
 
 ### Components
 
+On the desktop Home layout, projects announces a `home-projects` section
+(`<moxi-projects-home-projects>`, `home_as: "projects"`): one row of as many project tiles
+as fit the column, ordered by last activity (reading launcher's `/api/running` and one
+page of `/api/launches` optionally when launcher is installed, and falling back to
+projects' own time without it), with `All N projects` (opening the Projects page) and
+`Add project` (opening the add form in a modal dialog). Each tile opens its project on the
+Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects yet`
+and `Add project`.
+
 Other modules' pages can place three of projects' parts with the shell's `place()`, from
 `/m/ui/client.js`:
 
 | Component | Element | Attributes | What it shows |
 | --- | --- | --- | --- |
+| `home-projects` | `<moxi-projects-home-projects>` | — | Home's Projects row: tiles by last activity, link to all projects, and Add project |
 | `picker` | `<moxi-projects-picker>` | `kind` | the projects, each by key with its root, to choose one |
 | `card` | `<moxi-projects-card>` | `key` (required) | one project's key, kind, root, lead and associated agents |
-| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form, with create |
+| `add` | `<moxi-projects-add>` | `kind` (the kind it starts with) | the add form: folder (existing or new), name filled from the folder's last segment until typed in, and More settings |
 
 ```js
 import { place } from "/m/ui/client.js";

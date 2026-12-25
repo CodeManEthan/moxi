@@ -380,6 +380,13 @@ aren't ok. The page is a shelf of everything in the loadout: what each item tell
 agent, which harnesses get it, where it came from and what changed. What needs you rises
 to the top in heavier words, without a warning colour.
 
+The page is drawn with the shell's ui kit. Its header names it, `Loadout`, with a line
+counting the items, the placements that need you and the items for Claude Code alone,
+and at its right `Add…` (at the desk) and `Settings › loadout`. Under it each part is one
+box: what needs you, the kept lines, the folder, then the toolbar and the shelf, a table
+per section. A row's chevron, or a press on its line, opens the item in the reading pane;
+the row then stands open, and its chevron closes the pane.
+
 - **What needs you** says what drifted, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
@@ -394,15 +401,20 @@ to the top in heavier words, without a warning colour.
   whole install. The line over the problems counts the placements (an item for one
   harness) that need you, and the line under them the rest, placed as you chose.
 - **Folder** names your loadout folder and, in a git work tree, the files git hasn't
-  committed; with repo, that a commit places them again. Its settings are a link away.
+  committed; with repo, that a commit places them again.
   Each skill or agent file in the folder that no section lists has `List it…`, which
   opens Add on it.
 - **The shelf** starts with global instructions and Your items, then skills handed over
-  by modules, project-held items by project, and files loaded by a harness but not listed
-  in the loadout. Find reads names, descriptions and projects. The Show lens dims what a
-  harness does not get, `Claude only` filters, and items sort by name or recent change.
-  A note under an item says only where a harness doesn't get it: `Claude Code only`,
-  `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+  by modules (a heading row per module), project-held items (a heading row per project),
+  and files loaded by a harness but not listed in the loadout. Each row reads Item, Kind,
+  What it does (the description's first sentence), Note, Changed and, with usage, Loads; a
+  narrower box leaves out Changed, then Kind, then What it does, and with the pane open
+  the list keeps the item and its loads, its kind and note under its name. On a phone a
+  row is a card. Find reads names, descriptions and projects. The Show lens dims what a
+  harness does not get, `Unused` and `Claude only` filter, and items sort by name or
+  recent change. The note says only where a harness doesn't get an item (`Claude Code
+  only`, `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch
+  is off) and when the folder's change to it isn't committed yet.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last

@@ -24,7 +24,9 @@
 //                               `+ Open…`, and at the right end the leading window's meter
 //                               on every tab but Overview
 //   div[data-part=view]         the open tab's view (data-tab names it)
-//   div[data-part=lines]        dim lines: what the figures leave out, reads that failed
+//   div[data-part=lines]        the reads that failed, one failure notice a cause
+//                               (moxi-ui-notice[data-notice]), then dim lines: what the
+//                               figures leave out
 //   div[data-part=status]       when the sessions were last read and the files held, the
 //                               act that reads new ones, what the costs are, the keys
 //
@@ -91,7 +93,7 @@
 import { css, html, LitElement, nothing, svg } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, gatewayActs, installed, navigate, readLater, subscribe, times } from "/m/ui/client.js";
+import { api, gateway, gatewayActs, installed, kitStyles, navigate, readLater, subscribe, times } from "/m/ui/client.js";
 import type { PopoverElement, TabEvent } from "/m/ui/client.js";
 
 import {
@@ -121,9 +123,10 @@ import type { Launched } from "./launched-model.ts";
 import type { HeatModel } from "./heat-model.ts";
 import {
   COPIED, COPY, costPath, FIND_MIN, FINDER_FIND, FINDER_FOOT, FINDER_FOOT_DAYS, FINDER_NONE, FINDER_TITLE, finderItems,
-  finderPath, frameModel, hasBelow, leading, meterBeside, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
+  finderPath, frameModel, hasBelow, headerSummary, leading, meterBeside, newestDay, passLine, READING, shouldPass, stripMeter,
+  unpricedOf, unpricedPath, USAGE_TITLE,
 } from "./frame-model.ts";
-import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
+import type { Band, Cost, FailedReads, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
 import type { LimitGroup, LimitRow } from "./limits-model.ts";
 import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines, searchPath, TERM_CLASSES } from "./views.ts";
 import { CLOSE, TABLE as SECTION_TABLE } from "./sections-model.ts";
@@ -157,7 +160,7 @@ import { CALENDAR_STYLES } from "./calendar.ts";
 import { calendarModel, calendarPath, dayClock } from "./calendar-model.ts";
 import {
   buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
-  PROJECT_MARKS, pastLook, pastSession, projectReport, resetMarks, unpricedLooks,
+  PROJECT_MARKS, pastLook, pastSession, projectReport, resetMarks, unpricedNotice,
 } from "./overview-model.ts";
 import type { Look, PastSession } from "./overview-model.ts";
 import { runningReads } from "./sessions-tab-model.ts";
@@ -171,8 +174,8 @@ import { PRICE_FORM_STYLES, PriceForm } from "./price-form.ts";
 import { fillChoices } from "./price-form-model.ts";
 import { keepPresses } from "./press.ts";
 import {
-  agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, MAIN_ONLY, NO_REQUESTS, RESTART_LABEL,
-  sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
+  agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, lowerBound, MAIN_ONLY, NO_REQUESTS,
+  RESTART_LABEL, sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
 } from "./session-tab-model.ts";
 import type { TabMap, WentTo } from "./session-tab-model.ts";
 import {
@@ -237,11 +240,13 @@ const LABEL_PX = 144;
 const SCALE_PX = 320;
 
 const STYLES = css`
-  :host { display: block; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 0 0 16px;
+  :host { display: block; max-width: var(--moxi-page-width); min-width: 0; margin: 0 auto; padding: 0 0 16px;
           color: var(--moxi-text); font-family: var(--moxi-font-sans); }
-  .band { display: flex; align-items: baseline; gap: 12px; margin: 0 0 6px; padding: 8px 12px;
-          border: 1px solid var(--moxi-warn); border-radius: var(--moxi-radius); background: var(--moxi-warn-soft);
+  .band { display: flex; align-items: baseline; gap: 12px; margin: 0 0 12px; padding: 8px 12px;
+          border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); background: var(--moxi-bg-raised);
           font-size: 14px; line-height: 20px; }
+  .band .icon { color: var(--moxi-text-dim); }
+  .band[data-kind=index] .icon { color: var(--moxi-state-failed); }
   .band .grow { flex: 1; min-width: 0; }
   .band b { font-weight: 600; }
   .band button, .status button, .tabs-act { flex: none; padding: 0; border: 0; background: none; font: inherit;
@@ -296,6 +301,17 @@ const STYLES = css`
   .gk { padding: 7px 8px 0 0; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); text-wrap: balance; }
   .gk small { display: block; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
   .gl { min-width: 0; }
+  /* On Overview and Windows each group is a section: its name a heading over one raised
+     box. */
+  .view:is([data-tab=overview], [data-tab=windows]) .grps { margin-top: 0; border-top: 0; }
+  .view:is([data-tab=overview], [data-tab=windows]) .grp { display: block; margin: 0 0 24px; padding: 0; border-bottom: 0; }
+  .view:is([data-tab=overview], [data-tab=windows]) .grp > .gk { padding: 0; margin: 0 0 12px; font-size: 15px;
+      font-weight: 600; line-height: 20px; color: var(--moxi-text); }
+  .view:is([data-tab=overview], [data-tab=windows]) .grp > .gl { padding: 16px; border: 1px solid var(--moxi-border-strong);
+      border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised); }
+  /* Token kinds' line wraps rather than cut its words, its count kept at the line's end. */
+  [data-group=kinds] .one { gap: 4px 18px; }
+  [data-group=kinds] .one > span:first-child { padding-right: 0; white-space: normal; overflow: visible; }
   .lim { display: grid; grid-template-columns: 96px 112px 84px 1fr; align-items: baseline; padding: 7px 0;
          font-size: 14px; line-height: 20px; white-space: nowrap; }
   .lim.reset { display: block; color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
@@ -338,6 +354,7 @@ const STYLES = css`
   .lines { padding: 6px 2px 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim);
            overflow-wrap: anywhere; }
   .lines p + p { margin-top: 2px; }
+  .lines moxi-ui-notice { margin-bottom: var(--moxi-space-2); }
   .filt { position: relative; display: flex; justify-content: space-between; margin: 14px 0 12px; padding: 0 2px;
           font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); white-space: nowrap; }
   .filt .fl { display: flex; flex-wrap: wrap; row-gap: 4px; min-width: 0; }
@@ -391,8 +408,8 @@ const STYLES = css`
      the quiet track. */
   svg .hc { fill: var(--moxi-text); }
   svg .hc.h0 { fill: var(--moxi-track); fill-opacity: 1; }
-  svg .hc.h1 { fill-opacity: 0.16; } svg .hc.h2 { fill-opacity: 0.32; } svg .hc.h3 { fill-opacity: 0.5; }
-  svg .hc.h4 { fill-opacity: 0.72; } svg .hc.h5 { fill-opacity: 1; }
+  svg .hc.h1 { fill-opacity: 0.26; } svg .hc.h2 { fill-opacity: 0.42; } svg .hc.h3 { fill-opacity: 0.58; }
+  svg .hc.h4 { fill-opacity: 0.78; } svg .hc.h5 { fill-opacity: 1; }
   svg.ch.hm { margin: 6px 0 2px; }
   svg.ch.hm rect[role=button] { cursor: pointer; }
   .scroll.heat { padding: 0; }
@@ -432,6 +449,8 @@ const STYLES = css`
   .det .foot .act.d { color: var(--moxi-text-dim); }
   .det .under { padding-top: 6px; }
   .scroll { max-width: 100%; overflow-x: auto; padding: 2px 0 6px; }
+  /* Where a table is wider than its box, the box scrolls and no cell breaks its words. */
+  .scroll > .moxi-table :is(th, td) { white-space: nowrap; }
   /* A line under the header row and between body rows, none below the last. Each cell draws
      its own line (separate borders), so a sticky header or column carries its line with it. */
   .tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--moxi-font-size-sm);
@@ -578,6 +597,7 @@ const STYLES = css`
     .one { display: block; }
     .one > span:first-child { display: block; padding-right: 0; white-space: normal; }
     .one .t { display: block; padding-left: 64px; font-size: var(--moxi-font-size-sm); line-height: 18px; }
+    [data-group=kinds] .one .t { padding-left: 0; }
     .one2 { margin-top: 0; white-space: normal; }
     .filt { flex-wrap: wrap; row-gap: 4px; }
     .filt .togs { justify-content: flex-start; }
@@ -601,7 +621,7 @@ const STYLES = css`
 `;
 
 export class UsagePage extends LitElement {
-  static styles = [STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES,
+  static styles = [kitStyles, STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES,
                    PRICE_FORM_STYLES];
 
   static properties = {
@@ -1353,9 +1373,9 @@ export class UsagePage extends LitElement {
     for (const one of running) read(`${RUNNING_READ}${one.key}`, one.path, parseReport);
   }
 
-  /** What needs a look: the running sessions past their 2× mark first, as the row that
-   * asks for an act, then each model with no price. Cache's word on a session, cold and
-   * its resume cost, comes only with cache installed. */
+  /** What needs a look: the row for the running sessions past their 2× mark, as the row
+   * that asks for an act. Cache's word on a session, cold and its resume cost, comes only
+   * with cache installed. The models with no price are `unpricedNotice`'s. */
   #looks(today: string): Look[] {
     const launched = this.#running();
     const records = installed("cache") ? this.#records() : null;
@@ -1372,7 +1392,7 @@ export class UsagePage extends LitElement {
       if (session !== null) past.push(session);
     }
     const row = pastLook(past);
-    return [...(row === null ? [] : [row]), ...unpricedLooks(this.#unpriced?.value ?? null)];
+    return row === null ? [] : [row];
   }
 
   /** One of Overview's reads by its name: asked when its path changes, again when `fresh`,
@@ -1438,12 +1458,17 @@ export class UsagePage extends LitElement {
       working: (key) => (opened !== null && opened.key === key ? this.#opened(opened.model) : nothing),
       changed: () => this.requestUpdate(),
     };
-    const width = Math.max(280, (this.width > 760 ? this.width - 392 : this.width) - 4);
+    // The curve fills its box, beside the pace's 300 px column on a wide page.
+    const wide = !window.matchMedia("(max-width: 720px)").matches;
+    const width = Math.max(240, this.width - 34 - (wide ? 332 : 0));
+    const meter = stripMeter(lead, now, frame.today, times);
     const cost = costFigure(this.#periods?.value ?? null);
     const fill = frame.band?.kind === "fill" ? null : frame.fill;
     return html`${headView({
       head, lead: lead.window_minutes === null ? null : { harness: lead.harness, limit: lead.limit_id, minutes: lead.window_minutes },
-      openKey: opened?.key ?? null, curve: readings === null ? null : curveDraw(readings, basis, width, frame.today, times),
+      openKey: opened?.key ?? null,
+      meter: meter === null ? null : { value: meter.value, tick: meter.tick, label: meter.label },
+      curve: readings === null ? null : curveDraw(readings, basis, width, frame.today, times),
       others: otherLines(rows, byPath, now, frame.today, times), pace: readings === null || basis === null ? null
         : paceWords(readings, basis, frame.today, times), offered, basis, recentMinutes: readings?.recent_minutes ?? null,
     }, acts)}
@@ -1464,6 +1489,7 @@ export class UsagePage extends LitElement {
     };
     const folders = this.#folders();
     const looks = this.#looks(today);
+    const unpriced = unpricedNotice(this.#unpriced?.value ?? null);
     const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today, times);
     const dearest = dearestModel(this.#ov<Report<SessionRow>>("dearest"),
                                  (row) => sessionName(row, today, times, launchOf(this.#running(), row)).name);
@@ -1493,7 +1519,8 @@ export class UsagePage extends LitElement {
     const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
                               (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
     return html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">
-      ${looks.length === 0 ? nothing : looksView(looks, acts, actsHere() ? (model) => this.#priceIt(model) : null)}
+      ${looks.length === 0 && unpriced === null ? nothing
+        : looksView(looks, unpriced, acts, actsHere() ? (model) => this.#priceIt(model) : null)}
       ${buys === null ? nothing : buysView(buys, acts)}
       ${group !== null ? this.#chartGroup(group, { top, marks, key }) : measure === "cost" && split === "project"
         ? html`<section class="grp" data-group="chart"><div class="gk">${EACH_DAY}</div>
@@ -1832,13 +1859,21 @@ export class UsagePage extends LitElement {
                     ...openTabs.map((one) => this.#tabLabel(one))],
     }, times);
     this.#frameCounted = frame.nothing === null;
+    const summary = headerSummary({ lead: frame.leading.lead, cost: costFigure(this.#periods?.value ?? null)?.figure ?? null,
+                                    lastPass: frame.status?.lastPass ?? null, today: frame.today }, times);
     return html`
+      <header class="moxi-header" data-part="header"><div>
+        <h1 class="moxi-title">${USAGE_TITLE}</h1>
+        ${summary.length === 0 ? nothing : html`<p class="moxi-summary" data-part="summary">${summary.map((piece, i) =>
+          html`${i === 0 ? nothing : html`<span class="sep">·</span>`}<span data-piece=${piece.key}>${
+            piece.strong === null ? nothing : html`<b>${piece.strong}</b>`}${piece.text}</span>`)}</p>`}
+      </div></header>
       ${frame.band === null ? nothing : this.#band(frame.band)}
       ${this.#strip(frame.strip, meterBeside(this.width) ? frame.meter : null, tab)}
       ${frame.meter === null || meterBeside(this.width) ? nothing : html`<div class="meterline">${this.#meter(frame.meter, "")}</div>`}
       ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
       <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
-      ${frame.lines.length ? this.#lines(frame.lines) : nothing}
+      ${frame.lines.length || frame.failures.length ? this.#lines(frame.lines, frame.failures) : nothing}
       ${frame.status === null ? nothing : this.#statusLine(frame.status)}
       ${this.finder ? this.#finder(today) : nothing}
       ${this.#priceFormView(tab)}`;
@@ -1862,10 +1897,13 @@ export class UsagePage extends LitElement {
         ${groups.map((group) => this.#group(group, opened))}
         ${frame.cost === null ? nothing : this.#cost(frame.cost)}
       </div>` : nothing;
-    if (frame.nothing !== null) return html`<div class="old">${limitsTop}${this.#nothing(frame.nothing)}</div>`;
+    if (frame.nothing !== null) {
+      return tab === "overview" ? html`${limitsTop}${this.#nothing(frame.nothing)}`
+        : html`<div class="old">${limitsTop}${this.#nothing(frame.nothing)}</div>`;
+    }
     // Overview draws its own history under its head, with no filter line.
     if (tab === "overview") {
-      return html`${head ?? nothing}<div class="old">${limitsTop}${frame.below ? this.#overviewBelow(frame, today) : nothing}</div>`;
+      return html`${head ?? nothing}${limitsTop}${frame.below ? this.#overviewBelow(frame, today) : nothing}`;
     }
     if (tab === "windows") return this.#windowsTab(frame, today);
     const status = this.#status;
@@ -1930,7 +1968,7 @@ export class UsagePage extends LitElement {
 
   #band(band: Band) {
     return html`<div class="band" data-part="band" data-kind=${band.kind} role=${band.kind === "index" ? "alert" : "status"}>
-      <span aria-hidden="true">▲</span><span class="grow"><b>${band.lead}</b>${band.rest === null ? nothing
+      <span class="icon" aria-hidden="true">▲</span><span class="grow"><b>${band.lead}</b>${band.rest === null ? nothing
         : band.kind === "index" ? html` ${band.rest}` : band.rest}</span>
       ${band.act === null || (band.kind === "index" && !actsHere()) ? nothing : html`<button type="button" data-act=${band.kind}
         @click=${() => { if (band.kind === "index") void this.#askPass(); else this.open(NOTHING_OPEN); }}>${band.act}</button>`}
@@ -2148,8 +2186,10 @@ export class UsagePage extends LitElement {
               extra: { top?: unknown; marks?: (draw: ChartDraw) => unknown; key?: string | null } = {}) {
     // The group's label column is beside the chart only on a wide page, and the group
     // keeps to the column.
-    const wide = !window.matchMedia("(max-width: 720px)").matches;
-    const width = Math.max(120, Math.min(this.width, COLUMN_PX) - (wide ? LABEL_PX + 4 : 0));
+    // On Overview the chart fills its section's box.
+    const boxed = tabOf(this.#at) === "overview";
+    const wide = !boxed && !window.matchMedia("(max-width: 720px)").matches;
+    const width = boxed ? Math.max(120, this.width - 34) : Math.max(120, Math.min(this.width, COLUMN_PX) - (wide ? LABEL_PX + 4 : 0));
     // Beside the label column the first day's name may reach left of the chart.
     const hang = wide ? 24 : 0;
     return html`<section class="grp" data-group="chart">
@@ -2193,7 +2233,7 @@ export class UsagePage extends LitElement {
    * over that day. */
   #windowsTab(frame: ReturnType<typeof frameModel>, today: string) {
     const reads = this.#windowsReads;
-    if (reads === null || !frame.below) return frame.cost === null ? nothing : html`<div class="old">${this.#cost(frame.cost)}</div>`;
+    if (reads === null || !frame.below) return frame.cost === null ? nothing : this.#cost(frame.cost);
     const report = reads.heat?.value ?? null;
     const map = report === null ? nothing : this.#heatGroup({ ...heatModel(report, today), sentence: mapSentence(report.tz) },
                                                             report, (day) => {
@@ -2279,10 +2319,10 @@ export class UsagePage extends LitElement {
   }
 
   #table(table: Table) {
-    return html`<div class="scroll"><table class="tbl" data-part="table">
-      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "n" : ""}>${column.label}</th>`)}</tr></thead>
+    return html`<div class="scroll"><table class="moxi-table" data-part="table">
+      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "moxi-num" : ""}>${column.label}</th>`)}</tr></thead>
       <tbody>${table.rows.map((row) => html`<tr data-row=${row.key}>${row.cells.map((cell, i) =>
-        html`<td class=${table.columns[i]?.num ? "n" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
+        html`<td class=${table.columns[i]?.num ? "moxi-num" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
     </table></div>`;
   }
 
@@ -2373,6 +2413,7 @@ export class UsagePage extends LitElement {
           ${requests === null ? (opened.requests.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing)
             : chart === null ? nothing : this.#sessionChart(chart)}
           ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
+          ${lowerBound(report).map((line) => html`<p class="snote" data-part="lower-bound">${line}</p>`)}
           ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
             one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
           ${ended === null ? nothing : html`<p class=${ended.past ? "sline warn" : "sline"} data-part="ended">${ended.text}</p>`}
@@ -2661,15 +2702,15 @@ export class UsagePage extends LitElement {
 
   /** A section's name and its closed row: the answer, and the count that opens it, which
    * reads `Close` while it is open. */
-  #head(key: "kinds" | "prices", label: string, closed: unknown, count: string, open: boolean) {
+  #head(key: "kinds" | "prices", label: string, closed: unknown, count: string, open: boolean, under: unknown = nothing) {
     const target = open ? NOTHING_OPEN : { piece: key } as Address;
     // Prices is its tab's own section and does not close; Token kinds opens and closes
     // on Overview.
     const toggle = key === "prices" && open ? nothing : html`<a class="t" data-part="count"
         href=${addressPath(target)} aria-expanded=${String(open)}
         @click=${(event: MouseEvent) => this.#follow(event, target)}>${open ? CLOSE : count}</a>`;
-    return html`<div class="gk">${label}</div>
-      <div class="one"><span data-part="closed">${closed}</span>${toggle}</div>`;
+    const line = html`<div class="one"><span data-part="closed">${closed}</span>${toggle}</div>`;
+    return html`<div class="gk">${label}</div>${key === "kinds" ? html`<div class="gl">${line}${under}</div>` : line}`;
   }
 
   /** An opened section whose read is still out. */
@@ -2690,12 +2731,11 @@ export class UsagePage extends LitElement {
     const closed = html`${model.lead ?? nothing}${model.lead !== null && model.dearest !== null ? " " : nothing}${
       model.dearest === null ? nothing : html`<span class="d">${model.lead === null ? "" : "· "}${model.dearest}</span>`}`;
     return html`<section class=${open ? "grp is-open" : "grp"} data-group="kinds">
-      ${this.#head("kinds", model.label, closed, model.count, open)}
-      ${open ? html`<div class="rows" data-part="rows">${model.rows.map((row) => html`<div class="tr2" data-row=${row.key}>
+      ${this.#head("kinds", model.label, closed, model.count, open, open ? html`<div class="rows" data-part="rows">${model.rows.map((row) => html`<div class="tr2" data-row=${row.key}>
           <span class="nm">${row.name}${row.note === null ? nothing : html` <span class="d">· ${row.note}</span>`}</span>
           <span class="n d">${row.tokens}</span><span class="n" title=${row.why ?? nothing}>${row.cost}</span></div>`)}
         ${model.saving === null ? nothing : html`<p data-part="saving">${model.saving}</p>`}
-      </div>` : nothing}
+      </div>` : nothing)}
     </section>`;
   }
 
@@ -2825,8 +2865,13 @@ export class UsagePage extends LitElement {
     </div>`;
   }
 
-  #lines(lines: FootLine[]) {
-    return html`<div class="lines" data-part="lines">${lines.map((line) =>
+  /** The reads that failed, a failure notice for each cause with the reads' names folded
+   * under it, then the dim lines. */
+  #lines(lines: FootLine[], failures: FailedReads[]) {
+    return html`<div class="lines" data-part="lines">${failures.map((one) => html`<moxi-ui-notice kind="failure"
+        data-notice=${one.key} summary=${one.summary} cause=${one.cause} more=${one.more ?? nothing}>${
+        one.more === null ? nothing : html`<ul slot="detail">${one.reads.map((read) =>
+          html`<li data-read=${read.key}>${read.what}</li>`)}</ul>`}</moxi-ui-notice>`)}${lines.map((line) =>
       html`<p data-line=${line.key}>${line.text}</p>`)}</div>`;
   }
 }

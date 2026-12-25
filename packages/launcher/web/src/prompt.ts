@@ -80,12 +80,14 @@
 // old.
 //
 // An address under Home opens the box in one state, and applies no preset unless it names
-// a seat's comms name. The piece reads
+// a seat's comms name, or a seat that sets none. The piece reads
 // the path when it connects: `resume` is the box on that one past session, its text the
 // brief a press sends (empty until it is typed, which sends no first turn), and the button
 // resumes it where it ran, with no caret and nothing sent until the press; `name` fills
 // the comms name and launches, or, where the name is a seat's identity (`seatOfName`),
-// opens that seat with its preset and place, as a pick in the palette does; `project` puts
+// opens that seat with its preset and place, as a pick in the palette does, and where it is
+// no seat's identity but the name of a seat that sets none (`unnamedSeatOf`), opens that
+// seat and fills the comms name too; `project` puts
 // the line on that project. The piece brings
 // itself into view. A resume address reads that one session and skips the fill from the
 // last launch, so the box stays the brief. A line at the top of the box names the session
@@ -498,6 +500,7 @@ import {
   sameChoice,
   seatLine,
   seatOfName,
+  unnamedSeatOf,
   // keep-sorted end
 } from "./preset-model.ts";
 import type {
@@ -1565,7 +1568,8 @@ export class LauncherPrompt extends LitElement {
   /** The name address's identity has been set, so an edit of it stands. */
   #nameHeld = false;
   /** Whether the presets have been read for a name address, so whether its name is a
-   * seat's is known; and whether it is, so the box opened on that seat. */
+   * seat's is known; and whether it is, so the box opened on that seat, whose preset gives
+   * the comms name (not a seat that sets none, opened by its preset name). */
   #nameChecked = false;
   #nameSeat = false;
   /** Whether projects is there, worked out once when the piece connects. */
@@ -1773,13 +1777,16 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** On a name address whose name is a seat's identity, opens that seat, with its preset
-   * and its place, as a pick of it in the palette does. Any other name stays a bare name. */
+   * and its place, as a pick of it in the palette does. On the name of a seat that sets no
+   * identity, opens that seat the same way, and the name still fills the comms name. Any
+   * other name stays a bare name. */
   #openNamedSeat(): void {
     if (this.#address?.state !== "name" || this.#nameChecked) return;
     this.#nameChecked = true;
-    const seat = seatOfName(this.presets, this.#address.id);
+    const named = seatOfName(this.presets, this.#address.id);
+    const seat = named ?? unnamedSeatOf(this.presets, this.#address.id);
     if (seat !== null) {
-      this.#nameSeat = true;
+      this.#nameSeat = named !== null;
       const place = presetPlace(seat, this.#withProjects);
       if (place !== null) this.pick = place;
       this.#apply({ kind: "seat", name: seat.name });
@@ -1789,7 +1796,7 @@ export class LauncherPrompt extends LitElement {
 
   /** Sets the name address's comms name once the form draws that row, and once only, so an
    * edit of it stands; not before the presets say the name is no seat's, and not on a
-   * seat, whose preset gives the name. */
+   * seat whose preset gives the name. */
   #holdName(): void {
     if (this.#address?.state !== "name" || !this.#nameChecked || this.#nameSeat || this.#nameHeld
         || this.fields.length === 0) return;

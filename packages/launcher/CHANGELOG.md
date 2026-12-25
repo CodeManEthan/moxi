@@ -46,6 +46,18 @@
   `queue.context_handoffs` or counts toward the `hand-off-loop`; one that leaves the
   work tree as an earlier run left it still does. A run launched before this reads by
   its HEAD's tree alone.
+- On Home's Agents row, a name several seat presets share is one row that names each
+  (`seats` in `GET /api/agents`), and the search and New agent know each. A row that is no
+  seat and whose folder is gone offers no act and says where its settings come from, and
+  Start on a name that is no seat's says it opens the box with the name only. Home's box on
+  `box/name/<name>` opens a seat that sets no `identity` by its preset name, with the name
+  as its comms name. A negative `limit` counts as 0.
+- Home's desk has an Agents row, the `agents` component: running agents first, then the
+  last started, as many as fit, then `All N agents` and `New agent`. All agents opens in
+  place (`#agents`) with search and filters, and a name that a seat and a project preset
+  both hold shows once, saying where its settings come from. New agent saves a seat preset
+  under the name. `GET /api/agents` is the list, joined by name from seat presets, project
+  presets, the launch log and agent projects, writing nothing; the README gives its shape.
 - A new setting, `watch.queue_stop` (on as shipped), alone decides whether the watch tells
   of a queue stop; `watch.enabled` now turns on only the cold-lead check. **Whoever has
   `watch.enabled` off, as shipped, now hears of a queue stop: `moxi config set launcher

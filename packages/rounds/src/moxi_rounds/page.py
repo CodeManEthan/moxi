@@ -1,17 +1,23 @@
 """rounds' page: the routes its page server answers, declared as data.
 
     GET /api/rounds   the board: every open round as lines of its steps and overdue
-                      stalls, what waits on the operator, unresolved queue notices, the
-                      builds last acted on and the closed rounds, how long building
-                      usually takes in each repo (`usual`), with the server's `now`
+                      stalls, what waits on the operator and what of it is counted
+                      (`counted`), unresolved queue notices, the builds last acted on
+                      and the closed rounds, how long building usually takes in each
+                      repo (`usual`), what each session and lead works on (`work`),
+                      with the server's `now` and the board's `mark`; `behind` true
+                      for the last whole board while a newer one is made, and before
+                      the first whole board only `mark` and `reading`, how far it is
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
-                      waiting. A question is answered in every state, with the ruling
-                      that put it there; a ruling (`what=ruling`) with the newest
-                      ruling that replaces it
-    GET /api/events   the stream; its one topic, `rounds`, is the board without `now`, so
-                      time passing alone publishes nothing
+                      waiting; `reading` true, before the first whole board. A
+                      question is answered in every state, with the ruling that put it
+                      there; a ruling (`what=ruling`) with the newest ruling that
+                      replaces it
+    GET /api/events   the stream; its one topic, `rounds`, says that the board changed,
+                      not what it is: its `mark`, when its files were read (`read_at`)
+                      and how far the first reading is (`reading`)
     GET /api/name     `?name=&since=&until=`: the rounds one agent's name leads or
                       builds in, their step, their events from `since` to `until` (left
                       out: to now) and the operator's open questions asked in that span
@@ -274,16 +280,48 @@ USUAL = lb.Out("table", items={
     "builds": INT, "needed": INT, "guess": BOOL,
 })
 
-#: The board, as the route and the topic carry it. `state` is `up`, or `error` when the
+#: What the summary of what waits on the operator counts (`listing.counted_rows`): each
+#: question and each decision put to the operator, by its holder and id, in the
+#: listing's order, and how many jobs and switches. Their words are under `waiting`.
+COUNTED = lb.Out("table", items={
+    "questions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
+    "decisions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
+    "jobs": INT, "switches": INT,
+})
+
+#: What a session or a lead works on (`session_work`): its key, a session's claim
+#: `<harness>/<session id>` or a lead's `@<name>`, its line, and the round, the step
+#: (`column`) and the stage it is about, each null where it doesn't apply.
+WORK = lb.Out("table", items={
+    "key": TEXT, "text": TEXT, "round": _s(), "column": _s(), "stage": _s(),
+})
+
+#: The board, as the route carries it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
-#: repo's usual building time by its key, empty in state `error`.
+#: repo's usual building time by its key, and `counted` and `work` are empty, in state
+#: `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
+    "counted": COUNTED,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
+    "work": _list(WORK),
     "usual": lb.Out("table", items=USUAL),
 }
+
+#: How far the first reading is: the open rounds read and how many there are.
+READING = lb.Out("table", nullable=True, items={"done": INT, "of": INT})
+
+#: What the board route adds to the board: its mark (`<start>.<n>`, `n` counting the
+#: boards that differ), whether it is the last whole board while a newer one is made,
+#: and how far the first reading is. Before the first whole board the route gives these
+#: and `now` alone.
+MARKED = {"mark": TEXT, "behind": BOOL, "reading": READING}
+
+#: The topic: the board's mark, when its files were last read, and how far the first
+#: reading is.
+TOPIC = {"mark": TEXT, "read_at": _s(), "reading": READING}
 
 EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "by": _s(),
                                "type": _s(), "words": _s(), "of": _s("scrub")})
@@ -491,11 +529,11 @@ RECORD_QUERY = {key: lb.Field("string", required=False, max=QUERY_MAX)
 PAGE = lb.Page(
     routes=(
         lb.Route("/api/rounds", "read", "moxi_rounds.pagehandlers:rounds",
-                 returns={"now": lb.Out("float"), **BOARD}),
+                 returns={"now": lb.Out("float"), **BOARD, **MARKED}),
         lb.Route("/api/record", "read", "moxi_rounds.pagehandlers:record",
-                 query=RECORD_QUERY, returns={"gone": BOOL, "record": RECORD}),
+                 query=RECORD_QUERY, returns={"gone": BOOL, "reading": BOOL, "record": RECORD}),
         lb.Route("/api/events", "read", "moxi_rounds.pagehandlers:events", stream=True,
-                 topics={"rounds": lb.Out("table", items=BOARD)}),
+                 topics={"rounds": lb.Out("table", items=TOPIC)}),
         lb.Route("/api/name", "read", "moxi_rounds.pagehandlers:name",
                  query=NAMED_QUERY, returns=NAMED),
         lb.Route("/api/agents", "read", "moxi_rounds.pagehandlers:agents",
@@ -515,5 +553,5 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX", "DROP_FACTS",
-           "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "RECEIPT", "RECORD",
-           "RECORD_QUERY"]
+           "MARKED", "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "READING",
+           "RECEIPT", "RECORD", "RECORD_QUERY", "TOPIC"]
