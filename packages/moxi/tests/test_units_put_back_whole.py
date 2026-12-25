@@ -220,7 +220,7 @@ def test_a_drop_in_of_the_system_or_for_every_service_stays(linux, program):
 def test_a_file_put_right_by_hand_and_not_reloaded_reloads_alone(linux):
     linux.service.write_text(linux.service_text.replace("LEVEL=3", "LEVEL=4"))
     linux.manager.reload()
-    linux.service.write_text(linux.service_text)
+    linux.service.write_text(linux.service_text, newline="\n")
     diff = _differs(linux)
     assert diff.ok and diff.files == () and diff.reload and diff.changed
     result = _whole(linux)
@@ -311,7 +311,7 @@ def test_a_launchd_plist_value_reads_back_as_written(tmp_path, value):
 
     body = {"Label": "moxi.demo.relay", "EnvironmentVariables": {"NAME": value}}
     path = tmp_path / "moxi.demo.relay.plist"
-    path.write_text(_document([], body))
+    path.write_text(_document([], body), encoding="utf-8")
     read = plistlib.loads(path.read_bytes())["EnvironmentVariables"]
     want = json.dumps({"NAME": value}, sort_keys=True, ensure_ascii=False,
                       separators=(",", ":"))
