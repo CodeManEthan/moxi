@@ -305,7 +305,7 @@ def _conf(dropin_dir, name: str, text: str):
 
 @pytest.mark.parametrize("unit", [SERVICE, SOCKET])
 @pytest.mark.parametrize("place", ["config", "control", "data"])
-def test_a_drop_in_folder_the_whole_put_back_leaves_empty_goes_with_it(linux, place, unit):
+def test_a_dropin_dir_the_whole_put_back_leaves_empty_goes_with_it(linux, place, unit):
     dropin_dir = getattr(linux, place) / f"{unit}.d"
     section = "Service" if unit == SERVICE else "Socket"
     dropin = _conf(dropin_dir, "override.conf", f"[{section}]\nNice=5\n")
@@ -316,7 +316,7 @@ def test_a_drop_in_folder_the_whole_put_back_leaves_empty_goes_with_it(linux, pl
     assert not _differs(linux).changed
 
 
-def test_a_drop_in_folder_with_another_file_in_it_stays(linux):
+def test_a_dropin_dir_with_another_file_in_it_stays(linux):
     dropin_dir = linux.config / f"{SERVICE}.d"
     dropin = _conf(dropin_dir, "override.conf", "[Service]\nNice=5\n")
     other = _conf(dropin_dir, "notes.txt", "kept\n")
@@ -326,7 +326,7 @@ def test_a_drop_in_folder_with_another_file_in_it_stays(linux):
     assert not dropin.exists() and other.read_text(encoding="utf-8") == "kept\n"
 
 
-def test_a_drop_in_folder_that_cannot_be_removed_is_left_and_no_failure(linux, monkeypatch):
+def test_a_dropin_dir_that_cannot_be_removed_is_left_and_no_failure(linux, monkeypatch):
     import os
 
     dropin_dir = linux.config / f"{SERVICE}.d"
@@ -344,7 +344,7 @@ def test_a_drop_in_folder_that_cannot_be_removed_is_left_and_no_failure(linux, m
     assert tried == [dropin_dir] and dropin_dir.is_dir() and not dropin.exists()
 
 
-def test_without_whole_the_folder_of_a_program_drop_in_it_deletes_goes_when_empty(linux):
+def test_without_whole_the_dir_of_a_program_dropin_it_deletes_goes_when_empty(linux):
     dropin_dir = linux.config / f"{SERVICE}.d"
     dropin = _conf(dropin_dir, "override.conf", "[Service]\nExecStart=\nExecStart=/opt/b\n")
     linux.manager.reload()

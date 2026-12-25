@@ -1739,9 +1739,9 @@ class SystemdBackend:
         (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of `person_dirs`. A
         folder that isn't empty, or can't be removed, is left, and is no failure."""
         own = self.person_dirs()
-        folders = {f"{name}.d" for name in names}
+        dropin_dir_names = {f"{name}.d" for name in names}
         for dropin_dir in dict.fromkeys(path.parent for path in deleted):
-            if dropin_dir.name not in folders or dropin_dir.parent not in own:
+            if dropin_dir.name not in dropin_dir_names or dropin_dir.parent not in own:
                 continue
             try:
                 os.rmdir(dropin_dir)
