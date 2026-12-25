@@ -21,7 +21,10 @@ address that opens its popover; a ruling of a round with no docket, under its li
 words keeping their line break; a sent correction recorded with who recorded it; a sent
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
-correction; a new question without a reload; the strip's way back to a line a filter
+correction; a new question without a reload; a board behind a newer one, saying "reading
+again" and read at the next mark; a server started again under an open page, its rows kept
+stale until the new board; an address opened during the first reading, opened once the
+board is whole; a change made while the stream is down, shown when it is back; the strip's way back to a line a filter
 hides; a closed round's card; the phone layout at 390 px; each step's times, on the
 board, the strip, a step's record and the phone; and each open build's words, under its
 line at desk width with the board no wider, and on the phone."""
@@ -1046,6 +1049,164 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ti
     with page_kit.under(own):
         asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
     expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=20_000)
+
+
+#: The board's route, as the page reads it.
+BOARD_ROUTE = "**/m/rounds/api/rounds"
+#: The shell's stream, while it carries rounds' topic.
+ROUNDS_STREAM = re.compile(r".*/m/ui/api/push\?topics=.*rounds\.rounds.*")
+
+
+def own_shell(ui_shells, ui_shell_options):
+    """A shell of its own with `page_kit`'s rounds, so what a test changes moves no other
+    test's counts."""
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+    return own
+
+
+def ask_one_more(shell) -> None:
+    """A question in a round with none, which turns the count to 4 questions in 3 rounds."""
+    with page_kit.under(shell):
+        asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
+
+
+def first_reading(page, held: dict) -> list:
+    """While `held["on"]`, the board route answers as a server reading its first board
+    does: a mark of another start, `reading`, and no board keys. Gives the reads it
+    answered so."""
+    answered: list = []
+
+    def answer(route):
+        if not held["on"]:
+            route.continue_()
+            return
+        answered.append(route.request.url)
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False,
+                            "reading": {"done": 1, "of": 3}, "now": time.time()})
+
+    page.route(BOARD_ROUTE, answer)
+    return answered
+
+
+def wait_until(page, ready, what: str, timeout_s: float = 20.0) -> None:
+    """Lets the page run until `ready()`; fails naming `what`."""
+    end = time.monotonic() + timeout_s
+    while not ready():
+        assert time.monotonic() < end, f"no {what} in {timeout_s:g} s"
+        page.wait_for_timeout(100)
+
+
+def test_a_board_behind_says_reading_again_and_is_read_at_the_next_mark(ui_shells,
+                                                                       ui_shell_options,
+                                                                       times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    streams: list = []
+    page.on("request", lambda request: streams.append(request.url)
+            if ROUNDS_STREAM.match(request.url) else None)
+    panel = open_panel(page)
+    waiting = panel.locator(".waiting")
+    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    # The stream's first event, the board's own mark, has come and gone.
+    wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
+    page.wait_for_timeout(1_000)
+    reads: list = []
+
+    def behind(route):
+        reads.append(route.request.url)
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "behind": True})
+
+    page.route(BOARD_ROUTE, behind)
+    ask_one_more(own)
+    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=25_000)
+    expect(panel.locator(".foot")).to_contain_text(re.compile(r"Read .+, reading again"))
+    # With the stream up and no new mark, the route isn't read again: past one of the
+    # poller's looks, and well short of the 30 s a behind board waits.
+    read = len(reads)
+    page.wait_for_timeout(7_000)
+    assert len(reads) == read, reads
+    with page_kit.under(own):
+        asking.ask("kestrel/ledger", "Which ledger closes first?", by="scout", origin="comms:2")
+    expect(waiting).to_contain_text("5 questions in 3 rounds", timeout=25_000)
+    assert len(reads) > read
+
+
+def test_a_server_started_again_under_an_open_page_keeps_its_rows_until_the_new_board(
+        ui_shells, ui_shell_options, times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    panel = open_panel(page)
+    waiting = panel.locator(".waiting")
+    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    held = {"on": True}
+    answered = first_reading(page, held)
+    # The change's new mark reads the route, which answers as a server just started does.
+    ask_one_more(own)
+    wait_until(page, lambda: len(answered) >= 1, "read of the route after the new mark", 25.0)
+    expect(panel.locator(".foot")).to_contain_text("reading again")
+    expect(panel.locator(".stale")).to_have_count(1)
+    expect(panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]').first).to_be_visible()
+    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+    # It reads again by itself, with no event.
+    wait_until(page, lambda: len(answered) >= 2, "second read while the server reads")
+    held["on"] = False
+    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=10_000)
+    expect(panel.locator(".stale")).to_have_count(0)
+    expect(panel.locator(".foot")).not_to_contain_text("reading again")
+
+
+def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whole(shell,
+                                                                                ui_page):
+    held = {"on": True}
+    answered = first_reading(ui_page, held)
+    ui_page.goto("/m/rounds/step/kestrel/billing-export/check/B1")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 1 of 3 rounds")
+    wait_until(ui_page, lambda: len(answered) >= 2, "second read while the server reads")
+    expect(popover(panel)).to_have_count(0)
+    expect(panel).not_to_contain_text("no longer open")
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/step/kestrel/billing-export/check/B1$"))
+    held["on"] = False
+    expect(popover(panel).locator(".title")).to_have_text("check of B1", timeout=10_000)
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/step/kestrel/billing-export/check/B1$"))
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+
+
+def test_a_change_made_while_the_stream_is_down_shows_when_it_is_back(ui_shells,
+                                                                     ui_shell_options,
+                                                                     times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    streams: list = []
+    page.on("request", lambda request: streams.append(request.url)
+            if ROUNDS_STREAM.match(request.url) else None)
+    panel = open_panel(page)
+    waiting = panel.locator(".waiting")
+    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
+    # The stream goes down: every reopen is turned away as busy, to be tried in 1 s, and
+    # one more topic makes the shell's client close the open stream and reopen it.
+    page.route(ROUNDS_STREAM, lambda route: route.fulfill(
+        status=503, json={"error": "busy"}, headers={"Retry-After": "1"}))
+    opened = len(streams)
+    page.evaluate("async () => { const client = await import('/m/ui/client.js');"
+                  " client.subscribe('ui', 'checks', () => {}); }")
+    wait_until(page, lambda: len(streams) > opened + 1, "reopen of the stream turned away")
+    ask_one_more(own)
+    key = page.evaluate("localStorage.getItem('moxi-ui-key')")
+
+    def gathered() -> bool:
+        board = page.request.get("/m/rounds/api/rounds", headers={"X-Moxi-Key": key}).json()
+        return not board.get("behind") and len(board.get("waiting", {}).get("questions", [])) == 4
+
+    wait_until(page, gathered, "board with the new question at the server", 30.0)
+    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    page.unroute(ROUNDS_STREAM)
+    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=15_000)
 
 
 def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
