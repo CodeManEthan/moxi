@@ -954,11 +954,6 @@ class Ledger:
         """Row `row`'s note, or None."""
         return next((n for n in self.notes if n.row == row), None)
 
-    def last_asked(self, row: str) -> Request | None:
-        """Row `row`'s request asked last, waiting or ended, or None."""
-        found = [r for r in self.requests if r.row == row]
-        return found[-1] if found else None
-
     def waiting(self, row: str) -> Request | None:
         """Row `row`'s waiting request, or None."""
         return next((r for r in self.requests if r.row == row and r.ended is None), None)
@@ -1314,13 +1309,6 @@ def set_message(conn: sqlite3.Connection, ident: str, **fields) -> bool:
                         (*cols.values(), ident)).rowcount > 0
 
 
-def marks_of(conn: sqlite3.Connection) -> tuple[Mark, ...]:
-    if not is_told_store(conn):
-        return ()
-    return tuple(Mark(*r) for r in conn.execute(
-        "SELECT row, mark, message, made FROM marks ORDER BY made, row").fetchall())
-
-
 def set_mark(conn: sqlite3.Connection, row: str, mark: str, message: str | None) -> None:
     """Mark row `row` `to turn off` or `to hold back`, in place of a mark before."""
     conn.execute("INSERT INTO marks (row, mark, message, made) VALUES (?, ?, ?, ?) "
@@ -1454,7 +1442,6 @@ __all__ = [
     "insert_message",
     "is_told_store",
     "is_told_store_at",
-    "marks_of",
     "messages_of",
     "read_messages",
     "read_ring",

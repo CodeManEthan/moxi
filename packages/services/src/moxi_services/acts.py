@@ -230,20 +230,6 @@ def _refuse_watch(row: Row, act: str) -> None:
                       f"can {act} it", None)
 
 
-def adopted_kind(ref: str, *, is_timer: bool = False) -> str | None:
-    """The kind, `daemon` or `timer`, a row adopting foreign unit `ref` takes on this
-    system's supervisor (`rows.check_ref`): on systemd a `.timer` is a timer whether or not
-    `is_timer` says so. None where there is no supervisor or the ref is refused, which the
-    add itself then says."""
-    backend = units.backend()
-    if backend is None:
-        return None
-    try:
-        return rows.check_ref(ref, backend, is_timer=is_timer)
-    except ServicesError:
-        return None
-
-
 def _refuse_unless_actable(row: Row) -> None:
     """Refuse (exit 3) every act but `remove` and the reads on a row being removed, a
     row of another system, and any row while there is no supervisor."""
@@ -1002,10 +988,9 @@ def _switch_module(row: ModuleRow, *, enabled: bool, by: str, lines: list[str]):
     # `moxi.config.set` prints the lines of a daemon switch's units as it applies them.
     failed = not _applied(applied, lines.said)
     # A timer the switch turned on whose unit is not written yet: the command that writes
-    # it. A core without `unwritten_timers` has no such command, so it says nothing.
-    unwritten = getattr(units, "unwritten_timers", None)
-    if enabled and unwritten is not None:
-        lines.extend(unwritten(row.module, row.switch))
+    # it.
+    if enabled:
+        lines.extend(units.unwritten_timers(row.module, row.switch))
     if failed:
         return moxi.exit.ERROR, f"moxi install {row.module}"
     return moxi.exit.OK, None
