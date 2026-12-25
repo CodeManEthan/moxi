@@ -620,10 +620,20 @@ The lanes, in the order a copy of the same request is claimed when two files hol
   same step and line both count, and two copies of one conversation's record count once.
   An Antigravity conversation another one names is filed as that one's subagent, under
   its parent, from the listing's parent where its own header names none;
+- `cloud`: the stored copies of cloud Claude Code sessions, in the store sessions pulls
+  them into (see sessions' README, Cloud sessions). The lane is there while the store's
+  folder exists and sessions offers its folder (interface 18); with an older sessions there
+  is none. Its files have no account, so a copy's requests are in no account's figures
+  (its flow, burn and rates);
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
   `projects/` tree, such as a backup of an older machine's Claude Code files.
 
-The order only ranks one lane against another. Every pass gives each archive lane's rows
+The order only ranks one lane against another, with one exception: a request that a
+cloud copy holds and a file of another lane holds too is counted by that other file,
+whatever the two files' sizes, starts, ranks or the order they were read in. So a cloud
+session you also teleported by hand counts once, in the local transcript, under the
+account that file belongs to, and a copy that appears later moves no account's figures.
+The same goes for a copy and an archive, and for loads, marks and prompts. Every pass gives each archive lane's rows
 the rank its config place gives now, an unplugged or held archive's too, so a reorder of
 the archive roots, or a new live lane ahead of them, moves every archive at once and two
 archives holding the same session never swap.
@@ -643,6 +653,10 @@ A pass never deletes rows on a listing that came back empty or unreadable. An un
 archive drive, an emptied or remounted projects directory, a directory the pass can't
 read, or a rollout Codex compressed after a week idle keeps its rows, marked held with the
 reason, and they still count. They clear the next time the source is listed and readable.
+The cloud lane is the exception: its store is sessions' own, so a listing of it that
+comes back empty is an answer, and the rows of a copy that is no longer in the store (one
+`cloud.keep_days` removed) go and hold nothing. A listing that failed deletes nothing
+there either.
 Nor does a pass delete, hold or rewrite rows read from another root. A live lane's root
 can move between passes (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_DATA_HOME` set for one
 run), so a pass changes only the rows under the root it lists now or read from it, and
@@ -661,7 +675,10 @@ counts them.
 
 With Moxi's projects module installed, the pass records each session's project key while
 its directory exists, so a build worktree's sessions keep their project after the worktree
-is removed. A directory that no longer exists is never looked up.
+is removed. A directory that no longer exists is never looked up. A cloud copy's folder
+is the checkout sessions places it in, which can change; when a copy's `cwd` changes, its
+recorded project key is cleared and looked up again from the new folder. A file of any
+other lane keeps its recorded key.
 
 ## Reports
 
@@ -672,7 +689,10 @@ is removed. A directory that no longer exists is never looked up.
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
 files (an archive copy, a resumed session, two copies of one Antigravity conversation)
-is counted once. Two Antigravity conversations never share a count. `daily` and `monthly` group by
+is counted once. Two Antigravity conversations never share a count. A report that counts a
+cloud copy says once, after its table, that its figures are a lower bound, with the lines
+sessions gives for what each copy lacks (`lower_bound` in `--json`, with the copies'
+count); a report with no copy prints as it did. `daily` and `monthly` group by
 day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
 with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
 each price came from; `projects` groups by the project each session was recorded under,

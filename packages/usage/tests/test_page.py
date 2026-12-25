@@ -795,6 +795,24 @@ def test_a_session_is_split_by_agent_and_model(seeded):
     assert body["filters"] == [{"name": "session", "value": "s1"}]
 
 
+def test_a_cloud_copys_session_says_its_figures_are_a_lower_bound(seeded):
+    """`lower_bound` holds what sessions says the copy lacks; a local session's is
+    empty."""
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
+    sessions.cloud.cloud_add("session_0123456789abcdefABCDEF", source="hand")
+    sid = sessions.cloud.store_id("session_0123456789abcdefABCDEF")
+    t = ClaudeTranscript(sessions.cloud.store_root(), session_id=sid,
+                         project=sessions.cloud.STORE_PROJECT, cwd="/w/copy")
+    t.user("go")
+    t.assistant("done", usage=usage(output=5), request_id="req_cloud_copy")
+    t.write()
+    index.pass_(projects=None, readings=SimpleNamespace(prune=lambda **kw: 0), workers=1)
+    body = get("/api/session", session=sid, harness="claude", utc="true")
+    assert body["rows"] and body["lower_bound"] == sessions.cloud.lacks_of(sid)
+    assert body["lower_bound"][-1] == sessions.cloud.NO_SUBAGENTS
+    assert get("/api/session", session="s1", utc="true")["lower_bound"] == []
+
+
 def test_projects_send_a_key_or_a_cwd(seeded):
     body = get("/api/projects", utc="true")
     assert {(row["project"], row["cwd"]) for row in body["rows"]} == {

@@ -117,6 +117,17 @@ export function sessionHead(report: Report<AgentRow>, ref: SessionRef | null, ha
   return { name: named.name, cost: costWords(sum), why: whyNotWhole(sum), meta: parts.join(" · ") };
 }
 
+/** Usage's word before what sessions says a stored cloud copy lacks. */
+export const LOWER_BOUND = "A lower bound: this session's figures come from a cloud copy.";
+
+/** The lines under the head that say the session's figures are a lower bound: usage's
+ * word, then each line sessions gives of what the copy lacks. None for a session that is
+ * no copy, and none from a server that doesn't say. */
+export function lowerBound(report: Report<AgentRow>): string[] {
+  const lacks = report.lower_bound ?? [];
+  return lacks.length === 0 ? [] : [LOWER_BOUND, ...lacks];
+}
+
 // --- went to ------------------------------------------------------------------------------------
 
 /** One class of what the cost went to. */
