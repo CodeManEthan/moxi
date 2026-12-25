@@ -295,7 +295,6 @@ export class TurnsPage extends LitElement {
       }}>${text}</a>`;
   }
 
-
   // -- drawing -----------------------------------------------------------------------------
 
   /** The panel now. */
