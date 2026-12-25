@@ -53,11 +53,11 @@ cloud = ["moxi-cloud>=0.1,<0.2"]
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool
 # shows a new chat in the Claude apps what waits on the user's answer, from rounds'
-# provider `moxi_rounds.connector`, which only the host loads, at the host's interface 2;
+# provider `moxi_rounds.connector`, which only the host loads, at the host's interface 8;
 # python-stdnum is the personal-data set's, which the chat redaction needs. It brings
 # rounds' own `secrets` and `sessions` extras, so `--with connector` alone gives a tool
 # and section that redact and cut paths.
-# rounds reaches the host only through moxi.modules.load("connector", interface=2).
+# rounds reaches the host only through moxi.modules.load("connector", interface=8).
 connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2",
              "moxi-rounds[secrets,sessions]"]
 # secrets: the chat redaction every line of the startup section goes through, with its

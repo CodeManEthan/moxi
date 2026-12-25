@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- rounds' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, rounds' tools and its section of
+  `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
+  row. Such a connector may give its version as 0.1.2 too. The cure is to install
+  connector 0.1.2 or later from its release.
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
