@@ -274,8 +274,10 @@ var Qt=globalThis,Yt=Qt.ShadowRoot&&(Qt.ShadyCSS===void 0||Qt.ShadyCSS.nativeSha
      longer than a stored row's, and its state words shorter, so the Running table has
      columns of its own while it shows all six. */
   @container (min-width: 960px) {
-    .s-table.s-running { --moxi-row-columns: minmax(0, 1.28fr) minmax(0, 1.56fr) minmax(0, 1.76fr) minmax(0, 0.98fr)
-                         minmax(0, 1.82fr) minmax(0, 2.94fr); }
+    .s-table.s-running { --moxi-row-columns: minmax(0, 1.26fr) minmax(0, 1.53fr) minmax(0, 1.75fr) minmax(0, 1.12fr)
+                         minmax(0, 1.76fr) minmax(0, 2.91fr); }
+    /* Its label is wider than a time of day: it takes the room beside it, not a second line. */
+    .s-running .moxi-labels .c-time { padding-right: 0; }
   }
   @container (max-width: 959px) {
     .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }

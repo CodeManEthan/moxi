@@ -307,7 +307,7 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     ui_times.check(view)
 
 
-#: Those of a row's cells whose words take more than one line, by their classes.
+#: Those of a row's cells, or its labels, whose words take more than one line, by their classes.
 WRAPPED_CELLS = """(cells) => cells.filter((cell) => {
   const words = document.createRange();
   words.selectNodeContents(cell);
@@ -329,7 +329,8 @@ def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_s
                                                                            ui_clip_check):
     """The clipped-text check over the Running table: a launch whose Harness cell holds its
     model and launcher's state, opened, and a launch with no session id, which can't open;
-    and from 1280 px up both launches keep their facts on one line, the message aside."""
+    and from 1280 px up both launches keep their facts, and the table its
+    labels, on one line, the message aside."""
     page, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2, model="claude-opus-5-5"),
         launch("r-9", None, "planner", slot="4", project="kestrel-web",
@@ -356,6 +357,9 @@ def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_s
         cells = launched_row(view, "r-9").locator('[slot="cell"]:not(.c-state)')
         expect(cells).to_have_count(5)
         assert cells.evaluate_all(WRAPPED_CELLS) == [], f"at {width} px"
+        labels = view.locator(".s-running .moxi-labels").get_by_role("columnheader")
+        expect(labels.filter(has_text="Last message")).to_have_count(1)
+        assert labels.evaluate_all(WRAPPED_CELLS) == [], f"labels at {width} px"
     ui_clip_check(page)
     expect(first).to_have_attribute("open", "")
     ui_times.check(view)
