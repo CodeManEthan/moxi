@@ -1431,6 +1431,8 @@ trigger = "none"
 Two sessions share an identity only when comms' qualified names are the same, so
 `planner@alpha` and `planner@beta` are two agents. memory reaches each link through
 `moxi.modules.load` when it needs it, and a link installed later is used from then on.
+`moxi memory list` loads only the part of comms that gives a session's name, which comms
+offers in the extension group `moxi.memory.session_names`.
 
 ## Doctor
 

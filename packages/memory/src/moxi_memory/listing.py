@@ -133,7 +133,7 @@ class _Ask:
     def _ask(self) -> None:
         from . import links
 
-        link = links.comms()
+        link = links.session_names()
         if link.state == links.FAILING:
             self.failed = link.reason or "comms didn't load"
         if not link.ready:

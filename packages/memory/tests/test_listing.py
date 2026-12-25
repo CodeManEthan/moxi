@@ -10,7 +10,7 @@ import time
 
 import moxi.paths
 import pytest
-from moxi import store
+from moxi import modules, store
 from moxi_dev.testing import PROC_WAIT_S, timed_slack
 from moxi_sessions import api as sessions
 
@@ -57,7 +57,7 @@ def comms(monkeypatch):
     monkeypatch.setattr(listing, "ask_caller", lambda: ASK_CALLER(timeout_s=60))
 
     def use(fake):
-        monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, fake))
+        monkeypatch.setattr(links, "session_names", lambda: links.Link(links.READY, fake))
         return fake
     return use
 
@@ -161,7 +161,7 @@ def test_a_caller_with_no_name_gets_its_project_and_is_told(comms, conn, shop):
 
 
 def test_without_comms_the_caller_has_no_name(monkeypatch, conn, shop):
-    monkeypatch.setattr(links, "comms",
+    monkeypatch.setattr(links, "session_names",
                         lambda: links.Link(links.NONE, reason="comms is not installed"))
     listed(conn, "claude", "s1")
     got = listing.read(cwd=shop)
@@ -171,7 +171,7 @@ def test_without_comms_the_caller_has_no_name(monkeypatch, conn, shop):
 
 def test_a_comms_that_cant_be_asked_is_said_not_taken_for_no_name(monkeypatch, conn, shop):
     listed(conn, "claude", "s1")
-    monkeypatch.setattr(links, "comms",
+    monkeypatch.setattr(links, "session_names",
                         lambda: links.Link(links.FAILING, reason="loading comms failed"))
     got = listing.read(cwd=shop)
     assert ids(got) == ["s1"]
@@ -192,6 +192,68 @@ def test_a_caller_whose_adapter_cant_give_its_name_is_not_told_it_has_none(claim
     got = listing.read(cwd=shop)
     assert (ids(got), got.agent, got.project) == (["mine", "other"], None, "shop")
     assert got.note == NO_NAME
+
+
+# -- the way to comms --------------------------------------------------------------------
+
+@pytest.fixture
+def light(monkeypatch):
+    """The installed comms as these tests make it: `light(target)` has it offer that
+    target in memory's group (None for no entry), under the interfaces given. The whole
+    comms, asked for the name, answers `builder`."""
+    whole = FakeComms("builder")
+    monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, whole))
+    monkeypatch.setattr(listing, "ask_caller", lambda: ASK_CALLER(timeout_s=60))
+
+    def use(target, interfaces=(links.COMMS_INTERFACE,)):
+        entries = [] if target is None else [modules.Extension(
+            module="comms", name="comms", target=target, distribution="moxi-comms")]
+        monkeypatch.setattr(modules, "announced", lambda name: modules.Found(
+            name=name, state=modules.PRESENT, interfaces=frozenset(interfaces)))
+        monkeypatch.setattr(modules, "extensions", lambda group, *, module=None: (
+            entries if (group, module) == (links.SESSION_NAMES_GROUP, "comms") else []))
+        return whole
+    return use
+
+
+def test_the_name_comes_from_the_entry_comms_offers_memory(light, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "LIGHT", FakeComms("planner", "now"),
+                        raising=False)
+    whole = light(f"{__name__}:LIGHT")
+    assert listing.ask_caller() == listing.Caller("planner", "now")
+    assert whole.asked == []
+
+
+def test_a_comms_that_offers_no_entry_is_asked_whole(light):
+    whole = light(None)
+    assert listing.ask_caller().name == "builder"
+    assert whole.asked[0] == "caller_identity"
+
+
+def test_a_comms_without_memorys_interface_is_not_asked_through_its_entry(light):
+    light("no_such_module", interfaces=())
+    assert listing.ask_caller().name == "builder"
+
+
+def test_an_entry_that_fails_to_load_is_said_and_the_list_goes_on(light, conn, shop):
+    listed(conn, "claude", "s1")
+    whole = light("no_such_module_of_comms")
+    got = listing.read(cwd=shop)
+    assert ids(got) == ["s1"] and whole.asked == []
+    assert got.note == (
+        "comms couldn't give your name (loading no_such_module_of_comms failed: "
+        "ModuleNotFoundError: No module named 'no_such_module_of_comms'), so this is "
+        "project shop (--agent NAME lists an agent's)")
+
+
+def test_the_installed_comms_gives_the_name_without_its_api(claim):
+    pytest.importorskip("moxi_comms.session_names")
+    code = ("import sys\n"
+            "from moxi_memory import listing\n"
+            "print(listing.ask_caller(timeout_s=60).name, 'moxi_comms.api' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          timeout=PROC_WAIT_S)
+    assert (done.returncode, done.stdout.split()) == (0, ["planner@shop", "False"]), done.stderr
 
 
 def test_no_name_and_no_project_names_both_options(comms, conn, tmp_path):
