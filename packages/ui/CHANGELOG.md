@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A module can fill Home's side panels. A block component that declares `panel`
+  (`left` or `right`), with an `order` and an `icon`, is placed in that side. A right
+  section sends `moxi-panel-feed`, and the right side shows its tile beside Waiting on
+  you over one feed in time order: All, Needs you and Live, with runs of one kind in a
+  minute folded to one line and `N new` while scrolled. Waiting on you shows the number
+  Home's count line does, from one list the shell keeps, and names its parts by an
+  item's new optional `noun`. `panels.open` now puts the focus inside the side's content.
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and

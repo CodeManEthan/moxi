@@ -149,7 +149,8 @@ export interface ModuleView {
   mounted: boolean;
   export_error: string | null;
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
-                      home_as?: HomeAs | null; about?: unknown; order?: number | null }>;
+                      home_as?: HomeAs | null; about?: unknown; order?: number | null;
+                      panel?: string | null; icon?: string | null }>;
   refused: Array<{ name: string; reason: string; title?: string | null; home_as?: string | null }>;
   /** The installed modules its distribution requires outright. */
   requires: string[];
@@ -161,17 +162,47 @@ export interface ModuleView {
 }
 
 /** The blocks a module's Components `Show` places on the Modules page: each present
- * module's `block` components that ask for home and name no seat on Home (`home_as`), in
+ * module's `block` components that ask for home and name no seat on Home (`home_as`) and
+ * no side panel (`panel`), in
  * the modules' order given, each module's by name. */
 export function homeBlocks(modules: readonly ModuleView[]): Array<{ module: string; name: string; title: string }> {
   const out: Array<{ module: string; name: string; title: string }> = [];
   for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of [...mod.components].sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (comp.home && comp.place === "block" && !comp.home_as) out.push({ module: mod.name, name: comp.name, title: comp.title });
+      if (comp.home && comp.place === "block" && !comp.home_as && !comp.panel) out.push({ module: mod.name, name: comp.name, title: comp.title });
     }
   }
   return out;
+}
+
+/** A block that takes a place in a side panel on Home. */
+export interface PanelBlock {
+  module: string;
+  name: string;
+  side: "left" | "right";
+  title: string;
+  /** A glyph's name; "" for none. */
+  icon: string;
+  order: number;
+}
+
+/** The panel blocks of present modules: by `order`, then module, then name. */
+export function panelBlocks(modules: ReadonlyArray<{ name: string; state: string; components: ReadonlyArray<{
+  name: string; title: string; place: string; order?: number | null; panel?: string | null; icon?: string | null }> }>,
+): PanelBlock[] {
+  const out: PanelBlock[] = [];
+  for (const mod of modules) {
+    if (mod.state !== "present") continue;
+    for (const comp of mod.components) {
+      if (comp.place !== "block" || (comp.panel !== "left" && comp.panel !== "right")) continue;
+      out.push({ module: mod.name, name: comp.name, side: comp.panel, title: comp.title,
+                 icon: typeof comp.icon === "string" ? comp.icon : "",
+                 order: typeof comp.order === "number" ? comp.order : SEAT_ORDER });
+    }
+  }
+  const text = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  return out.sort((a, b) => a.order - b.order || text(a.module, b.module) || text(a.name, b.name));
 }
 
 /** Where a home block sits on Home. */

@@ -7,6 +7,12 @@
 // one list. A report at those `needs` with no items gives one item made from its line. A
 // report at `FAILING_FROM` up to `NOTES_FROM` gives the line's failing words instead, and
 // what is at `NOTES_FROM` or more goes to its harness, never to the count.
+//
+// The list is the shell's, kept once (`NeedsList`): Home hands it its senders with each
+// change on `SENDERS_EVENT`, and the shell, which keeps the list in client.js, answers at
+// once by setting the event's `count`, the count both Home's line and the right panel draw. The list
+// outlives a redraw of Home: a sender Home has not heard from since it opened keeps the
+// report the list last had for its key.
 
 import { NOTES_FROM } from "./home-model.ts";
 import type { RowAlso, RowItem, RowReport } from "./home-model.ts";
@@ -77,6 +83,85 @@ function lineText(report: RowReport): string {
   return report.parts.map((part) => part.text).join("").trim();
 }
 
+/** The window event Home hands the shell its senders on: detail `{senders, count}`, each
+ * sender a `Handed`. The shell sets `count` before the dispatch returns; with no shell it
+ * stays null. */
+export const SENDERS_EVENT = "moxi-home-senders";
+
+/** A sender as Home hands it to the shell: with whether it has reported since Home opened. */
+export interface Handed extends Sender {
+  heard: boolean;
+}
+
+/**
+ * The needs list Home and the right panel both draw from. `take` replaces the senders
+ * with Home's; a sender not heard from yet keeps the report kept for its key. A sender
+ * Home no longer names leaves the list. `heard` is true once any sender has reported.
+ */
+export class NeedsList {
+  #reports = new Map<string, RowReport | null>();
+  #senders: Sender[] = [];
+  #heard = false;
+
+  take(senders: readonly Handed[]): void {
+    const reports = new Map<string, RowReport | null>();
+    this.#senders = senders.map((sender) => {
+      const { heard, ...rest } = sender;
+      const kept = this.#reports.get(sender.key);
+      const report = heard || kept === undefined ? sender.report : kept;
+      if (heard || kept !== undefined) this.#heard = true;
+      reports.set(sender.key, report);
+      return { ...rest, report };
+    });
+    this.#reports = reports;
+  }
+
+  /** Forgets every sender, as a page without Home's rows has none. */
+  clear(): void {
+    this.#reports.clear();
+    this.#senders = [];
+    this.#heard = false;
+  }
+
+  get heard(): boolean {
+    return this.#heard;
+  }
+
+  count(): Count {
+    return countOf(this.#senders);
+  }
+}
+
+/** The senders from a `SENDERS_EVENT` detail; null when it holds no list. */
+export function readHanded(detail: unknown): Handed[] | null {
+  const list = (detail as { senders?: unknown } | null)?.senders;
+  if (!Array.isArray(list)) return null;
+  return list.filter((item): item is Handed => typeof item === "object" && item !== null
+    && typeof (item as Handed).key === "string");
+}
+
+/** The parts of the Waiting tile, by each item's `noun`, first seen first: `4 questions,
+ * 1 decision, 1 other`. Items with none are counted together as `other`, last, so the
+ * parts add up to the count. "" with none. */
+export function nounWords(count: Count): string {
+  const parts = new Map<string, { one: string; many: string; n: number }>();
+  let other = 0;
+  for (const group of count.groups) {
+    for (const item of group.items) {
+      if (item.noun === null) {
+        other += 1;
+        continue;
+      }
+      const part = parts.get(item.noun.many) ?? { ...item.noun, n: 0 };
+      part.n += 1;
+      parts.set(item.noun.many, part);
+    }
+  }
+  const words = [...parts.values()].map((part) => `${part.n} ${part.n === 1 ? part.one : part.many}`);
+  if (other > 0) words.push(`${other} other`);
+  return words.join(", ");
+}
+
 /** Whether `needs` is counted. */
 function counted(needs: number): boolean {
   return needs > 0 && needs < FAILING_FROM;
@@ -97,7 +182,7 @@ export function countedItems(sender: Sender): RowItem[] {
   const words = lineText(report);
   if (words === "") return [];
   return [{ key: "line", title: sender.title, words, needs: report.needs, harness: null, harness_label: null,
-            model: null, detail: null, href: sender.page }];
+            model: null, detail: null, href: sender.page, noun: null }];
 }
 
 /** A report's failing words: its heavy parts, or its whole line when no part is heavy. */

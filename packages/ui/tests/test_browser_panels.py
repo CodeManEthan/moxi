@@ -4,8 +4,9 @@ to a 44 px strip, the page area is the window less what the sides take, and Home
 column follows that area. `panels.shows("needs")` is true only while the right side is
 docked open.
 
-The sections arrive on `moxi-panel-sections` after Home is in the page. No installed
-module sends that, so a person sees nothing of either side."""
+The frame's sections arrive on `moxi-panel-sections` after Home is in the page. A module's
+right section is a block that declares `panel`: its tile and its feed show over the
+Waiting tile, which shows the number Home's count line does."""
 
 from __future__ import annotations
 
@@ -30,7 +31,6 @@ _STRIP = 44
 _FIRST_HOME_MS = 60_000
 
 _SEED = """(needs) => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {
-  needs,
   sections: [
     {side: "left", id: "fixture-left", title: "Fixture left", icon: "time", order: 0},
     {side: "right", id: "fixture-right", title: "Fixture right", icon: "start", order: 0, count: 2},
@@ -64,8 +64,17 @@ def _open(page, width: int) -> None:
     settled(page, wait_ms=_FIRST_HOME_MS)
 
 
+#: The fixture's first row reports `needs` items at needs 20, which Home counts.
+_NEEDS = """(needs) => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {row: "row-one",
+  report: {parts: [{text: `${needs} waiting`}], needs: 20,
+           items: Array.from({length: needs}, (_, n) => ({key: `k${n}`, title: `Item ${n}`, words: "waits"}))}}}))"""
+
+
 def _seed(page, needs: int = 0) -> None:
-    page.evaluate(_SEED, needs)
+    """Sections on each side; with `needs`, the fixture's row reports that many items."""
+    page.evaluate(_SEED)
+    if needs > 0:
+        page.evaluate(_NEEDS, needs)
 
 
 def _theme(page, mode: str) -> None:
@@ -209,7 +218,8 @@ def test_at_1440_each_toggle_closes_its_side_and_the_column_follows_the_page_are
     _expect_column(ui_page)
     assert _shows(ui_page) == {"needs": True, "live": False, "all": False, "other": False}
     assert {"section": "needs", "shows": True} in ui_page.evaluate("window.__panelShown")
-    expect(ui_page.locator("#moxi-side-right")).to_contain_text("Fixture right")
+    # The right side draws the tiles over the feed, the Waiting tile with Home's number.
+    expect(ui_page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"] .moxi-tile-figure')).to_have_text("4")
 
     press(_pinned(ui_page))
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
@@ -237,11 +247,13 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     _seed(ui_page, 0)
     press(_pinned(ui_page))
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
+    # Waiting on you, then the two sections.
     right = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button")
-    expect(right).to_have_count(2)
+    expect(right).to_have_count(3)
+    expect(right.nth(0)).to_have_accessible_name("Waiting on you")
     assert ui_page.evaluate(
         """() => [...document.querySelectorAll("#moxi-side-right .moxi-strip button")]
-          .map((button) => button.tabIndex)""") == [0, -1]
+          .map((button) => button.tabIndex)""") == [0, -1, -1]
     right.nth(0).focus()
     ui_page.keyboard.press("Tab")
     expect(right.nth(1)).not_to_be_focused()
@@ -249,9 +261,10 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     ui_page.keyboard.press("ArrowDown")
     expect(right.nth(1)).to_be_focused()
     ui_page.keyboard.press("ArrowDown")
+    ui_page.keyboard.press("ArrowDown")
     expect(right.nth(0)).to_be_focused()
     ui_page.keyboard.press("ArrowUp")
-    expect(right.nth(1)).to_be_focused()
+    expect(right.nth(2)).to_be_focused()
     ui_page.keyboard.press("Enter")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     assert _shows(ui_page)["needs"] is True
@@ -318,7 +331,8 @@ def test_opening_the_right_side_is_a_call_and_a_covered_side_does_not_count(ui_p
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     assert ui_page.evaluate(_OPEN, "needs") is True
-    expect(ui_page.locator("#moxi-side-right")).to_be_focused()
+    # The focus is inside the content, which scrolls.
+    expect(ui_page.locator('#moxi-side-right [role="tab"][data-filter="needs"]')).to_be_focused()
     assert _shows(ui_page)["needs"] is True
     assert ui_page.evaluate(_OPEN, "live") is True
     shows = _shows(ui_page)
@@ -513,7 +527,7 @@ def test_a_strip_items_words_show_beside_the_strip_on_hover_and_on_focus(ui_page
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     label = ui_page.locator(".moxi-strip-label")
-    item = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button").first
+    item = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button").nth(1)
     expect(label).to_be_hidden()
     item.hover()
     expect(label).to_have_text("Fixture right, 2")
@@ -535,7 +549,7 @@ def test_a_strip_items_count_leaves_its_glyph_readable(ui_page):
     ui_page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {needs: 0,
       sections: [3, 12, 128, 4000].map((count, order) =>
         ({side: "right", id: `count-${count}`, title: `Count ${count}`, icon: "done", order, count}))}}))""")
-    items = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button")
+    items = ui_page.locator("#moxi-side-right .moxi-strip button[data-counted]")
     expect(items).to_have_text(["3", "12", "128", "999+"])
     expect(items.last).to_have_accessible_name("Count 4000, 4000")
     for item in items.all():
@@ -650,3 +664,187 @@ def test_the_open_sides_and_the_strips_clip_nothing(ui_page, ui_clip_check):
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     ui_clip_check(ui_page)
+
+
+# --- a module's right section: the tiles over one feed -----------------------------------
+
+#: The fixture's right section and a row the shell refuses, on the desk.
+_FEED = _TOOLS + """
+COMPONENTS["agents"] = {"script": "agents.js", "title": "Fixture agents", "doc": "Agents, silent",
+                        "contract": 1, "place": "block", "home": True, "home_as": "agents"}
+COMPONENTS["feed"] = {"script": "feed.js", "title": "Fixture feed", "doc": "The feed's items",
+                      "contract": 1, "place": "block", "panel": "right", "icon": "start", "order": 10}
+COMPONENTS["broken"] = {"script": "missing.js", "title": "Fixture broken", "doc": "Refused",
+                        "contract": 1, "place": "block", "home": True, "home_as": "row"}
+"""
+
+#: The section sends `window.moxiFixtureFeed` when placed, and each `moxi-fixture-feed`.
+_FEED_JS = """customElements.define("moxi-fixture-feed", class extends HTMLElement {
+  connectedCallback() {
+    const send = (detail) => this.dispatchEvent(new CustomEvent("moxi-panel-feed", {detail, bubbles: true, composed: true}));
+    if (window.moxiFixtureFeed !== undefined) send(window.moxiFixtureFeed);
+    this.told = (event) => send(event.detail);
+    window.addEventListener("moxi-fixture-feed", this.told);
+  }
+  disconnectedCallback() { window.removeEventListener("moxi-fixture-feed", this.told); }
+});
+"""
+
+_QUESTION = {"one": "question", "many": "questions"}
+_ROWS = {
+    "row-one": {"parts": [{"text": "Mail for 2 names", "heavy": True}], "needs": 20},
+    "row-two": {"parts": [{"text": "2 questions"}], "needs": 20, "items": [
+        {"key": "q1", "title": "Pick a layout", "words": "waits for an answer", "noun": _QUESTION},
+        {"key": "q2", "title": "Pick a colour", "words": "waits for an answer", "noun": _QUESTION}]},
+}
+
+#: Sends the feed: `jobs` job items in one minute, then three items out of time order.
+_SEND = """(jobs) => {
+  const now = Date.now();
+  const at = (ms) => new Date(now - ms).toISOString();
+  const minute = Math.floor((now - 3_600_000) / 60_000) * 60_000;
+  const items = [
+    {key: "mid", at: at(600_000), kind: "build", title: "round B4", words: "handed in"},
+    {key: "new", at: at(60_000), kind: "launch", title: "planner", words: "launched", href: "/m/ui/modules"},
+    {key: "old", at: at(7_200_000), kind: "landing", title: "round B2", words: "landed by the queue"},
+    {key: "stale", at: at(90_000_000), kind: "build", title: "round B1", words: "too old"},
+  ];
+  for (let n = 0; n < jobs; n += 1) {
+    items.push({key: `job${n}`, at: new Date(minute + n * 1000).toISOString(), kind: "job", title: `job ${n}`, words: "started"});
+  }
+  window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {
+    tiles: [{key: "live", label: "Live", count: 2, words: "builds", opens: "live"}], items,
+  }}));
+}"""
+
+
+@pytest.fixture(scope="module")
+def feed_shell(ui_shells, tmp_path_factory):
+    """The desk with a right section that sends a feed, two rows that need the user, a
+    silent section and a row the shell refuses."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("panels-feed"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(_FEED)
+    rows = target / "web" / "rows.js"
+    rows.write_text(f"window.moxiFixtureRows = {json.dumps(_ROWS)};\n" + rows.read_text(encoding="utf-8"),
+                    encoding="utf-8")
+    for name in ("tools", "agents"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n', encoding="utf-8")
+    (target / "web" / "feed.js").write_text(_FEED_JS, encoding="utf-8")
+    return ui_shells(site=[site], leave_out=[found.name for found in modules.scan() if found.name != "ui"])
+
+
+def _feed_page(feed_shell, ui_contexts):
+    page = ui_contexts(feed_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    _kept(page, left_open=False, right_open=True)
+    _open(page, 1440)
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
+    return page
+
+
+def _waiting(page):
+    return page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"]')
+
+
+def _home_needs(page):
+    return page.locator("moxi-ui-home moxi-ui-home-count").get_by_role("button", name=re.compile(r"needs? you$"))
+
+
+def _same_number(page, number: int) -> None:
+    """The Waiting tile, its strip item, the toggle and Home's line all say `number`."""
+    expect(_waiting(page).locator(".moxi-tile-figure")).to_have_text(str(number))
+    if number == 0:
+        expect(_home_needs(page)).to_have_count(0)
+        expect(page.locator(".moxi-panel-count")).to_be_hidden()
+        return
+    expect(_home_needs(page)).to_have_text(f"{number} need you" if number > 1 else "1 needs you")
+    expect(page.locator(".moxi-panel-count")).to_have_text(str(number))
+
+
+def test_a_right_section_shows_its_tile_and_its_feed_in_time_order(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    tiles = page.locator("#moxi-side-right .moxi-tile")
+    expect(tiles).to_have_count(1)
+    page.evaluate(_SEND, 0)
+    expect(tiles).to_have_count(2)
+    expect(tiles.nth(1)).to_contain_text("Live")
+    expect(tiles.nth(1).locator(".moxi-tile-figure")).to_have_text("2")
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="all"]'))
+    items = page.locator("#moxi-side-right .moxi-feed-list > li")
+    expect(items).to_have_count(3)
+    assert [item.get_attribute("data-item") for item in items.all()] == [
+        "fixture:new", "fixture:mid", "fixture:old"]
+    # Live holds builds, landings, jobs and launches; a click on its tile shows it.
+    press(tiles.nth(1))
+    expect(page.locator('#moxi-side-right [role="tab"][data-filter="live"]')).to_have_attribute("aria-selected", "true")
+    expect(items).to_have_count(3)
+    # A line with a shell path moves within the document.
+    press(page.locator('#moxi-side-right li[data-item="fixture:new"] a'))
+    expect(page).to_have_url(re.compile(r"/m/ui/modules$"))
+
+
+def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    page.evaluate(_SEND, 30)
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="all"]'))
+    items = page.locator("#moxi-side-right .moxi-feed-list > li")
+    expect(items).to_have_count(4)
+    fold = page.locator("#moxi-side-right li[data-fold] button")
+    expect(fold).to_have_count(1)
+    expect(fold).to_contain_text("30 jobs started")
+    press(fold)
+    expect(items).to_have_count(33)
+    # The focus is put inside the side's scroller, so Page Down scrolls it.
+    page.set_viewport_size({"width": 1440, "height": 500})
+    assert page.evaluate(_OPEN, "all") is True
+    tab = page.locator('#moxi-side-right [role="tab"][data-filter="all"]')
+    expect(tab).to_be_focused()
+    scroller = page.locator("#moxi-side-right .moxi-open")
+    page.keyboard.press("PageDown")
+    page.wait_for_function("() => document.querySelector('#moxi-side-right .moxi-open').scrollTop > 0")
+    # Scrolled away from the top, a new item waits behind `N new`.
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
+      {key: "fresh", at: new Date().toISOString(), kind: "launch", title: "fresh", words: "launched"}]}}))""")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_have_text("1 new")
+    expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(0)
+    press(page.locator("#moxi-side-right .moxi-feed-new"))
+    expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(1)
+    assert scroller.evaluate("(node) => node.scrollTop") == 0
+
+
+def test_the_waiting_tile_shows_homes_number_at_every_report(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    # Two rows need the user; the agents section stays silent and the broken row was refused.
+    _same_number(page, 3)
+    expect(_waiting(page).locator(".moxi-tile-words")).to_have_text("2 questions, 1 other · couldn't read Fixture broken")
+    tell = """(detail) => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail}))"""
+    three = {"parts": [{"text": "3 questions"}], "needs": 20, "items": [
+        {"key": f"q{n}", "title": f"Question {n}", "words": "waits", "noun": _QUESTION} for n in range(3)]}
+    page.evaluate(tell, {"row": "row-two", "report": three})
+    _same_number(page, 4)
+    page.evaluate(tell, {"row": "row-one", "report": None})
+    _same_number(page, 3)
+    expect(_waiting(page).locator(".moxi-tile-words")).to_have_text("3 questions · couldn't read Fixture broken")
+    page.evaluate(tell, {"row": "row-two", "report": None})
+    _same_number(page, 0)
+    # The Needs you filter lists what Home counts, in Home's order.
+    page.evaluate(tell, {"row": "row-two", "report": three})
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="needs"]'))
+    expect(page.locator("#moxi-side-right .moxi-feed-list > li")).to_have_count(3)
+    expect(page.locator("#moxi-side-right .moxi-feed-list > li").first).to_contain_text("Question 0")
+
+
+def test_a_feed_that_comes_after_home_opened_leaves_the_focus_where_it_was(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    act = page.get_by_role("button", name="Act on tools")
+    act.focus()
+    page.evaluate(_SEND, 30)
+    expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
+    expect(act).to_be_focused()
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {row: "row-one",
+      report: {parts: [{text: "Mail"}], needs: 20}}}))""")
+    _same_number(page, 3)
+    expect(act).to_be_focused()

@@ -2,7 +2,7 @@
 
 Home can hold a panel on the left and one on the right. The shell draws a side only
 while a section fills it. With no section installed, Home keeps the layout it has today:
-no toggle, no strip, and no panel. No installed module fills a side yet.
+no toggle, no strip, and no panel.
 
 The top line stays the full width of the window. Under it, the window is the left side,
 the page, and the right side. Each of those scrolls on its own. The left toggle reads
@@ -81,3 +81,51 @@ window is 1100 px or wider.
 While the options panel is open it covers the right side, its strip, and the right
 toggle. The right toggle then does nothing, and so does `panels.open`. Closing the
 options panel gives them back.
+
+## Filling a side
+
+A module fills a side with a block component that declares `panel`, `left` or `right`,
+beside `place: "block"`. It may give an `order`, 0 to 999, lower first (500 when it gives
+none), and an `icon`, one of `<moxi-ui-icon>`'s names, for its heading and its strip item.
+A block with `panel` takes no `home_as` and no required attribute; one that breaks this
+is refused, with the reason on the Modules page. The shell places each panel block once,
+while its module is installed.
+
+A left section draws its rows in its own shadow root, under the heading the shell draws.
+It sends `moxi-panel-section` with `{count, needs}` for its strip item: the count shows on
+the strip, amber while `needs` is above 0.
+
+A right section draws nothing. It sends `moxi-panel-feed` with `{tiles, items}`:
+
+- `tiles`: the module's one tile, `{key, label, count, words, opens}`. `opens` is a
+  filter, `needs`, `live` or `all`, or a shell path such as `/m/sessions/`. A detail that
+  carries `tiles` replaces the module's tile.
+- `items`: `[{key, at, kind, title, words, href, harness}]`. `at` is an ISO time, and the
+  feed orders by it as given. `kind` is one of `question`, `decision`, `ask`, `build`,
+  `landing`, `job`, `launch` and `ended`. `key` is unique in the module: an item joins
+  what the module sent before, and replaces the item of its key.
+
+## The right side
+
+The right side shows count tiles over one feed. The first tile is Waiting on you, which
+is the shell's own. Each right section adds its tile. The strip shows one item per tile.
+
+Waiting on you counts what Home's count line counts: the items at `needs` 20 in the rows'
+`moxi-home-row` reports. Home hands its rows' reports to the shell each time it draws,
+and the shell keeps that one list. The tile, its strip item, the right toggle, the Needs
+you filter and Home's `N need you` all show its length at the same change. The tile is
+blank until a row has reported, then shows the number, 0 included. Under the number it
+names the parts by each item's `noun`, `{one, many}`, such as `4 questions, 1 decision`;
+items with no `noun` are counted as `other`. A row that could not be read is named
+there in Home's words.
+
+The feed holds the items of the last 24 hours, at most 100, newest first. All shows every
+item. Live shows builds, landings, jobs and launches. Needs you shows Home's list, in
+Home's order, each with the amber diamond, then the lines Home's list ends with. Three
+or more items of one module and kind in one minute fold into one line, such as
+`30 jobs started`. A click unfolds it. While the side is scrolled away from its top, new
+items wait behind an `N new` button. Each line opens its `href`. Nothing is answered or
+started from the panel.
+
+`panels.open` puts the focus on the filter it opened, inside the side's scroller, so Page
+Down and the arrow keys scroll it.

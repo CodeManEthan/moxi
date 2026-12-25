@@ -268,16 +268,14 @@ export function isFilter(name: string): name is FeedFilter {
 }
 
 /**
- * Sections from a `moxi-panel-sections` detail, `{sections, needs?}`. Null when `detail`
- * has no `sections` list. A bad item is left out. `needs` is a count above 0, else 0.
- * Order is `order`, then `id`. The same `id` twice keeps the first.
+ * Sections from a `moxi-panel-sections` detail, `{sections}`. Null when `detail` has no
+ * `sections` list. A bad item is left out. Order is `order`, then `id`. The same `id`
+ * twice keeps the first.
  */
-export function readSections(detail: unknown): { sections: Section[]; needs: number } | null {
+export function readSections(detail: unknown): { sections: Section[] } | null {
   if (typeof detail !== "object" || detail === null) return null;
   const record = detail as Record<string, unknown>;
   if (!Array.isArray(record.sections)) return null;
-  const needs = typeof record.needs === "number" && Number.isFinite(record.needs) && record.needs > 0
-    ? Math.floor(record.needs) : 0;
   const sections: Section[] = [];
   const seen = new Set<string>();
   for (const item of record.sections) {
@@ -297,7 +295,7 @@ export function readSections(detail: unknown): { sections: Section[]; needs: num
     });
   }
   sections.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { sections, needs };
+  return { sections };
 }
 
 /** The words of a strip item's count: `999+` above 999, where the figure would cover the glyph. */
