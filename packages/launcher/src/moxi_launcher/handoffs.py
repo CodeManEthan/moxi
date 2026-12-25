@@ -54,8 +54,9 @@ file named with a key must be named for that key, wherever it is. A refusal writ
 **The line about the session.** A handoff may hold one line that says what the session was
 about, `About this session: <a sentence>` (`about_session`), which the skill asks for under
 the title. It counts in any case, after heading, list, quote or bold marks, and the marks
-that close it are no part of the text. The first such line counts. `listen_handoff.describe`
-hands it to sessions for the session that wrote the file.
+that close it are no part of the text. The first such line outside a fenced code block
+counts: what a fence holds is an example, or quoted from another handoff.
+`listen_handoff.describe` hands it to sessions for the session that wrote the file.
 """
 
 from __future__ import annotations
@@ -99,6 +100,9 @@ ABOUT_READ_BYTES = 64 * 1024
 #: and its text.
 _ABOUT = re.compile(r"[ \t]*(?P<marks>(?:(?:[#>+*_-]|\d+[.)])[ \t]*)*)about this session"
                     r"(?P<closed>[*_]*)[ \t]*:(?P<text>.*)", re.IGNORECASE | re.DOTALL)
+#: A line that opens or closes a fenced code block, as Markdown reads one: the fence and
+#: what follows it.
+_FENCE = re.compile(r" {0,3}(?P<fence>`{3,}|~{3,})(?P<rest>.*)", re.DOTALL)
 #: How many other seats' handoffs a start lists before it counts the rest.
 OTHERS_SHOWN = 5
 
@@ -416,15 +420,26 @@ def handoffs(where: str | Path, key: str) -> list[Handoff]:
 
 def about_session(path: str | Path) -> str:
     """The text of the handoff's line about its session (module doc), as it stands after
-    the colon; "" when the first `ABOUT_READ_BYTES` hold no such line. A line that goes on
-    past them is left out whole. Raises `OSError` for a file that can't be read."""
+    the colon; "" when the first `ABOUT_READ_BYTES` hold no such line outside a fenced code
+    block; a block never closed runs to the end. A line that goes on past those bytes is
+    left out whole. Raises `OSError` for a file that can't be read."""
     with open(path, "rb") as fh:
         data = fh.read(ABOUT_READ_BYTES + 1)
     if len(data) > ABOUT_READ_BYTES:
         ends = (data.rfind(end, 0, ABOUT_READ_BYTES) for end in (b"\n", b"\r"))
         data = data[:max(ends) + 1]
     text = data.decode("utf-8-sig", errors="replace")
+    open_fence = ""
     for line in text.replace("\r", "\n").split("\n"):
+        fenced = _FENCE.fullmatch(line)
+        if open_fence:
+            # Only a bare fence of the same mark, at least as long, closes a block.
+            if fenced and fenced["fence"].startswith(open_fence) and not fenced["rest"].strip():
+                open_fence = ""
+            continue
+        if fenced and not (fenced["fence"][0] == "`" and "`" in fenced["rest"]):
+            open_fence = fenced["fence"]
+            continue
         match = _ABOUT.fullmatch(line)
         if match is not None:
             return _unmarked(match)

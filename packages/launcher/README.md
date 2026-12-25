@@ -2096,7 +2096,8 @@ that wrote it: on one line, credentials redacted where secrets is installed, and
 characters. The shipped skill asks for it, and nothing else does: a handoff without the
 line changes nothing, and no session is told of a missing line, a fault, or a sessions
 that is absent or older. The words count in any case and after heading, list, quote or
-bold marks, within the first 64 KiB of the file; the first such line is the one read.
+bold marks, within the first 64 KiB of the file; the first such line outside a fenced code
+block is the one read.
 
 - It is read from the newest handoff of the seat whose turn ends, and only when that file
   was last written after the session started, was resumed or was cleared, and hasn't been

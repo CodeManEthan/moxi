@@ -487,6 +487,38 @@ def test_a_handoff_without_the_line_gives_no_text(text):
     assert handoffs.about_session(write(text=text)) == ""
 
 
+OTHERS = "About this session: another session's"
+
+
+@pytest.mark.parametrize("block", [
+    f"```\n{OTHERS}\n```",
+    f"~~~\n{OTHERS}\n~~~",
+    f"```markdown\n# lead handoff\n{OTHERS}\n```",
+    f"   `````\n{OTHERS}\n```\n{OTHERS}\n~~~~~\n{OTHERS}\n  ``````  ",
+    f"~~~ `md`\n{OTHERS}\n~~~ md\n{OTHERS}\n    ~~~\n{OTHERS}\n~~~",
+])
+def test_a_line_inside_a_fenced_block_does_not_count(block):
+    assert handoffs.about_session(write(text=f"# lead\n{block}\nThe work.\n")) == ""
+    after = write(text=f"# lead\n{block}\nAbout this session: {LINE}\n")
+    assert handoffs.about_session(after) == f" {LINE}"
+
+
+def test_a_fence_never_closed_runs_to_the_end():
+    path = write(text=f"# lead\n```\n{OTHERS}\n\nAbout this session: {LINE}\n")
+    assert handoffs.about_session(path) == ""
+
+
+@pytest.mark.parametrize("before", ["``` one `line` of code ```", "    ```", "``", "~~ ~"])
+def test_what_opens_no_fenced_block_hides_nothing(before):
+    path = write(text=f"{before}\nAbout this session: {LINE}\n")
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
+def test_an_indented_line_still_counts():
+    path = write(text=f"# lead\n\n      About this session: {LINE}\n")
+    assert handoffs.about_session(path) == f" {LINE}"
+
+
 def test_only_the_start_of_a_long_handoff_is_read():
     line = f"About this session: {LINE}\n"
     room = handoffs.ABOUT_READ_BYTES - len(line)
