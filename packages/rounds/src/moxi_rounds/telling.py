@@ -14,9 +14,6 @@ runs. A result is written only after a second look under the queue file's lock, 
 a dropped row only a result that reached someone is.
 `handover` gives each unresolved pre-owner source to the first configured owner once;
 the source remains unresolved until the drop command records a person's resolution.
-
-`undelivered` and `stale` remain compatibility views for old queue records. New queue
-display and resolution use `unresolved`.
 """
 
 from __future__ import annotations
@@ -89,14 +86,6 @@ def _newest(queue: queue_file.Queue) -> list[dict]:
     return list(newest.values())
 
 
-def _indexed_newest(queue: queue_file.Queue) -> list[tuple[int, dict]]:
-    """The newest record of each send, with its position among the told records."""
-    newest: dict[str, tuple[int, dict]] = {}
-    for index, one in enumerate(queue.told):
-        newest[str(one.get("key"))] = (index, one)
-    return list(newest.values())
-
-
 def _newest_of(queue: queue_file.Queue, key: str) -> dict | None:
     """The newest record of the send `key`, None when there is none."""
     return next((one for one in reversed(queue.told) if one.get("key") == key), None)
@@ -107,50 +96,17 @@ def _reached(delivery: Any) -> bool:
     return delivery not in (*NOT_DELIVERED, *IGNORED)
 
 
-def _successful(one: dict) -> bool:
-    """Whether a told record is a successful send for the queue's stale boundary."""
-    return _reached(one.get("delivery"))
-
-
 def message_of(record: dict) -> tuple:
     """The message a `told` record is a send of: its `about`, `text` and `member`."""
     return (record.get("about"), record.get("text"), tuple(record.get("member") or ()))
 
 
-def undelivered(queue: queue_file.Queue) -> list[dict]:
-    """The newest record of each send of a message no name received, oldest first: a
-    message any of whose sends reached a name is left out. Refusals before the lander's
-    last successful send, and notices held for a cold session, are stale and left out."""
-    indexed = _indexed_newest(queue)
-    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
-                       default=-1)
-    reached = {message_of(one) for _index, one in indexed if _successful(one)}
-    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
-    return [one for index, one in indexed
-            if index > last_success and one.get("delivery") in NOT_DELIVERED
-            and message_of(one) not in reached and message_of(one) not in held]
-
-
-def stale(queue: queue_file.Queue) -> list[dict]:
-    """The newest final undelivered records before the last successful send, oldest
-    first. An offline send is still being tried and is never stale."""
-    indexed = _indexed_newest(queue)
-    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
-                       default=-1)
-    reached = {message_of(one) for _index, one in indexed if _successful(one)}
-    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
-    return [one for index, one in indexed
-            if index <= last_success and one.get("delivery") in NOT_DELIVERED
-            and one.get("delivery") != OFFLINE
-            and message_of(one) not in reached and message_of(one) not in held]
-
-
 def unresolved(queue: queue_file.Queue) -> list[dict]:
     """Every newest unresolved source row from the full append-only record.
 
-    Unlike `undelivered`, this view has no last-success boundary and does not let a
-    successful copy hide a failed recipient. A later result or explicit `dropped` row
-    under the same local key closes that source.
+    A later successful send of another message closes nothing, and a successful copy
+    does not hide a failed recipient. A later result or explicit `dropped` row under the
+    same local key closes that source.
     """
     resolved = {str(one.get("key")) for one in queue.told
                 if one.get("delivery") == DROPPED}
@@ -162,8 +118,12 @@ def unresolved(queue: queue_file.Queue) -> list[dict]:
             and (one.get("delivery") != OFFLINE or one.get("teller_key"))]
 
 
-def unresolved_rows(*, env=None) -> list[dict]:
-    """Every repo's unresolved queue notice as a page-safe row."""
+def unresolved_rows(*, env=None,
+                    read: Callable[[str], queue_file.Queue | None] | None = None
+                    ) -> list[dict]:
+    """Every repo's unresolved queue notice as a page-safe row. `read` gives each
+    repo's queue, by the repo's name, for a caller that read them already; a repo it
+    gives None for has no rows. Each queue is read whole when it is left out."""
     root = queue_file.queue_dir("placeholder", env).parent
     if not root.is_dir():
         return []
@@ -171,7 +131,9 @@ def unresolved_rows(*, env=None) -> list[dict]:
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if not entry.is_dir():
             continue
-        queue = queue_file.read(entry.name, env)
+        queue = queue_file.read(entry.name, env) if read is None else read(entry.name)
+        if queue is None:
+            continue
         for one in unresolved(queue):
             rows.append({
                 "repo": entry.name, "line": source_line(queue, one),
@@ -573,5 +535,5 @@ __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERRO
            "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
            "OWNER_INTERFACE", "HEADS_UP_INTERFACE",
            "comms_api", "comms_at", "handover", "legacy_sources", "message_of", "source_line",
-           "undelivered", "unresolved", "unresolved_rows", "stale", "sends_of",
+           "unresolved", "unresolved_rows", "sends_of",
            "trying", "Teller"]

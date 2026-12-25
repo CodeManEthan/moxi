@@ -1046,6 +1046,8 @@ export function boot(deps: ShellDeps): void {
           link.href = `/m/${entry.module}/${entry.route}`;
           link.dataset.module = entry.module;
           link.dataset.route = entry.route;
+          // The name's words again, for shell.css to hold their width at 600.
+          link.dataset.text = entry.title;
           if (isCurrent(entry, at)) link.setAttribute("aria-current", "page");
           return link;
         }));

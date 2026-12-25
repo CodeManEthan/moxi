@@ -708,9 +708,11 @@ def editable_own(monkeypatch):
 def no_core_own(monkeypatch):
     import moxi
 
-    monkeypatch.setitem(sys.modules, "moxi.code", None)
-    monkeypatch.delattr(moxi, "code", raising=False)
-    own = oldcode.Own.make()
+    # Hidden from the launcher's own look alone: an installed core reads it to open a store.
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "moxi.code", None)
+        patch.delattr(moxi, "code", raising=False)
+        own = oldcode.Own.make()
     assert own.held is None
     return own
 

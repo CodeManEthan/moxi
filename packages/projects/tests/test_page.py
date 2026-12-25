@@ -192,8 +192,8 @@ def test_the_gate_matrix_passes():
 def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in LB.export(page.PAGE)["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
-        "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/kinds", "/api/questions",
-        "/api/where", "/api/remove-check", "/api/remove-status"}
+        "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/browse", "/api/kinds",
+        "/api/questions", "/api/where", "/api/remove-check", "/api/remove-status"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/remove"}
     assert {p for p, r in routes.items() if r.get("confirmed")} == set()
@@ -228,7 +228,9 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
                               ("/api/agents-remove", "project"))
              for field in ("root", "notes_root", "dirs.*")}
     assert {k for k, v in marks.items() if v == "path"} == roots | {
-        "/api/projects home", "/api/folder path", "/api/where store", "/api/where git"}
+        "/api/projects home", "/api/folder path", "/api/where store", "/api/where git",
+        "/api/browse roots[].path", "/api/browse path", "/api/browse root",
+        "/api/browse crumbs[].path", "/api/browse folders[].path"}
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/kinds broken[].reason", "/api/add notes[]", "/api/add warnings[]",
         "/api/add asked[]", "/api/questions questions[].text",
@@ -236,7 +238,8 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
         "/api/remove-check refusals[].sentence", "/api/remove-check refusals[].fix",
         "/api/remove-status reason", "/api/remove-status fix",
         "/api/remove-status sentences[]", "/api/remove reason", "/api/remove fix",
-        "/api/remove sentences[]"}
+        "/api/remove sentences[]", "/api/browse note", "/api/browse problem",
+        "/api/browse crumbs[].name", "/api/browse folders[].name"}
 
 
 def test_the_announcement_offers_the_page_and_imports_none_of_it():

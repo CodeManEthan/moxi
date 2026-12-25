@@ -25,9 +25,29 @@ TOKEN_ENV = "MOXI_COMMS_MCP_TOKEN"
 TOKEN_STORE_ENV = "MOXI_COMMS_TOKEN_STORE"
 URL_ENV = "MOXI_COMMS_MCP_URL"
 
-# --- send retry: retried, then loud ----------------------------------------------------
-RETRY_ATTEMPTS = 5     # total attempts, then a loud failure at the verb
-RETRY_MAX_SLEEP = 30.0  # cap on an honored Retry-After, per attempt
+# --- the launch wrappers -------------------------------------------------------------
+# What comms' API also says of the wrappers. They stand here because the API is loaded by
+# every hook and command that asks comms something, and a wrapper brings in most of turns.
+#
+# How long each wrapper waits for its adapter's word, in seconds: its `READY_WAIT`.
+ACP_READY_WAIT_S = 15.0
+CLAUDE_READY_WAIT_S = 15.0
+CODEX_READY_WAIT_S = 15.0
+OPENCODE_READY_WAIT_S = 15.0
+# The options `moxi comms acp` hands to turns' ACP host as given. Not in it: comms' own
+# options, and `--harness`, `--cwd` and `--instructions-file`, which the wrapper reads
+# itself.
+ACP_WRAPPER_FLAGS = frozenset({
+    "--add-dir",
+    "--agent-arg",
+    "--effort",
+    "--keep-stricter",
+    "--mode",
+    "--model",
+    "--needs-guards",
+    "--off-posture",
+    "--resume",
+})
 
 # --- agent cards ---------------------------------------------------------------------
 # The LINE cap is the budget: 10 lines, because an unbudgeted document rots. The other

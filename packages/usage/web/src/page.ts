@@ -174,8 +174,8 @@ import { PRICE_FORM_STYLES, PriceForm } from "./price-form.ts";
 import { fillChoices } from "./price-form-model.ts";
 import { keepPresses } from "./press.ts";
 import {
-  agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, MAIN_ONLY, NO_REQUESTS, RESTART_LABEL,
-  sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
+  agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, lowerBound, MAIN_ONLY, NO_REQUESTS,
+  RESTART_LABEL, sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
 } from "./session-tab-model.ts";
 import type { TabMap, WentTo } from "./session-tab-model.ts";
 import {
@@ -2413,6 +2413,7 @@ export class UsagePage extends LitElement {
           ${requests === null ? (opened.requests.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing)
             : chart === null ? nothing : this.#sessionChart(chart)}
           ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
+          ${lowerBound(report).map((line) => html`<p class="snote" data-part="lower-bound">${line}</p>`)}
           ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
             one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
           ${ended === null ? nothing : html`<p class=${ended.past ? "sline warn" : "sline"} data-part="ended">${ended.text}</p>`}

@@ -698,7 +698,6 @@ class ClaudeShim:
         #: owed.
         self.owed_ready: dict | None = None
         self.replaying = False
-        self.replay_notice: str | None = None
         self.offline = True
         #: The supervisor's last report. `offline` cannot express this: it stays
         #: True across every refusal, so nothing distinguishes "refused again" from
@@ -1056,7 +1055,7 @@ class ClaudeShim:
         except DaemonError as exc:
             if exc.try_again or exc.code == wire.INTERNAL_ERROR:
                 # The daemon ANSWERED, but with an accident, not a refusal: a boundary
-                # read that 429'd under a restart burst, a broken record. Nobody holds
+                # read that failed under a restart burst, a broken record. Nobody holds
                 # the name; keep the backoff going. Falling into the ever-bound arm below
                 # would give the name up for good.
                 log.warning("register failed transiently (%s); retrying", exc)
@@ -1108,8 +1107,6 @@ class ClaudeShim:
         elif method == "replay_complete":
             with self._lock:
                 self.replaying = False
-                if params.get("truncated"):
-                    self.replay_notice = params.get("notice")
             log.info("replay complete for %s at cursor %s", params.get("identity"),
                      params.get("cursor"))
 
@@ -1581,7 +1578,6 @@ class ClaudeShim:
                 return None
             batch = sorted(self.queue, key=lambda p: int(p["message_id"]))
             self.queue = []
-            notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
             client, binds = self._client, self.in_hand.binds
         batch, rest = first_hand(batch)
@@ -1589,16 +1585,12 @@ class ClaudeShim:
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = rest + self.queue
-                    if invocation_of(batch[0]) is not None and notice is not None:
-                        self.replay_notice = notice
-            if invocation_of(batch[0]) is not None:
-                notice = None
         batch, digest = self._open(batch, client, binds)
         if not batch:
             return None
         ids = tuple(str(p["message_id"]) for p in batch)
         try:
-            text = render_digest(batch, notice, self.directors, clock=self.clock,
+            text = render_digest(batch, None, self.directors, clock=self.clock,
                                  policy=self.policy_directors)
             if self.handover is not None:
                 self.handover(text, digest, steer=False, senders=digest_senders(batch),

@@ -53,7 +53,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -375,19 +375,21 @@ def read(project: str, rounds_dir: Path, slug: str | None = None, *, env=None) -
     """The round `<project>/<slug>` in the rounds folder `rounds_dir`, or with no slug the
     project's own log, from the index when its row is fresh and from the log itself when
     not. Writes nothing. Raises `NoLog` for a round with no log; a project with none
-    holds nothing."""
-    with _reading(env) as conn:
-        return _read(conn, project, _PROJECT if slug is None else slug, Path(rounds_dir))
+    holds nothing. Inside `needs.reading()` a log's summary is read once while the log
+    is unchanged (`needs.kept_summary`)."""
+    with _Lazy(env) as conn:
+        return _kept(conn, project, _PROJECT if slug is None else slug, Path(rounds_dir),
+                     env)
 
 
 def rounds(project: str, rounds_dir: Path, *, env=None) -> list[Summary]:
     """Every round in the rounds folder `rounds_dir` of the project `project`, by slug, each
     as `read` gives it. Writes nothing."""
     found = []
-    with _reading(env) as conn:
+    with _Lazy(env) as conn:
         for slug in folders.slugs(rounds_dir):
             try:
-                found.append(_read(conn, project, slug, Path(rounds_dir)))
+                found.append(_kept(conn, project, slug, Path(rounds_dir), env))
             except NoLog:  # removed since the folder was listed
                 continue
     return found
@@ -410,7 +412,7 @@ def glance(project: str, rounds_dir: Path, *, whole: Callable[[Summary], bool],
             summary = _glanced(rows.get(slug), project, slug, rounds_dir)
             try:
                 if summary is None or whole(summary):
-                    summary = _read(conn, project, slug, rounds_dir)
+                    summary = _kept(lambda: conn, project, slug, rounds_dir, env)
             except NoLog:  # removed since the folder was listed
                 continue
             found.append(summary)
@@ -577,6 +579,43 @@ def _summary(row: _Row, error: Unreadable | None, rounds_dir: Path,
                    status=row.status, flow=row.flow, items=row.items,
                    changed_since=changed_since, unreadable=error, ended=row.ended,
                    landings=row.landings, lead=row.lead)
+
+
+class _Lazy:
+    """The index open for a read (`_reading`), opened the first time the block calls
+    it, so a block whose every summary is kept opens nothing."""
+
+    def __init__(self, env):
+        self.env = env
+        self.stack = ExitStack()
+        self.conn = None
+        self.opened = False
+
+    def __enter__(self) -> Callable[[], sqlite3.Connection | None]:
+        return self.get
+
+    def get(self) -> sqlite3.Connection | None:
+        if not self.opened:
+            self.conn = self.stack.enter_context(_reading(self.env))
+            self.opened = True
+        return self.conn
+
+    def __exit__(self, *exc) -> None:
+        self.stack.close()
+
+
+def _kept(conn: Callable[[], sqlite3.Connection | None], project: str, slug: str,
+          rounds_dir: Path, env) -> Summary:
+    """`_read` of one log, with the index `conn()` gives; inside `needs.reading()`, and
+    with no `env` of its own, the block's summary while the log is unchanged."""
+    if env is not None:
+        return _read(conn(), project, slug, rounds_dir)
+    # The block is the needs module's, which reads through the write path that
+    # updates this index: it is loaded when a summary is first read.
+    from . import needs
+    return needs.kept_summary(("index", project, slug, str(rounds_dir)),
+                              _log_path(rounds_dir, slug),
+                              lambda: _read(conn(), project, slug, rounds_dir))
 
 
 def _read(conn, project: str, slug: str, rounds_dir: Path) -> Summary:
