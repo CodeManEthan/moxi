@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 from moxi import proc
 
 from moxi_launcher import queue, queue_store, tick
-from test_queue_marks import (add, commit, commit_notices, fire, git, run_tick, started,
+from test_queue_marks import (commit, commit_notices, fire, git, run_tick, started,
                               write_handoff)
 from test_queue_stop_counts import build_job, real, told, unasked, work_dir
 from test_queue_stop_counts import settle as settle_build
@@ -38,9 +39,35 @@ def brief(tmp_path):
     return path
 
 
-def silent(monkeypatch, hangs, *, answers_after: int | None = None) -> list[list[str]]:
+class Clock:
+    """The tick's `time`, whose monotonic clock a test moves on by `pass_s`, so that
+    time passes with no waiting."""
+
+    def __init__(self) -> None:
+        self.passed_s = 0.0
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.passed_s
+
+    def pass_s(self, seconds: float) -> None:
+        self.passed_s += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    made = Clock()
+    monkeypatch.setattr(tick, "time", made)
+    return made
+
+
+def silent(monkeypatch, hangs, *, answers_after: int | None = None,
+           clock: Clock | None = None) -> list[list[str]]:
     """Make each git start whose arguments `hangs` picks give no answer (its time limit
-    passes), or, with `answers_after`, only that many times; returns those starts."""
+    passes, on `clock` when given), or, with `answers_after`, only that many times;
+    returns those starts."""
     real_run = proc.run
     seen: list[list[str]] = []
 
@@ -49,6 +76,8 @@ def silent(monkeypatch, hangs, *, answers_after: int | None = None) -> list[list
                 and hangs([str(one) for one in argv[1:]]) \
                 and (answers_after is None or len(seen) < answers_after):
             seen.append([str(one) for one in argv])
+            if clock is not None:
+                clock.pass_s(kwargs["timeout_s"])
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout_s") or 0)
         return real_run(argv, *args, **kwargs)
 
@@ -66,6 +95,10 @@ def head_read(args: list[str]) -> bool:
 
 def rev_list(args: list[str]) -> bool:
     return "rev-list" in args
+
+
+def status(args: list[str]) -> bool:
+    return "status" in args
 
 
 def trees(args: list[str]) -> bool:
@@ -364,12 +397,16 @@ def read(starts: list[list[str]]) -> list[list[str]]:
     return [one for one in starts if "--show-toplevel" not in one]
 
 
-def repo_job(usage, brief, tmp_path, job_id: str) -> None:
+def repo_job(usage, brief, tmp_path, job_id: str, *, merges: bool = False) -> None:
+    """Queue job `job_id` in a git repository of its own, with a `--pre-merge` of the
+    branch `topic` when it `merges`."""
     work = tmp_path / "work" / job_id
     work.mkdir(parents=True)
     git(work, "init", "-q", "-b", "main")
     commit(work, "start")
-    add(brief, tmp_path, "--id", job_id, "--notify", "lead", "--harness", HARNESS_A)
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path),
+                          job_id=job_id, notify="lead", harness=HARNESS_A,
+                          pre_merge=("topic",) if merges else ()))
 
 
 def test_a_second_ended_run_is_settled_at_the_next_tick_with_its_own_end(
@@ -496,3 +533,187 @@ def test_a_build_job_whose_start_work_tree_git_gave_no_answer_for_reads_progress
     job = unasked(job)
     assert job.runs[1]["progress"] is None and job.runs[1]["commits"] == []
     assert job.runs[1]["git_unread"]["at"] == "start"
+
+
+# -- git's own time, and a git that takes none ----------------------------------------------
+
+
+def topic_to_merge(work: Path) -> str:
+    """Give `work` a branch `topic` with a file of its own, and return `main`'s HEAD."""
+    git(work, "config", "user.name", "t")  # a merge asks who makes it
+    git(work, "config", "user.email", "t@example.invalid")
+    git(work, "switch", "-q", "-c", "topic")
+    (work / "topic.txt").write_text("topic\n")
+    git(work, "add", "--", "topic.txt")
+    commit(work, "topic")
+    git(work, "switch", "-q", "main")
+    return commit(work, "more")
+
+
+def slow_merge(monkeypatch, clock: Clock) -> None:
+    """Make a job's pre-merge take longer than every git read of its start may."""
+    real_merge = tick.pre_merge
+
+    def pre_merge(*args, **kwargs):
+        clock.pass_s(tick.START_GIT_S * 2)
+        return real_merge(*args, **kwargs)
+
+    monkeypatch.setattr(tick, "pre_merge", pre_merge)
+
+
+def test_a_slow_pre_merge_takes_nothing_from_the_start_s_git_reads(
+        usage, brief, tmp_path, monkeypatch, clock):
+    write_rotation(("a1", HARNESS_A, 2))
+    repo_job(usage, brief, tmp_path, "j", merges=True)
+    work = tmp_path / "work" / "j"
+    head = topic_to_merge(work)
+    repo_job(usage, brief, tmp_path, "k")
+    slow_merge(monkeypatch, clock)
+    run_tick(usage)
+    assert (find("j").state, find("k").state) == ("running", "running")
+    run = find("j").runs[0]
+    assert (run["branch"], run["head"], run["dirty_at_start"]) == ("main", head, 0)
+    assert "git_unread" not in run
+    merged = commit(work, "merged")
+    write_handoff(find("j"), "state: done")
+    end_row(find("j").request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "done" and job.runs[0]["commits"] == [merged]
+
+
+def test_a_first_run_with_a_pre_merge_starts_from_what_the_merge_found(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_job(usage, brief, tmp_path, "j", merges=True)
+    work = tmp_path / "work" / "j"
+    head = topic_to_merge(work)
+    (work / "left.txt").write_text("left by an earlier session\n")
+    run_tick(usage)
+    run = find("j").runs[0]
+    assert (work / "topic.txt").is_file(), "the merge is in the work tree"
+    assert tick.uncommitted(str(work))[0] == 2
+    assert (run["dirty_at_start"], run["branch"], run["head"]) == (1, "main", head)
+    merged = commit(work, "merged")
+    end_row(find("j").request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "done"
+    assert job.runs[0]["commits"] == [merged]
+    assert "uncommitted" not in job.runs[0]
+
+
+def test_what_passes_between_a_settle_s_git_reads_takes_nothing_from_them(
+        usage, brief, tmp_path, monkeypatch, clock):
+    job = started(usage, brief, tmp_path, git_dir=True)
+    (Path(job.cwd) / "left.txt").write_text("left\n")
+    real_result = tick.handoff_result
+
+    def handoff_result(*args, **kwargs):
+        clock.pass_s(tick.SETTLE_GIT_S * 2)
+        return real_result(*args, **kwargs)
+
+    monkeypatch.setattr(tick, "handoff_result", handoff_result)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    run = find("j").runs[0]
+    assert run["uncommitted"] == {"count": 1, "first": ["left.txt"]}
+    assert "git_unread" not in run
+
+
+@pytest.mark.parametrize("merges", [False, True], ids=["alone", "pre-merge"])
+def test_a_status_that_uses_its_time_costs_a_first_run_its_baseline_alone(
+        usage, brief, tmp_path, monkeypatch, clock, merges):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_job(usage, brief, tmp_path, "j", merges=merges)
+    work = tmp_path / "work" / "j"
+    head = topic_to_merge(work)
+    silent(monkeypatch, status, clock=clock)
+    run_tick(usage)
+    run = find("j").runs[0]
+    assert (run["branch"], run["head"]) == ("main", head)
+    assert "dirty_at_start" not in run
+    assert (run["git_unread"]["at"], run["git_unread"]["open"]) == ("start", [])
+    merged = commit(work, "work")
+    end_row(find("j").request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "done" and job.runs[0]["commits"] == [merged]
+
+
+@pytest.mark.parametrize("merges", [False, True], ids=["alone", "pre-merge"])
+def test_a_git_that_never_answers_takes_one_budget_of_a_first_start(
+        usage, brief, tmp_path, monkeypatch, clock, merges):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_job(usage, brief, tmp_path, "j", merges=merges)
+    monkeypatch.setattr(tick, "pre_merge", lambda *args, **kwargs: None)
+    silent(monkeypatch, lambda args: "--show-toplevel" not in args, clock=clock)
+    run_tick(usage)
+    run = find("j").runs[0]
+    assert run["git_unread"]["open"] == ["branch", "commits"]
+    assert clock.passed_s == pytest.approx(tick.START_GIT_S, abs=0.5)
+
+
+def test_a_settle_whose_status_alone_is_unread_records_it_and_is_the_tick_s_last(
+        usage, brief, tmp_path, monkeypatch, clock):
+    write_rotation(("a1", HARNESS_A, 3))
+    names = ("j", "k", "m")
+    for job_id in names:
+        repo_job(usage, brief, tmp_path, job_id)
+    run_tick(usage)
+    made = {job_id: commit(tmp_path / "work" / job_id, "work") for job_id in names}
+    for job_id in names:
+        write_handoff(find(job_id), "state: done")
+        end_row(find(job_id).request_id, 0)
+    silent(monkeypatch, status, clock=clock)
+    for settled, job_id in enumerate(names, 1):
+        run_tick(usage)
+        assert [find(one).state for one in names] == \
+            ["done"] * settled + ["running"] * (len(names) - settled)
+        assert clock.passed_s <= settled * 2 * tick.GIT_WAIT_S
+        run = find(job_id).runs[0]
+        assert run["commits"] == [made[job_id]] and "uncommitted" not in run
+        assert (run["git_unread"]["at"], run["git_unread"]["open"]) == ("end", [])
+        assert not any("checked" in text for text in notice_texts(find(job_id).seq))
+
+
+def test_a_git_that_cannot_be_started_holds_back_no_other_job(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    for job_id in ("j", "k"):
+        repo_job(usage, brief, tmp_path, job_id)
+    no_git_dir = tmp_path / "no-git"
+    no_git_dir.mkdir()
+    monkeypatch.setenv("PATH", str(no_git_dir))
+    run_tick(usage)
+    jobs = [find("j"), find("k")]
+    assert [job.state for job in jobs] == ["running", "running"]
+    for job in jobs:
+        assert job.runs[0]["git_unread"] == {
+            "at": "start", "open": ["branch", "commits"], "said": "no git is on PATH"}
+        write_handoff(job, "state: done")
+        end_row(job.request_id, 0)
+    run_tick(usage)
+    assert [find(job.job_id).state for job in jobs] == ["done", "done"]
+    for job in jobs:
+        [text] = [one for one in notice_texts(job.seq) if "ended done" in one]
+        assert "Its branch and commits weren't checked: no git is on PATH." in text
+
+
+def test_a_git_gone_at_the_settle_holds_back_no_other_ended_run(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    for job_id in ("j", "k"):
+        repo_job(usage, brief, tmp_path, job_id)
+    run_tick(usage)
+    for job_id in ("j", "k"):
+        write_handoff(find(job_id), "state: done")
+        end_row(find(job_id).request_id, 0)
+    no_git_dir = tmp_path / "no-git"
+    no_git_dir.mkdir()
+    monkeypatch.setenv("PATH", str(no_git_dir))
+    run_tick(usage)
+    assert (find("j").state, find("k").state) == ("done", "done")
+    for job_id in ("j", "k"):
+        unread = find(job_id).runs[0]["git_unread"]
+        assert (unread["at"], unread["said"]) == ("end", "no git is on PATH")

@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- A queue run's start reads git through one reader too (20 seconds in all) and starts as
-  before when git gives no answer; a run with no starting HEAD then asks git nothing at
-  its settle. A tick that meets a silent git settles no other ended run and picks no job
-  (after a start, starts no other agent job): the next tick does. The tender is told once
+- A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
+  starts as before when git gives no answer; a slow `git status` costs it only the count
+  of uncommitted paths, not its branch and HEAD. A run with no starting HEAD asks git
+  nothing at its settle. A tick in which git ran out of time settles no other ended run
+  and picks no job (after a start, starts no other agent job): the next tick does. A git
+  that can't be started takes no time and holds back nothing. The tender is told once
   when a folder whose branch git didn't read at a run's end is on another branch at the
   next start. A message about a run whose commits git didn't list says what wasn't
   checked, and `queue show` names those runs (`commits_not_known` in its data).
@@ -15,7 +17,7 @@
   such run in a row that would go on by its hand-off or its context stop fails the job
   `git-unread`, told why git was silent and the row's hand-offs.
 - A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
-  paths; one second try, 40 seconds in all). What git gives no answer for is not known:
+  paths; one second try, 40 seconds of git's own time in all). What git gives no answer for is not known:
   the run records it as `git_unread`, a job whose branch git didn't read settles by its
   hand-off, no commit count is told from commits git didn't list, and a build job's
   `progress` is null for a tree git didn't give. A branch git read as another one is

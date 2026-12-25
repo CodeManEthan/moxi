@@ -316,16 +316,18 @@ pre-merge), which its later runs carry; where that was 0, each run's end records
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
 once. Every headless run carries its job id (`queue_job`).
 
-A run's start reads git through one reader (`GitReads`, `START_GIT_S` in all: its
-baseline, its branch and HEAD, its work tree; `--pre-merge` keeps its own limit), and
+A run's start gives its git reads `START_GIT_S` in all (`GitReads`, which counts git's
+own time and none between two reads): its branch and HEAD, its baseline, its work tree.
+`--pre-merge` keeps its own limit; with one, the baseline comes before the merge, which
+changes what it counts, with half that time, and the rest is read after. The run
 starts as before when git gives no answer, recording `git_unread` at `start`; a run with
 no starting HEAD so recorded asks git nothing at its settle, its branch and commits
 (and a build job's `progress`) not known. A run whose last run's branch git left
 unanswered at its end, starting in the same folder on another branch, tells the tender
-once (`moved_unseen`). A tick meets a silent git once: after a settle whose reads git
-left unanswered it settles no other ended run, whose end is written already, and picks
+once (`moved_unseen`). A tick waits out a silent git once: after a settle whose reads ran
+out of time it settles no other ended run, whose end is written already, and picks
 no job; after such a start it starts no other agent job (`git_silent`). The next tick
-goes on. A message sent about a run whose commits git didn't list says so, naming the
+goes on. A git that couldn't be started took no time and holds back nothing. A message sent about a run whose commits git didn't list says so, naming the
 branch too unless git read it (`_unchecked_words`); `queue show` names those runs.
 
 Every run of a job, agent or command, works with the job's one scratch folder,
@@ -564,7 +566,8 @@ TREE_WAIT_S = 2.0
 MERGE_WAIT_S = 900.0
 #: How long a stopped merge is given to exit once asked, before it is ended.
 MERGE_STOP_S = 10.0
-#: How long all the git reads of one settle may take together (`GitReads`).
+#: How long all the git reads of one settle may take together (`GitReads`), git's own
+#: time alone.
 SETTLE_GIT_S = 40.0
 #: How long all the git reads of one start may take together, its pre-merge apart.
 START_GIT_S = 20.0
@@ -945,7 +948,7 @@ class _Tick:
         self.entries_read = False
         self.refused: dict[str, list[str]] = {}
         self.held_places: dict[str, str] = {}
-        #: Where this tick met a git that gave no answer, once it did: `end` at a settle
+        #: Where this tick met a git that ran out of time, once it did: `end` at a settle
         #: (no other ended run is settled and no job picked), `start` at a start (no
         #: other agent job starts). The next tick goes on.
         self.git_silent: str | None = None
@@ -1442,9 +1445,9 @@ class _Tick:
             with self._act("settle", job):
                 new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                              env=self.env, at=self.at, limit=entry_limit,
-                             result_api=self._result_reader())
+                             result_api=self._result_reader(),
+                             on_git_timed_out=partial(self._met_silent_git, "end"))
                 self._finished("settle", job)
-                self._met_silent_git(new)
             self._settled(new)
             return
         if row.state == "failed":
@@ -1475,21 +1478,20 @@ class _Tick:
                 # Its end is written: the next tick settles it.
                 return
             new = settle(self.conn, job, row, end, room_api=self.room_api, env=self.env,
-                         at=self.at, limit=entry_limit, result_api=self._result_reader())
+                         at=self.at, limit=entry_limit, result_api=self._result_reader(),
+                         on_git_timed_out=partial(self._met_silent_git, "end"))
             self._finished("settle", job)
-            self._met_silent_git(new)
         self._settled(new)
 
-    def _met_silent_git(self, settled: queue_store.Job | None) -> None:
-        """Keep that this tick met a silent git when the settle that gave `settled` did:
-        its run's `git_unread` is from its end, not its start."""
-        unread = (settled.last_run or {}).get("git_unread") if settled is not None else None
-        if isinstance(unread, Mapping) and unread.get("at") == "end":
-            self.git_silent = "end"
+    def _met_silent_git(self, met_at: str) -> None:
+        """Keep that git ran out of time at a settle (`end`, which holds back the most) or
+        a start (`start`) of this tick."""
+        if self.git_silent != "end":
+            self.git_silent = met_at
 
     def _settles_later(self, job: queue_store.Job) -> bool:
         """Whether `job`'s ended run is settled at the next tick, not this one: a settle
-        in this tick met a git that gave no answer."""
+        in this tick met a git that ran out of time."""
         if self.git_silent != "end":
             return False
         self.lines.append(f"{job.job_id}: settled at the next tick, after a git that gave "
@@ -2712,7 +2714,7 @@ class _Tick:
         """Launch `job`'s next run on `item` (with `request_id`, its stored run made
         again). With `fork`, the run forks that base build when the launcher's row
         comparison allows, else starts fresh naming why (`fresh_because`). None, with
-        nothing started, once this tick met a git that gave no answer (`git_silent`)."""
+        nothing started, once this tick met a git that ran out of time (`git_silent`)."""
         from . import api, declare
 
         if self.git_silent is not None:
@@ -2802,25 +2804,33 @@ class _Tick:
                 # Its place known only now, from the folder its preset resolved to.
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
-            # All of the start's git reads but the merge, which keeps its own limit.
-            reads = GitReads(cwd, budget_s=START_GIT_S, at="start")
-            baseline = (worktree_baseline(cwd, reads) if not runs
-                        else _carried(runs[0], "dirty_at_start"))
+            # All of the start's git reads take START_GIT_S; the merge keeps its own limit.
+            git_reads = partial(GitReads, cwd, at="start",
+                                on_timed_out=partial(self._met_silent_git, "start"))
+            baseline = _carried(runs[0], "dirty_at_start") if runs else None
+            before_merge: GitReads | None = None
             if not runs and (refs := job.settings.get("pre_merge")):
+                # The merge changes what is uncommitted, so the baseline comes before it.
+                # It leaves time for the branch and HEAD, read once the merge is through.
+                before_merge = git_reads(budget_s=START_GIT_S / 2)
+                baseline = worktree_baseline(cwd, before_merge)
                 failed = pre_merge(cwd, [str(ref) for ref in refs])
                 if failed is not None:
                     self._fail(job, "pre-merge-failed", failed,
                                expect=queue_store.PICKABLE)
                     return None
+            reads = git_reads(budget_s=START_GIT_S
+                              - (before_merge.used_s if before_merge is not None else 0))
             began = where(cwd, reads)
             if not began.known:
                 reads.leave_open("branch")
                 reads.leave_open("commits")
+            if baseline is None:
+                baseline = worktree_baseline(cwd, reads)
             started_tree = start_work_tree(job, cwd, reads)
             unread = reads.unread()
-            if unread is not None:
-                # One silent git for each hold of the lock: no other agent job starts.
-                self.git_silent = self.git_silent or "start"
+            if unread is None and before_merge is not None:
+                unread = before_merge.unread()
             moved = moved_unseen(job, cwd, began)
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
@@ -3752,14 +3762,22 @@ def _stall_words(reason: str) -> str:
 
 class GitReads:
     """All the git reads of one settle or one start, in one folder, in the order they are
-    asked: a read gets its own limit, cut to what is left of `budget_s` for them all. The
+    asked: a read gets its own limit, cut to what is left of `budget_s` for them all. Only
+    the time inside the reads counts (`used_s`), none that passes between two of them. The
     first read git gives no answer for (not `answered`) is asked once more; when that
     fails too, or the budget is spent, git is silent: every later read is not known at
-    once (None), and `said` says why. `at` is `start` or `end`, for `unread`."""
+    once (None), and `said` says why. `at` is `start` or `end`, for `unread`.
 
-    def __init__(self, work_dir: str, *, budget_s: float, at: str) -> None:
+    `on_timed_out` is called once, as git goes silent, when it ran out of time: not for a
+    git that couldn't be started or that something ended, which kept no one waiting."""
+
+    def __init__(self, work_dir: str, *, budget_s: float, at: str,
+                 on_timed_out: Callable[[], None] | None = None) -> None:
         self.work_dir, self.budget_s, self.at = work_dir, budget_s, at
-        self._deadline = time.monotonic() + budget_s
+        #: How long the reads have taken, answered or not.
+        self.used_s = 0.0
+        self._on_timed_out = on_timed_out
+        self._timed_out = False
         self._asked_again = False
         #: Why git is silent, once it is: None while it answers.
         self.said: str | None = None
@@ -3776,25 +3794,35 @@ class GitReads:
         """git's answer to `git -C <work_dir> <args>`, or None once git is silent."""
         found: git.Answer | None = None
         while self.said is None:
-            left_s = self._deadline - time.monotonic()
+            left_s = self.budget_s - self.used_s
             if left_s <= 0:
-                self.said = f"its git reads used their {self.budget_s:g} seconds"
+                self.run_out(f"its git reads used their {self.budget_s:g} seconds")
                 break
+            asked_at = time.monotonic()
             found = git.run(self.work_dir, *args, timeout_s=min(wait_s, left_s),
                             extra_env=extra_env, tell_no_repo=tell_no_repo)
+            self.used_s += time.monotonic() - asked_at
             if found.answered:
                 return found
+            self._timed_out = self._timed_out or found.state == git.TIMED_OUT
             if self._asked_again:
-                self.said = found.said
+                self._go_silent(found.said)
                 break
             self._asked_again = True
         return None
 
-    def silence(self, said: str) -> None:
-        """Make git silent from here on, for a read made of several that ran out of its
-        own time between them."""
-        if self.said is None:
-            self.said = said
+    def run_out(self, said: str) -> None:
+        """Make git silent from here on for lack of time: the budget's, or that of a read
+        made of several."""
+        self._timed_out = True
+        self._go_silent(said)
+
+    def _go_silent(self, said: str) -> None:
+        if self.said is not None:
+            return
+        self.said = said
+        if self._timed_out and self._on_timed_out is not None:
+            self._on_timed_out()
 
     def leave_open(self, part: str) -> None:
         if part not in self.open:
@@ -3887,7 +3915,7 @@ def uncommitted(work_dir: str,
 
 
 def worktree_baseline(work_dir: str, reads: GitReads | None = None) -> dict[str, int]:
-    """A job's baseline, read at its first run before anything is merged: how many paths
+    """A job's baseline, read at its first run, before its pre-merge: how many paths
     its folder held uncommitted (`dirty_at_start`), or nothing outside a git worktree or
     when git gave no answer; through `reads` (the start's) when given."""
     found = uncommitted(work_dir, reads)
@@ -4152,7 +4180,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            env: Mapping[str, str] | None = None,
            at: datetime | None = None,
            limit: Mapping[str, object] | None = None,
-           result_api: Any = ..., line_api: Any = ...) -> queue_store.Job | None:
+           result_api: Any = ..., line_api: Any = ...,
+           on_git_timed_out: Callable[[], None] | None = None) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it). `limit` is the run's entry's limit
     rule: a `plan` naming another harness makes the cut-off test read that harness's
@@ -4161,7 +4190,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     `result_api` is rounds' read API at `step_result.ROUNDS_INTERFACE` (None: none), found
     as installed when left out and asked only at an end read `done`; `line_api` is its
     read API at `notice_needs.NEXT_LINE_INTERFACE`, found the same way, and no longer
-    asked for a round job, whose end notice is classed at its release."""
+    asked for a round job, whose end notice is classed at its release. `on_git_timed_out`
+    is called when the settle's git reads run out of time (`GitReads`)."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -4181,7 +4211,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     # A run git gave no answer for at its start, with no starting HEAD, asks git nothing.
     began_unread = run.get("git_unread") if isinstance(run.get("git_unread"), Mapping) \
         and run["git_unread"].get("at") == "start" else None
-    reads = (GitReads(str(run["cwd"]), budget_s=SETTLE_GIT_S, at="end")
+    reads = (GitReads(str(run["cwd"]), budget_s=SETTLE_GIT_S, at="end",
+                      on_timed_out=on_git_timed_out)
              if run.get("cwd") and not job.is_command
              and not (began_unread and not run.get("head")) else None)
     now = (where(str(run["cwd"]), reads)
@@ -4480,9 +4511,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         left_now = uncommitted(str(run["cwd"]), reads)
         if left_now is not None:
             run["uncommitted"] = {"count": left_now[0], "first": left_now[1]}
-    if "git_unread" in commits:
-        run["git_unread"] = (reads.unread() if reads is not None and reads.silent
-                             else commits["git_unread"])
+    # git may have gone silent only at the uncommitted paths, which the outcome never reads.
+    unread_now = reads.unread() if reads is not None else None
+    if unread_now is not None:
+        run["git_unread"] = unread_now
+    elif "git_unread" in commits:
+        run["git_unread"] = commits["git_unread"]
     # Read before the caps, which come first: a job at one is not re-queued. A base job
     # never is: it is built again by its own path.
     cause = (requeue.cause_of(job, str(reason), end, turn_result=turn_result,
@@ -5202,7 +5236,7 @@ def work_tree(work_dir: str, reads: GitReads | None = None) -> str | None:
         for step in steps:
             left_s = deadline - time.monotonic()
             if left_s <= 0:
-                reads.silence(f"git gave no answer in {TREE_WAIT_S:g} seconds")
+                reads.run_out(f"git gave no answer in {TREE_WAIT_S:g} seconds")
                 return None
             found = reads.ask(*quiet, *step, wait_s=left_s, extra_env=second)
             if found is None or not found.ok:
