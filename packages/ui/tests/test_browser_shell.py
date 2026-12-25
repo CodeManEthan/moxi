@@ -1,9 +1,10 @@
-"""The shell document in a browser: sign-in, the Modules page, the top line, the band of
-pages under it, shown wider than a phone and hidden at a phone's width until opened (where
-Escape, a click or a focus outside closes it again), the person's hide kept across a
-reload, panels, the contract check, a cookie with no key, the page policy, and the layout
-at 900 and 360 px, and a refusal of a key another sign-in has replaced since, which leaves
-the browser signed in.
+"""The shell document in a browser: sign-in, the Modules page, the top line (its height,
+its one edge, and each line under it showing one edge too), the band of pages under it,
+its current page in the accent and its wrap the same on every page, shown wider than a
+phone and hidden at a phone's width until opened (where Escape, a click or a focus
+outside closes it again), the person's hide kept across a reload, panels, the contract
+check, a cookie with no key, the page policy, and the layout at 900 and 360 px, and a
+refusal of a key another sign-in has replaced since, which leaves the browser signed in.
 
 Each test opens a fresh context on the module's one test shell, which serves `ui` and the
 `fixture` module (tests/conftest.py)."""
@@ -33,6 +34,11 @@ def _modules(page):
 def _row(page, name: str):
     """`name`'s row on the Modules page."""
     return _modules(page).locator(f"moxi-ui-modules .item[data-module={name}]")
+
+
+def _open_row(page, name: str) -> None:
+    """Opens `name`'s row on the Modules page with its chevron, the row's one control."""
+    _row(page, name).locator(".chev button").click()
 
 
 # Widths at which the band starts hidden on every page, and its button opens it: the
@@ -195,7 +201,7 @@ def test_the_band_opens_the_fixture_panel_in_the_same_document_and_back_returns(
     expect(panel).to_be_attached()
     # The Modules page's own link uses navigate(), with no reload either.
     panel.get_by_role("button", name="Modules").click()
-    _row(ui_page, "fixture").locator("[data-action=open]").click()
+    _open_row(ui_page, "fixture")
     _row(ui_page, "fixture").locator("[data-part=foot] a[href='/m/fixture/']").click()
     expect(panel).to_be_attached()
     assert ui_page.evaluate("window.__sameDocument") is True
@@ -497,21 +503,21 @@ def test_the_top_line_names_the_page_on_every_route(ui_shell, ui_page):
     shows("Home", "Home - Moxi", "Home")
 
 
-def test_the_shells_own_views_carry_no_title_of_their_own(ui_page):
+def test_home_carries_no_title_and_modules_and_settings_each_carry_their_one(ui_page):
     _open_home(ui_page)
     expect(_modules(ui_page).locator("moxi-ui-home .rows")).to_be_visible()
     expect(_modules(ui_page).locator("h1")).to_have_count(0)
     ui_page.goto("/m/ui/modules")
     expect(_row(ui_page, "ui")).to_be_visible()
-    expect(_modules(ui_page).locator("h1, h2")).to_have_count(0)
+    expect(_modules(ui_page).locator("h1")).to_have_text(["Modules"])
     ui_page.goto("/m/ui/settings/ui")
     view = _modules(ui_page)
     expect(view.locator("moxi-ui-settings [data-part=foot]")).to_be_visible()
-    expect(view.locator("h1, h2")).to_have_count(0)
+    expect(view.locator("h1")).to_have_text(["Settings"])
     # ui's settings link to the Modules page, and ui's row there to its settings.
     view.locator("moxi-ui-settings [data-part=foot]").get_by_role("link", name="Modules").click()
     expect(ui_page).to_have_url(re.compile(r"/m/ui/modules$"))
-    _row(ui_page, "ui").locator("[data-action=open]").click()
+    _open_row(ui_page, "ui")
     _row(ui_page, "ui").get_by_role("link", name="Settings › ui").click()
     expect(ui_page).to_have_url(re.compile(r"/m/ui/settings/ui$"))
 
@@ -660,7 +666,7 @@ def test_the_pages_run_under_the_policy_with_no_violation_or_error(ui_shell, ui_
     expect(ui_page.locator("#moxi-reads")).to_be_hidden()
     expect(_modules(ui_page).locator("moxi-ui-home moxi-fixture-row-two")).to_be_attached()
     _pick(ui_page, "ui", "modules")
-    _row(ui_page, "fixture").locator("[data-action=open]").click()
+    _open_row(ui_page, "fixture")
     _row(ui_page, "fixture").locator("[data-action=show-components]").click()
     expect(_row(ui_page, "fixture").locator(".blocks moxi-fixture-block")).to_be_attached()
     _pick(ui_page, "fixture")
@@ -763,3 +769,135 @@ def test_with_three_pages_the_band_is_one_row_under_the_top_line_with_its_groups
     assert panel.bounding_box()["y"] == pytest.approx(closed + opened["height"], abs=0.5)
     page.locator(".moxi-brand").click(trial=True)
 
+
+
+# The top line's height, its bottom edge against the border token, and the middle of each
+# part it shows, measured from the line's top.
+_TOP_LINE = """() => {
+  const top = document.querySelector(".moxi-top");
+  const style = getComputedStyle(top);
+  const probe = document.createElement("span");
+  probe.style.color = "var(--moxi-border)";
+  document.body.append(probe);
+  const border = getComputedStyle(probe).color;
+  probe.remove();
+  const box = top.getBoundingClientRect();
+  return {
+    height: box.height, border,
+    bottom: [style.borderBottomWidth, style.borderBottomStyle, style.borderBottomColor],
+    middles: [...top.children].filter((part) => part.getClientRects().length > 0).map((part) => {
+      const at = part.getBoundingClientRect();
+      return at.top + at.height / 2 - box.top;
+    }),
+  };
+}"""
+
+# Each shown line of the shell document from the top line down, with its top and bottom
+# edges' widths and where it starts and ends.
+_LINES = """() => [...document.getElementById("moxi-shell").children]
+  .filter((node) => node.getClientRects().length > 0 && getComputedStyle(node).position !== "fixed")
+  .map((node) => {
+    const style = getComputedStyle(node);
+    const box = node.getBoundingClientRect();
+    return {name: node.id || node.className, top: parseFloat(style.borderTopWidth),
+            bottom: parseFloat(style.borderBottomWidth), from: box.top, to: box.bottom};
+  })"""
+
+# The colour, weight and underline of the band's current page.
+_CURRENT = """() => {
+  const link = document.querySelector("#moxi-pages a[aria-current=page]");
+  const probe = document.createElement("span");
+  probe.style.color = "var(--moxi-accent)";
+  document.body.append(probe);
+  const accent = getComputedStyle(probe).color;
+  probe.remove();
+  const style = getComputedStyle(link);
+  const line = getComputedStyle(link, "::after");
+  return {text: link.textContent, accent, color: style.color, weight: style.fontWeight,
+          under: [line.content, line.position, line.height, line.backgroundColor]};
+}"""
+
+
+def _show_lines(page, ids) -> None:
+    """Shows each of the shell's lines named by `ids`, with words where it has none."""
+    page.evaluate("""(ids) => { for (const id of ids) {
+      const node = document.getElementById(id);
+      node.hidden = false;
+      if (!node.textContent.trim()) node.textContent = "Message";
+    } }""", ids)
+
+
+def _one_edge_each(page, what: str) -> None:
+    """Between each two shown neighbours from the top line down there is one edge: the
+    upper one's bottom edge, never also the lower one's top, and nothing between them."""
+    lines = page.evaluate(_LINES)
+    assert lines[0]["name"] == "moxi-top" and lines[0]["bottom"] == 1, (what, lines)
+    for upper, lower in zip(lines, lines[1:]):
+        assert lower["top"] == 0, (what, upper["name"], lower["name"], lines)
+        assert upper["bottom"] == 1 or upper["name"].startswith("moxi-reads"), (what, upper, lines)
+        assert lower["from"] == pytest.approx(upper["to"], abs=0.5), (what, upper, lower)
+
+
+def test_the_top_line_is_52_px_with_its_bottom_edge_and_40_px_at_a_phones_width(ui_page):
+    for width, height in ((1280, 52), (390, 40)):
+        ui_page.set_viewport_size({"width": width, "height": 800})
+        seen = ui_page.evaluate(_TOP_LINE)
+        assert seen["height"] == pytest.approx(height, abs=0.5), (width, seen)
+        assert seen["bottom"] == ["1px", "solid", seen["border"]], (width, seen)
+        # Each part is centred in the line above its edge.
+        assert all(abs(middle - (height - 1) / 2) <= 1.5 for middle in seen["middles"]), (width, seen)
+
+
+def test_the_current_page_is_in_the_accent_at_600_with_an_underline_that_moves_nothing(ui_page):
+    ui_page.set_viewport_size({"width": 1280, "height": 800})
+    band = _band(ui_page)
+    expect(band).to_be_visible()
+    before = ui_page.evaluate(_NAME_BOXES)
+    band.locator("a", has_text="Modules").click()
+    expect(band.locator("a[aria-current=page]")).to_have_text("Modules")
+    seen = ui_page.evaluate(_CURRENT)
+    assert (seen["color"], seen["weight"]) == (seen["accent"], "600"), seen
+    assert seen["under"] == ['""', "absolute", "2px", seen["accent"]], seen
+    # The name at 600 and its underline move no name of the band.
+    assert ui_page.evaluate(_NAME_BOXES)["boxes"] == before["boxes"]
+    # At a phone's width the opened band is a list: the current page in the accent at 600,
+    # with no underline.
+    ui_page.set_viewport_size({"width": 390, "height": 800})
+    _button(ui_page).click()
+    expect(band).to_be_visible()
+    seen = ui_page.evaluate(_CURRENT)
+    assert (seen["color"], seen["weight"], seen["under"][0]) == (seen["accent"], "600", "none"), seen
+
+
+def test_the_band_wraps_the_same_on_every_page(ui_page):
+    ui_page.set_viewport_size({"width": 900, "height": 800})
+    band = _band(ui_page)
+    expect(band).to_be_visible()
+    first = ui_page.evaluate(_NAME_BOXES)["boxes"]
+    assert len({box["top"] for box in first}) >= 2, "the band wraps at 900 px"
+    for name in ("Fixture", "Modules", "Home"):
+        band.locator("a", has_text=name).first.click()
+        expect(band.locator("a[aria-current=page]")).to_have_text(name)
+        assert ui_page.evaluate(_NAME_BOXES)["boxes"] == first, name
+
+
+def test_each_line_under_the_top_line_shows_one_edge_shown_or_hidden(ui_page):
+    for width in (1280, 390):
+        ui_page.set_viewport_size({"width": width, "height": 800})
+        band = _band(ui_page)
+        if width == 390:
+            _button(ui_page).click()
+        expect(band).to_be_visible()
+        _one_edge_each(ui_page, f"band shown at {width}")
+        _button(ui_page).click()
+        expect(band).to_be_hidden()
+        _one_edge_each(ui_page, f"band hidden at {width}")
+        _show_lines(ui_page, ["moxi-review"])
+        _one_edge_each(ui_page, f"review line at {width}")
+        _show_lines(ui_page, ["moxi-notice", "moxi-status", "moxi-band"])
+        _one_edge_each(ui_page, f"every line at {width}")
+        _button(ui_page).click()
+        expect(band).to_be_visible()
+        _one_edge_each(ui_page, f"every line and the band at {width}")
+        ui_page.evaluate("""() => { for (const id of ["moxi-notice", "moxi-status", "moxi-band", "moxi-review"])
+          document.getElementById(id).hidden = true; }""")
