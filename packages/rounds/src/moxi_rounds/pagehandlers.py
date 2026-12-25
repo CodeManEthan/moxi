@@ -105,6 +105,7 @@ import asyncio
 import atexit
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import json
 import logging
@@ -119,7 +120,7 @@ from typing import Any
 
 from moxi import aio, modules, times
 
-from . import board, builds, by_name, checking, corrections, folders, gitreads, index
+from . import at_once, board, builds, by_name, checking, corrections, folders, gitreads, index
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
@@ -371,6 +372,8 @@ class Board:
         #: The first reading's count, `{done, of}`, while no board has been made.
         self.reading: dict | None = None
         self.reading_at: float | None = None
+        #: Held while the count moves and is told, so it is never told going back.
+        self.counting = threading.Lock()
         #: The topic's last value, and where it is published (`_Feed` sets it).
         self.topic: dict | None = None
         self.publish: Callable[[dict], None] | None = None
@@ -398,11 +401,14 @@ class Board:
         for path in [path for path in self.queues if path not in keep]:
             self.queues.pop(path).close()
 
-    def _members(self, settings, held: list[session_work.RoundWork]) -> dict[str, set]:
+    def _members(self, settings, held: list[session_work.RoundWork],
+                 queues: dict[str, queue_file.Queue | None]) -> dict[str, set]:
         """The `(round, stage)` of each member of each queue repo's queue
-        (`lander.queue_repos`), each queue read once, only for a repo with an open build
-        in `held`, through the file this board keeps of it; the files of the other repos
-        are let go. A queue that can't be read gives none."""
+        (`lander.queue_repos`), each queue read once, in its short form, only for a repo
+        with an open build in `held`, through the file this board keeps of it
+        (`queue_file.kept` with `short`); the files of the other repos are let go. Each
+        queue read is put in `queues` by repo, for the notices. A queue that can't be
+        read, or holds a line that is no event, gives none and is None there."""
         wanted = {one.build.repo for work in held for one in work.builds}
         found: dict[str, set] = {}
         keep: set[str] = set()
@@ -414,9 +420,17 @@ class Board:
                 keep.add(path)
                 if path not in self.queues:
                     stack = contextlib.ExitStack()
-                    stack.enter_context(queue_file.kept(repo))
+                    stack.enter_context(queue_file.kept(repo, short=True))
                     self.queues[path] = stack
-                found[repo] = {one.key for one in queue_file.read(repo).queued()}
+                queues[repo] = queue_file.read(repo, short=True)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
+                _log_once(exc, "reading a queue for the session facts failed")
+                queues[repo] = None
+                continue
+            try:
+                found[repo] = {one.key for one in queues[repo].queued()}
             except UnfencedTest:
                 raise
             except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
@@ -626,10 +640,19 @@ class Board:
         return value
 
     def _read_one(self) -> None:
-        """One more open round of the first reading handled."""
-        if self.reading is not None:
-            self.reading = {**self.reading, "done": self.reading["done"] + 1}
-            self._told_reading()
+        """One more open round of the first reading handled, asked from any thread that
+        makes a part."""
+        with self.counting:
+            if self.reading is not None:
+                self.reading = {**self.reading, "done": self.reading["done"] + 1}
+                self._told_reading()
+
+    def _made_one(self, *args) -> Kept:
+        """`_made`, its round counted as read once the part is made or has failed."""
+        try:
+            return _made(*args)
+        finally:
+            self._read_one()
 
     def _told_reading(self, *, force: bool = False) -> None:
         now = self.clock()
@@ -672,8 +695,9 @@ class Board:
     # -- one gather ----------------------------------------------------------------------
 
     def _gather(self, token: Token, *, git_pass: bool) -> dict:
-        """One gather, which reads each needed round's log once while it is
-        unchanged."""
+        """One gather, inside one `needs.reading()` block: each log's index summary,
+        each round's and each project's fold, and each needed or cited round's log are
+        read once while unchanged, and let go when the gather ends."""
         with needs.reading():
             return self._gather_all(token, git_pass=git_pass)
 
@@ -700,6 +724,10 @@ class Board:
         parts: dict[str, Kept] = {}
         round_dirs: dict[str, Path] = {}
         closed_summaries = []
+        # The open rounds in the listing's order, and each part to make: its round, key
+        # and step, and where its row goes in `unreadable` should it fail.
+        order: list[str] = []
+        making: list[tuple[str, tuple, dict, int]] = []
         for project in given.found:
             if project.unreadable is not None:
                 unreadable.append(_row(project.home.project, project.unreadable))
@@ -711,31 +739,40 @@ class Board:
                 if summary.status != states.OPEN:
                     closed_summaries.append((project.home, summary))
                     continue
-                self._read_one()
                 key = token.key(project.home, summary.slug)
                 kept = self.parts.get(summary.name)
                 step = next((item.body for item in summary.of(index.STEP)), {})
+                order.append(summary.name)
                 if (kept is None or kept.key != key
                         or (git_pass and (kept.reads_git or step.get("git")))):
-                    try:
-                        kept = Kept(key, _make(summary.name, settings, on_closed,
-                                               read=by_round.get(summary.name, {})))
-                        work = session_work.of_part(kept.part)
-                    except UnfencedTest:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - one round's, shown on its row
-                        unreadable.append(_row(summary.name, exc))
-                        continue
-                    kept = dataclasses.replace(kept, reads_git=bool(
-                        step.get("git") or _open_builds(kept.part)), work=work)
+                    making.append((summary.name, key, step, len(unreadable)))
+                    continue
+                self._read_one()
                 parts[summary.name] = kept
+        # The parts are made at most `at_once.AT_MOST` at a time, so their reads of git
+        # wait together; each outcome is taken in the listing's order, as one after
+        # another would give it.
+        outcomes = at_once.each([functools.partial(
+            self._made_one, name, key, step, settings, on_closed, by_round.get(name, {}))
+            for name, key, step, _at in making])
+        failed: list[tuple[int, dict]] = []
+        for (name, _key, _step, at), outcome in zip(making, outcomes, strict=True):
+            try:
+                parts[name] = outcome.get()
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one round's, shown on its row
+                failed.append((at, _row(name, exc)))
+        for at, row in reversed(failed):
+            unreadable.insert(at, row)
+        parts = {name: parts[name] for name in order if name in parts}
         open_parts = [kept.part for kept in parts.values()]
         closed = self._strip_closed(token, closed_summaries, open_parts, on_closed)
         waited = listing.waiting(given=given, now=now, read_git=False)
         waiting = _waiting(waited)
         listed = listing.rounds(given=given, now=now, read=reading,
                                 seen={name: kept.part.seen for name, kept in parts.items()},
-                                on_closed=on_closed)
+                                on_closed=on_closed, read_step=False)
         counts = {one.name: dict(one.counts) for one in listed.rounds
                   if one.unreadable is None}
         stalls = {one.name: one.stalls for one in listed.rounds
@@ -746,7 +783,9 @@ class Board:
         # A claim in any round read moves a worker off a build of another.
         known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
         held_work = [kept.work for kept in parts.values() if kept.work is not None]
-        work = session_work.work(held_work, known, self._members(settings, held_work),
+        queues: dict[str, queue_file.Queue | None] = {}
+        work = session_work.work(held_work, known,
+                                 self._members(settings, held_work, queues),
                                  ci_times.when(now))
         rounds = []
         for name, kept in parts.items():
@@ -760,12 +799,12 @@ class Board:
                 raise
             except Exception as exc:  # noqa: BLE001 - one round's, shown on its row
                 unreadable.append(_row(name, exc))
-        ended = listing.rounds(given=given, now=now, ended=True)
+        ended = listing.rounds(given=given, now=now, ended=True, read_step=False)
         value.update(
             columns=columns, waiting=waiting, counted=_counted(waited), work=work,
             recent=board.strip([*open_parts, *(kept.part for kept in closed.values())]),
             rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
-            notices=telling.unresolved_rows(),
+            notices=_notices(queues),
             usual=_usual(given, by_round))
         self.parts = parts
         self.closed = closed
@@ -778,13 +817,18 @@ class Board:
 
     def _strip_closed(self, token: Token, summaries, open_parts, on_closed) -> dict:
         """The closed rounds the strip reads: newest log first, each while its log was
-        written at or after the oldest act of the strip found so far."""
+        written at or after the oldest act of the strip found so far. Each part's acts
+        are read once."""
         made: dict[str, Kept] = {}
-        found = list(open_parts)
+        # When each act of the parts found so far was written, newest first: each
+        # part's acts are read once, and the tenth newest is `board.tenth_act`'s.
+        times = sorted((at for part_ in open_parts for at in _act_times(part_)),
+                       reverse=True)
         newest = sorted(summaries, key=lambda pair: (
             token.stat(log.round_log(pair[1].log_dir)) or (0, 0))[1], reverse=True)
         for _home, summary in newest:
-            tenth = board.tenth_act(found)
+            tenth = (times[board.STRIP_SIZE - 1] if len(times) >= board.STRIP_SIZE
+                     else None)
             stat = token.stat(log.round_log(summary.log_dir))
             if stat is None or (tenth is not None and _when(stat) < tenth):
                 break
@@ -799,7 +843,7 @@ class Board:
                     _log_once(exc, "reading a closed round for the strip failed")
                     continue
             made[summary.name] = kept
-            found.append(kept.part)
+            times = sorted([*times, *_act_times(kept.part)], reverse=True)
         return made
 
     # -- the records ---------------------------------------------------------------------
@@ -904,6 +948,42 @@ def _register(project: str, settings) -> states.State | None:
         return states.fold(log.read(log.project_log(home.rounds_dir)))
     except (RoundsError, OSError, ValueError):
         return None
+
+
+def _act_times(part_: board.Part) -> list[str]:
+    """When each act of the round `part_` was written (`board.acts`), as the strip
+    sorts them."""
+    return [act["event"].get("at") or "" for act in board.acts(part_)]
+
+
+def _made(name: str, key: tuple, step: Mapping, settings, on_closed,
+          read: Mapping) -> Kept:
+    """An open round's part made under `key`, with its work (`session_work.of_part`)
+    and whether a git pass makes it again: its step is one git says, or it has an
+    open build. Raises what making the part raises."""
+    kept = Kept(key, _make(name, settings, on_closed, read=read))
+    work = session_work.of_part(kept.part)
+    return dataclasses.replace(kept, reads_git=bool(
+        step.get("git") or _open_builds(kept.part)), work=work)
+
+
+def _notices(queues: Mapping[str, queue_file.Queue | None]) -> list[dict]:
+    """Every repo's unresolved queue notice (`telling.unresolved_rows`), each queue read
+    once: from `queues`, as this gather's members read it, else in its short form now.
+    A queue that can't be read, or holds a line that is no event, gives none."""
+
+    def read(repo: str) -> queue_file.Queue | None:
+        if repo in queues:
+            return queues[repo]
+        try:
+            return queue_file.read(repo, short=True)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the other repos' notices stand
+            _log_once(exc, "reading a queue for its notices failed")
+            return None
+
+    return telling.unresolved_rows(read=read)
 
 
 def _make(name: str, settings, on_closed, *, read: Mapping) -> board.Part:
