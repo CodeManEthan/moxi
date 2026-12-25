@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Inside comms, the adapters' base no longer has what no adapter used: the start attempts'
+  reads of the thread or session record, the turn ledger, the owed unhandled ids and
+  registering again in place. The two record modules' `read_outcome` goes with them. What
+  comms does is unchanged.
 - Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
   `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
   A post that fails is said as before.

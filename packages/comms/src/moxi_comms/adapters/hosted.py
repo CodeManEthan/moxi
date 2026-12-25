@@ -17,8 +17,8 @@ the session only through turns' public API. What this process owns:
 
   * one registration on the daemon socket for the roster identity, and the claim socket
     it stamps into that environment;
-  * the session record, read and written through the concrete adapter's `record_read`
-    and `_record_write` hooks once the session names its id;
+  * the session record, written through the concrete adapter's `_record_write` hook
+    once the session names its id;
   * the queue, the digests and the owed ledger. Each digest is handed to turns named by
     its digest id as its `ref`;
   * the stop handler: at each Stop turns asks `on_stop`, which runs the reply check
@@ -304,10 +304,6 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     def cache_source(self) -> str | None:
         """Where this session writes its cache, when it has one."""
         return None
-
-    def record_read(self) -> tuple:
-        """Read the adapter's session record. A concrete adapter owns its record."""
-        raise NotImplementedError
 
     def _born_with_record(self) -> dict:
         """Fields fixed when the hosted session is first found."""

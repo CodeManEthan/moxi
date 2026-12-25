@@ -50,7 +50,7 @@ import time
 
 from .. import claimfile
 from .. import owed as owed_mod
-from ..claimhold import CLAIM_SOCKET_ENV, ClaimHolder
+from ..claimhold import ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
                       LauncherRequest, backoff_delays, own_work_dir)
 from ..config import ConfigError
@@ -67,17 +67,12 @@ REQUEUE = object()
 #: How long a port that doesn't answer `retry_delay` waits after a `REQUEUE`, and how long
 #: `reopen` waits after a refused or unanswered try.
 FLUSH_RETRY = 1.0
-#: How long `reregister` waits for the daemon to drop the registration it replaces.
-REREGISTER_WAIT = 5.0
 
 
 class DroppedAfterAnswer(DaemonOffline):
     """The daemon answered a register and the connection closed before the adapter took
     the binding: nothing is bound, and the supervisor registers again."""
 
-
-#: The one turn status that acks a digest, in what a port hands `TurnLedger.completed`.
-TURN_COMPLETED = "completed"
 
 #: The `kind` of an `activity` frame: `ready` at a session start, clear,
 #: compaction or resume, always with its `source`. A turn end of the agent is the
@@ -119,71 +114,6 @@ def plan_comms(comms_path, say) -> None:
     say(f"  comms      {comms_path or BARE_COMMS + ' (this environment has no moxi script)'}")
 
 
-class TurnLedger:
-    """Pending injections, keyed `turnId -> every message id of the digests in it`.
-
-    `claude-shim`'s single `awaiting_completion` string does not generalise: steering N
-    digests into one live turn yields ONE completion covering all of them, and a resumed
-    connection also sees completions for turns this adapter never injected into.
-
-    A port keys it by whatever id its CLI gives the turn or the prompt the digest went
-    into, and hands `completed` (or `end`) a dict with that `id` and a `status`, which is
-    `TURN_COMPLETED` only when the CLI's own evidence says the turn finished. Each turn
-    keeps the ids of every digest steered or started into it, not only the highest, so
-    when the turn ends the adapter knows exactly which ids it held for it.
-    """
-
-    def __init__(self):
-        self._pending: dict[str, list[str]] = {}
-
-    def on_injected(self, turn_id: str | None, message_id, ids=()) -> None:
-        """Record a digest injected into `turn_id`: its highest message id and every id
-        it carried (`ids`)."""
-        if not turn_id:
-            # An injection whose turn id could not be established is deliberately not
-            # tracked: an untracked digest is never acked, so it replays.
-            return
-        kept = self._pending.setdefault(turn_id, [])
-        for mid in (*ids, message_id):
-            if str(mid) not in kept:
-                kept.append(str(mid))
-
-    def pending(self, turn_id: str) -> str | None:
-        """The highest message id injected into `turn_id`, or None."""
-        kept = self._pending.get(turn_id)
-        return max(kept, key=int) if kept else None
-
-    def ids(self, turn_id: str) -> tuple:
-        """Every message id injected into `turn_id`, in the order they went in."""
-        return tuple(self._pending.get(turn_id, ()))
-
-    @property
-    def turns(self) -> tuple:
-        return tuple(self._pending)
-
-    def tracks(self, turn_id: str | None) -> bool:
-        return turn_id in self._pending
-
-    def end(self, turn: dict) -> tuple:
-        """A turn ended: (the message id to advance to or None, every id it carried).
-
-        The id to advance to is None for all three of: a turn nobody injected into (the
-        operator's TUI turn, whose ids are empty too), an `interrupted` turn, and a
-        `failed` turn. The last two take the safe direction -- no advance, and the
-        digest replays on the next registration."""
-        turn_id = turn.get("id")
-        if turn_id not in self._pending:
-            return None, ()
-        kept = tuple(self._pending.pop(turn_id))
-        through = max(kept, key=int) if turn.get("status") == TURN_COMPLETED else None
-        return through, kept
-
-    def completed(self, turn: dict) -> str | None:
-        """A `turn/completed` arrived. Returns the message id to advance to, or None
-        (`end`'s first half)."""
-        return self.end(turn)[0]
-
-
 #: Which harness adapter this is in its process: the first is keyed by its pid and
 #: start time alone, as a wrapper always is; a test that builds several gets suffixes.
 _HOLDERS = itertools.count()
@@ -202,9 +132,9 @@ class HarnessAdapter:
     ONE_AT_A_TIME: bool = False
     #: Say nothing when the daemon connection closes because `stop()` closed it.
     QUIET_OFFLINE_ON_STOP: bool = False
-    #: The port reports each digest's turn end itself (`release_held` with the ids its
-    #: `TurnLedger` kept), so a delivered digest's ids stay held until then. A port that
-    #: reports none has finished the digest's turn when `deliver` returns.
+    #: The port reports each digest's turn end itself (`report_turn_end` with the ids it
+    #: held), so a delivered digest's ids stay held until then. A port that reports none
+    #: has finished the digest's turn when `deliver` returns.
     HOLDS_UNTIL_TURN_ENDS: bool = False
     #: A launch into a name another session holds waits for it. A wrapper that refuses
     #: such a launch before its harness starts turns this off.
@@ -253,10 +183,6 @@ class HarnessAdapter:
         #: (`digest_batch`): a port that may have to put a digest back in the queue
         #: later (OpenCode's follow of a window /new) keeps them.
         self._batches: dict[str, list] = {}
-        #: Ids whose digest's turn ended without completing, or went into a turn the
-        #: port could not identify, and whose digests the next `turn_ended` names
-        #: `unhandled`.
-        self.unhandled_owed: list[str] = []
         #: The `turn_ended` reports of this binding the daemon refused or didn't answer,
         #: each with its own marks, the last refused last: `reopen` sends them again.
         self._owed_reports: list[dict] = []
@@ -277,11 +203,6 @@ class HarnessAdapter:
         self._supervisor_error: str | None = None
         self._running = False              # the ONE_AT_A_TIME mark
         self._threads: list = []
-        #: The start attempts' record reads (`read_for_register`, `read_for_attempt`).
-        self._attempt_no = 0
-        self._attempt: tuple | None = None        # (attempt number, read)
-        self._registered: tuple | None = None     # the read the last register reported
-        self._pinned_read: tuple | None = None    # what a re-register must report
         #: The hold each injection was made under, by the high message id it carried: a
         #: batch put back after the name was released is dropped, not requeued.
         self.marks: dict = {}
@@ -340,10 +261,6 @@ class HarnessAdapter:
         # Held in memory from construction; the file is written at `start`.
         self.claims.claim = dict(claim)
         self.claims.hold = 1
-
-    def claim_env(self) -> dict:
-        """What every process this adapter spawns carries: its claim socket."""
-        return {CLAIM_SOCKET_ENV: str(self.claims.socket_path)}
 
     def _claim_start(self) -> None:
         claimfile.sweep_dead_harness_files(self.claims.proc)
@@ -404,7 +321,6 @@ class HarnessAdapter:
                 self.held_ids = set()
                 self.digest_of = {}
                 self._opened = {}
-                self.unhandled_owed = []
                 self._owed_reports = []
                 self.in_hand.bind()
             return client.bind(name=self.agent.name, scope=self.agent.scope,
@@ -490,10 +406,10 @@ class HarnessAdapter:
         with self._lock:
             # A connection's reader marks it closed before it runs this, so an installed
             # client that is still connected is not the one closing: this is a replaced
-            # connection's close (`reregister`'s, or a declined register's) landing after
-            # a newer binding was installed, and that binding stays online. The claim is
-            # told under this lock too, as the install tells it `bound`, so a close that
-            # comes first cannot mark it offline after the install.
+            # connection's close (a declined register's) landing after a newer binding
+            # was installed, and that binding stays online. The claim is told under this
+            # lock too, as the install tells it `bound`, so a close that comes first
+            # cannot mark it offline after the install.
             if self._daemon is not None and self._daemon.connected:
                 return
             was_online = not self.offline
@@ -594,90 +510,9 @@ class HarnessAdapter:
                        **self.session_report(register=False)})
         return True
 
-    def reregister(self) -> None:
-        """Replace this registration, because what `register` reported is stale: close
-        the connection, drop the queue (its rows wait again when the binding ends, and
-        the next bind hands them), and register again, so the daemon gates the backlog
-        on what is true now. Raises what `connect_daemon` raises once the daemon has had
-        `REREGISTER_WAIT` seconds to drop the old one.
-
-        It holds `claims.register_lock` throughout, as `start` does. The old connection's
-        close, and a refused bind's, mark the claim offline while this waits for the
-        daemon, and the supervisor, which skips a turn while the lock is held, must not
-        register in that gap: its bind would refuse this one as already bound, or, refused
-        itself by the old binding, put the claim in standby under the binding this makes.
-        While the supervisor is between tries of a reconnect it holds the lock through its
-        backoff, so a `reregister` then waits for that try to end before it starts."""
-        with self.claims.register_lock:
-            with self._lock:
-                old, self._daemon = self._daemon, None
-                self.offline = True              # the close below says nothing
-            if old is not None:
-                old.close()
-            with self._lock:
-                self.held_ids.difference_update(str(p["message_id"]) for p in self.queue)
-                self.queue = []
-            deadline = time.monotonic() + REREGISTER_WAIT
-            while True:
-                try:
-                    self.connect_daemon()
-                    return
-                except DaemonError as exc:
-                    if "already bound" not in str(exc) or time.monotonic() > deadline:
-                        raise
-                    time.sleep(0.05)
-
     def tool_token_registered(self, *, served: bool) -> None:
         """The daemon answered this bind's registration of the tool token: `served`
         says whether it serves comms' tools now. A port that acts on it overrides this."""
-
-    # ------------------------------------------------------------------ start attempts
-    def record_read(self) -> tuple:
-        """The port's one read of its thread record or session file: (none | recorded |
-        unreadable, the id or None).
-
-        Kept for a port whose launch reads its record. Neither the codex nor the
-        opencode wrapper calls this, `read_for_register` or `read_for_attempt`: each
-        launch creates its own thread or session and reads no id from the record, as a
-        Claude launch starts a new session."""
-        raise NotImplementedError
-
-    def begin_attempt(self) -> None:
-        """A run of the port's start path begins."""
-        self._attempt_no += 1
-
-    def read_for_register(self) -> tuple:
-        """The read `register` reports, made for the attempt that follows it."""
-        read = self._pinned_read if self._pinned_read is not None else self.record_read()
-        self._attempt = (self._attempt_no + 1, read)
-        self._registered = read
-        return read
-
-    def held_for_register(self, outcome_recorded, session_id) -> None:
-        """`register` reported an id the adapter already holds."""
-        self._registered = (outcome_recorded, session_id)
-
-    def read_for_attempt(self) -> tuple:
-        """The current attempt's one read of the record: the one `register` made for
-        it, else a new one. When it differs from what `register` reported, the adapter
-        registers again before it acts, so the daemon gates the backlog on what is
-        true now and mail handed on the stale report is dropped, never injected."""
-        attempt, self._attempt = self._attempt, None
-        if attempt is not None and attempt[0] == self._attempt_no:
-            read = attempt[1]
-        else:
-            read = self.record_read()
-        if self._registered is not None and read != self._registered:
-            self.log.info("the record for %s changed since it registered (%s, now %s); "
-                          "registering again before anything is resumed, loaded or "
-                          "started", self.agent.qualified, self._registered[0], read[0])
-            self._pinned_read = read
-            try:
-                self.reregister()
-            finally:
-                self._pinned_read = None
-                self._attempt = None
-        return read
 
     def report_ready(self, source: str) -> None:
         """A session start, clear, compaction or resume (`source`): `ready` with that
@@ -700,24 +535,11 @@ class HarnessAdapter:
         if identity and not self.offline:
             self.notify_activity(identity)
 
-    def report_turn_start(self) -> None:
-        """A turn started, whoever started it: `activity` with no kind."""
-        self.report_refresh()
-
     # ------------------------------------------------------------------ turn ends
-    def owe_unhandled(self, ids) -> None:
-        """Ids whose digests the next `turn_ended` names `unhandled`: a digest whose
-        turn ended without completing and was not reported at once, or one that went
-        into a turn the port could not identify."""
-        with self._lock:
-            for mid in ids:
-                if str(mid) not in self.unhandled_owed:
-                    self.unhandled_owed.append(str(mid))
-
     def report_turn_end(self, handled=(), unhandled=(), *,
                         hand_in_failed: bool = False) -> None:
         """A turn of the agent ended: the ids of the digests it completed (`handled`)
-        and of those it ended without completing (`unhandled`), the owed ones included.
+        and of those it ended without completing (`unhandled`).
 
         `turn_ended` goes out with the digests that hold them on this binding, and the
         daemon acks the handled ones and puts the others' rows back to waiting. The ids
@@ -730,10 +552,7 @@ class HarnessAdapter:
         `reopen` sends it again with the same marks."""
         handled = [str(m) for m in handled]
         with self._lock:
-            owed = list(self.unhandled_owed)
-            unhandled = list(dict.fromkeys(
-                [*owed, *(str(m) for m in unhandled)]))
-            self.unhandled_owed = []
+            unhandled = list(dict.fromkeys(str(m) for m in unhandled))
             identity = self.identity
             self.held_ids.difference_update(handled)
             self.held_ids.difference_update(unhandled)
@@ -753,7 +572,7 @@ class HarnessAdapter:
             self.marks.pop(mid, None)
         if identity:
             self._send_report(identity, {"handled": sorted(acked), "unhandled": sorted(back),
-                                         "hand_in_failed": hand_in_failed and not owed},
+                                         "hand_in_failed": hand_in_failed},
                               client, binds)
         self._wake.set()
 
@@ -1134,7 +953,7 @@ class HarnessAdapter:
     # ------------------------------------------------------------------ the held ids
     def digest_ids(self, high) -> tuple:
         """Every message id of the digest whose high id is `high`, while the base's
-        `deliver` call for it runs (for the port's `TurnLedger`)."""
+        `deliver` call for it runs."""
         return self._digests.get(str(high), (str(high),))
 
     def digest_batch(self, high) -> list:
@@ -1223,6 +1042,6 @@ class HarnessAdapter:
         return {}
 
 
-__all__ = ["ACTIVITY_READY", "ACTIVITY_TURN", "FLUSH_RETRY", "REREGISTER_WAIT", "REQUEUE",
+__all__ = ["ACTIVITY_READY", "ACTIVITY_TURN", "FLUSH_RETRY", "REQUEUE",
            "SOURCE_CLEAR", "SOURCE_COMPACT", "SOURCE_RESUME", "SOURCE_STARTUP",
-           "TURN_COMPLETED", "HarnessAdapter", "TurnLedger", "launch_stamp"]
+           "HarnessAdapter", "launch_stamp"]
