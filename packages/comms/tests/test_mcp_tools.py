@@ -10,6 +10,7 @@ import inspect
 import json
 import math
 import re
+import threading
 import time
 
 import pytest
@@ -61,6 +62,11 @@ def send(tools, to, text, *, posture="none", **kw):
               "interrupt": False, "reply_to": None, "new": False, "new_name": False}
     params.update(kw)
     return call(tools, "send", **params)
+
+
+def state_of(tools, message_id) -> str:
+    got = call(tools, "history", identity=None, limit=20)
+    return {m["id"]: m["state"] for m in got.structured_content["messages"]}[message_id]
 
 
 def text_of(result) -> str:
@@ -488,6 +494,32 @@ def test_history_shows_each_messages_state(rig, planner, reviewer, tools):
     assert rows[waits]["state"] == "waiting"
     assert rows[withdrawn]["state"] == "withdrawn"
     assert "[withdrawn]" in text_of(got)
+
+
+def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools,
+                                                   monkeypatch):
+    """A send returns before the daemon routes its message. Until then nobody has had it
+    and no queue has a row for it."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, first) == "delivered", LIVE_S)
+    let_go, real = threading.Event(), rig.daemon._route
+
+    def held(msg, **kw):
+        assert let_go.wait(LIVE_S)
+        return real(msg, **kw)
+
+    monkeypatch.setattr(rig.daemon, "_route", held)
+    try:
+        unbound = send(tools, ["later-one"], "waits", new_name=True)
+        unbound = unbound.structured_content["message_id"]
+        bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
+        assert rig.daemon.books.routed_through() < int(unbound)
+        assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
+    finally:
+        let_go.set()
+    assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
+    assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
+    assert state_of(tools, first) == "delivered"
 
 
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):

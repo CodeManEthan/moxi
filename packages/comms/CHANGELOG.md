@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A session's `history` tool says `waiting` for a message the daemon hasn't routed yet.
+  For a moment after a send, longer on a busy machine, it said `delivered` before
+  anyone had the message.
 - The README says how to install comms today, from the repository's main branch with
   `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
   comms is released. Before, it gave only those, which `moxi install` refuses until then.

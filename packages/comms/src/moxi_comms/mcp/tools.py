@@ -568,13 +568,21 @@ def _dropped(db, ids) -> dict:
 
 def _waiting(db, ids) -> set:
     """The page's messages a recipient's queue still holds, waiting to be handed over,
-    and those sent into a terminal that hasn't shown them (an open hand)."""
+    those sent into a terminal that hasn't shown them (an open hand), and those the
+    daemon hasn't routed yet: a send returns before its message is routed, and until
+    then no queue has a row for it.
+
+    The routed mark is read before the queue. A message routed between the two reads
+    then counts as waiting for this one answer; the other way round it would read as
+    delivered while it waits."""
     mids = [int(i) for i in ids if str(i).isdigit()]
     if not mids:
         return set()
     marks = ", ".join("?" * len(mids))
     try:
-        waiting = {str(row[0]) for row in db.execute(
+        through = books.routed_through(db)
+        waiting = {str(mid) for mid in mids if through is None or mid > through}
+        waiting |= {str(row[0]) for row in db.execute(
             f"SELECT DISTINCT message_id FROM queue WHERE state = ? "
             f"AND message_id IN ({marks})", [books.WAITING, *mids])}
     except sqlite3.Error:
