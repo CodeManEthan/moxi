@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
+  lane, ranked after the live lanes and before the archives. A request a copy shares with
+  another lane's file is counted by that file, so a session teleported by hand counts once
+  and no account's figures move; a schema step claims every request again. An empty
+  listing of the store lets its rows go, and a copy whose folder changed has its project
+  looked up again. Reports, their `--json` (`lower_bound`) and a copy's session tab say once
+  that figures counting a copy are a lower bound, with what sessions says a copy lacks.
 - The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
   read from its own session, found by its own id over turns' ACP host and through turns'
   hook in Grok's own folder alike, and its context is the size Grok writes on each tool

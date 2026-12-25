@@ -37,8 +37,11 @@ def test_the_index_and_the_limit_windows_read_the_same_harnesses():
 
 
 def test_the_lanes_rank_in_the_list_order_and_every_archive_after_them():
+    """The live lanes rank in the list order, the cloud lane after them and every
+    archive after the cloud lane."""
     assert list(index.RANKS.values()) == list(range(len(harnesses.SESSIONS)))
-    assert index.ARCHIVE_RANK == len(harnesses.SESSIONS) == 7
+    assert index.CLOUD_RANK == len(harnesses.SESSIONS) == 7
+    assert index.ARCHIVE_RANK == index.CLOUD_RANK + 1 == 8
 
 
 def test_every_session_harness_has_an_account_home_and_a_display_name(tmp_path):
