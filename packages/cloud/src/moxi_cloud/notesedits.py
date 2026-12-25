@@ -231,10 +231,11 @@ class Clone:
             raise NotCounted(ran.line())
         return ran.ok
 
-    def branches_with(self, commit: str) -> list[str]:
-        """The clone's own branches that have `commit`, by their whole names."""
-        return self.read("for-each-ref", "--format=%(refname)", f"--contains={commit}",
-                         "refs/heads").decode("utf-8", "surrogateescape").split("\n")[:-1]
+    def branches(self) -> dict[str, str]:
+        """The clone's own branches: whole name to the commit each stands on."""
+        rows = os.fsdecode(self.read("for-each-ref", "--format=%(refname) %(objectname)",
+                                     "refs/heads")).split("\n")[:-1]
+        return dict(row.split(" ") for row in rows)
 
     def ignores_case(self) -> bool:
         return git.run(["config", "--type=bool", "--get", "core.ignorecase"],
@@ -368,6 +369,12 @@ class Clone:
         without = [f"^{tip}" for tip in self.origin_tips(base)]
         return self.read("rev-list", "--reverse", "--topo-order", "--stdin",
                          stdin_data=_lines([*tips, *without])).decode("ascii").split()
+
+    def is_from_here(self, tip: str, base: str, note: str, text: str | None) -> bool:
+        """Whether a commit up to `tip` that origin's branches don't have gave `note` that
+        text, None for no file."""
+        without = [f"^{other}" for other in self.origin_tips(base)]
+        return (note, text) in self._changes([tip, *without], f":(literal){note}")
 
     def old_tip(self, finish: Line) -> str | None:
         """The commit a finished rebase's own branch stood on, by that branch's log."""
@@ -1294,14 +1301,12 @@ class _Judge:
         return False
 
     def _stands_elsewhere(self, note: str, put: str | None) -> bool:
-        """Whether what the hand put there is in a commit that a branch HEAD isn't on has:
-        then no reset and no stash took it back, HEAD only left it."""
-        held = [self.was.head] if self.was.head else []
-        held += [line.new for line in self.look.lines if line.made_commit and line.new
-                 and self.clone.texts(line.old).get(note) != put]
-        return any(branch != self.look.branch for commit in held
-                   if self.clone.texts(commit).get(note) == put
-                   for branch in self.clone.branches_with(commit))
+        """Whether a branch HEAD isn't on has the note as the hand put it, by a commit made
+        here: then no reset and no stash took it back, HEAD only left it."""
+        return any(self.clone.texts(tip).get(note) == put
+                   and self.clone.is_from_here(tip, self.was.base, note, put)
+                   for branch, tip in self.clone.branches().items()
+                   if branch != self.look.branch)
 
     # -- a command git stands open in
 
