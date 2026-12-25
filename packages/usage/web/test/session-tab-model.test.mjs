@@ -5,6 +5,7 @@ import {
   agentLabel, agentLabels, agentsHead, cacheWord, LOWER_BOUND, lowerBound, modelWord, sessionHead, sessionModels,
   sessionsPageRoute, spanWords, tabMap, wentTo,
 } from "../src/session-tab-model.ts";
+import { COST_SERIES } from "../src/chart-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -65,14 +66,17 @@ const terms = (split, groups = []) => ({ ...report([{ ...sums(), unpriced_models
   { cache_write: 10, output: 10, cache_read: 10, fresh_input: 10 }), total: { ...sums({ cache_write: 10, output: 10,
   cache_read: 10, fresh_input: 10 }), split, saving: null } });
 
-test("went to lists the classes with a cost, dearest first, each with its share of the bar and a fixed shade", () => {
+test("went to lists the classes with a cost, dearest first, each with its share of the bar and the daily chart's shade", () => {
   const went = wentTo(terms([
     { class: "cache_read", tier: null, cost: 182.04 }, { class: "cache_write_5m", tier: null, cost: 50 },
     { class: "cache_write_1h", tier: null, cost: 41.1 }, { class: "output", tier: null, cost: 61.03 },
     { class: "input", tier: "over-200k", cost: 0.04 },
   ]));
   assert.deepEqual(went.classes.map((one) => [one.name, one.cost, one.shade]),
-    [["Cache reads", "$182.04", 3], ["Cache create", "$91.10", 1], ["Output", "$61.03", 2], ["Input", "$0.04", 4]]);
+    [["Cache reads", "$182.04", 3], ["Cache create", "$91.10", 2], ["Output", "$61.03", 1], ["Input", "$0.04", 4]]);
+  const daily = new Map(COST_SERIES.map((one) => [one.key === "input" ? "fresh_input" : one.key, one.shade]));
+  assert.deepEqual(went.classes.map((one) => one.shade), went.classes.map((one) => daily.get(one.key)),
+    "each class takes the shade Overview's daily chart gives it");
   assert.ok(Math.abs(went.classes.reduce((sum, one) => sum + one.share, 0) - 1) < 1e-9);
   assert.equal(went.classes[3].tiers?.startsWith("$0.04 at "), true);
   assert.equal(went.harness, null);

@@ -126,6 +126,14 @@ export function unpricedLine(models: Report<ModelRow> | null, daily: DayRow[] | 
     + `count as $0${tail}.`;
 }
 
+/** The unpriced notice's summary over `unpricedLine`'s sentence, its cause: `m-x has no
+ * price`, or `3 models have no price`. Null with no unpriced model. */
+export function unpricedSummary(models: Report<ModelRow> | null): string | null {
+  const names = models?.unpriced_models ?? [];
+  if (names.length === 0) return null;
+  return names.length === 1 ? `${names[0]} has no price` : `${names.length} models have no price`;
+}
+
 /** Where a rate came from: `shipped table, Oct 30`, `price snapshot, Oct 28`, `your row`,
  * with the rule that matched it when that is not the id itself, and the prices a
  * provider's defaults or your row gave. */
