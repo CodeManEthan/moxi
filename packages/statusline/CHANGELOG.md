@@ -11,7 +11,6 @@
   first preview as a read out from when the page is placed until it is drawn, so a test's
   press never lands on an empty Preview.
 
-- A test pins the sample line's cyan to the first chart colour.
 ## 0.1.3 (2026-12-24)
 
 - Detection makes its throwaway repository through the core's git call (`moxi.git`). A
