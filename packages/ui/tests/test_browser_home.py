@@ -30,8 +30,8 @@ from fixture_kit import CHECK_FIX as FIX
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
-# The doctor runs `moxi doctor --json` in a child; give it longer than a click.
-DOCTOR_MS = 30_000
+# The doctor runs `moxi doctor --json` in a child; a slow machine takes over 30 s for it.
+DOCTOR_MS = 60_000
 
 SENTENCE = "Nothing needs you."
 # A clock time as Health words it, by the clock on the shell's root (`ui_times`).
@@ -598,6 +598,7 @@ def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_tim
     assert page.evaluate("navigator.clipboard.readText()") == FAIL["fix"]
 
 
+@pytest.mark.timeout(210, method="thread")    # two runs of the doctor
 def test_a_failing_check_of_a_real_run_shows_on_health_and_check_again_runs_the_doctor(
         ui_shells, ui_contexts, fixture_site):
     shell = ui_shells(site=[fixture_site], checks=True)
@@ -675,6 +676,7 @@ _SHOW = """(hidden) => {
 }"""
 
 
+@pytest.mark.timeout(150, method="thread")    # one run of the doctor
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
         ui_shells, ui_contexts, ui_times, fixture_site):
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
