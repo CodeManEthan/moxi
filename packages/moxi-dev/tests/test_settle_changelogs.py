@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from test_release import (add_line, commit, edit, git, landing, on_main,  # noqa: F401 -- fixtures
-                          placed, release_alpha_with_bump, ws)
+                          placed, release_alpha, release_alpha_with_bump, ws)
 
 from moxi_dev import cli, settle_changelogs
 
@@ -203,6 +203,56 @@ def test_two_entries_of_one_text_reworded_lose_neither_wording(ws, landing, monk
     assert code == 0
     assert text == ("# Changelog\n\n## Unreleased\n\n- told last\n\n"
                     + RELEASED.replace("- landed\n", TWO + "- told first\n"))
+    assert placed(ws, target, target) == []
+
+
+@pytest.mark.parametrize(("release", "build", "unreleased", "released"), [
+    pytest.param("- b\n", "- b\n- a\n- a\n", "- a\n- a\n", "- b\n",
+                 id="a second copy, the target has none"),
+    pytest.param("- a\n- b\n", "- b\n- a\n- a\n", "- a\n", "- a\n- b\n",
+                 id="a second copy, the target has one"),
+    pytest.param("- b\n", "- b\n- a\n", "- a\n", "- b\n",
+                 id="moved, the target has none"),
+    pytest.param("- a\n- b\n- a\n", "- b\n- a\n", "", "- a\n- b\n- a\n",
+                 id="moved, the target has two"),
+])
+def test_an_entry_is_moved_only_while_the_target_holds_it(ws, landing, monkeypatch, release,
+                                                          build, unreleased, released):
+    edit(ws / LOG, "- landed\n", "- a\n- b\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+
+    def reword_and_release(root):
+        edit(root / LOG, "- a\n- b\n", release)
+        release_alpha_with_bump(root)
+
+    target = on_main(ws, reword_and_release)
+    edit(ws / LOG, "- a\n- b\n", build)
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == ("# Changelog\n\n## Unreleased\n\n" + unreleased + "\n" * bool(unreleased)
+                    + RELEASED.replace("- landed\n", released))
+    assert placed(ws, target, target) == []
+
+
+def test_an_entry_copied_up_from_a_version_that_keeps_it_is_unreleased(ws, landing,
+                                                                       monkeypatch):
+    # The build's own diff can show the version's heading as what moved, with the kept
+    # entry put in under it.
+    old = "## 0.2.0 (2026-01-01)\n\n"
+    edit(ws / LOG, "- landed\n\n", "")
+    edit(ws / LOG, old + "- The first release.\n", old + "- moved\n- copied\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+
+    target = on_main(ws, release_alpha)
+    edit(ws / LOG, old + "- moved\n- copied\n", "- moved\n- copied\n\n" + old + "- copied\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == ("# Changelog\n\n## Unreleased\n\n- moved\n- copied\n\n"
+                    "## 0.2.1 (2026-02-01)\n\n- next\n\n" + old + "- copied\n")
     assert placed(ws, target, target) == []
 
 

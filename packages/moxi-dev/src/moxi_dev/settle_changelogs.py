@@ -17,15 +17,18 @@ CHANGELOG that dates a version at the target which it doesn't at the merge-base 
    (`release._hunks`). Where entries were taken out and others put in, the last ones put in
    reword the last ones taken out, in order; any more put in are added and any more taken
    out are gone. With nothing taken out there, an entry is added, also when an older one
-   has the same text. An entry is a line at the margin that starts a list item, or that
-   follows a blank line or a heading, with every line up to the next one.
+   has the same text. An entry under one `##` heading is never read as one under another.
+   An entry is a line at the margin that starts a list item, or that follows a blank line
+   or a heading, with every line up to the next one.
 2. In the target's file each reworded entry is reworded and each one gone is taken out,
    under whichever heading they stand there. One the build moved stays where the target has
    it, unless the build moved it up from under a version: then it is taken out there and
-   added. A rewording of an entry the target has reworded or dropped is told as an added
-   one. What else the build changes in the file, a line it adds under a version among it,
-   is merged into that by git's own union merge. With nothing else changed, every other
-   byte is the target's, so a line the release dropped doesn't come back.
+   added. Of one text the build takes out and puts in again, as many are moved as the target
+   still holds, and any more put in under `## Unreleased` are added. A rewording of an entry
+   the target has reworded or dropped is told as an added one. What else the build changes
+   in the file, a line it adds under a version among it, is merged into that by git's own
+   union merge. With nothing else changed, every other byte is the target's, so a line the
+   release dropped doesn't come back.
 3. The added entries go to the top of `## Unreleased` there, in the build's order, each under
    its own `###` heading where it had one.
 
@@ -62,26 +65,29 @@ class Entry:
     text: str       # its lines, with no blank line at either end
     lines: range    # which lines of the file it takes, from 0
     heading: bool = False   # a `##` or `###` heading, `text` the line itself
+    section: str = ""       # the `##` heading it stands under, or "" above every one
 
 
 def _entries(text: str) -> list[Entry]:
     """The headings and entries of a CHANGELOG, in order."""
     found: list[Entry] = []
     lines = text.splitlines()
-    group, before, fence, first = "", "", False, None
+    section, group, before, fence, first = "", "", "", False, None
 
     def close(end: int) -> None:
         if first is not None:
             while not lines[end - 1].strip():
                 end -= 1
-            found.append(Entry(group, "\n".join(lines[first:end]), range(first, end)))
+            found.append(Entry(group, "\n".join(lines[first:end]), range(first, end),
+                               section=section))
 
     for number, line in enumerate(lines):
         if not fence and line.startswith(("## ", "### ")):
             close(number)
             first, group = None, line.rstrip() if line.startswith("### ") else ""
+            section = section if group else line.rstrip()
             found.append(Entry(group, line.rstrip(), range(number, number + 1),
-                               heading=True))
+                               heading=True, section=section))
         elif not fence and line.strip() and not line[0].isspace() and (
                 _BULLET.match(line) or not before.strip() or before.startswith("#")
                 or first is None):
@@ -114,8 +120,8 @@ def _split(text: str) -> tuple[list[str], list[str], list[str]] | None:
 
 def _one_a_line(entries: list[Entry]) -> str:
     """`entries` as a text with one line for each, so a diff of two such texts compares
-    whole entries."""
-    return "".join(json.dumps(one.text) + "\n" for one in entries)
+    whole entries, each only with those of its own section."""
+    return "".join(json.dumps([one.section, one.text]) + "\n" for one in entries)
 
 
 def changes(git, before: list[Entry], after: list[Entry]
@@ -226,6 +232,13 @@ def settled(git, fork: str, target: str, tip: str) -> str | None:
     raised = (moved & {one.text for one in added if one.lines.start in new_place}
               & {one.text for one in gone if one.lines.start not in old_place})
     stays = moved - raised
+    # The target's copies stand for as many as the build moved; any more it put in are new.
+    more = []
+    for text in stays:
+        puts = [one for one in added if one.text == text]
+        held = min(sum(one.text == text for one in gone), len(found.get(text, ())))
+        above = [one for one in puts if one.lines.start in new_place]
+        more += above[:max(0, len(puts) - held)]
     # One put in under a version is the build's own mistake, and git's to merge.
     added = [one for one in added if one.text in stays or one.lines.start in new_place]
     if not (gone or added or lifted or kept):
@@ -241,7 +254,7 @@ def settled(git, fork: str, target: str, tip: str) -> str | None:
                              for _old, new, at in kept)]) if out or kept else target
     if _filled(tip_left) != _filled(fork_left):
         merged = _merge(git, _DRIVERS["union"], merged, fork_left, tip_left)
-    lifted += [one for one in added if one.text not in stays]
+    lifted += [one for one in added if one.text not in stays or one in more]
     if merged is None or not lifted:
         return merged
     return _with(merged, sorted(lifted, key=lambda one: one.lines.start))

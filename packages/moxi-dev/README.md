@@ -511,7 +511,8 @@ dates a version on the target that it didn't where the build began:
 - an entry the build reworded or took out is reworded or taken out where the target has
   it. An entry put exactly where another was taken out is that one reworded. Where the
   target has reworded the same entry, its wording stays there and the build's goes under
-  `## Unreleased`;
+  `## Unreleased`. An entry the build only moved stays where the target has it, and goes
+  under `## Unreleased` where the target no longer holds it;
 - everything else stays as the target has it, so a line the release dropped doesn't come
   back; any other change the build made to the file is merged in as git merges it.
 
