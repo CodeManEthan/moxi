@@ -251,20 +251,49 @@ def test_a_launch_notes_gives_no_notes_dir_has_none(conn, monkeypatch):
 # -- two seats, one file name --------------------------------------------------------------
 
 
-def test_a_name_two_seats_can_hold_is_the_seats_whose_whole_name_it_is(conn):
+def both_seats_looked(conn, *, lead_2_launched: bool):
+    """What seat `lead`, launched, and seat `lead-2`, launched or started by hand, find at
+    a turn's end."""
     launched(conn, "r1", session_id=FIRST, name="lead")
-    launched(conn, "r2", session_id=SECOND, name="lead-2")
-    lead_own = write("lead", ago_s=100)
+    if lead_2_launched:
+        launched(conn, "r2", session_id=SECOND, name="lead-2")
+        turn = stamped("turn", SECOND, "r2")
+    else:
+        heard(by_hand("ready", SECOND, "lead-2", source="startup"), ago_s=1000)
+        turn = by_hand("turn", SECOND, "lead-2")
+    return looked(stamped("turn", FIRST, "r1")), looked(turn)
+
+
+@pytest.mark.parametrize("lead_2_launched", [True, False])
+def test_a_counted_name_without_the_plain_one_is_the_counted_seats(conn, lead_2_launched):
+    lead_before = write("lead", ago_s=200, date="2026-10-28")
     shared = write("lead-2", ago_s=10)
     assert shared.name == handoffs.file_name("lead", DAY, 2)
-    assert looked(stamped("turn", SECOND, "r2")) == shared
-    assert looked(stamped("turn", FIRST, "r1")) == lead_own
+    assert both_seats_looked(conn, lead_2_launched=lead_2_launched) == (lead_before, shared)
 
 
-def test_a_counted_name_is_the_seats_own_when_no_launch_has_the_other_name(conn):
-    launched(conn)
-    write(count=1, ago_s=100)
-    second = write(count=2, ago_s=10)
+@pytest.mark.parametrize("known_by", ["launch", "taken"])
+def test_a_counted_name_beside_the_plain_one_is_neithers_when_both_are_seats(
+        conn, tmp_path, known_by):
+    lead_own = write("lead", ago_s=100)
+    lead_2_before = write("lead-2", ago_s=200, date="2026-10-28")
+    write("lead-2", ago_s=10)
+    if known_by == "taken":
+        store.add_pick(conn, str(tmp_path / "2026-10-01-lead-2.md"), "lead-2", "taken")
+    assert both_seats_looked(conn, lead_2_launched=known_by == "launch") \
+        == (lead_own, lead_2_before)
+
+
+def test_a_counted_name_beside_the_plain_one_is_the_plain_seats_when_only_it_is_known(conn):
+    write("lead", ago_s=100)
+    second = write("lead", 2, ago_s=10)
+    assert both_seats_looked(conn, lead_2_launched=False) == (second, None)
+
+
+def test_a_numbered_seats_own_second_handoff_is_its_own(conn):
+    launched(conn, name="lead-2")
+    write("lead-2", ago_s=100)
+    second = write("lead-2", 2, ago_s=10)
     assert looked(stamped("turn")) == second
 
 

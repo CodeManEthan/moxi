@@ -27,9 +27,13 @@ The rule is ambiguous for a key that itself ends in `-<n>`: `2026-10-29-lead-2.m
 seat `lead`'s second handoff of that day and seat `lead-2`'s first. A seat reads names
 for its own key (`parse`), so seats `lead` and `lead-2` each take that file as their own
 waiting handoff, and `lead`'s other-seat lines leave it out even on a date with no
-`2026-10-29-lead.md`. Only a read without a key uses the same-date test above. Where one
-seat has to own the file (`listen_handoff.describe`), `lead` leaves it to `lead-2` when the
-launch log holds a launch of `lead-2` (`names_another_seat`).
+`2026-10-29-lead.md`. Only a read without a key uses the same-date test above.
+
+Where one seat has to have written the file (`listen_handoff.describe`), `is_own` settles
+whose it is. A count is only added when the day's plain name is taken, so with no
+`2026-10-29-lead.md` in the folder the file is `lead-2`'s. With that name there it is
+`lead`'s, unless `lead-2` is known as a seat, by a launch or a picked handoff in the launch
+log: then either can have written it, and it counts for neither.
 
 **Other seats' handoffs.** A seat's start also lists the handoffs other keys have waiting
 in its folder (`others`), newest first, at most `OTHERS_SHOWN` lines, then how many more.
@@ -87,6 +91,8 @@ def comms_name_env() -> str | None:
 #: What a key may be: it is part of a file name.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _DATE = r"(\d{4}-\d{2}-\d{2})"
+#: A key and the count after it.
+_COUNTED = re.compile(r"(.+)-([2-9]|[1-9]\d+)")
 #: How much of a handoff is read for its line about the session, in bytes.
 ABOUT_READ_BYTES = 64 * 1024
 #: A line about the session: the marks before it, the bold marks closed before its colon,
@@ -435,11 +441,30 @@ def _unmarked(match: re.Match[str]) -> str:
     return text.rstrip().removesuffix(bold)
 
 
-def names_another_seat(conn, found: Handoff, key: str) -> bool:
-    """Whether the file name of `found`, a handoff of `key`, is also the first handoff of
-    a seat `<key>-<count>` that has a launch in the launch log `conn` (None: never made)."""
-    return (conn is not None and found.count > 1
-            and _newest_launch(conn, f"{key}-{found.count}") is not None)
+def is_own(conn, found: Handoff, key: str) -> bool:
+    """Whether `found`, a file named for `key`, counts as written by the seat `key`.
+
+    Only a name that ends in a count can be two seats'. `<date>-lead-2.md` counts for
+    `lead-2` when its folder has no `<date>-lead.md`. When it has one, the file counts for
+    `lead` as long as the launch log `conn` (None: never made) knows no seat `lead-2`, and
+    for neither seat once it does."""
+    whole = key if found.count == 1 else f"{key}-{found.count}"
+    counted = _COUNTED.fullmatch(whole)
+    if counted is None:
+        return True
+    plain = counted.group(1)
+    if not (found.path.parent / file_name(plain, found.date)).is_file():
+        return key == whole
+    return key == plain and not _is_known_seat(conn, whole)
+
+
+def _is_known_seat(conn, key: str) -> bool:
+    """Whether the launch log `conn` (None: never made) holds a launch of `key` or a
+    handoff picked under it."""
+    from . import store
+
+    return conn is not None and (_newest_launch(conn, key) is not None
+                                 or bool(store.picked(conn, key)))
 
 
 def is_picked(conn, found: Handoff, key: str) -> bool:
@@ -525,7 +550,7 @@ def keyed(where: str | Path) -> list[tuple[str, Handoff]]:
             continue
         date, rest = match.group(1), match.group(2)
         key, count = rest, 1
-        counted = re.fullmatch(r"(.+)-([2-9]|[1-9]\d+)", rest)
+        counted = _COUNTED.fullmatch(rest)
         if counted is not None and f"{date}-{counted.group(1)}.md" in names:
             key, count = counted.group(1), int(counted.group(2))
         if _KEY.fullmatch(key):
@@ -839,11 +864,11 @@ __all__ = [
     "handoff_dir_of_key",
     "handoff_dir_of_row",
     "handoffs",
+    "is_own",
     "is_picked",
     "key_of_env",
     "key_of_row",
     "keyed",
-    "names_another_seat",
     "newest_launch",
     "notes_home",
     "other_lines",

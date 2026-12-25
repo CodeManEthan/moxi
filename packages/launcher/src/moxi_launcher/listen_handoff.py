@@ -71,9 +71,10 @@ holds the text.
   headless launch, a fork, a launch whose key is only its project's, which many sessions
   share, and a session started from inside the launched one: this endpoint has to hold the
   launch already. It never claims one.
-- **Which file.** The seat's newest handoff, passing over one whose name is another seat's
-  too (`handoffs.names_another_seat`): with a launch of `lead-2` in the launch log,
-  `<date>-lead-2.md` is that seat's first handoff and not `lead`'s second.
+- **Which file.** The seat's newest handoff, passing over one another seat can have written
+  under the same name (`handoffs.is_own`): `<date>-lead-2.md` is seat `lead`'s second of the
+  day or seat `lead-2`'s first, and where either can have written it, it gives neither a
+  line.
 - **Whether this session wrote it.** The file was last written after the session began, and
   no pick names it. A launched session began when its launch first knew its id
   (`store.seen_at`), or when this endpoint last heard a return to the id, whichever is
@@ -288,7 +289,7 @@ def _new_handoff(event, session: Session) -> handoffs.Handoff | None:
         if not newer or _looked_at.get(session) == newer:
             return None
         newest = next(((found, written_ns) for found, written_ns in named
-                       if not handoffs.names_another_seat(conn, found, key)), None)
+                       if handoffs.is_own(conn, found, key)), None)
         wrote = (newest is not None and (str(newest[0].path), newest[1]) in newer
                  and not handoffs.is_picked(conn, newest[0], key))
         _looked_at[session] = newer
