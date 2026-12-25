@@ -589,15 +589,15 @@ _LINES = """(node) => {
 
 def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
         full_panel, make_endpoint, ui_contexts, ui_times):
-    folders = {SID: "parser", SID2: "billing-export", SID3: "kestrel-web", SID4: "quiet"}
-    made = {make_endpoint(harness(f"/srv/work/{folder}"), session_id=sid)[0]: folder
-            for sid, folder in folders.items()}
+    segments = {SID: "parser", SID2: "billing-export", SID3: "kestrel-web", SID4: "quiet"}
+    made = {make_endpoint(harness(f"/srv/work/{segment}"), session_id=sid)[0]: segment
+            for sid, segment in segments.items()}
     full_panel.listed({key_of(ep) for ep in made})
     page, root = open_panel(full_panel, ui_contexts, times=ui_times, viewport={"width": 1280, "height": 900})
-    for ep, folder in made.items():
+    for ep, segment in made.items():
         name = cell(row(root, key_of(ep)), "session")
-        expect(name).to_have_text(started(folder, ui_times))
-        assert name.evaluate(_LINES) == 1, folder
+        expect(name).to_have_text(started(segment, ui_times))
+        assert name.evaluate(_LINES) == 1, segment
     # Where a name has to wrap, its time still stands on one line.
     page.set_viewport_size({"width": 780, "height": 900})
     whole = root.locator(".c-session .time")
