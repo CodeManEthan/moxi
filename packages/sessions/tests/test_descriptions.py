@@ -231,6 +231,14 @@ def test_a_line_made_longer_by_its_redaction_is_cut_again(no_secrets):
     assert len(lines()[KEY]) <= 120 and short not in lines()[KEY]
 
 
+def test_a_line_its_redaction_leaves_nothing_to_show_of_is_left_out(no_secrets):
+    word = "https://bob:" + "hb2hQ7xK9" + "@example.com/" + "a" * 86
+    assert len(word) == 120 and descriptions.save_description(*KEY, word)
+    descriptions.save_description(*OTHER, SENTENCE)
+    no_secrets()
+    assert lines(KEY, OTHER) == {OTHER: SENTENCE}
+
+
 @pytest.mark.parametrize("how", ["broken", "sets", "call"])
 def test_with_secrets_that_cannot_redact_nothing_is_kept_or_shown(monkeypatch, logged, how):
     assert descriptions.save_description(*KEY, SENTENCE)

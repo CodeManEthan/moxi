@@ -143,7 +143,8 @@ def descriptions(keys: Iterable[tuple[str, str]], *,
         redactor = view.redactor()
         lines = {}
         for key, line in held.items():
-            lines[key] = _cut(redacted(line, redactor))
+            if shown := _cut(redacted(line, redactor)):
+                lines[key] = shown
             if time.monotonic() >= deadline:
                 return {}
         return lines
