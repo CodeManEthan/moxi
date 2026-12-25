@@ -1036,11 +1036,11 @@ such a text plain if that field is ever dropped — in that case files named in 
 would be attached again until the host is fixed, while a leading `/` stays plain. The
 text itself is not changed, and the endpoint keeps it as sent. On a session with no
 window this includes text sent through turns' interface, or its `/api/send`, `/api/next`
-and `/api/interrupt`: it no longer runs a command or skill or attaches a file there,
-though the agent can still use a skill or read a file the text names. Text sent from
-comms' page reaches such a session inside comms' own frame, so a slash in it never ran
-a command there; a file named in it was attached before, and no longer is. No page sends
-text straight to such a session. In a window nothing changes. At each turn's end the
+and `/api/interrupt`: it runs no command or skill and attaches no file there, though the
+agent can still use a skill or read a file the text names. Text sent from comms' page
+reaches such a session inside comms' own frame, so a slash in it runs no command there
+either, and a file named in it isn't attached. No page sends text straight to such a
+session. At each turn's end the
 host checks Claude Code's transcript for the mark the field leaves: a row without it
 warns once a session, in the host's log and the session's trouble line, and
 `moxi doctor turns` shows the last version that left the mark, or `not seen yet` when
