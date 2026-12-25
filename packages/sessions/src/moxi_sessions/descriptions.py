@@ -10,8 +10,9 @@ holds the line as such.
 1. each run of line breaks, tabs and spaces becomes one space, and control, format and
    surrogate characters go, so a credential they split is whole again;
 2. secrets redacts it with the sets `moxi sessions read` uses (`view.redactor`). With no
-   secrets module here the line stays as it is. With one that can't redact there is no
-   line (`Unredacted`);
+   secrets module here the line stays as it is. With one that can't redact, or whose
+   answer holds its placeholder for a text it couldn't scan, there is no line
+   (`Unredacted`);
 3. it is cut at `LINE_MAX_CHARS` characters, the `…` that ends a cut line included.
 
 **The cut** falls between two words, or beside a wide character (Chinese, Japanese and
@@ -28,9 +29,10 @@ only by what follows it.
 
 A save replaces the session's line, and the same line again writes nothing. Lines are
 redacted again as they are read, so one kept before secrets was installed, or before its
-sets knew a kind of credential, comes out redacted. Neither call raises for a store that
-is missing, held by another process, written by a newer sessions or broken: a save answers
-False with one log line, which never holds the text, and a read answers `{}`.
+sets knew a kind of credential, comes out redacted. A line secrets can't redact is not
+kept, so an earlier one stays, and is left out of a read. Neither call raises for a store
+that is missing, held by another process, written by a newer sessions or broken: a save
+answers False with one log line, which never holds the text, and a read answers `{}`.
 
 A read answers `{}` as well while sessions' config names a cut list, or can't be read: a
 session that reads the past up to a moment gets no line written after it.
@@ -143,12 +145,17 @@ def descriptions(keys: Iterable[tuple[str, str]], *,
         redactor = view.redactor()
         lines = {}
         for key, line in held.items():
-            if shown := _cut(redacted(line, redactor)):
+            try:
+                shown = _cut(redacted(line, redactor))
+            except Unredacted as exc:
+                _log.debug("no description of %s session %r: %s", *key, exc)
+                shown = ""
+            if shown:
                 lines[key] = shown
             if time.monotonic() >= deadline:
                 return {}
         return lines
-    except (Unredacted, ConfigError, store.StoreError, sqlite3.Error, OSError,
+    except (ConfigError, store.StoreError, sqlite3.Error, OSError,
             UnicodeError) as exc:
         _log.debug("no session descriptions: %s", exc)
         return {}
@@ -198,16 +205,20 @@ def cleaned(text: str) -> str:
 
 def redacted(line: str, redactor: view.Redactor) -> str:
     """`line` redacted, all but the `…` at its end, or as it is where no secrets module is
-    installed. Raises `Unredacted` when there is one that can't redact."""
+    installed. Raises `Unredacted` when there is one that can't redact, or that couldn't
+    scan the line."""
     if redactor.redact is None:
         if redactor.installed:
             raise Unredacted("the secrets module can't redact")
         return line
     body = line.removesuffix(CUT_MARK)
     try:
-        return redactor.redact(body) + line[len(body):]
+        done = redactor.redact(body)
     except Exception as exc:  # noqa: BLE001 - its words may hold the text
         raise Unredacted(f"the redaction failed ({type(exc).__name__})") from None
+    if view.UNSCANNED in done:
+        raise Unredacted("the secrets module couldn't scan it")
+    return done + line[len(body):]
 
 
 def _cut(line: str) -> str:

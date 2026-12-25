@@ -624,8 +624,9 @@ may be newer than the moment the list was cut for. Neither call raises for any o
 
 **Redaction.** With secrets installed, a line passes through the sets `moxi sessions read`
 uses before it is kept, and again each time it is given, so one kept before secrets was
-installed comes out redacted. While secrets is installed and can't redact, nothing is kept
-and nothing is given. Without secrets a line is kept as written.
+installed comes out redacted. A line secrets can't redact, or can't scan in its time, is
+not kept, so an earlier one stays, and isn't given. Without secrets a line is kept as
+written.
 
 The store is `descriptions.db` in sessions' state folder, private to your account, and
 made by the first line kept. Nothing rebuilds it, so `moxi uninstall sessions --purge` is

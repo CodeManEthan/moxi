@@ -68,6 +68,8 @@ TEXT_MAX = 65536
 SETS = ("credentials", "broad")
 #: The secrets interface the read asks for.
 SECRETS_INTERFACE = 1
+#: The placeholder secrets gives a text it could not scan.
+UNSCANNED = "[REDACTED:unscanned]"
 
 #: A function from text to its redacted text.
 Redact = Callable[[str], str]

@@ -38,8 +38,13 @@ def no_secrets(monkeypatch):
     return lambda: monkeypatch.setattr(modules, "load", real)
 
 
+#: The ways `broken_secrets` breaks it.
+CANNOT_REDACT = ["broken", "sets", "call", "unscanned", "part"]
+
+
 def broken_secrets(monkeypatch, how: str) -> None:
-    """A secrets module that is installed and can't redact."""
+    """A secrets module that is installed and can't redact: it is `broken`, its `sets` or
+    a `call` fail, or it left the text `unscanned`, in whole or in `part`."""
     real = modules.load
 
     def load(name, **kw):
@@ -52,11 +57,30 @@ def broken_secrets(monkeypatch, how: str) -> None:
     class Api:
         @staticmethod
         def redact(text, sets):
+            if text and how in ("unscanned", "part"):
+                return view.UNSCANNED if how == "unscanned" else f"and {view.UNSCANNED} too"
             if text or how == "sets":
                 raise RuntimeError(f"can't read {text}")
             return text
 
     monkeypatch.setattr(modules, "load", load)
+
+
+@pytest.fixture
+def fallback_worker(monkeypatch):
+    """The function it gives puts secrets on its fallback engine, with `code` as the
+    engine's worker."""
+    from moxi_secrets import engine, fallback
+
+    def use(code: str) -> None:
+        monkeypatch.setitem(sys.modules, "re2", None)
+        engine.reset()
+        fallback.shutdown()
+        monkeypatch.setattr(fallback, "command", lambda: [sys.executable, "-c", code])
+
+    yield use
+    fallback.shutdown()
+    engine.reset()
 
 
 # --- the line -------------------------------------------------------------------------------
@@ -114,7 +138,7 @@ def test_a_cut_without_secrets_never_leaves_part_of_a_credential(no_secrets, bef
     assert TOKEN in line or "ghp_" not in line
 
 
-@pytest.mark.parametrize("how", ["broken", "sets", "call"])
+@pytest.mark.parametrize("how", CANNOT_REDACT)
 def test_with_secrets_that_cannot_redact_there_is_no_line(monkeypatch, how):
     broken_secrets(monkeypatch, how)
     with pytest.raises(descriptions.Unredacted) as caught:
@@ -239,10 +263,34 @@ def test_a_line_its_redaction_leaves_nothing_to_show_of_is_left_out(no_secrets):
     assert lines(KEY, OTHER) == {OTHER: SENTENCE}
 
 
-@pytest.mark.parametrize("how", ["broken", "sets", "call"])
+@pytest.mark.parametrize("how", CANNOT_REDACT)
 def test_with_secrets_that_cannot_redact_nothing_is_kept_or_shown(monkeypatch, logged, how):
     assert descriptions.save_description(*KEY, SENTENCE)
     broken_secrets(monkeypatch, how)
+    assert lines() == {}
+    logged.clear()
+    assert descriptions.save_description(*KEY, "Quite another checkout.") is False
+    assert len(logged) == 1 and "checkout" not in logged[0]
+    assert raw("SELECT line FROM descriptions") == [(SENTENCE,)]
+
+
+def test_a_line_secrets_cannot_scan_is_left_out_and_the_others_are_given(monkeypatch):
+    descriptions.save_description(*KEY, SENTENCE)
+    descriptions.save_description(*OTHER, "Another session.")
+    real = view.redactor()
+
+    def redact(text):
+        return view.UNSCANNED if text == SENTENCE else real.redact(text)
+
+    monkeypatch.setattr(view, "redactor", lambda: view.Redactor(redact))
+    assert lines(KEY, OTHER) == {OTHER: "Another session."}
+
+
+def test_the_fallback_engines_worker_that_exits_costs_no_line(fallback_worker, logged):
+    """secrets' own answer, not one a test made up."""
+    descriptions.save_description(*KEY, SENTENCE)
+    fallback_worker("raise SystemExit(1)")
+    assert view.redactor().redact(f"used {TOKEN}") == view.UNSCANNED
     assert lines() == {}
     logged.clear()
     assert descriptions.save_description(*KEY, "Quite another checkout.") is False
