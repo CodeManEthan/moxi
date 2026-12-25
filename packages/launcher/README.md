@@ -4946,7 +4946,9 @@ behind it. The cache, the latest message and what a session waits on are read by
 server apart from them, in a pass over the 24 newest running sessions every 15 seconds and
 whenever a session starts, ends or changes its id: the cache from cache's own reading of the
 transcript, the message from the transcript's newest turn, read again only when the
-transcript changed. A read that takes longer than 8 seconds is left for the next pass,
+transcript changed. The message is read for every tool whose transcripts sessions reads:
+Claude Code, Codex, OpenCode and Pi, and Grok Build, Muse Code and Antigravity, which have
+no cache to read and are found where sessions itself looks for them. A read that takes longer than 8 seconds is left for the next pass,
 and the session keeps what was read before for up to 45 seconds. A slow or missing module
 never holds up the count. The first look after the page server starts waits up to 3
 seconds for these reads.
