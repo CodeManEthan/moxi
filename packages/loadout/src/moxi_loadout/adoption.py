@@ -125,7 +125,7 @@ class Seeded:
 def place_seeded(module: str, item, *, replace: bool = False, accept_diff: bool = False,
                  ask: Callable[[str], bool] | None = None,
                  say: Callable[[str], object] = print,
-                 moved: Callable[[object, Path], object] | None = None) -> Seeded:
+                 on_moved: Callable[[object, Path], object] | None = None) -> Seeded:
     """Place `item` (a skill of `module`) as `module`, then hand it to loadout seeded.
 
     The module's plan for the item is applied for its own step only, never the `remove`
@@ -136,7 +136,7 @@ def place_seeded(module: str, item, *, replace: bool = False, accept_diff: bool 
     never replaced. Any other refused step is returned and nothing is adopted. When the
     placement is made but the hand-over fails, the placement is undone: the `remove` step
     for that target out of `plan(module, [])`, applied alone. If that fails too, the line
-    names the target. `moved` is told of a path moved aside, as `moxi.place.apply` tells
+    names the target. `on_moved` is told of a path moved aside, as `moxi.place.apply` tells
     it; the undo tells it nothing, since it removes what was placed a moment ago."""
     from moxi import place
 
@@ -147,7 +147,7 @@ def place_seeded(module: str, item, *, replace: bool = False, accept_diff: bool 
     target = str(step.target)
     with deferred_signals():
         done = place.apply([step], replace=forced, accept_diff=accept_diff, ask=ask,
-                           say=say, moved=moved)
+                           say=say, on_moved=on_moved)
         if not any(str(p.path) == target for p in done):
             return Seeded(line=f"could not place {item.name} at {target}")
         try:

@@ -1879,7 +1879,7 @@ def displaced_copies() -> list[Path]:
 
 
 def told():
-    """A list, and a `moved` function that adds each step and copy it is called with."""
+    """A list, and an `on_moved` function that adds each step and copy it is called with."""
     calls: list[tuple[place.Step, Path]] = []
     return calls, lambda step, copy: calls.append((step, copy))
 
@@ -1917,15 +1917,15 @@ def place_fails(monkeypatch, exc):
     monkeypatch.setattr(place, "_place", half_place)
 
 
-def replace(step, moved, say=lambda line: None):
-    return place.apply([step], replace=True, accept_diff=True, say=say, moved=moved)
+def replace(step, on_moved, say=lambda line: None):
+    return place.apply([step], replace=True, accept_diff=True, say=say, on_moved=on_moved)
 
 
 def test_a_replaced_occupant_is_told_with_its_step_and_copy(occupied):
     step, target = occupied
-    calls, moved = told()
+    calls, on_moved = told()
     said, say = lines()
-    assert [p.state for p in replace(step, moved, say)] == ["ok"]
+    assert [p.state for p in replace(step, on_moved, say)] == ["ok"]
     [copy] = displaced_copies()
     assert calls == [(step, copy)] and step.occupant == target
     assert (copy / "a.txt").read_text() == "the user's\n"
@@ -1934,9 +1934,9 @@ def test_a_replaced_occupant_is_told_with_its_step_and_copy(occupied):
 
 def test_an_edited_copy_a_remove_step_moves_aside_is_told(edited):
     step, target = edited
-    calls, moved = told()
+    calls, on_moved = told()
     said, say = lines()
-    place.apply([step], say=say, moved=moved)
+    place.apply([step], say=say, on_moved=on_moved)
     [copy] = displaced_copies()
     assert calls == [(step, copy)] and step.target == target
     assert (copy / "a.txt").read_text() == "the user's\n" and not target.exists()
@@ -1952,14 +1952,14 @@ def test_a_move_aside_is_told_after_the_ledger_is_written(occupied):
 
 def test_a_step_that_moves_nothing_tells_nothing(home, skill, occupied):
     refused, _ = occupied
-    calls, moved = told()
+    calls, on_moved = told()
     src = skill("other")
     item = Item(src, "claude", "other")
-    place.apply([refused, *place.plan("comms", [item])], say=lambda line: None, moved=moved)
+    place.apply([refused, *place.plan("comms", [item])], say=lambda line: None, on_moved=on_moved)
     (src / "SKILL.md").write_text("# newer\n")
-    place.apply(place.plan("comms", [item], form="copy"), moved=moved)   # an update
-    place.apply(place.plan("comms", [item], form="copy"), moved=moved)   # a keep
-    place.apply(place.plan("comms", []), moved=moved)                    # an unedited remove
+    place.apply(place.plan("comms", [item], form="copy"), on_moved=on_moved)   # an update
+    place.apply(place.plan("comms", [item], form="copy"), on_moved=on_moved)   # a keep
+    place.apply(place.plan("comms", []), on_moved=on_moved)                    # an unedited remove
     assert calls == [] and place.status("comms") == []
 
 
@@ -1969,8 +1969,8 @@ def test_an_occupant_put_back_whole_is_not_told(occupied, monkeypatch, across):
     place_fails(monkeypatch, OSError("disk full"))
     if across:
         cross_device_from(monkeypatch, target, "displaced")
-    calls, moved = told()
-    assert replace(step, moved) == []
+    calls, on_moved = told()
+    assert replace(step, on_moved) == []
     assert calls == [] and displaced_copies() == []
     assert sorted(p.name for p in target.iterdir()) == ["a.txt", "b.txt"]
 
@@ -1983,12 +1983,12 @@ def test_a_part_left_after_the_occupant_went_back_whole_is_not_told(occupied, mo
     place_fails(monkeypatch, OSError("disk full"))
     cross_device_from(monkeypatch, "displaced")
     removal_ends_partway(monkeypatch, exc, lambda path: "displaced" in path.parts)
-    calls, moved = told()
+    calls, on_moved = told()
     if isinstance(exc, OSError):
-        assert replace(step, moved) == []
+        assert replace(step, on_moved) == []
     else:
         with pytest.raises(KeyboardInterrupt):
-            replace(step, moved)
+            replace(step, on_moved)
     [part] = displaced_copies()
     assert [p.name for p in part.iterdir()] == ["b.txt"]
     assert sorted(p.name for p in target.iterdir()) == ["a.txt", "b.txt"]
@@ -2005,8 +2005,8 @@ def test_an_occupant_that_cant_go_back_is_told(occupied, monkeypatch):
             raise PermissionError(13, "no way back")
         real_rename(a, b)
     monkeypatch.setattr(place.os, "rename", rename)
-    calls, moved = told()
-    assert replace(step, moved) == []
+    calls, on_moved = told()
+    assert replace(step, on_moved) == []
     [copy] = displaced_copies()
     assert calls == [(step, copy)] and not target.exists()
     assert sorted(p.name for p in copy.iterdir()) == ["a.txt", "b.txt"]
@@ -2023,9 +2023,9 @@ def test_an_interrupt_before_the_occupant_is_back_whole_is_told(occupied, monkey
             raise KeyboardInterrupt
         return real_copy(src, dst, **kw)
     monkeypatch.setattr(shutil, "copytree", copytree)
-    calls, moved = told()
+    calls, on_moved = told()
     with pytest.raises(KeyboardInterrupt):
-        replace(step, moved)
+        replace(step, on_moved)
     [copy] = displaced_copies()
     assert calls == [(step, copy)]
     assert sorted(p.name for p in copy.iterdir()) == ["a.txt", "b.txt"]
@@ -2037,9 +2037,9 @@ def test_an_interrupt_while_the_move_aside_is_said_is_told(request, which):
 
     def say(line):
         raise KeyboardInterrupt
-    calls, moved = told()
+    calls, on_moved = told()
     with pytest.raises(KeyboardInterrupt):
-        replace(step, moved, say)
+        replace(step, on_moved, say)
     [copy] = displaced_copies()
     assert calls == [(step, copy)] and not target.exists()
 
@@ -2056,9 +2056,9 @@ def test_a_move_aside_that_fails_is_not_told(request, monkeypatch, which, partwa
         def rename(a, b):
             raise PermissionError(13, "in use")
         monkeypatch.setattr(place.os, "rename", rename)
-    calls, moved = told()
+    calls, on_moved = told()
     said, say = lines()
-    assert replace(step, moved, say) == []
+    assert replace(step, on_moved, say) == []
     assert calls == [] and (target / "b.txt").exists() is (which == "occupied")
     copies = displaced_copies()
     assert len(copies) == partway

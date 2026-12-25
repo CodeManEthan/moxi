@@ -7,7 +7,7 @@ a ledger of what each owner placed.
 
     plan(owner, items, form=None, git_s=None)
                                          what placing `items` would do (`Step` per item)
-    apply(steps, replace=False, accept_diff=False, ask=None, moved=None)
+    apply(steps, replace=False, accept_diff=False, ask=None, on_moved=None)
                                          carry a plan out (`Placed` per placement left)
     status(owner)                        each placement of `owner` read against the disk
     targets()                            every owner's placed targets, and where each
@@ -150,7 +150,7 @@ Windows holds locked, say) fails the move, and nothing is placed. When placing t
 after the move fails, whatever was written at the target is removed and the occupant is
 moved back the same way before the error goes on; a move back that fails says where the
 occupant is kept. A caller that lists the copies `displaced/` holds passes `apply` a
-`moved` function, and never reads them out of the lines.
+`on_moved` function, and never reads them out of the lines.
 
 Taken over
 ----------
@@ -1152,7 +1152,7 @@ def _core_lock():
 def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = False,
           ask: Callable[[str], bool] | None = None,
           say: Callable[[str], object] = print,
-          moved: Callable[[Step, Path], object] | None = None) -> list[Placed]:
+          on_moved: Callable[[Step, Path], object] | None = None) -> list[Placed]:
     """Carry a plan out, in order, under the core lock. Returns the placements the plan
     leaves in place (each `add`, `update` and `keep`, and each refusal `replace` placed
     over), read back after.
@@ -1167,7 +1167,7 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
     answers yes (module doc, "Replacing"). An `OSError` on one step says one line and
     leaves that step's placement as it was; the rest go on.
 
-    `moved(step, copy)` is told of each path of the user's that a step moved aside: the
+    `on_moved(step, copy)` is told of each path of the user's that a step moved aside: the
     occupant a replace placed over (`step.occupant`), or the edited copy a `remove` step
     took away (`step.target`). `copy` is where it is under `displaced/`. It is called only
     when the path was moved there whole and has not gone back whole by the step's end, so
@@ -1204,9 +1204,9 @@ def apply(steps: Sequence[Step], *, replace: bool = False, accept_diff: bool = F
                 if now != written:
                     _write_ledger(ledger)
                     written = now
-                if moved is not None:
+                if on_moved is not None:
                     for copy in aside:
-                        moved(step, copy)
+                        on_moved(step, copy)
             if placed is not None:
                 done.append(placed)
     return done

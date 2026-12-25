@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- `moxi.place.apply` takes `moved`, a function told of each path of the user's that a step
+- `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step
   moved aside and that has not gone back whole, with the step and the copy's path. A
   refusal of `moxi.harnessfile` says why as a word (`Refused.cause`: `unread`, `not-json`
-  or `not-object`), and its `write` takes `changed`, the line to return for a file that
+  or `not-object`), and its `write` takes `changed_line`, the line to return for a file that
   changed since it was read. So a caller no longer has to read any of it out of a
   sentence; the sentences are the same, and a caller that asks for none of it sees no
   change.

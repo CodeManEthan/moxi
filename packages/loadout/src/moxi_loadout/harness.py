@@ -203,7 +203,7 @@ def write(doc: Doc, harness: str, keep: int, *, remove_empty: bool = False,
     written, else the line saying why not."""
     return harnessfile.write(
         doc, _backups(harness), keep, remove_empty=remove_empty, keep_copy=keep_copy,
-        changed=f"{doc.path} changed while planning; run install again")
+        changed_line=f"{doc.path} changed while planning; run install again")
 
 
 def backup(path: Path, harness: str, data: bytes, keep: int) -> Path:

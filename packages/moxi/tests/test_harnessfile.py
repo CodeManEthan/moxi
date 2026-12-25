@@ -205,15 +205,15 @@ def test_a_changed_file_gives_the_callers_own_line_and_no_other_refusal_does(har
     doc = Doc(path, "json")
     doc.data["mine"] = 1
     path.write_text('{"theirs": 1}')
-    assert harnessfile.write(doc, backups, 5, changed="run it again") == "run it again"
+    assert harnessfile.write(doc, backups, 5, changed_line="run it again") == "run it again"
     assert json.loads(path.read_text()) == {"theirs": 1}
     path.unlink()
     path.mkdir()
-    line = harnessfile.write(doc, backups, 5, changed="run it again")
+    line = harnessfile.write(doc, backups, 5, changed_line="run it again")
     assert line.startswith(f"{path} can't be read again (")
     path.rmdir()
     path.write_text("{}")
-    assert harnessfile.write(doc, backups, 5, changed="run it again") is None
+    assert harnessfile.write(doc, backups, 5, changed_line="run it again") is None
 
 
 def test_a_file_made_since_a_missing_read_is_not_written(harness_dir, backups):

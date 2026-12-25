@@ -617,11 +617,11 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     touched = _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
                      rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
-    moved = _placer_moves(plan, forced, seeded, removes, keeper)
-    done = {str(p.path): p for p in place.apply(plain + removes, say=say, moved=moved)}
+    on_moved = _placer_moves(plan, forced, seeded, removes, keeper)
+    done = {str(p.path): p for p in place.apply(plain + removes, say=say, on_moved=on_moved)}
     done.update({str(p.path): p for p in place.apply(forced, replace=True,
                                                      accept_diff=accept_diff, ask=ask,
-                                                     say=say, moved=moved)})
+                                                     say=say, on_moved=on_moved)})
     now = {str(p.path) for p in place.status(planner.OWNER)}
 
     seeded_done: dict[str, object] = {}
@@ -629,7 +629,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         result = adoption.place_seeded(want.module, want.item,
                                        replace=id(want) in replaced,
                                        accept_diff=accept_diff, ask=ask, say=say,
-                                       moved=moved)
+                                       on_moved=on_moved)
         if result.placed is not None:
             seeded_done[str(result.placed.path)] = result.placed
             say(f"placed skill {want.name} for {want.harness} ({result.placed.path})")
@@ -885,7 +885,7 @@ def _ident(want) -> str:
 
 
 def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
-    """`moved` for the core placer's runs, which names in `keeper` each path the placer
+    """`on_moved` for the core placer's runs, which names in `keeper` each path the placer
     moves aside: `moved` for an edited copy a `remove` step takes away, `replaced` for any
     other, a module skill's included. The row is found by the step's target, since a
     module skill's step is planned again as its module's, and only among the wants this
@@ -900,7 +900,7 @@ def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
         if record.get("kind") and record.get("item") and record.get("harness"):
             gone[str(step.target)] = f"{record['kind']}:{record['item']}@{record['harness']}"
 
-    def moved(step, copy: Path) -> None:
+    def on_moved(step, copy: Path) -> None:
         target = str(step.target)
         if step.action == "remove":
             keeper.moved(target, copy, how="moved", ident=gone.get(target))
@@ -908,7 +908,7 @@ def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
             want = over[target]
             keeper.moved(target, copy, how="replaced", ident=_ident(want),
                          section=want.scope)
-    return moved
+    return on_moved
 
 
 def _global_claims_out_of_scope(claims: dict[str, bool], scope: Scope) -> list[str]:

@@ -19,7 +19,7 @@ one writer they share, so they share one rule for it:
 A refusal's line names the file and why, and never the module that read it: each caller
 says what it does about it. The line is for people: a caller that acts on why a file was
 refused reads the refusal's `cause`, and one with words of its own for a file that changed
-since it was read hands them to `write` (`changed`).
+since it was read hands them to `write` (`changed_line`).
 """
 
 from __future__ import annotations
@@ -118,14 +118,14 @@ def _indent(raw: bytes | None) -> int:
 
 def write(  # noqa: MX1 -- keep is a count of backups, not a duration
         doc: Doc, backups: Path, keep: int, *, remove_empty: bool = False,
-        keep_copy=None, changed: str | None = None) -> str | None:
+        keep_copy=None, changed_line: str | None = None) -> str | None:
     """Write `doc` back once, or remove it when `remove_empty` and nothing is left in it,
     keeping the old bytes under `backups` (`backup`, the newest `keep`). With
     `keep_copy`, `keep_copy(path, now)` is called first, on a file that exists, with the
     bytes just read again and checked.
 
     Returns None when written, else the one line saying why not: `<path> changed since it
-    was read` (or `changed`, the caller's own line for that case, when given), `<path>
+    was read` (or `changed_line`, the caller's own line for that case, when given), `<path>
     can't be read again (<why>)`, or, when `keep_copy` raises `OSError`, `a copy of <path>
     couldn't be kept (<why>), so it was not written`. Either way nothing was written.
     """
@@ -137,7 +137,8 @@ def write(  # noqa: MX1 -- keep is a count of backups, not a duration
     except OSError as exc:
         return f"{doc.path} can't be read again ({exc.strerror or exc})"
     if now != doc.raw:
-        return changed if changed is not None else f"{doc.path} changed since it was read"
+        return changed_line if changed_line is not None else (
+            f"{doc.path} changed since it was read")
     if now is not None and keep_copy is not None:
         try:
             keep_copy(doc.path, now)
