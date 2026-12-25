@@ -61,7 +61,7 @@ def labels(item) -> list[str]:
         "rows => rows.map(row => row.dataset.label)")
 
 
-def test_a_github_root_shows_its_repo_as_a_link_under_folder(shell, ui_contexts):
+def test_a_github_root_shows_its_repo_as_a_link(shell, ui_contexts):
     page = ui_contexts(shell).pages[0]
     item = opened(page, "widget")
     link = item.locator('[data-part="opened"] [data-label="GitHub"] a')
