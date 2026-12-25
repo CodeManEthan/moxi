@@ -22,6 +22,7 @@ default_agent_model = moxi_turns.opencode.default_agent_model
 #: Status lines the session file keeps, newest last.
 STATUS_KEEP = 20
 
+
 def read_record(path: Path) -> dict:
     """The record at `path`, or an empty one when it is missing or unreadable."""
     try:

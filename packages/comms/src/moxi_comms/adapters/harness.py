@@ -167,8 +167,8 @@ class HarnessAdapter:
         #: The digest the daemon opened for each message id injected under this
         #: binding, until its turn's end is reported (`open_digest`, `turn_ended`).
         self.digest_of: dict[str, int] = {}
-        #: The digest of each batch by its high id, from its open until `on_injected`
-        #: names it (a port may report the turn's end before it reports the injection).
+        #: The digest of each batch by its high id, from its open until `notify_injected`
+        #: takes it (a port may report the turn's end before it reports the injection).
         self._opened: dict[str, int] = {}
         #: The ids of each digest the flush is handing the port, by its high id
         #: (`digest_ids`), while `deliver` runs.
