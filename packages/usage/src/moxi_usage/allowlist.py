@@ -77,6 +77,13 @@ Antigravity's is. Muse's `powershell` is refused too, since the shell reader rea
 Every other tool of theirs is refused by its own name, one spelled as a tool above as
 `Muse's <name>` or `Grok's <name>`.
 
+**What GitHub Copilot CLI's calls carry** (read from turns' Copilot profile). Copilot's
+hooks name its tools as Claude Code's are named, with the file in `path`. `view` reads
+`Bash` by its `command`, judged against `cwd` alone, and `Write`, `Edit` and `Read` by
+their `path` as `file_path`, a `Read` with the `limit` and `offset` it gives; an input
+with no `path` gives no `file_path` and is refused. Every other Copilot tool is refused
+by its own name.
+
 **The patch.** Codex's patch grammar: `*** Begin Patch`, then file sections, then
 `*** End Patch`. A section is `*** Add File: <path>` followed by `+` lines, or
 `*** Update File: <path>` followed by change lines (`@@`, ` `, `+`, `-`, or empty) and an
@@ -234,17 +241,22 @@ GROK_TOOLS = {"Shell": "Bash", "run_terminal_command": "Bash", "search_replace":
 #: How a harness whose tools `view` reads by `_named_view` names itself in a tool spelled
 #: as one of the allowlist's.
 _OWNERS = {"grok": "Grok", "muse": "Muse"}
+#: GitHub Copilot CLI's shell and file tools, which its hooks name as the allowlist does:
+#: `Bash` by its `command`, the file tools by their `path`.
+COPILOT_FILE_TOOLS = frozenset({"Edit", "Read", "Write"})
 
 
 def view(harness: object, tool: object, tool_input: object) -> tuple[object, object]:
     """`(tool, tool_input)` as `allowed` reads them: an OpenCode, Antigravity, Muse or
-    Grok call by its harness's names as the tools above; any other call (Claude's,
-    Codex's) as given. A tool of those four harnesses that the tools above don't name
-    passes on under its own name, one spelled as one of the allowlist's as `<harness>'s
-    <name>`, so both are refused. An input this can't read passes on as given, for
-    `allowed` to refuse."""
+    Grok call by its harness's names as the tools above, and a Copilot call by its own
+    fields (`_copilot_view`); any other call (Claude's, Codex's) as given. A tool of those
+    four harnesses that the tools above don't name passes on under its own name, one
+    spelled as one of the allowlist's as `<harness>'s <name>`, so both are refused. An
+    input this can't read passes on as given, for `allowed` to refuse."""
     if harness == "antigravity" and isinstance(tool_input, Mapping):
         return _antigravity_view(tool, tool_input)
+    if harness == "copilot" and isinstance(tool_input, Mapping):
+        return _copilot_view(tool, tool_input)
     if harness in _OWNERS and isinstance(tool_input, Mapping):
         return _named_view(harness, tool, tool_input)
     if harness != "opencode" or not isinstance(tool_input, Mapping):
@@ -287,6 +299,22 @@ def _antigravity_view(tool: object, tool_input: Mapping) -> tuple[object, object
         return ANTIGRAVITY_TOOLS[tool], {key: named[0] if named else None}
     if tool in _ALLOWLIST_TOOLS:
         return f"Antigravity's {tool}", tool_input
+    return tool, tool_input
+
+
+def _copilot_view(tool: object, tool_input: Mapping) -> tuple[object, object]:
+    """A Copilot call as `allowed` reads it: `Bash` by its `command`; `Write`, `Edit` and
+    `Read` by their `path` as `file_path`, a `Read` with the `limit` and `offset` it
+    gives. An input with no `path` gives no `file_path`, so `allowed` refuses it. Copilot's
+    hooks name these tools as the allowlist does, so none is `Copilot's <name>`; every
+    other tool passes on under its own name."""
+    if tool == "Bash":
+        return "Bash", {"command": tool_input.get("command")}
+    if tool in COPILOT_FILE_TOOLS:
+        out = {"file_path": tool_input.get("path")} if "path" in tool_input else {}
+        if tool == "Read":
+            out.update({k: tool_input[k] for k in ("limit", "offset") if k in tool_input})
+        return tool, out
     return tool, tool_input
 
 

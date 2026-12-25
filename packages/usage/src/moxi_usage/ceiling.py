@@ -25,7 +25,13 @@ markers and memory are keyed by its own id for both, since the hook in Grok's ow
 names the child as the session and turns' ACP host names the parent. An OpenCode,
 Antigravity, Muse or Grok call is read by the allowlist under its harness's own tool names
 (`moxi_usage.allowlist.view`), and an OpenCode record once per tool call, request and
-marker (`moxi_usage.stop.Rereads`).
+marker (`moxi_usage.stop.Rereads`). A GitHub Copilot CLI helper has no file of its own:
+its source is its session's one file read for its `agentId`, the `subagents()` entry of
+the session or of the helper that started it, and its size the input of its newest
+usage line. The guard names no Copilot call (`moxi_usage.guards`); with one named, a
+Copilot helper is stopped up to one model call later than elsewhere, since the line with
+a call's size reaches the disk shortly after the call's check, and the judge doesn't
+wait for it.
 
 **Bands.** The return tools (`ceiling.return_tools`) are allowed before any measurement.
 At or above `warn_tokens` of growth, the call that creates the agent's warn marker gets

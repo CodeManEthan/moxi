@@ -8,8 +8,9 @@
 2. **The listings.** Each lane lists its sources through sessions' `sources(...)`:
    `claude` (live transcripts, subagent and workflow agent files, rank 0), `codex`
    (rollouts, rank 1), `opencode` (the database, one row per session, rank 2), `muse`,
-   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6) and one `archive:<id>`
-   lane per `claude.archive_roots` row (ranks 7 on, in config order).
+   `grok`, `antigravity` and `pi` (session files, ranks 3 to 6), `copilot` (one file per
+   session, which holds the lines of every agent of the session, rank 7) and one
+   `archive:<id>` lane per `claude.archive_roots` row (ranks 8 on, in config order).
    **A pass never deletes rows on a listing that came back empty or unreadable.** A lane
    whose listing failed, or listed nothing while the index holds rows for it, keeps them
    all, each `held` with the reason. Within a listing, a row is held the same way when
@@ -108,6 +109,16 @@ that read sets it. So the first pass after an upgrade, or after sessions raises 
 version, reads every source again, in worker processes when there are more than
 `POOL_ABOVE`. A row left out as imported holds no loads and is never read for them.
 
+**Every agent of a Copilot file.** A source is read with `helpers=True`, which changes
+nothing for any harness but Copilot, whose one file per session holds every agent's
+lines: the file is listed once, as the session's `main` row with no agent, and read once
+for all its agents, each request row keeping its record's `agent_id` (None for the main
+agent). A helper is never listed or read as a source of its own, so its requests are in
+its session's sums once. A cursor made by a read with other `helpers` starts over, with
+`reset`, and the source's rows go first, as above. A compaction marker is kept only when
+its record names no agent, since a mark has no agent and a helper's compaction would
+otherwise read as the session's.
+
 **Rebuild.** `rebuild=True` reads every listed source again from no cursor, keeps held
 rows as they are and every row's `project`, and ends with one claim over every key. A
 rebuild, or a pass with more than `POOL_ABOVE` sources to read from no cursor, reads them
@@ -149,13 +160,15 @@ MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
+COPILOT = "copilot"
 ARCHIVE_PREFIX = "archive:"
 
 #: The rank of each live lane; archive lanes take `ARCHIVE_RANK` on, in config order.
 #: A rank is an order only: every archive lane ranks after every live lane, and a pass
 #: gives each archive lane's rows the rank its config place gives now (`_rank_archives`).
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6}
-ARCHIVE_RANK = 7
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5, PI: 6,
+         COPILOT: 7}
+ARCHIVE_RANK = 8
 
 #: The record kinds a read asks sessions for.
 KINDS = frozenset({"request", "limits", "marker", "skill_load"})
@@ -314,16 +327,17 @@ class Got:
 
 
 def read_source(task: Task) -> Got:
-    """Read one file source from `task.cursor` until sessions says the batch is complete.
-    Never writes; runs in a worker process as well as in the pass's own. An `Unreadable`
-    source comes back with `error` set."""
+    """Read one file source from `task.cursor` until sessions says the batch is complete,
+    every agent's records of a Copilot file (`helpers=True`, which changes nothing for
+    another harness). Never writes; runs in a worker process as well as in the pass's
+    own. An `Unreadable` source comes back with `error` set."""
     from moxi_sessions import api as sessions
 
     got = Got()
     cursor = task.cursor
     try:
         while True:
-            batch = sessions.records_since(task.entry, cursor, kinds=KINDS)
+            batch = sessions.records_since(task.entry, cursor, kinds=KINDS, helpers=True)
             if batch.reset:
                 got.reset = True
                 got.rows.clear()
@@ -365,6 +379,8 @@ def _take(got: Got, records: Iterable[Any], *, lane: str, path: str) -> None:
             if isinstance(title, str) and title:
                 got.title = title
         elif kind == "marker" and record.marker == store.COMPACTION:
+            if record.harness == COPILOT and record.agent_id is not None:
+                continue                          # a helper's: a mark has no agent
             line = store.marker_line(record)
             if line is not None:
                 mark = store.mark_row(record, seq=line)

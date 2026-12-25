@@ -21,9 +21,10 @@ MUSE = "muse"
 GROK = "grok"
 ANTIGRAVITY = "antigravity"
 PI = "pi"
+COPILOT = "copilot"
 
 #: The harnesses whose sessions usage reads, in the order it asks and lists them.
-SESSIONS = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
+SESSIONS = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI, COPILOT)
 #: The harnesses whose plan limits usage reads, in the order it lists them.
 LIMITS = (CLAUDE, CODEX, MUSE, GROK, ANTIGRAVITY)
 
@@ -31,6 +32,7 @@ __all__ = [
     "ANTIGRAVITY",
     "CLAUDE",
     "CODEX",
+    "COPILOT",
     "GROK",
     "LIMITS",
     "MUSE",

@@ -199,7 +199,7 @@ def two_archives(tmp_path, *, first, second):
 
 def test_a_store_indexed_under_the_old_archive_rank_keeps_its_claims(
         tmp_path, pi_root, monkeypatch):
-    """Archives ranked from 6 by an older usage move to 7 on and keep every claim."""
+    """Archives ranked from 6 by an older usage move to 8 on and keep every claim."""
     two_archives(tmp_path, first="b-one", second="a-two")
     with monkeypatch.context() as old:
         old.setattr(index, "ARCHIVE_RANK", 6)
@@ -216,7 +216,7 @@ def test_a_store_indexed_under_the_old_archive_rank_keeps_its_claims(
     result = run()
     assert result.read == 1 and result.reused == 2
     assert {r["lane"]: r["rank"] for r in files()} == {
-        "pi": 6, "archive:one": 7, "archive:two": 8}
+        "pi": 6, "archive:one": 8, "archive:two": 9}
     after = claims()
     assert {key: place for key, place in after.items() if place[0] != "pi"} == before
 
@@ -241,7 +241,7 @@ def test_an_archive_between_passes_keeps_its_claims_when_the_ranks_move(
     by_lane = {r["lane"]: r for r in files() if r["session_id"] == SESSION_A}
     assert "could not be listed" in by_lane["archive:two"]["held"]
     assert claims() == before
-    assert (by_lane["archive:one"]["rank"], by_lane["archive:two"]["rank"]) == (7, 8)
+    assert (by_lane["archive:one"]["rank"], by_lane["archive:two"]["rank"]) == (8, 9)
 
 
 def test_a_pass_of_one_lane_moves_every_archives_rank(tmp_path, monkeypatch):
@@ -254,4 +254,4 @@ def test_a_pass_of_one_lane_moves_every_archives_rank(tmp_path, monkeypatch):
     result = run(lanes=["claude"])
     assert set(result.lanes) == {"claude"}
     assert claims() == before
-    assert {r["lane"]: r["rank"] for r in files()} == {"archive:one": 7, "archive:two": 8}
+    assert {r["lane"]: r["rank"] for r in files()} == {"archive:one": 8, "archive:two": 9}
