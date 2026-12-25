@@ -144,10 +144,10 @@ def _lines(names: Iterable[str]) -> bytes:
 
 
 def _first_word(path: Path) -> str | None:
-    """What a file in a git folder that names a commit says."""
+    """What a file in a git folder that names a commit or a branch says."""
     try:
-        return (path.read_text(encoding="ascii").split() or [None])[0]
-    except (OSError, ValueError):
+        return (path.read_text(encoding="utf-8", errors="surrogateescape").split() or [None])[0]
+    except OSError:
         return None
 
 
@@ -228,6 +228,11 @@ class Clone:
         if ran.code is None:
             raise NotCounted(ran.line())
         return ran.ok
+
+    def branches_with(self, commit: str) -> list[str]:
+        """The clone's own branches that have `commit`, by their whole names."""
+        return self.read("for-each-ref", "--format=%(refname)", f"--contains={commit}",
+                         "refs/heads").decode("utf-8", "surrogateescape").split("\n")[:-1]
 
     def ignores_case(self) -> bool:
         return git.run(["config", "--type=bool", "--get", "core.ignorecase"],
@@ -551,6 +556,8 @@ class Look:
 
     head: str | None
     is_detached: bool
+    #: The branch HEAD is on, by its whole name, or the one an open rebase moves when it ends.
+    branch: str | None
     #: The log's new lines, how many it has in all and its last one's hash; `has_log` is
     #: False for a clone that keeps none.
     lines: tuple[Line, ...]
@@ -644,10 +651,14 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
         stood_on = clone.commit("ORIG_HEAD")
     brings = [clone.commit(name) for name, is_open in
               (("MERGE_HEAD", "MERGE_HEAD" in there), ("REBASE_HEAD", rebase_dir)) if is_open]
+    at = (before[0] or b"").decode("utf-8", "surrogateescape").strip()
+    branch = at.removeprefix("ref:").strip() if at.startswith("ref:") else None
+    if rebase_dir:
+        branch = _first_word(clone.git_dir / rebase_dir / "head-name") or branch
     files = _read_files(clone, head, {*home, *memory.differs, *clone.texts(memory.head)},
                         clone.others(head) - clone.others(memory.base), left_lock=left_lock)
     look = Look(
-        head=head, is_detached=not (before[0] or b"").startswith(b"ref:"),
+        head=head, is_detached=not at.startswith("ref:"), branch=branch,
         lines=tuple(map(read_line, raw_lines[memory.lines:])),
         line_count=len(raw_lines), last_line=_digest(raw_lines[-1]) if raw_lines else "",
         has_log=has_log, stash=clone.stash_entries(), opens=frozenset(there - {_REVERTING}),
@@ -1251,7 +1262,9 @@ class _Judge:
                 self.given_up[note] = {"copy": up["copy"], "texts": kept, "put": state}
         elif up and state not in (None, was) and was == up["put"] == texts.get(up["copy"]) and (
                 state in up["texts"] or state == self.head.get(note)) and (
-                not self.stash_stood or any(line.loose for line in self.look.lines)):
+                not self.stash_stood or any(line.loose for line in self.look.lines)) and (
+                not self._stands_elsewhere(note, was)):
+            self._keep_for_command(note)
             text = state if state in up["texts"] else up["texts"][0]
             self._place(note, up["copy"], text)
             del self.given_up[note]
@@ -1274,6 +1287,16 @@ class _Judge:
                 texts[copy] = state
             return True
         return False
+
+    def _stands_elsewhere(self, note: str, put: str | None) -> bool:
+        """Whether what the hand put there is in a commit that a branch HEAD isn't on has:
+        then no reset and no stash took it back, HEAD only left it."""
+        held = [self.was.head] if self.was.head else []
+        held += [line.new for line in self.look.lines if line.made_commit and line.new
+                 and self.clone.texts(line.old).get(note) != put]
+        return any(branch != self.look.branch for commit in held
+                   if self.clone.texts(commit).get(note) == put
+                   for branch in self.clone.branches_with(commit))
 
     # -- a command git stands open in
 
