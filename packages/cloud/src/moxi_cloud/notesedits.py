@@ -96,7 +96,8 @@ class Line:
     kind: str
     step: str = ""
     loose: bool = False
-    #: A finished rebase of the very branch it began on.
+    #: A rebase of the very branch it began on: a finished one, or one that went on from where
+    #: the last look saw it stopped.
     same_branch: bool = False
 
     @property
@@ -852,6 +853,8 @@ class _Judge:
         #: brought, each group with the old tip of the rebase that made it.
         self.steps: list[Line] = []
         self.tips: list[tuple[list[str], str | None]] = []
+        #: The commit made from the files a rebase had stopped with at the last look.
+        self.went_on_to: str | None = None
         #: An open rebase's lines in this look after its last own one.
         self.after_own: list[Line] = []
         #: Each note with each text that commits of this look were the first to have.
@@ -971,9 +974,15 @@ class _Judge:
 
     def _read_lines(self) -> None:
         look, was = self.look, self.was
-        for line in look.lines:
-            if line.kind == "renamed":
-                continue
+        lines = [line for line in look.lines if line.kind != "renamed"]
+        # A rebase that stood open at the last look went on from there, so what was in the files
+        # then is in what it made since. Its first commit was made from them.
+        goes_on = self.rebase is not None and not any(
+            line.loose or line.step == "start" for line in lines)
+        if goes_on and lines and lines[0].old == was.head and (
+                lines[0].step == "continue" or lines[0].kind == "commit"):
+            self.went_on_to = lines[0].new
+        for line in lines:
             if line.step == "start":
                 self._quit_rebase()
                 self.rebase = {"before": line.old, "tips": [line.new], "own": 1}
@@ -986,9 +995,10 @@ class _Judge:
         if self.rebase and look.in_rebase:
             # Its commits are read once it is closed; until then only its files are.
             rebase, last = self.rebase, look.lines[-1] if look.lines else None
+            old, new = rebase["before"] or was.head, rebase["tips"][-1]
             self.steps.append(Line(
-                rebase["before"] or was.head, rebase["tips"][-1], "", "rebase", step="open",
-                loose=last is not None and last.loose))
+                old, new, "", "rebase", step="open", loose=last is not None and last.loose,
+                same_branch=goes_on and self.clone.is_ancestor(old, new)))
             self.rebase = {**rebase, "before": None}
         else:
             self._quit_rebase()
@@ -1150,18 +1160,21 @@ class _Judge:
                     self.fresh.add((note, text))
                 if (note, text) in self.fresh:      # a new one put back is new as well
                     brought.is_new = True
-                    line, made_from, stood = by_line.get(commit), before, set(before)
+                    line, made_from, stood = by_line.get(commit), list(before), set(before)
                     if line:                    # made from the file, as the session had it
                         there = self._put_there(note, line)
                         made_from = [self._last(note) if self._went_on(line) else None, there,
                                      *(before if len(parents) > 1 else ())]
                         stood = {there}
+                    if commit == self.went_on_to:
+                        made_from.append(self._last(note))
+                    if old_tip:
+                        # From both: a text the rebase had stopped at may stand beside.
+                        made_from.append(self.clone.texts(old_tip).get(note))
                     brought.made_from = [made_from]
                     brought.made_on = next(
                         (parent for parent, had in zip(parents, before, strict=True)
                          if had is not None and had in stood), None)
-                    if old_tip:
-                        brought.made_from.append([self.clone.texts(old_tip).get(note)])
                 out.append(brought)
         return out
 
@@ -1264,8 +1277,10 @@ class _Judge:
             self.command["differs"][note] = state
         texts, made_on = self._had_before(note) if state is None else self._made_from(note)
         if state is not None and not self._is_known(note, state):
-            if state == self.head.get(note) and note not in self.touched:
-                # A commit's text that wasn't sent: git put it there, over whatever the file had.
+            if (state == self.head.get(note) and note not in self.touched
+                    and self.clone.last_change(self.look.head, note) in self.was.commits_read):
+                # The text of a commit read before and not sent then: git put it there, over
+                # whatever the file had. An open rebase's commits aren't read yet.
                 texts, made_on = [], self.look.head
             self._put(note, state, [texts], made_on)
             self._note_seen(note, state)
@@ -1335,14 +1350,15 @@ class _Judge:
     def _stands_elsewhere(self, note: str, put: str | None, read_before: int) -> bool:
         """Whether a branch HEAD isn't on has the hand's change, or the old tip of one that an
         open rebase moves: then no reset and no stash took it back. It has the change when it
-        has the note as the hand put it by a commit read since home gave its text up; one read
-        before is another change, and the watcher's own are never read."""
+        has the note as the hand put it, and either HEAD stood on its commit at the last look
+        or it has that by a commit read since home gave its text up. One read before is another
+        change, and the watcher's own are never read."""
         tips = [tip for branch, tip in self.clone.branches().items() if branch != self.look.branch]
         if self.look.in_rebase and self.look.stood_on:
             tips.append(self.look.stood_on)
         since = {*list(self.commits_read)[read_before:]}
-        return any(self.clone.texts(tip).get(note) == put
-                   and self.clone.last_change(tip, note) in since for tip in tips)
+        return any(self.clone.texts(tip).get(note) == put and (
+            tip == self.was.head or self.clone.last_change(tip, note) in since) for tip in tips)
 
     # -- a command git stands open in
 

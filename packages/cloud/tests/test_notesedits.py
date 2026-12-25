@@ -252,6 +252,9 @@ MERGE = "git pull -q --no-rebase origin main"
 REBASE = "git pull -q --rebase origin main"
 STASH, POP = "git stash", "git stash pop"
 HOME_EDIT = [MINE, "look", COMMIT, "look"]
+#: Two notes home has, each from a commit of its own, and the second's clash settled.
+TWO_HOME = [MINE, COMMIT, "write b.md minb", COMMIT, "look"]
+SETTLED = ["write b.md minb", "git add -A", "git rebase --continue"]
 
 MOVES = [
     case("an older branch and back", [*HOME_EDIT, TO_OLDER, "look", TO_MAIN], {"a.md": "mine"}),
@@ -866,6 +869,20 @@ CASES = [
          ["git checkout -qb x", "write b.md mine", COMMIT, "git rm -q notes/a.md",
           "git commit -qm d", "look", {"a.md": None, "b.md": "mine"}, "upstream b=u",
           "write k.md more", f"{REBASE} --autostash"], {"a.md": None, "b.md": "mine"}),
+    *(case(f"an older text folded in by an amend, the branch left with {name}",
+           ["git checkout -qb x", "write a.md first", COMMIT, "write a.md later",
+            "write b.md mine", COMMIT, "look", {"a.md": "later", "b.md": "mine"},
+            "write a.md first", "git commit -qa --amend --no-edit", "look",
+            {"a.md": "first", "b.md": "mine"}, "write k.md more", *leave],
+           {"a.md": "first", "b.md": "mine", **want})
+      for name, leave, want in (
+          ("a stash", ["git stash -q", TO_MAIN, "git checkout -qb y", "git stash pop -q"],
+           {"k.md": "more"}),
+          ("a reset", [TO_MAIN, HARD], {}))),
+    case("an edit undone by hand to the branch's own text, then the branch left with a reset",
+         ["git checkout -qb x", "write a.md first", COMMIT, "look", "write a.md later", "look",
+          {"a.md": "later"}, "git checkout -q -- notes/a.md", "look", {"a.md": "first"},
+          TO_MAIN, HARD], {"a.md": "first"}),
     case("an older text main has too, brought back by a revert that is reset away",
          ["write a.md first", COMMIT, "look", "git checkout -qb x", "write a.md later", COMMIT,
           "look", {"a.md": "later"}, "git revert --no-edit HEAD", "look", {"a.md": "first"},
@@ -918,6 +935,39 @@ CASES = [
           "git push -q origin HEAD:main", "git -C ../origin reset -q --hard", "look",
           "upstream a=mine/top", "git pull -q", "look", "write a.md later top"],
          {"a.md": "top/later"}),
+    *(case(f"a rebase stops after a step that merged a note, {name}",
+           [*TWO_HOME, "upstream a=newa/up", "upstream b=theirs", REBASE, "look",
+            {"a.md": "up/mine", "b.md": "minb"}, *then], {"a.md": "up/mine", "b.md": "minb", **want})
+      for name, then, want in (
+          ("then edited", [*SETTLED, "look", "write a.md after up"], {"a.md": "up/after"}),
+          ("then deleted", [*SETTLED, "look", "git rm -q notes/a.md", "git commit -qm d"],
+           {"a.md": None}),
+          ("aborted", ["git rebase --abort"], {"a.md": "mine"}),
+          ("quit", ["git rebase --quit"], {}))),
+    case("a rebase stops, another note edited, edited on and continued in one look",
+         [*TWO_HOME, "upstream b=theirs", REBASE, "look", "write a.md half", "look",
+          {"a.md": "half", "b.md": "minb"}, "write a.md whole", *SETTLED],
+         {"a.md": "whole", "b.md": "minb"}),
+    *(case(f"a clash settled, settled better and {name} in one look",
+           [*TWO_HOME, "upstream b=theirs", REBASE, "look", "write b.md both", "look",
+            {"a.md": "mine", "b.md": "both"}, "write b.md better", "git add -A", *then],
+           {"a.md": "mine", "b.md": "better"})
+      for name, then in (("continued", ["git rebase --continue"]),
+                         ("committed", ["git commit -qm s", "git rebase --continue"]))),
+    case("a clash settled better and continued in one look, then the next commit stops",
+         [*TWO_HOME, "upstream a=theirs", "upstream b=theirs", REBASE, "look",
+          "write a.md both", "look", {"a.md": "both", "b.md": "minb"}, "write a.md better",
+          "git add -A", "git rebase --continue", "look", {"a.md": "better", "b.md": "minb"},
+          *SETTLED], {"a.md": "better", "b.md": "minb"}),
+    case("a rebase stops between two commits that changed a note",
+         ["write a.md first", "write b.md minb", COMMIT, "write a.md later", COMMIT, "look",
+          "upstream a=newa/up", "upstream b=theirs", REBASE, "look",
+          {"a.md": "later", "a.copy-2.md": "up/first", "b.md": "minb"}, *SETTLED],
+         {"a.md": "up/later", "b.md": "minb"}),
+    case("a clash settled and continued in one look, then the next commit stops",
+         [*TWO_HOME, "upstream a=theirs", "upstream b=theirs", REBASE, "look",
+          "write a.md both", "git add -A", "git rebase --continue", "look",
+          {"a.md": "both", "b.md": "minb"}, *SETTLED], {"a.md": "both", "b.md": "minb"}),
     case("rebase of two commits stops at the second",
          ["write a.md mine", "git add -A", "git commit -qm c", "write a.md later",
           "write b.md minb", "git add -A", "git commit -qm c", "look",
