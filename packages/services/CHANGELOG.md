@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Helper processes start with `-P`, so they run the same from every folder.
 - `moxi services stop slots/server` and `restart slots/server` ask first. They read what
   is in use in slots' server's slots as the page does; with nothing in use they go
   ahead, and otherwise, or when the slots can't be read, they say how many sessions,

@@ -84,7 +84,13 @@ request's state and acts on it, again and again until it ends:
 - unsent: it takes the project's turn (`turn_lock`, a line of its own, one check at a time
   in the order of their builds' levels and ranks and then the order they came, as in the
   machine's check line), waits there until fewer than `cloud_check.at_once` sessions are
-  going, and tries. A refusal worth trying again is, after what the service said or
+  going, and tries. While the cloud is full it gives a booking away, at those polls and no
+  more often than `POLL_S`, once nothing is going for the request that row names
+  (`standing`, under that request's lock, tried once). It reads no remote while a place is
+  free. One look reads the remote for no more than `LOOK_S` all told, and ends at the
+  first read that fails: that row stays, nothing is said, and the next look starts at the
+  row after it, so a row that always fails keeps no other from being looked at. A refusal worth trying
+  again is, after what the service said or
   `POLL_S`, until `wait_s` has passed since the first of the refusals in a row. The check
   measures that from its own first refused send of the request on the monotonic clock, and
   counts the time before it only where the log has an earlier run's refusals in the same
@@ -116,9 +122,11 @@ newest request as the log and the branch have it, so nothing is asked or sent tw
 waits for no second try here:
 
 - `Checked.offer` makes one try in the project's turn, or with `wait` false only where the
-  turn is free now (`TurnTaken`). A refusal worth trying again, whatever made it, and a
-  remote that can't be read are noted for the whole project in its count file: why, and
-  when to try again, after what the service said or `POLL_S`, never more than `wait_s`.
+  turn is free now (`TurnTaken`). Where the cloud is full it gives the turn back at once
+  (`NoRoom`) and waits for nothing with it held. A refusal worth trying again, whatever
+  made it, and a remote that can't be read are noted for the whole project in its count
+  file: why, and when to try again, after what the service said or `POLL_S`, never more
+  than `wait_s`.
   The turn is given back at once, and a check that takes it before that time reads the
   note and tries nothing. A note whose time has come goes with the next change of the file.
 - The note's key, `TAKES_NOTHING`, is no branch's name and its value no number, so a Moxi
@@ -134,6 +142,7 @@ from __future__ import annotations
 
 import functools
 import json
+import secrets
 import shlex
 import subprocess
 import time
@@ -176,6 +185,11 @@ SESSIONS_DIR = "cloud-sessions"
 #: The key of the count file that says why the project's cloud takes nothing, and until
 #: when. Git takes no branch name with a space in it, so it is never a session's row.
 TAKES_NOTHING = "takes nothing"
+#: The start of the key that names the request a session's row is for: this, which holds
+#: a space, plus the branch. The key is never a branch's name and its value is no number,
+#: so a Moxi that knows no such key still counts the row and drops the key when it writes
+#: the file. The row then counts until its time is over.
+REQUEST_FOR = "request "
 #: How long a try waits for the request's lock, in seconds.
 REQUEST_LOCK_S = 5.0
 #: How many times a check asks for the round's lock, while it is held, to record a session
@@ -187,6 +201,9 @@ LATER = (429, 503)
 SAID_CHARS = 300
 #: How often a waiting check reads again, in seconds.
 POLL_S = cloud_check.POLL_S
+#: How long one look over the bookings may spend reading the remote, in seconds: half the
+#: time a check's ticket goes untouched before the machines' line calls it stale.
+LOOK_S = check_line.TICKET_STALE_S / 2
 #: How many requests at one tip a waiting check makes before a person asks for more.
 REQUESTS_MAX = 3
 #: What a waiting check waits on, in the launcher's words for a run wait.
@@ -318,6 +335,18 @@ def standing(state: states.State, stage: str, request: Mapping | None,
                     **base)
 
 
+def _request_numbered(state: states.State, stage: str, n: object) -> dict | None:
+    """The `check.requested` of `stage` numbered `n`, or None. It may belong to an older
+    build: a row names its own request, which need not be the newest of the build."""
+    if isinstance(n, bool) or not isinstance(n, int):
+        return None
+    for event in state.history:
+        if (event["n"] == n and event["type"] == cloud_check.REQUESTED
+                and event.get("stage") == stage):
+            return event
+    return None
+
+
 # -- the count of sessions -------------------------------------------------------------------
 
 def sessions_file(repo: str, env=None) -> Path:
@@ -343,6 +372,11 @@ class Sessions:
     A file that can't be read counts none: it is only the bound, and nothing else is
     decided by it. One that can't be written stops a send, with `NoResult`, and nothing
     else: any other change it refuses is told to `say` and passed over.
+
+    A row counted with a request also names it (`REQUEST_FOR` plus the branch): the round,
+    the stage, the request's line and a mark that changes each time the row is counted.
+    `give_away` drops that row when nothing is going for the request, and only while the
+    row is still the one that was read. A row that names none counts until its time.
 
     Beside the rows the file keeps the project's note that its cloud takes nothing
     (`TAKES_NOTHING`), which counts for nothing once its time has come and, as a row does,
@@ -380,8 +414,58 @@ class Sessions:
         return {"why": str(found.get("why")), "until_s": min(until_s, now_s + wait_s)}
 
     @staticmethod
-    def _written(rows: Mapping[str, float], noted: Mapping) -> bytes:
-        return json.dumps({**rows, **({TAKES_NOTHING: noted} if noted else {})}).encode()
+    def _named_request(value: object) -> dict | None:
+        """The request `value` names, or None when it does not: a round, a stage, the
+        request's line and the mark of this counting."""
+        if not isinstance(value, dict):
+            return None
+        round_name, stage = value.get("round"), value.get("stage")
+        n, mark = value.get("n"), value.get("mark")
+        if (not isinstance(round_name, str) or not round_name.strip()
+                or not isinstance(stage, str) or not stage.strip()
+                or isinstance(n, bool) or not isinstance(n, int)
+                or not isinstance(mark, str) or not mark):
+            return None
+        return {"round": round_name, "stage": stage, "n": n, "mark": mark}
+
+    @classmethod
+    def _requests(cls, raw: bytes | None) -> dict[str, dict]:
+        """The request each row of `raw` names, by branch. A key that is no request, or
+        names none, is left out: that row counts until its time."""
+        found = {}
+        for key, value in cls._loaded(raw).items():
+            if not isinstance(key, str) or not key.startswith(REQUEST_FOR):
+                continue
+            named = cls._named_request(value)
+            branch = key[len(REQUEST_FOR):]
+            if branch and named is not None:
+                found[branch] = named
+        return found
+
+    @classmethod
+    def _kept(cls, raw: bytes | None, rows: Mapping[str, float]) -> dict[str, dict]:
+        """The requests of `raw` whose branches are still in `rows`."""
+        return {branch: named for branch, named in cls._requests(raw).items()
+                if branch in rows}
+
+    @staticmethod
+    def _stored_request(request: Mapping) -> dict:
+        """The request a new counting stores, with a fresh mark."""
+        n = request.get("n")
+        round_name, stage = request.get("round"), request.get("stage")
+        if (not isinstance(round_name, str) or not round_name.strip()
+                or not isinstance(stage, str) or not stage.strip()
+                or isinstance(n, bool) or not isinstance(n, int)):
+            raise ValueError("a session's row names its request by round, stage and n")
+        return {"round": round_name, "stage": stage, "n": n, "mark": secrets.token_hex(8)}
+
+    @staticmethod
+    def _written(rows: Mapping[str, float], noted: Mapping,
+                 requests: Mapping[str, Mapping]) -> bytes:
+        named = {f"{REQUEST_FOR}{branch}": dict(one) for branch, one in requests.items()
+                 if branch in rows}
+        return json.dumps({**rows, **named,
+                           **({TAKES_NOTHING: noted} if noted else {})}).encode()
 
     @classmethod
     def _bounded(cls, raw: bytes | None, wait_s: float) -> dict[str, float]:
@@ -398,28 +482,48 @@ class Sessions:
         rows = self._rows(raw)
         latest_s = _now() + wait_s
         if any(until_s > latest_s for until_s in rows.values()):
+            def change(raw: bytes | None) -> bytes:
+                kept = self._bounded(raw, wait_s)
+                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept))
+
             try:
-                files.update(self.file, lambda raw: self._written(
-                    self._bounded(raw, wait_s), self._noted(raw, wait_s)))
+                files.update(self.file, change)
             except OSError:
                 # Not written down, such a row would hold its place for good.
                 rows = {one: until_s for one, until_s in rows.items() if until_s <= latest_s}
         return len(set(rows) - {branch})
 
-    def add(self, branch: str, *, wait_s: float, at_once: int) -> bool:
+    def going(self) -> tuple[str, ...]:
+        """The branches whose sessions count now, in order. A file that can't be read
+        counts none."""
+        try:
+            raw = self.file.read_bytes()
+        except OSError:
+            return ()
+        return tuple(sorted(self._rows(raw)))
+
+    def add(self, branch: str, *, wait_s: float, at_once: int,
+            request: Mapping | None = None) -> bool:
         """Count the session of `branch` for `wait_s` seconds, unless `at_once` others are
-        going; whether it is counted now. A branch has one row at most. Raises `NoResult`
-        where the file can't be written, since a session no count holds has no bound."""
+        going; whether it is counted now. A branch has one row at most. `request` names
+        the round, the stage and the request's line (`n`); the row then says which request
+        it is for, and a row counted again takes a new mark. Raises `NoResult` where the
+        file can't be written, since a session no count holds has no bound."""
         added = False
+        stored = None if request is None else self._stored_request(request)
 
         def change(raw: bytes | None) -> bytes:
             nonlocal added
             rows = self._bounded(raw, wait_s)
+            named = self._requests(raw)
             rows.pop(branch, None)
+            named.pop(branch, None)
             added = len(rows) < at_once
             if added:
                 rows[branch] = _now() + wait_s
-            return self._written(rows, self._noted(raw, wait_s))
+                if stored is not None:
+                    named[branch] = stored
+            return self._written(rows, self._noted(raw, wait_s), named)
 
         try:
             files.update(self.file, change)
@@ -435,8 +539,74 @@ class Sessions:
         stays ends by itself."""
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
+            named = self._requests(raw)
             rows.pop(branch, None)
-            return self._written(rows, self._noted(raw))
+            named.pop(branch, None)
+            return self._written(rows, self._noted(raw), named)
+
+        try:
+            if self.file.exists():
+                files.update(self.file, change)
+        except OSError as exc:
+            self.say(f"the count of {self.repo}'s cloud sessions could not be written: "
+                     f"{exc}; {branch} counts there until its wait ends")
+
+    def give_away(self, prove: Callable[[Mapping], bool], *, branch: str, at_once: int,
+                  wait_s: float, after: str | None = None) -> str | None:
+        """Give away each booking nothing is going for, while `branch` still has no place,
+        and return the branch of the last row looked at (None for none).
+
+        `prove` is given the request a row names and says whether nothing is going for it.
+        It is not called while a place is free, nor for a row that names no request, and
+        the count file's lock is not held across it. A row goes only when it is still the
+        one that was read. The rows are taken in the file's order from the one after
+        `after`, round to the start. Where `prove` raises `cloud_check.ReadFailed`, the
+        remote gave no answer: the row stays and this ends there. Any other failure of
+        `prove` leaves its row and goes on. No failure is said. Never raises for the file."""
+        skipped: set[str] = set()
+        looked: str | None = None
+        while self.others(branch, wait_s=wait_s) >= at_once:
+            try:
+                raw = self.file.read_bytes()
+            except OSError:
+                return looked
+            rows, named = self._rows(raw), self._requests(raw)
+            order = list(rows)
+            if after in order:
+                cut = order.index(after) + 1
+                order = order[cut:] + order[:cut]
+            pending = [one for one in order if one in named and one not in skipped]
+            if not pending:
+                return looked
+            booked = looked = pending[0]
+            until_s, request = rows[booked], named[booked]
+            try:
+                goes = bool(prove(request))
+            except UnfencedTest:
+                raise
+            except cloud_check.ReadFailed:
+                return looked
+            except Exception:  # noqa: BLE001 - a read that fails leaves the row
+                goes = False
+            if goes:
+                self._drop_if_same(booked, until_s, request)
+            try:
+                left = self._rows(self.file.read_bytes()).get(booked)
+            except OSError:
+                return looked
+            if left == until_s:
+                skipped.add(booked)
+        return looked
+
+    def _drop_if_same(self, branch: str, until_s: float, request: Mapping) -> None:
+        """Drop `branch` when its row is still `until_s` and `request`. A counting that
+        landed meanwhile keeps the row."""
+        def change(raw: bytes | None) -> bytes:
+            rows, named = self._rows(raw), self._requests(raw)
+            if rows.get(branch) == until_s and named.get(branch) == request:
+                rows.pop(branch, None)
+                named.pop(branch, None)
+            return self._written(rows, self._noted(raw), named)
 
         try:
             if self.file.exists():
@@ -458,9 +628,12 @@ class Sessions:
             return None
         bounded = self._noted(raw, wait_s)
         if bounded["until_s"] < noted["until_s"]:
+            def change(raw: bytes | None) -> bytes:
+                kept = self._bounded(raw, wait_s)
+                return self._written(kept, self._noted(raw, wait_s), self._kept(raw, kept))
+
             try:
-                files.update(self.file, lambda raw: self._written(
-                    self._bounded(raw, wait_s), self._noted(raw, wait_s)))
+                files.update(self.file, change)
             except OSError:
                 return None
         return TakesNothing(bounded["why"], bounded["until_s"] - _now())
@@ -471,8 +644,12 @@ class Sessions:
         can't be written, only the caller knows."""
         found = TakesNothing(why, min(after_s, wait_s))
         noted = {"why": why, "until_s": _now() + found.left_s}
+        def change(raw: bytes | None) -> bytes:
+            rows = self._rows(raw)
+            return self._written(rows, noted, self._kept(raw, rows))
+
         try:
-            files.update(self.file, lambda raw: self._written(self._rows(raw), noted))
+            files.update(self.file, change)
         except OSError as exc:
             self.say(f"that {self.repo}'s cloud takes nothing now could not be written for "
                      f"its other checks: {exc}")
@@ -634,6 +811,12 @@ class TurnTaken(Exception):
     """The project's turn to send isn't free now: another check has it, or waits for it."""
 
 
+@dataclass(frozen=True)
+class NoRoom:
+    """The cloud has as many sessions going as it may. The turn was given back, and nothing
+    was waited for with it held."""
+
+
 class _Full(Exception):
     """As many of the project's sessions are going as it may have at once."""
 
@@ -683,6 +866,10 @@ class Checked:
         self._refused: tuple[int, float] | None = None
         self._said: set[object] = set()
         self._waiting_words: str | None = None
+        #: When this check last looked for a booking nothing is going for, and the branch
+        #: of the row that look ended at.
+        self._gave_s: float | None = None
+        self._gave_at: str | None = None
         #: What the record of a cut says of the check's pick (`checking._pick_fields`),
         #: empty until the check has read one.
         self.pick: Mapping = {}
@@ -970,7 +1157,9 @@ class Checked:
             branch = str(request["branch"])
             counted = Sessions(self.repo, self.env, self.say)
             if not counted.add(branch, wait_s=float(table["wait_s"]),
-                               at_once=int(table["at_once"])):
+                               at_once=int(table["at_once"]),
+                               request={"round": self.name, "stage": self.stage,
+                                        "n": request["n"]}):
                 raise _Full
             before = sends(state, self.stage, request)
             # Until the start is asked for, whatever ends this try leaves nothing going,
@@ -1115,6 +1304,75 @@ class Checked:
         return Sessions(self.repo, self.env).others(
             branch, wait_s=float(table["wait_s"])) >= int(table["at_once"])
 
+    def _give_idle_bookings(self, branch: str) -> None:
+        """Give away a booking nothing is going for, while `branch` has no place, and no
+        more often than `POLL_S`. A place that is free is not looked at. The look reads
+        the remote for no more than `LOOK_S` all told and ends at the first read that
+        fails, so the polls of the check's machines and its ticket wait for no longer.
+        The next look starts at the row after the one this ended at."""
+        now_s = _monotonic()
+        if self._gave_s is not None and now_s - self._gave_s < POLL_S:
+            return
+        self._gave_s = now_s
+        ends_s = now_s + LOOK_S
+        table = self.table()
+        self._gave_at = Sessions(self.repo, self.env, self.say).give_away(
+            lambda named: self._booking_is_idle(named, ends_s=ends_s), branch=branch,
+            at_once=int(table["at_once"]), wait_s=float(table["wait_s"]),
+            after=self._gave_at) or self._gave_at
+
+    def _booking_is_idle(self, named: Mapping, *, ends_s: float | None = None) -> bool:
+        """Whether nothing is going for the request `named`. The request's lock is tried
+        once and held across the read; held, or a read that fails, the row stays and this
+        says nothing. A read of the remote gets what is left until `ends_s` on the
+        monotonic clock, and raises `cloud_check.ReadFailed` where it gets no answer."""
+        lock_path = request_lock(self.repo, str(named["round"]), str(named["stage"]),
+                                 self.env)
+        try:
+            with files.lock(lock_path, timeout_s=0):
+                return self._idle_under_lock(named, ends_s=ends_s)
+        except files.LockTimeout:
+            return False
+        except OSError:
+            return False
+
+    def _idle_under_lock(self, named: Mapping, *, ends_s: float | None = None) -> bool:
+        """`standing` of the request `named`, which this check's hold of its lock covers.
+        True when that is `unsent`, `done` or `answered`. Anything else, and a round, a
+        log or a build that can't be read, leaves the row. A remote that gives no answer
+        by `ends_s` (or within `cloud_check.FETCH_TIMEOUT_S` a call, without it) raises
+        `cloud_check.ReadFailed`."""
+        try:
+            project, slug = folders.split(str(named["round"]))
+            home = folders.home(project, self.settings)
+            view = write.look(write.Where(home.project, home.rounds_dir, slug),
+                              wait_s=0, env=self.env)
+            request = _request_numbered(view.state, str(named["stage"]), named["n"])
+            if request is None:
+                return False
+            stage = str(named["stage"])
+            if cloud_check.result_of(view.state, stage, request) is None:
+                if self.look is None:
+                    return False
+                table = self.table()
+                read = cloud_check.read_result(
+                    self.look.worktree, remote=str(table["remote"]),
+                    branch=str(request["branch"]), tip=str(request["commit"]),
+                    base=str(request["merge_base"]),
+                    within_s=None if ends_s is None else max(0.0, ends_s - _monotonic()))
+            else:
+                read = None
+            found = standing(view.state, stage, request, read,
+                             wait_s=float(self.table()["wait_s"]),
+                             passed_s=self.clock.passed_s)
+        except UnfencedTest:
+            raise
+        except cloud_check.ReadFailed:
+            raise
+        except (RoundsError, OSError, ValueError, KeyError):
+            return False
+        return found.state in {UNSENT, DONE, ANSWERED}
+
     def _say_waiting(self, branch: str, ahead: int) -> None:
         table = self.table()
         most = int(table["at_once"])
@@ -1158,20 +1416,22 @@ class Checked:
         try:
             with self._turn(request):
                 while (answer := self._try_in_turn(request)) is not None:
+                    assert isinstance(answer, Answer)
                     self._wait_to_try(request, answer)
         except _Moved:
             return
 
-    def offer(self, request: Mapping, *, wait: bool = True) -> TakesNothing | None:
+    def offer(self, request: Mapping, *, wait: bool = True
+              ) -> TakesNothing | NoRoom | None:
         """Offer `request` to the cloud once, in the project's turn: what keeps the cloud
         from taking any check now, noted for the project's other checks too, and the turn
-        given back; or None once a session was started, or may have been, or the request is
-        not there to send any more. A note in force is returned with nothing tried. With
-        `wait` false, `TurnTaken` where the turn isn't free now; with the turn, a check
-        waits until fewer than `cloud_check.at_once` sessions are going either way. Raises
-        `NeedsPerson` for a send a person must fix, `NoResult` where the line stalled or
-        nothing was started and the round's lock stayed held, and `Locked` where a lock was
-        held before anything was sent."""
+        given back; `NoRoom` where it has as many sessions going as it may, the turn given
+        back at once; or None once a session was started, or may have been, or the request
+        is not there to send any more. A note in force is returned with nothing tried. With
+        `wait` false, `TurnTaken` where the turn isn't free now. A full cloud is never
+        waited for with the turn held. Raises `NeedsPerson` for a send a person must fix,
+        `NoResult` where the line stalled or nothing was started and the round's lock stayed
+        held, and `Locked` where a lock was held before anything was sent."""
         counted = Sessions(self.repo, self.env, self.say)
         try:
             with self._turn(request, wait=wait):
@@ -1180,9 +1440,9 @@ class Checked:
                     return found
                 after_s = None
                 try:
-                    answer = self._try_in_turn(request)
-                    if answer is None:
-                        return None
+                    answer = self._try_in_turn(request, wait_for_room=False)
+                    if answer is None or isinstance(answer, NoRoom):
+                        return answer
                     why, after_s = str(answer.why), answer.retry_after_s
                 except cloud_check.ReadFailed as exc:
                     why = _line(f"{' '.join(exc.argv)}: {exc.why}")
@@ -1223,19 +1483,31 @@ class Checked:
                     f"{self.command} --wait") from None
             yield
 
-    def _try_in_turn(self, request: Mapping) -> Answer | None:
+    def _try_in_turn(self, request: Mapping, *, wait_for_room: bool = True
+                     ) -> Answer | NoRoom | None:
         """Wait, with the turn held, until the project may have one more session, then try
-        once: the refusal that is worth trying again, None once there is nothing left to
-        send, and `NeedsPerson` for one a person must fix."""
+        once. While it is at the limit it gives away a booking nothing is going for, at
+        each poll, and never waits holding a place that is free. With `wait_for_room`
+        false, a cloud that is still full after that one look returns `NoRoom` and the
+        turn is given back, with no wait. Returns the refusal that is worth trying again,
+        None once there is nothing left to send, and `NeedsPerson` for one a person must
+        fix."""
         branch = str(request["branch"])
         while True:
             while self._at_limit(branch):
+                self._give_idle_bookings(branch)
+                if not self._at_limit(branch):
+                    break
+                if not wait_for_room:
+                    return NoRoom()
                 self._say_waiting(branch, 0)
                 self._pause(POLL_S)
                 self._still_unsent(request)
             try:
                 answer = self.send_once(request)
             except _Full:
+                if not wait_for_room:
+                    return NoRoom()
                 continue
             if answer.outcome != REFUSED or answer.theirs:
                 return None
@@ -1538,8 +1810,9 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
 
 
 __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", "DONE",
-           "NONE", "NoResult", "POLL_S", "REFUSED", "REQUESTS_MAX", "RUNNING", "SENDING",
-           "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING", "TakesNothing",
+           "NONE", "NoResult", "NoRoom", "POLL_S", "REFUSED", "REQUEST_FOR", "REQUESTS_MAX",
+           "RUNNING", "SENDING", "SENT", "STARTED", "Sessions", "Standing", "TAKES_NOTHING",
+           "TakesNothing",
            "TurnTaken", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",
            "sessions_file", "standing", "starts", "turn_lock"]
