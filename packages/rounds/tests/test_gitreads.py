@@ -374,7 +374,7 @@ def test_no_git_is_told_apart_from_a_git_that_refused(only_git, tmp_path):
     assert said.code == 1 and said.said.startswith("git push origin could not run: ")
 
 
-def test_a_folder_that_is_gone_is_told_apart_from_an_object_git_lacks(git_repo, tmp_path):
+def test_a_root_that_is_gone_is_told_apart_from_an_object_git_lacks(git_repo, tmp_path):
     asked = ["git", "cat-file", "-e", "1" * 40]
     assert cloud_check._git(asked, git_repo.root, ok=(0, 1, 128))[0] in (1, 128)
     gone = tmp_path / "gone"
