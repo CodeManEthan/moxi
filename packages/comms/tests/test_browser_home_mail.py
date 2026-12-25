@@ -70,6 +70,13 @@ def _clear_claims() -> None:
         path.unlink()
 
 
+@pytest.fixture(scope="module")
+def ui_shell_options():
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    look at Home's rows."""
+    return {"leave_out": ["launcher"]}
+
+
 @pytest.fixture(autouse=True)
 def shell(ui_shell, monkeypatch):
     """The module's shell, the rig's daemon the one its comms page server asks."""

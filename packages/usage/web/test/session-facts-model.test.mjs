@@ -3,8 +3,8 @@ import test from "node:test";
 
 import { readFacts } from "../../../ui/web/src/home-model.ts";
 import {
-  claimOf, contextFigure, HOME_FACTS_EVENT, homeFacts, LABEL, READ_EVERY_MS, RECENT_HOURS, SessionFactsReads,
-  sessionsPath, TOP,
+  claimOf, contextFigure, HOME_FACTS_EVENT, homeFacts, LABEL, markFigures, READ_EVERY_MS, RECENT_HOURS,
+  SessionFactsReads, sessionsPath, TOP,
 } from "../src/session-facts-model.ts";
 
 const NOW = Date.parse("2026-12-24T19:00:00Z") / 1000;
@@ -33,7 +33,8 @@ test("the read asks for the newest started sessions of the last day, at most 500
 
 test("a session's fact is its context over its window, its 1x mark the tick, keyed by its claim", () => {
   assert.deepEqual(homeFacts(report([row("claude", CLAUDE), row("codex", ROLLOUT, { marks: [] })])), { facts: [
-    { key: `claude/${CLAUDE}`, figures: [{ label: "context", value: 82_000, max: 200_000, tick: 120_000 }] },
+    { key: `claude/${CLAUDE}`, figures: [{ label: "context", value: 82_000, max: 200_000, tick: 120_000 },
+                                         { label: "context 1.5x", value: 180_000 }, { label: "context 2x", value: 240_000 }] },
     { key: `codex/${ROLLOUT}`, figures: [{ label: "context", value: 82_000, max: 200_000 }] },
   ] });
   assert.equal(claimOf(row("claude", CLAUDE)), `claude/${CLAUDE}`);
@@ -55,6 +56,28 @@ test("with no context, no tokens or no window, a session gets no fact, never a 0
   assert.equal("tick" in contextFigure(row("claude", CLAUDE, { marks: MARKS.slice(1) })), false);
 });
 
+test("the 1.5x and 2x marks follow the context as figures of their own, each only above 0 tokens", () => {
+  // Three marks: the 1x one is the tick, the other two their own figures, as the session has them.
+  assert.deepEqual(markFigures(row("claude", CLAUDE)),
+                   [{ label: "context 1.5x", value: 180_000 }, { label: "context 2x", value: 240_000 }]);
+  assert.deepEqual(homeFacts(report([row("claude", CLAUDE)])).facts[0].figures.map((f) => f.label),
+                   ["context", "context 1.5x", "context 2x"]);
+  // One mark: the 1x tick alone.
+  const one = row("claude", CLAUDE, { marks: MARKS.slice(0, 1) });
+  assert.deepEqual(homeFacts(report([one])).facts[0].figures,
+                   [{ label: "context", value: 82_000, max: 200_000, tick: 120_000 }]);
+  // No mark: the context alone, with no tick.
+  assert.deepEqual(homeFacts(report([row("claude", CLAUDE, { marks: [] })])).facts[0].figures,
+                   [{ label: "context", value: 82_000, max: 200_000 }]);
+  // A mark of 0 tokens, or none known, gives no figure; the marks are the session's own, not
+  // multiples of the 1x one.
+  assert.deepEqual(markFigures(row("claude", CLAUDE, { marks: [{ mark: "1x", tokens: 100 }, { mark: "1.5x", tokens: 0 },
+                                                               { mark: "2x", tokens: null }] })), []);
+  assert.deepEqual(markFigures(row("claude", CLAUDE, { marks: [{ mark: "2x", tokens: 9 }] })),
+                   [{ label: "context 2x", value: 9 }]);
+  assert.deepEqual(markFigures(row("claude", CLAUDE, { marks: null })), []);
+});
+
 test("a row with no session id claims nothing, and a claim given twice keeps its first", () => {
   assert.equal(claimOf(row("claude", null)), null);
   const later = row("claude", CLAUDE, { cwd: "/work/other", context: { tokens: 1, window: 200_000, resume: null } });
@@ -65,7 +88,7 @@ test("a row with no session id claims nothing, and a claim given twice keeps its
 test("Home reads every fact usage sends as sent", () => {
   const sent = homeFacts(report([row("claude", CLAUDE), row("codex", ROLLOUT, { marks: [] })]));
   assert.deepEqual(readFacts(sent).map(({ key, figures }) => ({ key, figures: figures.map(
-    ({ label, value, max, tick }) => (tick === null ? { label, value, max } : { label, value, max, tick })) })),
+    ({ label, value, max, tick }) => ({ label, value, ...(max === null ? {} : { max }), ...(tick === null ? {} : { tick }) })) })),
   sent.facts);
   assert.equal(readFacts(homeFacts(null)), null);
 });

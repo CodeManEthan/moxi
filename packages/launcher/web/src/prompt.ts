@@ -53,8 +53,8 @@
 // row's `Launch` picks it and launches at once with an empty box, where the button points.
 // `Edit` on the active row, and `+ New` at the foot, open the side sheet. A seat a launch running now
 // holds (`/api/running`, read when a palette opens and on the topic `running`) says
-// `running` with `Open`, which goes where Home's Sessions row's `Open` goes for its newest
-// such launch, and `Shift+Enter` opens it. A seat whose name comms says a session holds
+// `running` with `Open`, which goes where a session's name in Home's tool boxes goes for its
+// newest such launch, and `Shift+Enter` opens it. A seat whose name comms says a session holds
 // that no launch of the launcher holds (`/api/agent-names`, read when a palette opens, when
 // a project preset is applied and on the topic `running`) says `running` and that a session
 // this launcher did not start holds it, with no `Launch`. Where comms and sessions are
@@ -275,6 +275,13 @@
 // empties the box and lets go of the file as a launch does; an empty box sends none, and
 // the session resumes with no first turn, a `go` session too. With Scratch on the line the entry is drawn dim, not clickable, and says there is none to
 // continue.
+//
+// A launch the launch log accepts, from the box or from the shown preview, is told to the
+// page with the window event `moxi-launcher-launched`, `{request_id}`, which Home's tool
+// boxes mark `New` by; a copied command, a cloud start and a resume send none.
+//
+// In a window wider than 720px the where line stands 10px above the box, outside its
+// height, and the box keeps a top margin for it.
 //
 // Every menu opens inside the page: after a render while one is open, and on a resize, the
 // piece measures it, and shifts it left by what it passes 16 px from the page's right edge,
@@ -1225,6 +1232,14 @@ const STYLES = css`
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
   textarea:focus-visible, .find:focus-visible, .panel[data-sheet]:focus-visible { outline: 0; }
   [hidden] { display: none; }
+  /* These two belong together: in a window wider than 720px the where line is drawn 20px
+     high, 10px above the box and outside the box's own height, so the box keeps a top
+     margin that leaves at least 12px between the line's top and whatever stands above it
+     (Home's count line, or its opened list). */
+  @media (min-width: 721px) {
+    :host { margin-top: 44px; }
+    .where { height: 20px; }
+  }
   @media (max-width: 720px) {
     .where { position: relative; margin-bottom: 10px; white-space: normal; overflow-wrap: anywhere; }
     .where .k { white-space: nowrap; }
@@ -2684,7 +2699,8 @@ export class LauncherPrompt extends LitElement {
     this.requestUpdate();
   }
 
-  /** Where `Open` goes for a launch running now, as Home's Sessions row's `Open` goes. */
+  /** Where `Open` goes for a launch running now, as a session's name in Home's tool boxes
+   * goes. */
   #openPlace(holder: RunningEntry): SessionPlace {
     return openPlace(holder, installed("sessions"));
   }
@@ -4526,7 +4542,15 @@ export class LauncherPrompt extends LitElement {
       return;
     }
     this.flight = sent.flight;
+    this.#tellLaunched(sent.flight);
     if (following(this.flight)) this.#follow(mine);
+  }
+
+  /** Tells the page, with a `moxi-launcher-launched` event on the window, the request id of
+   * a launch the launch log accepted, so Home's tool boxes mark its session `New`. */
+  #tellLaunched(flight: Flight): void {
+    if (flight.phase !== "starting" || flight.status === null) return;
+    dispatchEvent(new CustomEvent("moxi-launcher-launched", { detail: { request_id: flight.status.request } }));
   }
 
   /** Copies a terminal launch's command, or shows it to copy by hand. Either way the
@@ -4755,6 +4779,7 @@ export class LauncherPrompt extends LitElement {
       return;
     }
     this.flight = sent.flight;
+    this.#tellLaunched(sent.flight);
     if (following(this.flight)) this.#follow(mine);
   }
 

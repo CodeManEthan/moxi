@@ -62,7 +62,7 @@ export interface RowReport {
   bare: boolean;
   /** What needs the user; always empty while `needs` is 0. */
   items: RowItem[];
-  /** At most `FIGURES_MAX`. */
+  /** At most `REPORT_FIGURES_MAX`. */
   figures: RowFigure[];
   /** One plain line about what the sender holds that is not counted; null for none. */
   also: RowAlso | null;
@@ -76,8 +76,11 @@ export interface RowAlso {
   href: string;
 }
 
-/** The most figures Home reads from one report. */
+/** The most figures Home reads from one fact. */
 export const FIGURES_MAX = 6;
+/** The most figures Home reads from one report: a tools section counts its jobs and hands
+ * each tool's plan meters. */
+export const REPORT_FIGURES_MAX = 12;
 
 function oneLine(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
@@ -125,14 +128,14 @@ function readItems(value: unknown, needs: number): RowItem[] {
   return items;
 }
 
-/** The report's figures, the first `FIGURES_MAX` with a one-line `label` and a finite
- * `value`. An optional field of the wrong type reads as none, a `max` not above 0 too,
- * and `tick` counts only with `max`. */
-function readFigures(value: unknown): RowFigure[] {
+/** The figures of a report or a fact, the first `most` (`FIGURES_MAX` unless told) with a
+ * one-line `label` and a finite `value`. An optional field of the wrong type reads as none,
+ * a `max` not above 0 too, and `tick` counts only with `max`. */
+function readFigures(value: unknown, most: number = FIGURES_MAX): RowFigure[] {
   if (!Array.isArray(value)) return [];
   const figures: RowFigure[] = [];
   for (const raw of value) {
-    if (figures.length === FIGURES_MAX) break;
+    if (figures.length === most) break;
     if (typeof raw !== "object" || raw === null) continue;
     const figure = raw as Record<string, unknown>;
     if (!oneLine(figure.label) || !finite(figure.value)) continue;
@@ -151,7 +154,7 @@ function readFigures(value: unknown): RowFigure[] {
  * not a report (no `parts` list), which both mean nothing to report. A part without a
  * text is left out; `needs` that is not a number above 0 reads as 0; `open` counts only
  * with `opens`, and `bare` only with `open`. `items` are read only while `needs` is above
- * 0, every one of them; `figures` up to `FIGURES_MAX`. An item or figure that breaks its
+ * 0, every one of them; `figures` up to `REPORT_FIGURES_MAX`. An item or figure that breaks its
  * type is left out, as a part without a text is. `also` needs a one-line `text` and an
  * `href` a link may carry, and `unread` counts only as `true`.
  */
@@ -168,7 +171,7 @@ export function readReport(detail: unknown): RowReport | null {
   const opens = raw.opens === true;
   const open = opens && raw.open === true;
   return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true,
-           items: readItems(raw.items, needs), figures: readFigures(raw.figures), also: readAlso(raw.also),
+           items: readItems(raw.items, needs), figures: readFigures(raw.figures, REPORT_FIGURES_MAX), also: readAlso(raw.also),
            unread: raw.unread === true };
 }
 

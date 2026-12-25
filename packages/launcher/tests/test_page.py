@@ -247,7 +247,7 @@ def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["agents.js", "build-stamp.txt", "launches.js",
                                   "project-facts.js", "prompt.js", "queue-row.js", "queue.js",
-                                  "running.js", "sessions.js", "state.js"]
+                                  "running.js", "sessions.js", "state.js", "tools.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -1690,12 +1690,12 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     from moxi_launcher import module
 
     assert set(module.COMPONENTS) == {"agents", "prompt", "running", "launches", "queue",
-                                      "queue-row", "sessions", "state", "project-facts"}
+                                      "queue-row", "sessions", "state", "project-facts", "tools"}
     # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "agents": "block", "prompt": "block", "running": "block", "launches": "block",
         "queue": "block", "queue-row": "block", "sessions": "block", "state": "inline",
-        "project-facts": "inline"}
+        "project-facts": "inline", "tools": "block"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1707,20 +1707,26 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
-    # It and the Agents section take Home's facts about sessions; no other component does.
+    # The phone's Sessions row alone has `open`.
+    assert set(running["attributes"]) == {"open"}
+    # It, the Agents section and the tool boxes take Home's facts; no other component does.
     assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {
-        "agents", "running"}
+        "agents", "running", "tools"}
     assert running["about"] == "session"
+    # The tool boxes turn Home's desk layout on, and take facts of sessions and of harnesses.
+    assert module.COMPONENTS["tools"] == {
+        "script": "tools.js", "title": "Sessions", "contract": 1, "place": "block", "home": True,
+        "home_as": "tools", "about": ["session", "harness"], "order": 10,
+        "doc": "A box per tool: its plan meters, its running sessions and the queued jobs for it alone"}
     agents = module.COMPONENTS["agents"]
     assert (agents["title"], agents["home"], agents["home_as"], agents["order"], agents["about"]) == (
         "Agents", True, "agents", 10, "session")
     assert "attributes" not in agents
-    assert running["attributes"]["needs-drawn"]["type"] == "bool"
-    # The Launches row comes after every other row a module may place on Home.
+    # The Launches section stands last on the desk, in its log section, with no attribute.
     launches = module.COMPONENTS["launches"]
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
-        "Launches", True, "row", 999)
-    assert launches["attributes"]["open"]["type"] == "bool"
+        "Launches", True, "log", 999)
+    assert "attributes" not in launches
     queued = module.COMPONENTS["queue"]
     assert (queued["title"], queued["home"]) == ("Queue", True)
     assert "home_as" not in queued and "order" not in queued
@@ -1739,7 +1745,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"agents", "prompt", "running", "launches",
                                                   "queue", "queue-row", "sessions", "state",
-                                                  "project-facts"}
+                                                  "project-facts", "tools"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1771,12 +1777,23 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert '"api/state"' in sessions and '"api/launches"' in sessions
     assert '"launcher","launches"' in sessions
     assert "api/state?session=" in state
-    # Home's Sessions row reads its one route and follows its topic.
+    # The phone's Sessions row reads its one route and, with no stream there, follows no
+    # topic.
     running = (WEB / "running.js").read_text(encoding="utf-8")
-    assert '"api/running"' in running and '"launcher","running"' in running
+    assert '"api/running"' in running and '"launcher","running"' not in running
     assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
+    # The desk's tool boxes read what runs, the queue and the launch log, follow their three
+    # topics, and act on nothing.
+    tools = (WEB / "tools.js").read_text(encoding="utf-8")
+    for route in ("api/running", "api/queue", "api/launches"):
+        assert f'"{route}"' in tools, route
+    for topic in ("running", "queue", "launches"):
+        assert re.search(rf'\w\(\w+(?:\.\w+)?,"{topic}"\)', tools), topic
+    for act in ("api/queue-hold", "api/queue-release", "api/queue-remove", "api/launch\"", "api/keep-warm"):
+        assert act not in tools, act
+    assert "fetch(" not in tools and "WebSocket" not in tools and "EventSource" not in tools
     # Home's Queue row reads the queue's one route and follows its topic, and acts on
     # nothing.
     queue_row = (WEB / "queue-row.js").read_text(encoding="utf-8")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, REPORT_FIGURES_MAX, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -93,14 +93,21 @@ test("figures: a count, a meter with its tick, and what each leaves out", () => 
   assert.deepEqual(readReport({ parts: [], needs: 30, figures: [figure()] }).figures.length, 1, "with needs too");
 });
 
-test("a figure without a one-line label or a finite value is left out, and past six no more are read", () => {
+test("a figure without a one-line label or a finite value is left out, and past twelve no more are read", () => {
   const broken = [null, figure({ label: "" }), figure({ label: "a\nb" }), figure({ value: "3" }), figure({ value: NaN }),
                   figure({ value: Infinity }), figure({ label: 5 })];
   assert.deepEqual(readReport({ parts: [], figures: broken }).figures, []);
-  const many = Array.from({ length: 9 }, (_, at) => figure({ label: `f${at}` }));
+  const many = Array.from({ length: 13 }, (_, at) => figure({ label: `f${at}` }));
+  const labels = (count) => Array.from({ length: count }, (_, at) => `f${at}`);
+  assert.equal(REPORT_FIGURES_MAX, 12);
+  // Twelve are kept, thirteen keep twelve.
+  assert.deepEqual(readReport({ parts: [], figures: many.slice(0, 12) }).figures.map((one) => one.label), labels(12));
   const read = readReport({ parts: [], figures: [broken[1], ...many] }).figures;
+  assert.deepEqual(read.map((one) => one.label), labels(12));
+  // A fact still keeps six.
   assert.equal(FIGURES_MAX, 6);
-  assert.deepEqual(read.map((one) => one.label), ["f0", "f1", "f2", "f3", "f4", "f5"]);
+  const [fact] = readFacts({ facts: [{ key: "claude/s1", figures: many }] });
+  assert.deepEqual(fact.figures.map((one) => one.label), labels(6));
   assert.deepEqual(readReport({ parts: [], figures: "x" }).figures, []);
 });
 

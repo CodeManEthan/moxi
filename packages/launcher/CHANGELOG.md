@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Home's desk is the new page: the launcher's new `tools` component (`home_as: "tools"`)
+  turns ui's desk layout on. It draws a box per tool with its plan meters and notes, a line
+  per running or starting session (time, name, context against the launch's own limit,
+  work and state, `New` for one launched from Home in this browser) and the queued jobs
+  only that tool can run, then one line of the other queued jobs; it reports the queue's
+  counts and a count per tool to Home's count line. The Sessions row (`running`) is the
+  phone's alone: on the desk it reads and reports nothing, and its `needs-drawn` attribute
+  is gone. The Launches list is the desk's last section (`home_as: "log"`, no `open`
+  attribute): it shows the newest launches that ended, `, the newest that ended` after
+  today's count, `Past sessions` with sessions installed, `Resume` on the closed line, and
+  `No launch has ended yet.` while only running ones exist. An agent's tile takes the words
+  Home's facts give under `@<name>` first, with the amber diamond. The launch box keeps a
+  top margin over 720 px so its line of places clears the count line. `/api/running` and
+  its topic carry each launch's `round_step` and `warn_at`, and `installed_harnesses`.
+  It needs the moxi-ui released with it, which reads 12 figures from a report.
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first
