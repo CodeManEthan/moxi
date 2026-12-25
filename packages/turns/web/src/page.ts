@@ -104,15 +104,16 @@ const STYLES = css`
   moxi-ui-notice { display: block; margin-bottom: var(--moxi-space-5); }
   .moxi-section { margin-bottom: 0; }
 
-  .sessions { --moxi-row-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.6fr) minmax(0, 2.4fr) 112px; }
+  .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr) 112px; }
+  .time { white-space: nowrap; }
   /* A narrow box drops Harness, then Where; above 720 px only, as the card shows every cell. */
   @media (min-width: 721px) {
     @container (max-width: 959px) {
-      .sessions { --moxi-row-columns: minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.6fr) minmax(0, 2.4fr); }
+      .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr); }
       .sessions .c-harness { display: none; }
     }
     @container (max-width: 799px) {
-      .sessions { --moxi-row-columns: minmax(0, 2fr) minmax(0, 1.6fr) minmax(0, 2.4fr); }
+      .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr); }
       .sessions .c-where { display: none; }
     }
   }
@@ -142,6 +143,15 @@ const STYLES = css`
     .det .acts { padding-left: 0; }
   }
 `;
+
+/** A 12-hour time in worded text: `8:15 PM`. */
+const HALF_DAY_TIME = /(\d{1,2}:\d{2} [AP]M)/;
+
+/** `words` with each 12-hour time in one piece, so that a line never breaks before its AM
+ * or PM. */
+function wholeTimes(words: string): unknown[] {
+  return words.split(HALF_DAY_TIME).map((part, i) => i % 2 === 1 ? html`<span class="time">${part}</span>` : part);
+}
 
 export class TurnsPage extends LitElement {
   static styles = [kitStyles, STYLES];
@@ -385,11 +395,11 @@ export class TurnsPage extends LitElement {
     const toggle = (): void => this.#open(open ? null : session.key);
     return html`<moxi-ui-row layout="table" data-key=${session.key}
         ${attributes(rowAttributes(cells.name, cells.note, open, acts))} @moxi-row-toggle=${toggle}>
-      <div slot="cell" role="cell" class="c-session" data-col="session">${cells.name}</div>
+      <div slot="cell" role="cell" class="c-session" data-col="session">${wholeTimes(cells.name)}</div>
       <div slot="cell" role="cell" class="c-where" data-col="where" data-label="Where">${cells.where ?? nothing}</div>
       <div slot="cell" role="cell" class="c-state" data-col="state"><span class="moxi-state"><moxi-ui-mark plain
         state=${cells.state.mark}></moxi-ui-mark><span class=${cells.state.need ? "moxi-need" : ""}>${
-        cells.state.words}</span></span></div>
+        wholeTimes(cells.state.words)}</span></span></div>
       <div slot="cell" role="cell" class="c-news" data-col="news">${cells.news ?? nothing}</div>
       <div slot="cell" role="cell" class="c-harness" data-col="harness" data-label="Harness">${cells.harness}</div>
       ${open ? this.#opened(session, home, now, launch) /* noqa: MX7 -- now passed on */ : nothing}

@@ -579,6 +579,32 @@ def test_no_text_is_cut_with_long_names_long_places_a_problem_line_and_a_row_ope
     ui_times.check(root)
 
 
+#: How many lines the text of an element stands on.
+_LINES = """(node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return new Set([...range.getClientRects()].map((box) => Math.round(box.bottom))).size;
+}"""
+
+
+def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
+        full_panel, make_endpoint, ui_contexts, ui_times):
+    folders = {SID: "parser", SID2: "billing-export", SID3: "kestrel-web", SID4: "quiet"}
+    made = {make_endpoint(harness(f"/srv/work/{folder}"), session_id=sid)[0]: folder
+            for sid, folder in folders.items()}
+    full_panel.listed({key_of(ep) for ep in made})
+    page, root = open_panel(full_panel, ui_contexts, times=ui_times, viewport={"width": 1280, "height": 900})
+    for ep, folder in made.items():
+        name = cell(row(root, key_of(ep)), "session")
+        expect(name).to_have_text(started(folder, ui_times))
+        assert name.evaluate(_LINES) == 1, folder
+    # Where a name has to wrap, its time still stands on one line.
+    page.set_viewport_size({"width": 780, "height": 900})
+    whole = root.locator(".c-session .time")
+    expect(whole).to_have_count(len(made) if ui_times.clock == "12-hour" else 0)
+    assert all(time.evaluate(_LINES) == 1 for time in whole.all())
+
+
 # The Live sessions page's render test: a row in every group and a problem line, on a
 # shell of its own.
 @pytest.mark.render
