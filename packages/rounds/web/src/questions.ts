@@ -1,25 +1,39 @@
-// <moxi-rounds-questions>: rounds' Questions row on Home. It says how many questions wait
-// on the operator and in which rounds, from `/api/rounds`, and reports that to Home with a
-// `moxi-home-row` event: the line, `needs` 20, the figure `open questions` and one item for
-// every open question (`questions-model.ts`). It draws nothing itself: Home draws the row,
-// as a link to the Rounds page. With no open question it reports nothing.
+// <moxi-rounds-questions>: rounds' Questions row on Home. It reports to Home with a
+// `moxi-home-row` event what `questionsReport` (`questions-model.ts`) makes of
+// `/api/rounds`: the line of the open questions and the rounds that hold them, `needs` 20,
+// the figure `open questions`, one item for every open question and one for every
+// decision put to the operator, and `also`, the jobs and switches that wait on the Rounds
+// page. It draws nothing itself: Home draws the row, as a link to the Rounds page.
+//
+// Which layout Home is in comes from ui's topic `modules`: the desk layout while a present
+// module declares a `tools` component, the rows until the first value says so. On the
+// rows it reports only while a question is open, and a read that fails keeps the last
+// report. On the desk it reports while it has a line, an item or an `also`, and a read
+// that fails, or a board rounds could not read, gives the last good report with
+// `unread`, until the next good read. A change of layout reports again. A route that
+// answers 404 reports null.
 //
 // It reads the route when it is connected, then follows the topic `rounds`, and reads the
-// route again when the document is shown again. A read that fails keeps the last report.
-// On the phone, which reaches no route of rounds', it reads nothing and reports nothing.
+// route again when the document is shown again. On the phone, which reaches no route of
+// rounds', it reads nothing and reports nothing.
 
 import { api, gateway, subscribe } from "/m/ui/client.js";
 
-import { Feed, parseBoard } from "./feed.ts";
-import type { Board } from "./feed.ts";
-import { questionsReport } from "./questions-model.ts";
+import { Feed } from "./feed.ts";
+import type { CountedBoard, QuestionsReport } from "./questions-model.ts";
+import { isDesk, lastGood, parseCountedBoard, questionsReport } from "./questions-model.ts";
 
 const TAG = "moxi-rounds-questions";
 const MODULE = "rounds";
 
 export class RoundsQuestions extends HTMLElement {
-  #feed: Feed<Board> | null = null;
+  #feed: Feed<CountedBoard> | null = null;
   #stop: (() => void) | null = null;
+  #stopModules: (() => void) | null = null;
+  /** Whether Home is the desk layout, as ui's topic `modules` last said. */
+  #desk = false;
+  /** The last board read in `state` `up`. */
+  #good: CountedBoard | null = null;
   /** The last report, as JSON; null before the first. */
   #said: string | null = null;
   #shown = (): void => {
@@ -29,8 +43,15 @@ export class RoundsQuestions extends HTMLElement {
   connectedCallback(): void {
     if (gateway()) return;
     document.addEventListener("visibilitychange", this.#shown);
-    const feed = new Feed<Board>(() => api(MODULE, "api/rounds"), parseBoard, () => this.#onValue(feed));
+    const feed = new Feed<CountedBoard>(() => api(MODULE, "api/rounds"), parseCountedBoard,
+                                        () => this.#onValue(feed));
     this.#feed = feed;
+    this.#stopModules = subscribe("ui", "modules", (data) => {
+      const desk = isDesk(data);
+      if (desk === this.#desk) return;
+      this.#desk = desk;
+      if (!feed.loading) this.#onValue(feed);
+    });
     void feed.refresh().then(() => {
       if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     });
@@ -42,16 +63,21 @@ export class RoundsQuestions extends HTMLElement {
     this.#feed = null;
     this.#stop?.();
     this.#stop = null;
+    this.#stopModules?.();
+    this.#stopModules = null;
     this.#said = null;
   }
 
-  #onValue(feed: Feed<Board>): void {
+  #onValue(feed: Feed<CountedBoard>): void {
     if (feed !== this.#feed || !this.isConnected) return;
-    this.#report(feed.gone ? null : questionsReport(feed.value));
+    this.#good = lastGood(this.#good, feed.value);
+    this.#report(feed.gone ? null : questionsReport(feed.value, {
+      desk: this.#desk, failed: feed.failure !== null, good: this.#good,
+      reading: feed.value === null && feed.reading !== null }));
   }
 
   /** Tells Home the row's report when it changed. */
-  #report(report: ReturnType<typeof questionsReport>): void {
+  #report(report: QuestionsReport | null): void {
     const said = JSON.stringify(report);
     if (said === this.#said) return;
     this.#said = said;

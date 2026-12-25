@@ -41,6 +41,29 @@ and to whom, or else the next one and when it would go out, and writes nothing.
 The launcher's queue is read once a pass, through `queue_read`, the one reader of it in
 rounds, which also holds the rule that ties a job to a piece of work. A launcher that is
 not installed gives no jobs; one that can't be read leaves the pass telling nothing.
+
+**The pass's steps and its record.** A pass runs its steps in order, each guarded: the
+install steps, the lander notices, the stall notices comms holds, the driver (its
+self-start and its sweep, `driving.notices_pass`), the small fixes, the look for a lander
+that is gone, and the stall reading. A fault in one fails the pass at that step in the
+timer's record (`pass_record`, the loop `pass_record.NOTICES_LOOP`); the later steps
+still run and the stalls are told. The third failed pass in a row is told once, to
+comms' queue owner, or with none set to the lead of each round in the driver's due set,
+and once more when the failed step goes through again (`_teller`). A pass that counted
+its fault exits 0, so an alert on failed timer runs doesn't tell it again; rounds'
+config or comms that can't be loaded, before the record, exits 1. Each error a step
+stands is one line on stderr, the timer's log; a source record that is not done yet
+(`install_steps.Close.pending`), the normal state of a source checkout, is not.
+
+**A lander that is gone.** For each queue project (`lander.queue_repos`) the look reads
+`lander.seen_running` first, and the queue file only when no lander runs. Builds wait
+while `Queue.live` gives any; a member put aside is none, and a paused queue counts for
+nothing. Two passes in a row (`LOOK_TELL_AT`) that find builds waiting with no lander
+tell the names of the lander's own telling (`batching.pass_telling`) once, with `moxi
+rounds queue --repo KEY`, which starts one; a lander that runs again, or nothing left
+waiting, is told to the same names once. Each repo's count is a record of its own
+(`pass_record.look_loop`). The timer starts no lander: its environment lacks what
+signing and pushing may need, and on Windows what it starts ends with it.
 """
 
 from __future__ import annotations
@@ -55,9 +78,9 @@ from dataclasses import dataclass, field
 from moxi import times
 
 from . import (builds, cut_notices, driving, ending, flows, folders, gitreads, landed, leads, log,
-               needs, next_step, notices, on_hold, open_builds, places, queue_file,
-               queue_read, showing, small_fixes, stages, starting, steps, switches, telling,
-               versions, write)
+               needs, next_step, notices, on_hold, open_builds, pass_record, places,
+               queue_file, queue_read, showing, small_fixes, stages, starting, steps,
+               switches, telling, versions, write)
 from .gitreads import Snapshots
 from . import state as states
 from . import settings as own
@@ -101,7 +124,9 @@ def _owed(repo: str, *, env=None, comms) -> bool:
         kept = tuple(comms.told_records(telling.MODULE, prefix=("lander", repo)))
     except UnfencedTest:
         raise
-    except Exception:  # what comms keeps is unknown, so the retry looks for itself
+    except Exception as exc:  # what comms keeps is unknown, so the retry looks for itself
+        _say(f"{repo}: what comms keeps of its lander notices can't be read ({exc}); "
+             "they are retried")
         return True
     if any(getattr(told, "state", "") == "trying" for told in kept):
         return True
@@ -173,8 +198,10 @@ def _retry_repo(repo: str, *, env=None, comms, settings) -> None:
         retried = passer.teller.retry(reread=passer.reread_owner)
     except UnfencedTest:
         raise
-    except Exception:  # a later lander pass retries the same durable keys
+    except Exception as exc:  # a later lander pass retries the same durable keys
         telling.Teller(repo, env=env, comms=comms, say=lambda _line: None).retry()
+        _say(f"{repo}: its lander notices were retried without their follow-up rules, "
+             f"as those failed ({type(exc).__name__}: {exc})")
         return
     for ended in retried:
         if ended.get("delivery") == telling.UNSENT:
@@ -203,8 +230,8 @@ def _retry_stalls(comms, *, env=None, now: float | None = None,
         cut_notices.retry(comms)
     except UnfencedTest:
         raise
-    except Exception:  # a later timer pass retries the same durable teller keys
-        pass
+    except Exception as exc:  # a later timer pass retries the same durable teller keys
+        _say(f"comms can't try the round notices again yet ({type(exc).__name__}: {exc})")
     folded = notices.book(env=env) if folded is None else folded
     written = []
     for told in list(folded.told.values()):
@@ -229,7 +256,8 @@ def _deliveries(comms, told) -> list[dict]:
         owner = str(comms.queue_owner() or "")
     except UnfencedTest:
         raise
-    except Exception:
+    except Exception as exc:
+        _say(f"the queue owner can't be read ({exc}), so no delivery is marked the owner's")
         owner = ""
     rows = []
     for send in getattr(told, "sends", ()) or ():
@@ -279,7 +307,9 @@ def _held_tell(comms, key) -> object | None:
         found = records(telling.MODULE, prefix=tuple(key))
     except UnfencedTest:
         raise
-    except Exception:  # what comms holds is unknown, so the row is sent again later
+    except Exception as exc:  # what comms holds is unknown, so the row is sent again later
+        _say(f"what comms holds for the notice {list(key)} can't be read ({exc}); it is "
+             "looked at again later")
         return None
     wanted = tuple(key)
     for one in found:
@@ -306,7 +336,9 @@ def _send_told(comms, told: notices.ToldRow, *, interface: int):
                                       "install": told.install}, **heads)
         except UnfencedTest:
             raise
-        except Exception:  # the told row stays, and the next pass sends it once
+        except Exception as exc:  # the told row stays, and the next pass sends it once
+            _say(f"the install notice {told.id} can't be sent yet ({exc}); the next pass "
+                 "sends it")
             return None
     fields = {"recipient": told.recipient, "told": told.id}
     if len(told.stalls) == 1:
@@ -320,7 +352,9 @@ def _send_told(comms, told: notices.ToldRow, *, interface: int):
                           retry_reserved=True, fields=fields, **heads)
     except UnfencedTest:
         raise
-    except Exception:  # the told row stays, and the next pass sends it once
+    except Exception as exc:  # the told row stays, and the next pass sends it once
+        _say(f"the notice {told.id} to {told.recipient} can't be sent yet ({exc}); the "
+             "next pass sends it")
         return None
 
 
@@ -406,8 +440,10 @@ def _places_for(settings, event: dict | None, repo: str | None,
     if repo and branch:
         try:
             found.append(str(places.worktree_place(settings, repo, branch)))
-        except (KeyError, TypeError, RoundsError):
-            pass
+        except (KeyError, TypeError, RoundsError) as exc:
+            _say(f"{repo} {branch}: its worktree's place can't be worked out "
+                 f"({getattr(exc, 'reason', None) or exc!r}), so a job there is not tied "
+                 "to it")
     return tuple(dict.fromkeys(found))
 
 
@@ -416,10 +452,11 @@ def _lead_name(state, shown) -> str | None:
     return None if lead is None else str(lead["name"])
 
 
-def _own_started(state, step: str) -> bool:
+def _own_started(state, step: str, *, name: str = "") -> bool:
     """Whether a round's own step has started and is not settled. `retro` is never
     asked. A frozen design starts `design` and `verify-design`; a claim starts the
-    step it names."""
+    step it names. `name` is the round's, for the line of a step whose settling can't
+    be read, which then reads as not settled."""
     if step == steps.RETRO:
         return False
     try:
@@ -427,8 +464,9 @@ def _own_started(state, step: str) -> bool:
             return False
     except UnfencedTest:
         raise
-    except RoundsError:
-        pass
+    except RoundsError as exc:
+        _say(f"{name}: whether {step} is settled can't be read ({exc.reason}); it reads "
+             "as not settled")
     claimed = any(event.get("type") == "step.claimed" and event.get("step") == step
                   for event in state.history)
     frozen = (versions.current(state) is not None
@@ -467,7 +505,7 @@ def _pieces(shown, settings) -> tuple[list[_Piece], list[_Install], bool, bool]:
             continue
         if step not in (steps.DESIGN, steps.VERIFIES) and not flows.is_user_step(entry):
             continue
-        if _own_started(state, step):
+        if _own_started(state, step, name=shown.name):
             found.append(_Piece(shown.name, notices.WHOLE, step, lead,
                                 places=(str(shown.round_dir),)))
     if project_blind:
@@ -476,7 +514,8 @@ def _pieces(shown, settings) -> tuple[list[_Piece], list[_Install], bool, bool]:
         due = next_step.switch_steps(state)
     except UnfencedTest:
         raise
-    except Exception:
+    except Exception as exc:
+        _say(f"{shown.name}: its switch steps can't be read ({type(exc).__name__}: {exc})")
         return found, [], True, False
     installs = []
     for one, _owed in due:
@@ -940,6 +979,11 @@ class _Ready:
     lead: str | None
     since: str
     row: str | None = None
+    #: The kind words for the line's commission command: `--kind KIND`, or the
+    #: round's kind (with `--unblocks REF` when it names what it unblocks).
+    kind_words: str = ""
+    #: The configured kinds sentence, set only when `kind_words` is `--kind KIND`.
+    kinds: str | None = None
 
 
 @dataclass
@@ -964,6 +1008,8 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
     lead = _lead_name(state, shown)
     register = getattr(shown, "register", None)
     on_closed = getattr(shown, "on_closed", None)
+    from . import commissioning
+
     found = []
     for stage in stages.in_plan(state):
         if (stages.build_of(state, stage.id) is not None
@@ -979,7 +1025,9 @@ def _ready_in(shown, state, jobs, *, settings, stamp: str) -> list[_Ready]:
                                register=register, on_closed=on_closed)
         if commission is None or commission.state != steps.READY:
             continue
-        found.append(_Ready(shown.name, stage.id, lead, stamp))
+        told = commissioning.printed_kind(state, settings=settings, stage=stage.id)
+        found.append(_Ready(shown.name, stage.id, lead, stamp,
+                            kind_words=told.words, kinds=told.kinds))
     return found
 
 
@@ -1050,7 +1098,8 @@ def _ready_plan(found: _ReadyFound, folded: notices.Book, *, gone) -> _ReadyPlan
             plan.end.append(row.id)
             continue
         kept.add(key)
-        plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id))
+        plan.kept.append(_Ready(one.name, one.scope, one.lead, row.at, row.id,
+                                one.kind_words, one.kinds))
     for key, one in found.stages.items():
         if key not in kept:
             plan.begin.append(one)
@@ -1117,9 +1166,13 @@ def _ready_words(items: list[_Ready], now: float) -> str:
     for one in items:
         days = int(notices.elapsed(one.since, now) // 86400)
         lead = f"lead {one.lead}" if one.lead else "no lead"
+        kind = f" {one.kind_words}" if one.kind_words else ""
         lines.append(f"- {one.name} {one.scope}: ready since {times.moment(one.since)} "
                      f"({days} {'day' if days == 1 else 'days'}), {lead}. Next: moxi "
-                     f"rounds commission {one.name} {one.scope} --builder NAME")
+                     f"rounds commission {one.name} {one.scope} --builder NAME{kind}")
+    kinds = next((one.kinds for one in items if one.kinds), None)
+    if kinds:
+        lines.append(f"{kinds[0].upper()}{kinds[1:]}")
     lines.append("If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR")
     return "\n".join(lines)
 
@@ -1221,7 +1274,9 @@ class _BuildsOnce:
                 try:
                     self.repos[repo] = open_builds.read(repo, settings=self.settings,
                                                         heads=self.heads)
-                except RoundsError:
+                except RoundsError as exc:
+                    _say(f"{repo}: its open builds can't be read ({exc.reason}), so the "
+                         "stalls of its rounds read their steps without them")
                     self.repos[repo] = None
             listed = self.repos[repo]
             if listed is not None:
@@ -1453,59 +1508,210 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float,
     return written
 
 
-def _start_ready(*, settings, env, comms) -> None:
+# -- the pass and its steps --------------------------------------------------------------
+
+#: The steps of a pass, as its record (`pass_record`, the loop
+#: `pass_record.NOTICES_LOOP`) names the step a pass failed at; the driver's own two,
+#: `driving.SELF_START_STEP` and `driving.SWEEP_STEP`, are steps of it too.
+INSTALL_STEP = "install steps"
+LANDER_NOTICES_STEP = "lander notices"
+DRIVER_STEP = "driver"
+SMALL_FIXES_STEP = "small fixes"
+LOOK_STEP = "lander look"
+STALLS_STEP = "stalls"
+PASS_STEP = "pass"
+#: The passes in a row that find builds waiting in a repo's queue, the queue not paused
+#: and no lander alive, at which the lander's names are told; the step the look's own
+#: record counts them at.
+LOOK_TELL_AT = 2
+NO_LANDER = "no lander"
+
+
+@dataclass
+class _Steps:
+    """What one pass did of its steps: those it got through, and the first it failed at
+    with its words. A step that failed in the pass is never through in it."""
+
+    through: set[str] = field(default_factory=set)
+    failed: tuple[str, str] | None = None
+    broken: set[str] = field(default_factory=set)
+
+    def run(self, step: str, work):
+        """Run `work()` as `step`: its result, or None when it raised."""
+        try:
+            found = work()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the pass goes on with its other steps
+            self.mark(step, f"{type(exc).__name__}: {exc}")
+            return None
+        self.mark(step, None)
+        return found
+
+    def mark(self, step: str, words: str | None) -> None:
+        """`step` went through (`words` None) or failed with `words`, said on stderr."""
+        if words is None:
+            if step not in self.broken:
+                self.through.add(step)
+            return
+        _say(f"the step {step} failed: {words}; the pass goes on")
+        self.broken.add(step)
+        self.through.discard(step)
+        if self.failed is None:
+            self.failed = (step, words)
+
+
+def _fails_text(record: pass_record.Record) -> str:
+    when = times.near(record.since) if record.since else "an unknown time"
+    return (f"the round notice timer: {record.failed} passes in a row failed, since "
+            f"{when}; the newest at the step {record.step}: {record.words}. It tries "
+            "again at each of its passes, every 15 minutes, and says here once when that "
+            "step goes through again. moxi doctor's row notice timer shows the count, and "
+            "the timer's own log the words of each pass.")
+
+
+def _teller(api, *, settings, env) -> pass_record.Telling:
+    """How the timer tells that its passes fail: to comms' queue owner, or, with none
+    set, to the lead of each round in the driver's due set (`driving.due_leads`)."""
+    return pass_record.Telling(
+        "the round notice timer", api,
+        leads=lambda: driving.due_leads(settings=settings, env=env),
+        fix="moxi doctor's row notice timer shows the count.", say=_say,
+        fails_text=_fails_text)
+
+
+def _start_ready(*, settings, env, comms) -> list[tuple[str, str | None]]:
     """The driver's pass, before stalls are read, so a stage it commissions or a step
     it queues is not a stall of this pass: every stage that reads ready in a project
     where the self-start is on is started, then the driver's sweep drives its due rounds
-    (`driving.notices_pass`)."""
-    try:
-        driving.notices_pass(by=telling.SENDER, settings=settings, comms=comms, env=env)
-    except UnfencedTest:
-        raise
-    except Exception:  # one failed start cannot hide the stalls this pass tells
-        pass
+    (`driving.notices_pass`). Gives each of the driver's steps with its fault's words,
+    None where it went through."""
+    return driving.notices_pass(by=telling.SENDER, settings=settings, comms=comms,
+                                env=env, say=_say)
 
 
 def _group_small_fixes(*, settings, env, comms, now: float) -> None:
     """The small fixes' pass: each due group of a project whose setting is `grouped`
-    is made and its lead told (`small_fixes.pass_due`). A failure in it stops nothing
-    else this pass does."""
-    try:
-        small_fixes.pass_due(settings=settings, comms=comms, env=env,
-                             now=log.stamp(now))
-    except UnfencedTest:
-        raise
-    except Exception:  # one failed group cannot hide the round stalls this pass tells
-        pass
+    is made and its lead told (`small_fixes.pass_due`), each error it stands said."""
+    small_fixes.pass_due(settings=settings, comms=comms, env=env, now=log.stamp(now),
+                         say=_say)
 
 
 def _close_installed(*, settings, opened=None) -> None:
     """Close the install steps this environment carries. `opened` is the open rounds
-    already read, so the stall scan does not walk them again. A failure is left for
-    the next pass and does not stop the stalls this pass tells."""
+    already read, so the stall scan does not walk them again. Each round it skipped is
+    said; a record that is not done yet (`pending`) is the normal state of a source
+    checkout, and is not."""
     from . import install_steps
 
-    try:
-        kwargs = {"by": telling.SENDER, "settings": settings}
-        if opened is not None:
-            kwargs["opened"] = opened
-        install_steps.installed(**kwargs)
-    except UnfencedTest:
-        raise
-    except Exception:  # one failed close cannot hide the stalls this pass tells
-        pass
+    kwargs = {"by": telling.SENDER, "settings": settings}
+    if opened is not None:
+        kwargs["opened"] = opened
+    closed = install_steps.installed(**kwargs)
+    for line in getattr(closed, "skipped", None) or ():
+        _say(f"an install step was not closed: {line}")
+
+
+def _look_for_landers(*, settings, env, comms) -> str | None:
+    """The look for a lander that is gone, in each queue project (`lander.queue_repos`):
+    a lander that runs ends the repo's count (`_look`); else its queue is read, and
+    builds waiting in a queue that is not paused count one pass. The words of the
+    look's fault where no repo's look went through and one failed, else None; a repo
+    whose look fails is said and stops no other."""
+    from . import lander
+
+    faults: list[str] = []
+    went = False
+    for repo in lander.queue_repos(settings):
+        try:
+            _look(repo, settings=settings, env=env, comms=comms)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one repo stops no other
+            words = f"{repo}: {type(exc).__name__}: {exc}"
+            _say(f"{repo}: whether a lander runs or builds wait can't be read "
+                 f"({type(exc).__name__}: {exc})")
+            faults.append(words)
+        else:
+            went = True
+    return faults[0] if faults and not went else None
+
+
+def _look(repo: str, *, settings, env, comms) -> None:
+    """One repo's look: `lander.seen_running` first, and the queue file only when no
+    lander runs. Two passes in a row that find builds waiting (`Queue.live`), the queue
+    not paused and no lander, tell the lander's names once (`_look_telling`); a lander
+    that runs again, or nothing left waiting, is told to the same names once. A paused
+    queue counts for nothing."""
+    from . import lander
+
+    loop = pass_record.look_loop(repo)
+    record = pass_record.read(loop, env)
+    pending = record.failed or record.ended is not None or bool(record.owed)
+    if lander.seen_running(repo, env):
+        if pending:
+            pass_record.end(loop, through={NO_LANDER}, env=env,
+                            telling=_look_telling(repo, comms=comms, env=env))
+        return
+    queue = queue_file.read(repo, env)
+    if queue.paused is not None:
+        if pending:
+            pass_record.end(loop, counts=False, env=env,
+                            telling=_look_telling(repo, comms=comms, env=env))
+        return
+    waiting = queue.live()
+    if waiting:
+        pass_record.end(loop, env=env, telling=_look_telling(repo, comms=comms, env=env),
+                        failed=(NO_LANDER, f"{len(waiting)} build(s) wait in its queue "
+                                           "and no lander runs"))
+    elif pending:
+        pass_record.clear(loop, env=env, telling=_look_telling(repo, comms=comms, env=env))
+
+
+def _look_telling(repo: str, *, comms, env) -> pass_record.Telling:
+    """How the look tells a lander that is gone: to the names of the lander's own
+    telling (`batching.pass_telling`: the queue owner and the project's director, else
+    the leads of the waiting builds), at the `LOOK_TELL_AT`th pass, in words of its
+    own."""
+    import dataclasses
+
+    from . import batching
+
+    def fails(record: pass_record.Record) -> str:
+        when = times.near(record.since) if record.since else "an unknown time"
+        return (f"the lander of {repo}: builds wait in its queue and no lander runs, at "
+                f"{record.failed} passes of the round notice timer in a row, since {when}"
+                f" ({record.words}). A lander that was stopped, or lost at a reboot, "
+                "starts again at the repo's next finish, next or queue; the timer starts "
+                f"none. Start one with: moxi rounds queue --repo {repo}. This is said "
+                "here once more when a lander runs again or nothing waits.")
+
+    base = batching.pass_telling(repo, comms=comms, env=env, say=_say)
+    return dataclasses.replace(
+        base, tell_at=LOOK_TELL_AT, fix=f"moxi rounds queue --repo {repo} starts one.",
+        fails_text=fails,
+        runs_text=lambda _record: f"the lander of {repo} runs again.",
+        cleared_text=lambda _record: (f"the lander of {repo}: nothing waits in its queue "
+                                      "any more."))
 
 
 def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
     notices, start the stages the self-start finds ready, make the due groups of small
-    fixes, then record stalls and tell the ones that have been free for the set time, and
-    the stages that have read ready with nobody on them for the set days. Return the
-    notice events this pass appended. While `notices.tell_stalls` is false it reads no
-    round for stalls and records none. `comms` is comms' API at `interface` (None for
-    none), `LOAD` to load it. The whole pass reads each needed round's log once while it
-    is unchanged, and folds the stall record once."""
+    fixes, look for a lander that is gone, then record stalls and tell the ones that
+    have been free for the set time, and the stages that have read ready with nobody on
+    them for the set days. Return the notice events this pass appended. While
+    `notices.tell_stalls` is false it reads no round for stalls and records none.
+    `comms` is comms' API at `interface` (None for none), `LOAD` to load it. The whole
+    pass reads each needed round's log once while it is unchanged, and folds the stall
+    record once.
+
+    Each step is guarded: a fault in one fails the pass at that step in the timer's
+    record (`pass_record`, the loop `pass_record.NOTICES_LOOP`), is said on stderr, and
+    the later steps still run; the record tells the third failed pass in a row once,
+    and its end once (`_teller`). Raises only what comes before the record: rounds'
+    config or comms that can't be loaded, and the test fence."""
     with needs.reading():
         return _scan(settings=settings, env=env, comms=comms, interface=interface,
                      clock=clock)
@@ -1515,30 +1721,62 @@ def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
     """`scan`'s pass, inside its block."""
     settings = own.load() if settings is None else settings
     now = clock()
-    opened = None
-    loaded: list = []
-    listed: dict[str, set[str]] = {}
-    if settings["notices.tell_stalls"]:
-        loaded, problems, listed = _load_rounds(settings)
-        for line in problems:
-            _say(line)
-        opened = _open_pairs(loaded)
-    _close_installed(settings=settings, opened=opened)
     api, interface = _comms(comms, interface)
-    _lander_retries(env=env, comms=api, settings=settings)
-    folded = (notices.book(env=env)
-              if api is not None or settings["notices.tell_stalls"] else None)
-    written = _retry_stalls(api, env=env, now=now,
-                            resend=bool(settings["notices.tell_stalls"]),
-                            interface=interface, folded=folded)
-    _start_ready(settings=settings, env=env, comms=api)
-    _group_small_fixes(settings=settings, env=env, comms=api, now=now)
-    if not settings["notices.tell_stalls"]:
-        return written
-    written.extend(_tell_free(loaded, settings=settings, env=env, comms=api,
-                              interface=interface, now=now, folded=folded,
-                              listed=listed))
+    teller = _teller(api, settings=settings, env=env)
+    pass_record.begin(pass_record.NOTICES_LOOP, telling=teller, env=env)
+    done = _Steps()
+    written: list[dict] = []
+    try:
+        written = _steps(done, settings=settings, env=env, api=api, interface=interface,
+                         now=now)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- counted, and the next pass runs
+        done.mark(PASS_STEP, f"{type(exc).__name__}: {exc}")
+    else:
+        done.mark(PASS_STEP, None)
+    pass_record.end(pass_record.NOTICES_LOOP, failed=done.failed, through=done.through,
+                    telling=teller, env=env)
     return written
+
+
+def _steps(done: _Steps, *, settings, env, api, interface: int, now: float) -> list[dict]:
+    """The steps of one pass, in order, each run through `done`."""
+    stalls_on = bool(settings["notices.tell_stalls"])
+    loaded = None
+    listed: dict[str, set[str]] = {}
+    if stalls_on:
+        read = done.run(STALLS_STEP, lambda: _load_rounds(settings))
+        if read is not None:
+            loaded, problems, listed = read
+            for line in problems:
+                _say(line)
+    opened = None if loaded is None else _open_pairs(loaded)
+    done.run(INSTALL_STEP, lambda: _close_installed(settings=settings, opened=opened))
+    done.run(LANDER_NOTICES_STEP,
+             lambda: _lander_retries(env=env, comms=api, settings=settings))
+
+    def retried():
+        folded = notices.book(env=env) if api is not None or stalls_on else None
+        return folded, _retry_stalls(api, env=env, now=now, resend=stalls_on,
+                                     interface=interface, folded=folded)
+
+    folded, written = done.run(STALLS_STEP, retried) or (None, [])
+    for step, words in done.run(DRIVER_STEP, lambda: _start_ready(
+            settings=settings, env=env, comms=api)) or ():
+        done.mark(step, words)
+    done.run(SMALL_FIXES_STEP, lambda: _group_small_fixes(settings=settings, env=env,
+                                                          comms=api, now=now))
+    fault = done.run(LOOK_STEP, lambda: _look_for_landers(settings=settings, env=env,
+                                                          comms=api))
+    if fault:
+        done.mark(LOOK_STEP, fault)
+    if not stalls_on or loaded is None:
+        return written
+    told = done.run(STALLS_STEP, lambda: _tell_free(
+        loaded, settings=settings, env=env, comms=api, interface=interface, now=now,
+        folded=folded, listed=listed))
+    return written + (told or [])
 
 
 def ready_list(*, settings=None, env=None, comms=telling.LOAD, clock=time.time,

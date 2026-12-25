@@ -9,11 +9,15 @@ so every store call, contribution and `git init` here runs off the loop. None ca
 answers as `answers` and answers what it didn't put as `asked`.
 
 **Reads** call the read API's functions (`list_projects`, `get`, `kinds`) and the remove
-status read, and never write. The list adds whether each root is a directory now, asked
+status read, and never write. `/api/github` gives the GitHub repo one project's root
+names, asked of git through `pagestat.github`, which waits at most its own bound and
+never holds up another read. The list adds whether each root is a directory now, asked
 through `pagestat`, which never lets a read wait on a hung mount past its bound, the home
 folder this server places and whether notes is installed. `/api/folder` says what is at
 a typed path for the Add panel: whether it is a directory and a git repository (through
-`pagestat` too), the project it is in by `for_path` and how, and the key it would make. `/api/remove-check` gathers what a remove would be refused with now, as the remove
+`pagestat` too), the project it is in by `for_path` and how, and the key it would make. `/api/browse` lists the folders in one folder under
+Browse's roots for the Add form, resolving and listing on a bounded pool of its own
+(`moxi_projects.browse`). `/api/remove-check` gathers what a remove would be refused with now, as the remove
 asks it, without removing. `/api/where` names the store file this server reads and the
 git a create would run, since the page server takes the browser shell's environment and
 not the terminal's, and the two can differ. Its `note` is the line a write would be
@@ -72,6 +76,7 @@ from typing import Any
 import moxi.paths
 
 from moxi_projects import acts, api, contributions, pagecheck, pagestat, rules, store
+from moxi_projects import browse as _browse
 from moxi_projects.api import DEFAULT_KIND, Busy, Project, ProjectsError
 from moxi_projects.errors import NoGit
 from moxi_projects.page import lb
@@ -147,6 +152,16 @@ def project(call: Any) -> dict[str, Any]:
         return {"project": _project(api.get(call.query["key"]))}
     except ProjectsError as exc:
         raise _answer(exc) from None
+
+
+def github(call: Any) -> dict[str, Any]:
+    """`GET /api/github?key=K`: the `owner/name` K's root names, or null, through
+    `pagestat.github`; 422 for no such key."""
+    try:
+        found = api.get(call.query["key"])
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    return {"github": pagestat.github(found.root)}
 
 
 #: The separators that may follow a leading `~`: `/` everywhere, and a backslash too on Windows.
@@ -246,6 +261,61 @@ def at_path(call: Any) -> dict[str, Any]:
             "project": found.key if found else None,
             "how": _how(path, found.root) if found else None,
             "key": key, "taken": taken}
+
+
+#: A root's `state` in Browse's answer, from what `pagestat.look` found there.
+_ROOT_STATE = {pagestat.DIR: "up", pagestat.OTHER: "gone", pagestat.MISSING: "gone",
+               None: "unknown"}
+#: What Browse says of a folder it can't list.
+BROWSE_PROBLEMS = {
+    _browse.GONE: "That folder isn't there.",
+    _browse.UNREADABLE: "That folder can't be read.",
+    "slow": "That folder didn't answer in time, so it isn't listed. Try again in a moment.",
+    "none": "None of the folders Browse lists can be read now.",
+}
+#: What Browse refuses a path with: one with a `..` part, not absolute or holding a NUL;
+#: one outside every root, as written or once its links are resolved.
+BROWSE_BAD = "That path can't be listed. Give a whole path, with no .. part."
+BROWSE_OUTSIDE = ("That folder is outside the folders Browse lists, so it isn't read. "
+                  "moxi config set projects browse.roots --add DIR adds one.")
+
+
+def browse(call: Any) -> dict[str, Any]:
+    """`GET /api/browse[?path=P]`: the folders in P, or in the first root that is a
+    directory now when P is absent or empty, with Browse's roots (`moxi_projects.browse`,
+    and the route's shape says each field). A read: it makes nothing. 422 for a path it
+    refuses."""
+    found, note = _browse.roots(_home())
+    seen = _browse.states(found)
+    rows = [{"path": root, "state": _ROOT_STATE[seen[root]]} for root in found]
+    answer: dict[str, Any] = {"roots": rows, "note": note, "path": None, "root": None,
+                              "crumbs": [], "folders": [], "more": 0, "problem": None}
+    typed = call.query.get("path") or ""
+    if typed == "":
+        asked_dir = next((row["path"] for row in rows if row["state"] == "up"), None)
+        if asked_dir is None:
+            return {**answer, "problem": BROWSE_PROBLEMS["none"]}
+    else:
+        if "\0" in typed or not os.path.isabs(typed) or _browse.has_up(typed):
+            raise lb.Refused(BROWSE_BAD)
+        asked_dir = os.path.normpath(typed)
+    root = _browse.inside_any(asked_dir, found)
+    if root is None:
+        raise lb.Refused(BROWSE_OUTSIDE)
+    parts = _browse.parts_below(asked_dir, root) or ()
+    answer.update(path=asked_dir, root=root, crumbs=[
+        {"name": name, "path": path} for name, path in _browse.crumbs(root, parts)])
+    read = _browse.look(asked_dir, found)
+    if read is None:
+        return {**answer, "problem": BROWSE_PROBLEMS["slow"]}
+    if read.state == _browse.OUTSIDE:
+        raise lb.Refused(BROWSE_OUTSIDE)
+    if read.state != _browse.LISTED:
+        return {**answer, "problem": BROWSE_PROBLEMS[read.state]}
+    shown = read.names[:_browse.LIST_MAX]
+    return {**answer, "folders": [{"name": name, "path": os.path.join(asked_dir, name)}
+                                  for name in shown],
+            "more": len(read.names) - len(shown)}
 
 
 def questions(call: Any) -> dict[str, Any]:

@@ -131,7 +131,7 @@ _COMPONENT = Out("table", items={
     "url": Out("string"), "title": Out("string"), "doc": Out("string"),
     "contract": Out("int"), "place": Out("string"), "home": Out("bool"),
     "home_as": _STRING, "about": Out("list", nullable=True, items=Out("string")),
-    "group": _STRING, "order": _INT,
+    "group": _STRING, "order": _INT, "panel": _STRING, "icon": _STRING,
     "band_unless": Out("list", nullable=True, items=Out("string")),
     "attributes": Out("list", items=_ATTRIBUTE)})
 _MODULE = Out("table", items={

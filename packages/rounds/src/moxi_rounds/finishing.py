@@ -268,8 +268,8 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                 env) -> tuple:
     """Run the driver after a finish that appended `finish.done`: the self-start, then
     the driver's rows for each round it read (`driving.after_finish`). The finish stands
-    whatever happens here: what fails is left to the next pass of the round notice timer
-    and the driver's sweep."""
+    whatever happens here: what fails is said on stderr, as the driver, and left to the
+    next pass of the round notice timer and the driver's sweep."""
     if not written.events:
         return ()
     from . import driving
@@ -279,7 +279,10 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                                           env=env))
     except UnfencedTest:
         raise
-    except Exception:  # the notice timer's next pass starts what this one did not
+    except Exception as exc:  # the notice timer's next pass starts what this one did not
+        driving._say(f"{name} {stage}: the driver did not run after the finish "
+                     f"({type(exc).__name__}: {driving._words(exc)}); the notice "
+                     "timer's next pass takes it up")
         return ()
 
 
@@ -363,7 +366,7 @@ def _finish_gated(name: str, stage: str, *, by: str, settings=None,
         view = write.look(where, wait_s=wait_s, env=env)
     except Locked as exc:
         raise Held.of(exc) from None
-    build = open_build(view.state, name, stage)
+    build = open_build(view.state, name, stage, settings=settings, env=env)
     if checking.queued(settings, build.repo):
         raise Refused([Unmet(f"land is queue: finish enqueues, and {build.repo}'s "
                              "lander makes every merge",
@@ -870,14 +873,21 @@ class _Cleaned:
 
 # -- reading the build -------------------------------------------------------------------
 
-def open_build(state: states.State, name: str, stage: str) -> builds.Build:
+def open_build(state: states.State, name: str, stage: str, *, settings=None,
+               env=None) -> builds.Build:
     build = builds.current(state, stage)
     if state.status != states.OPEN:
         raise Refused([Unmet(f"the round {name} is {state.status}: it finishes no build",
                              f"moxi rounds show {name}")])
     if build is None:
-        raise Refused([Unmet(f"{stage} has no build in {name}, so nothing is finished",
-                             f"moxi rounds commission {name} {stage} --builder NAME")])
+        from . import commissioning
+
+        settings = own.load() if settings is None else settings
+        raise Refused([Unmet(
+            f"{stage} has no build in {name}, so nothing is finished",
+            commissioning.with_kind(
+                f"moxi rounds commission {name} {stage} --builder NAME",
+                state, settings=settings, stage=stage, env=env))])
     if build.ended is not None:
         raise Refused([Unmet(f"{stage}'s build is {build.ended}: nothing is left to do, "
                              "and no second finish is recorded",

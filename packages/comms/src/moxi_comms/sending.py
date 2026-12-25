@@ -22,7 +22,7 @@ from moxi import exit as moxi_exit
 from moxi import modules
 
 from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
-               envelope, machine_line, policy, wire, words)
+               envelope, kept_asks, machine_line, policy, wire, words)
 from . import asks as asks_mod
 from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
@@ -2076,9 +2076,11 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
 
 
 def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_to) -> None:
-    """What runs once the message is posted: its questions recorded, and a person's reply
+    """What runs once the message is posted: its questions recorded, the message marked as
+    kept by the provider once it recorded any of them (`kept_asks`), and a person's reply
     handed to the provider. A failure is said, never raised; one that leaves a question
-    unrecorded makes the send exit 1."""
+    unrecorded makes the send exit 1. A mark that can't be written is logged and changes
+    nothing else: comms then counts the ask as well."""
     if plan.asks_provider is not None:
         try:
             answer = plan.asks_provider.record(plan.asks_plan, str(message_id))
@@ -2086,6 +2088,9 @@ def _after_post(ctx: Context, plan: SendPlan, *, message_id: str, sender, reply_
             log.exception("the asks provider's record failed")
             answer = {"failed": f"{type(exc).__name__}: {exc}"}
         lines, failed, commands = asks_mod.outcome(answer)
+        if lines:
+            kept_asks.keep(message_id, asks_mod.provider_name() or "questions",
+                           target=ctx.db_path, env=ctx.env)
         for line in lines:
             ctx.say(line)
         if failed is not None:

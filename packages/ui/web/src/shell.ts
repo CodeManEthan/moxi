@@ -27,16 +27,30 @@
 // and closes this one; else it opens the page here.
 //
 // On Home, a side is drawn only while a section fills it. With none, nothing of either
-// side is in the document and the page is as it is without them. The sections arrive on
-// `moxi-panel-sections` (`panel-model.ts` reads the detail), which is what sends them
-// when a module's panel block is read. Each side is open or closed to a strip, kept in
-// `localStorage`, and the page area is the window less what the two sides take.
+// side is in the document and the page is as it is without them. A section is a module's
+// block that declares `panel`: the shell places each once, in a host it keeps while the
+// module is there. A left section draws its rows under its heading and reports
+// `moxi-panel-section` `{count, needs}` for its strip item. A right section draws nothing:
+// it sends `moxi-panel-feed` `{tiles, items}`, and the shell draws the tiles over one feed
+// (`feed.ts`). Sections may also come on the window event `moxi-panel-sections`
+// (`panel-model.ts` reads the detail), drawn as headings. Each side is open or closed to a
+// strip, kept in `localStorage`, and the page area is the window less what the two sides
+// take.
+//
+// The needs list is kept here, once (`NeedsList`): Home hands its senders on
+// `SENDERS_EVENT` and gets the count back, and the right toggle, the Waiting tile, its
+// strip item and the Needs you filter draw from the same list at the same change.
 
 import type { ComponentInfo } from "./client.ts";
+import { FeedView, diamond } from "./feed.ts";
+import { mergeFeed, readFeed } from "./feed-model.ts";
+import type { Feed } from "./feed-model.ts";
+import { NeedsList, readHanded, SENDERS_EVENT } from "./home-count-model.ts";
+import type { Count } from "./home-count-model.ts";
 import { columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, canOpen, clampWidth, intent, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
+  RIGHT_MIN, canOpen, clampWidth, intent, isFilter, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
   writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
@@ -48,6 +62,7 @@ import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
+import type { PanelBlock } from "./views.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
 /** One installed module as the band sees it. */
@@ -65,6 +80,8 @@ export interface ShellDeps {
   gateway: boolean;
   installed(module: string): boolean;
   known(module: string): boolean;
+  /** The installed modules' side panel blocks, in their order. */
+  blocks(): PanelBlock[];
   place(host: Element, module: string, name: string, attrs?: Record<string, string>): Promise<Element | null>;
   modules(): PanelModule[];
   onModules(fn: () => void): void;
@@ -285,10 +302,36 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLE
 const SVG_NS = "http://www.w3.org/2000/svg";
 const FRAME_EVENT = "moxi-page-frame";
 const SECTIONS_EVENT = "moxi-panel-sections";
+const SECTION_EVENT = "moxi-panel-section";
+const FEED_EVENT = "moxi-panel-feed";
+
+/** A placed panel block, with what it last reported. */
+interface Seated {
+  block: PanelBlock;
+  key: string;
+  host: HTMLElement;
+  count: number;
+  needs: boolean;
+  feed: Feed | null;
+}
+
+/** One item of a strip. */
+interface StripItem {
+  id: string;
+  label: string;
+  /** A glyph's name, `diamond` for the Waiting item's, or "" for none. */
+  icon: string;
+  count: number;
+  /** Whether the count is amber. */
+  waits: boolean;
+  /** The filter a click opens the right side at; null for the side as it stands. */
+  filter: FeedFilter | null;
+}
 
 /** The shell's side panels: the toggles, the strips, the open sides and the page area.
  * With no section on Home, it leaves the document as it found it. */
-function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement): { draw: () => void } {
+function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement,
+                     deps: Pick<ShellDeps, "blocks" | "place">): { draw: () => void; seat: () => void } {
   let kept = readKept(null);
   try {
     kept = readKept(localStorage.getItem(PANELS_STORAGE));
@@ -299,6 +342,15 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   let session: { left: boolean | null; right: boolean | null } = { left: null, right: null };
   let kind = windowKind(window.innerWidth);
   let sections: Section[] = [];
+  let seeded: Section[] = [];
+  const seated = new Map<string, Seated>();
+  /** Where every placed block's host waits while its side's panel isn't drawn. */
+  const held = el("div");
+  held.className = "moxi-panel-held";
+  held.hidden = true;
+  root.append(held);
+  const list = new NeedsList();
+  let count: Count | null = null;
   let needs = 0;
   let filter: FeedFilter = "needs";
   let optionsWidth = 0;
@@ -313,6 +365,13 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   let parkedNext: ChildNode | null = null;
   const leftButton = toggleButton("left");
   const rightButton = toggleButton("right");
+  const feed = new FeedView({
+    scroller: () => rightAside?.querySelector<HTMLElement>(".moxi-open") ?? null,
+    onFilter: (next) => {
+      filter = next;
+      draw();
+    },
+  });
   const rightCount = el("span");
   rightCount.className = "moxi-panel-count";
   rightCount.hidden = true;
@@ -360,17 +419,6 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     return node;
   }
 
-  function diamond(): SVGElement {
-    const svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("aria-hidden", "true");
-    svg.classList.add("moxi-panel-diamond");
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", "M8 1.5 14.5 8 8 14.5 1.5 8Z");
-    svg.append(path);
-    return svg;
-  }
-
   function sectionBlock(section: Section): HTMLElement {
     const box = el("section");
     box.className = "moxi-panel-block";
@@ -379,7 +427,84 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     if (section.icon !== "") head.append(glyph(section.icon));
     head.append(el("span", section.title));
     box.append(head);
+    const host = seated.get(section.id)?.host;
+    if (host !== undefined) box.append(host);
     return box;
+  }
+
+  /** The sections: the placed blocks', then those the window event brought, by order. */
+  function gather(): void {
+    const own: Section[] = [...seated.values()].map((item) => ({
+      side: item.block.side, id: item.key, title: item.block.title, icon: item.block.icon,
+      order: item.block.order, count: item.count,
+    }));
+    const ids = new Set(own.map((item) => item.id));
+    sections = [...own, ...seeded.filter((item) => !ids.has(item.id))]
+      .sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    feed.setFeeds([...seated.values()].filter((item) => item.block.side === "right" && item.feed !== null)
+      .map((item) => ({ order: item.block.order, feed: item.feed as Feed })));
+  }
+
+  /** Places each panel block the modules name, once; one no longer named goes. */
+  function seat(): void {
+    const wanted = new Map(deps.blocks().map((block) => [`${block.module}.${block.name}`, block]));
+    for (const [key, item] of seated) {
+      if (wanted.has(key)) continue;
+      item.host.remove();
+      seated.delete(key);
+    }
+    for (const [key, block] of wanted) {
+      const old = seated.get(key);
+      if (old !== undefined) {
+        old.block = block;
+        continue;
+      }
+      const host = el("div");
+      host.className = "moxi-panel-host";
+      const item: Seated = { block, key, host, count: 0, needs: false, feed: null };
+      host.addEventListener(SECTION_EVENT, (event) => {
+        event.stopPropagation();
+        const detail = (event as CustomEvent).detail as { count?: unknown; needs?: unknown } | null;
+        const next = typeof detail?.count === "number" && Number.isFinite(detail.count) && detail.count > 0
+          ? Math.floor(detail.count) : 0;
+        item.count = next;
+        item.needs = typeof detail?.needs === "number" && detail.needs > 0;
+        gather();
+        draw();
+      });
+      host.addEventListener(FEED_EVENT, (event) => {
+        event.stopPropagation();
+        const next = readFeed(block.module, (event as CustomEvent).detail);
+        if (next === null) return;
+        item.feed = mergeFeed(item.feed, next);
+        gather();
+        draw();
+      });
+      held.append(host);
+      seated.set(key, item);
+      void deps.place(host, block.module, block.name);
+    }
+    gather();
+    draw();
+  }
+
+  /** A side's strip items: the left's sections; the right's Waiting on you, then each
+   * section's tile, or the section itself where it sends none. */
+  function stripItems(side: Side): StripItem[] {
+    const mine = sections.filter((item) => item.side === side);
+    const plain = (section: Section): StripItem => ({
+      id: section.id, label: section.title, icon: section.icon, count: section.count,
+      waits: seated.get(section.id)?.needs ?? false, filter: null,
+    });
+    if (side === "left") return mine.map(plain);
+    const waiting: StripItem = { id: "ui:needs", label: "Waiting on you", icon: "diamond", count: needs, waits: true,
+                                 filter: "needs" };
+    return [waiting, ...mine.map((section) => {
+      const tile = seated.get(section.id)?.feed?.tile ?? null;
+      if (tile === null) return plain(section);
+      const opens = isFilter(tile.opens) ? tile.opens : null;
+      return { id: tile.key, label: tile.label, icon: section.icon, count: tile.count ?? 0, waits: false, filter: opens };
+    })];
   }
 
   function onStripKey(strip: HTMLElement, event: KeyboardEvent): void {
@@ -438,6 +563,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     strip.addEventListener("keydown", (event) => onStripKey(strip, event));
     const open = el("div");
     open.className = "moxi-open";
+    if (side === "right") open.addEventListener("scroll", () => feed.scrolled(), { passive: true });
     const sep = el("div");
     sep.className = "moxi-sep";
     sep.setAttribute("role", "separator");
@@ -519,6 +645,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
 
   function releaseBody(): void {
     if (body === null || parked === null) return;
+    for (const item of seated.values()) held.append(item.host);
     watch.disconnect();
     root.style.removeProperty("--moxi-side-top");
     const home = parked;
@@ -547,30 +674,47 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     const strip = aside.querySelector(".moxi-strip") as HTMLElement;
     const open = aside.querySelector(".moxi-open") as HTMLElement;
     const sep = aside.querySelector(".moxi-sep") as HTMLElement;
-    const mine = sections.filter((item) => item.side === side);
-    const key = JSON.stringify(mine);
-    if (aside.dataset.sections !== key) {
-      aside.dataset.sections = key;
+    const items = stripItems(side);
+    const key = JSON.stringify(items);
+    if (aside.dataset.strip !== key) {
+      aside.dataset.strip = key;
       showLabel(side, null);
-      strip.replaceChildren(...mine.map((section, index) => {
+      const at = Math.max(0, [...strip.querySelectorAll("button")].findIndex((button) => button.tabIndex === 0));
+      strip.replaceChildren(...items.map((entry, index) => {
         const button = el("button");
         button.type = "button";
         button.className = "moxi-strip-item";
-        button.tabIndex = index === 0 ? 0 : -1;
-        button.setAttribute("aria-label", section.count > 0 ? `${section.title}, ${section.count}` : section.title);
-        if (section.icon !== "") button.append(glyph(section.icon));
-        if (section.count > 0) {
-          const badge = el("span", stripCount(section.count));
+        button.dataset.item = entry.id;
+        button.tabIndex = index === Math.min(at, items.length - 1) ? 0 : -1;
+        button.setAttribute("aria-label", entry.count > 0 ? `${entry.label}, ${entry.count}` : entry.label);
+        if (entry.icon === "diamond") button.append(diamond());
+        else if (entry.icon !== "") button.append(glyph(entry.icon));
+        if (entry.count > 0) {
+          const badge = el("span", stripCount(entry.count));
           badge.className = "moxi-strip-count";
           button.dataset.counted = "";
+          if (entry.waits) badge.dataset.waits = "";
           button.append(badge);
         }
-        button.addEventListener("click", () => onToggle(side, true));
+        button.addEventListener("click", () => {
+          if (entry.filter !== null) {
+            filter = entry.filter;
+            feed.setFilter(entry.filter);
+          }
+          onToggle(side, true);
+        });
         for (const name of ["pointerenter", "focus"]) button.addEventListener(name, () => showLabel(side, button));
         for (const name of ["pointerleave", "blur"]) button.addEventListener(name, () => showLabel(side, null));
         return button;
       }));
-      open.replaceChildren(...mine.map(sectionBlock));
+    }
+    const mine = sections.filter((item) => item.side === side);
+    const blocks = JSON.stringify(mine.map((item) => [item.id, item.title, item.icon]));
+    if (side === "right") {
+      if (open.firstChild !== feed.element) open.replaceChildren(feed.element);
+    } else if (aside.dataset.sections !== blocks) {
+      aside.dataset.sections = blocks;
+      keepFocus(() => open.replaceChildren(...mine.map(sectionBlock)));
     }
     aside.hidden = pose === "none";
     aside.dataset.pose = pose;
@@ -582,14 +726,14 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     sep.setAttribute("aria-valuenow", String(kept[side].width));
   }
 
-  function showNeeds(count: number): void {
+  function showNeeds(number: number): void {
     rightCount.replaceChildren();
-    if (count <= 0) {
+    if (number <= 0) {
       rightCount.hidden = true;
       return;
     }
     rightCount.hidden = false;
-    rightCount.append(diamond(), document.createTextNode(String(count)));
+    rightCount.append(diamond(), document.createTextNode(String(number)));
   }
 
   function applyReserve(laid: PageFrame, drawn: boolean): void {
@@ -672,8 +816,9 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       save();
     }
     filter = section;
+    feed.setFilter(section);
     draw();
-    rightAside?.focus();
+    feed.focus();
     return true;
   });
 
@@ -691,9 +836,32 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   addEventListener(SECTIONS_EVENT, (event) => {
     const read = readSections((event as CustomEvent).detail);
     if (read === null) return;
-    sections = read.sections;
-    needs = read.needs;
+    seeded = read.sections;
+    gather();
     draw();
+  });
+  // Home's senders: the list takes them, Home gets the count back before the dispatch
+  // returns, and the right side draws the same count in the same task.
+  let painting = false;
+  addEventListener(SENDERS_EVENT, (event) => {
+    const detail = (event as CustomEvent).detail as { senders?: unknown; count?: Count | null } | null;
+    const handed = readHanded(detail);
+    if (detail === null || handed === null) return;
+    list.take(handed);
+    count = list.count();
+    detail.count = count;
+    feed.setNeeds(count, list.heard);
+    const next = list.heard ? count.needs : 0;
+    if (next === needs || painting) {
+      needs = next;
+      return;
+    }
+    needs = next;
+    painting = true;
+    queueMicrotask(() => {
+      painting = false;
+      draw();
+    });
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0) return;
@@ -708,7 +876,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     closeOver();
     // Before the page's own handlers, so a click that opens a side doesn't close it again.
   }, { capture: true });
-  return { draw };
+  return { draw, seat };
 }
 
 export function boot(deps: ShellDeps): void {
@@ -724,7 +892,7 @@ export function boot(deps: ShellDeps): void {
   const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
-  const sides = mountPanels(root, top, panel, settings);
+  const sides = mountPanels(root, top, panel, settings, deps);
   let shown = "";
   let reviews = 0;
   let pageTitle: string | null = null;
@@ -878,6 +1046,8 @@ export function boot(deps: ShellDeps): void {
           link.href = `/m/${entry.module}/${entry.route}`;
           link.dataset.module = entry.module;
           link.dataset.route = entry.route;
+          // The name's words again, for shell.css to hold their width at 600.
+          link.dataset.text = entry.title;
           if (isCurrent(entry, at)) link.setAttribute("aria-current", "page");
           return link;
         }));
@@ -1034,6 +1204,7 @@ export function boot(deps: ShellDeps): void {
   // Each event that reads the review again starts the read before it asks for a draw, so
   // the draw waits for its line.
   deps.onModules(() => {
+    sides.seat();
     renderBand();
     void showReview();
     gate.refresh(signature() !== shown, redraw);
@@ -1063,5 +1234,5 @@ export function boot(deps: ShellDeps): void {
   renderBand();
   void showReview();
   renderPanel();
-  sides.draw();
+  sides.seat();
 }

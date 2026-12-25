@@ -17,8 +17,11 @@
 A write prints the project as it now stands (remove prints it as it was). `promote` makes
 notes' inbox one-off SLUG project KEY, a topic by default, and moves its folder to the
 project's notes folder; it needs notes installed. `find` prints the key of the project
-PATH (default: the working directory) is in, or nothing. Every verb takes `--json`, which
-prints the read API's field names instead; `find --json` prints the project or `null`.
+PATH (default: the working directory) is in, or nothing. `show` also prints `github`, the
+GitHub repo (`owner/name`) the `origin` remote of the root's own git repository names,
+asked of git each time (`none` when it names none). Every verb takes `--json`, which
+prints the read API's field names instead; `find --json` prints the project or `null`,
+and `show --json` carries `github` too, a string or `null`.
 
 `--root` and `--notes-root` paths on the command line are made absolute: `~` expanded,
 relative ones against the working directory; an empty path is a usage error. `--dir
@@ -48,12 +51,12 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from moxi import exit as codes
 from moxi import times
 
-from . import acts, api
+from . import acts, api, origin
 from .api import DEFAULT_KIND, Kinds, Project, ProjectsError, Question
 from .errors import Usage
 from .rules import absolutize, check_dir_name, expand_dir_path
@@ -332,7 +335,9 @@ def _list(args, out) -> int:
 
 
 def _show(args, out) -> int:
-    _print(api.get(args.key), as_json=args.json, out=out)
+    project = api.get(args.key)
+    _print(project, as_json=args.json, out=out,
+           extra={"github": origin.github_of(project.root)})
     return codes.OK
 
 
@@ -401,11 +406,16 @@ def _print_added(added: acts.Added, *, as_json: bool, out) -> None:
     _print(added.project, as_json=as_json, out=out)
 
 
-def _print(project: Project, *, as_json: bool, out) -> None:
+def _print(project: Project, *, as_json: bool, out,
+           extra: Mapping[str, str | None] | None = None) -> None:
+    """The project's rows, or with `as_json` its read API dict; `extra`'s fields, worked
+    out apart from the store (`show`'s `github`), follow `kind`, `none` for a None."""
+    extra = extra or {}
     if as_json:
-        print(json.dumps(project.as_dict(), indent=2), file=out)
+        print(json.dumps({**project.as_dict(), **extra}, indent=2), file=out)
         return
     lines = [("root", project.root), ("kind", project.kind),
+             *((label, value or "none") for label, value in extra.items()),
              ("lead", project.lead or "none"),
              ("associated", " ".join(project.associated) or "none")]
     if project.notes_root is not None:

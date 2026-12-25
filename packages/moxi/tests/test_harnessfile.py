@@ -93,6 +93,24 @@ def test_the_not_an_object_line_is_exactly_the_path_and_why(harness_dir):
     assert str(caught.value) == f"{path} is not a JSON object"
 
 
+@pytest.mark.parametrize(("text", "cause"), [
+    (None, "unread"), ("{oops", "not-json"), ("[1, 2]", "not-object"), ('"text"', "not-object")])
+def test_a_refusal_says_its_cause_as_a_word(harness_dir, text, cause):
+    path = harness_dir / "settings.json"
+    if text is None:
+        path.mkdir()
+    else:
+        path.write_text(text)
+    with pytest.raises(Refused) as caught:
+        Doc(path, "json")
+    assert caught.value.cause == cause
+
+
+def test_a_refusal_made_without_a_cause_has_none():
+    refused = Refused("a line")
+    assert refused.cause is None and str(refused) == "a line"
+
+
 def test_a_file_that_cant_be_read_is_refused(harness_dir):
     path = harness_dir / "settings.json"
     path.mkdir()
@@ -178,6 +196,24 @@ def test_a_file_changed_between_read_and_write_is_not_written(harness_dir, backu
     assert harnessfile.write(doc, backups, 5) == f"{path} changed since it was read"
     assert json.loads(path.read_text()) == {"theirs": 1}
     assert not backups.exists()
+
+
+def test_a_changed_file_gives_the_callers_own_line_and_no_other_refusal_does(harness_dir,
+                                                                            backups):
+    path = harness_dir / "settings.json"
+    path.write_text("{}")
+    doc = Doc(path, "json")
+    doc.data["mine"] = 1
+    path.write_text('{"theirs": 1}')
+    assert harnessfile.write(doc, backups, 5, changed_line="run it again") == "run it again"
+    assert json.loads(path.read_text()) == {"theirs": 1}
+    path.unlink()
+    path.mkdir()
+    line = harnessfile.write(doc, backups, 5, changed_line="run it again")
+    assert line.startswith(f"{path} can't be read again (")
+    path.rmdir()
+    path.write_text("{}")
+    assert harnessfile.write(doc, backups, 5, changed_line="run it again") is None
 
 
 def test_a_file_made_since_a_missing_read_is_not_written(harness_dir, backups):

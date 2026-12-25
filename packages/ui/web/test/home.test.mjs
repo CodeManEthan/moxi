@@ -43,15 +43,19 @@ const figure = (extra = {}) => ({ label: "running", value: 3, ...extra });
 test("an item keeps its fields, and its needs is its own above 0, else the report's", () => {
   const report = readReport({ parts: [], needs: 20, items: [
     item({ needs: 10, harness: "claude", harness_label: "Claude Code", model: "opus", detail: "slot 4",
-           href: "/m/launcher/sessions/x" }),
-    item({ key: "two", needs: 0 }), item({ key: "three", needs: "10" }), item({ key: "four" }),
+           href: "/m/launcher/sessions/x", noun: { one: "session", many: "sessions" } }),
+    item({ key: "two", needs: 0, noun: { one: "question" } }), item({ key: "three", needs: "10", noun: "questions" }),
+    item({ key: "four" }),
   ] });
   assert.deepEqual(report.items[0], {
     key: "20261201-1614-x", title: "planner", words: "goes cold at 05:07 PM", needs: 10, harness: "claude",
-    harness_label: "Claude Code", model: "opus", detail: "slot 4", href: "/m/launcher/sessions/x" });
+    harness_label: "Claude Code", model: "opus", detail: "slot 4", href: "/m/launcher/sessions/x",
+    noun: { one: "session", many: "sessions" } });
   assert.deepEqual(report.items.slice(1).map((one) => [one.key, one.needs]), [["two", 20], ["three", 20], ["four", 20]]);
   assert.deepEqual(report.items[3], { key: "four", title: "planner", words: "goes cold at 05:07 PM", needs: 20,
-                                      harness: null, harness_label: null, model: null, detail: null, href: null });
+                                      harness: null, harness_label: null, model: null, detail: null, href: null,
+                                      noun: null });
+  assert.deepEqual(report.items.slice(1, 3).map((one) => one.noun), [null, null]);
 });
 
 test("items are read only while the report needs the user, every one of them", () => {

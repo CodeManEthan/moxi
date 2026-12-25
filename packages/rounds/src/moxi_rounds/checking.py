@@ -782,7 +782,7 @@ def seen_of(state: states.State, name: str, *, settings,
     read from git when asked when it is left out. With `read_git` false only what sits
     under no stage is given, read from the settings and the files: no open build is
     read, so no process starts, and each step git decides reads as unread."""
-    from . import closing, skips, steps, system_check, versions
+    from . import closing, needs, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -792,7 +792,7 @@ def seen_of(state: states.State, name: str, *, settings,
     if (flows.has(state.steps, steps.DESIGN) and not skips.is_skipped(state, steps.DESIGN)
             and versions.current(state) is not None):
         project, slug = folders.split(name)
-        moved = versions.unchanged(state, folders.home(project, settings).round_dir(slug),
+        moved = versions.unchanged(state, needs.home(project, settings).round_dir(slug),
                                    name)
         if moved is not None:
             # What sits under no stage reads as the settings read, so ratify is too.

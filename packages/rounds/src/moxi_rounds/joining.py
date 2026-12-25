@@ -124,7 +124,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
     read: dict = {}
 
     def gate(view):
-        build = finishing.open_build(view.state, name, stage)
+        build = finishing.open_build(view.state, name, stage, settings=settings, env=env)
         if not checking.queued(settings, build.repo):
             return Unmet(f"{build.repo} lands each build by its own finish and has no "
                          "queue", f"moxi rounds finish {name} {stage}")

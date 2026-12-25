@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from moxi import proc
@@ -157,6 +158,17 @@ def look() -> None:
         found.close()
 
 
+def kill(process: subprocess.Popen) -> None:
+    """Kill `process` and wait until it is gone, and what it started too: a venv's python.exe
+    on Windows starts the real Python as a child of its own, which ends a moment later and
+    holds the life lock until then."""
+    started = psutil.Process(process.pid).children(recursive=True)
+    process.kill()
+    process.wait(PROC_WAIT_S)
+    _, alive = psutil.wait_procs(started, PROC_WAIT_S)
+    assert alive == []
+
+
 # -- what ends it on Windows --------------------------------------------------------------
 
 @windows_only
@@ -217,8 +229,7 @@ def test_a_killed_helper_leaves_nothing_after_one_look(turns_env, helpers, child
     killed = helpers()
     killed_dir = killed.open()
     keep = set(files_under(runtime()))
-    killed.process.kill()
-    killed.process.wait(PROC_WAIT_S)
+    kill(killed.process)
     look()
     left = files_under(runtime())
     assert not killed_dir.exists()
@@ -231,8 +242,7 @@ def test_a_helper_killed_before_it_opened_leaves_nothing_after_one_look(turns_en
                                                                        helpers):
     killed = helpers()
     killed_dir = Path(killed.first()["mod_sock"]).parent
-    killed.process.kill()
-    killed.process.wait(PROC_WAIT_S)
+    kill(killed.process)
     look()
     assert not killed_dir.exists()
     assert files_under(runtime()) == []
@@ -243,8 +253,7 @@ def test_another_harnesses_killed_endpoint_leaves_nothing_after_one_look(turns_e
     other = child(OTHER, str(Path(__file__).parent))
     other_dir = Path(other.stdout.readline().strip())
     assert protocol.read_hello(other_dir) is not None
-    other.kill()
-    other.wait(PROC_WAIT_S)
+    kill(other)
     look()
     assert not other_dir.exists()
     assert files_under(runtime()) == []
@@ -263,8 +272,7 @@ def test_a_clean_end_leaves_nothing(turns_env, child):
 def test_a_helper_sweeps_a_dead_ones_files_once_it_starts(turns_env, helpers):
     killed = helpers()
     killed_dir = killed.open()
-    killed.process.kill()
-    killed.process.wait(PROC_WAIT_S)
+    kill(killed.process)
     assert killed_dir.exists()
     helpers().first()
     until(lambda: not killed_dir.exists())

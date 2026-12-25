@@ -16,7 +16,8 @@ import pytest
 from conftest import wait_until, write_config
 
 from moxi import modules
-from moxi_comms import api, asks, sending
+from moxi import store as moxi_store
+from moxi_comms import api, asks, kept_asks, sending, store
 from moxi_comms.claimhold import ClaimServer
 from moxi_comms.config import APP_NAMES
 from moxi_comms.mcp import tools as mcp_tools
@@ -330,6 +331,85 @@ def test_a_record_that_fails_after_the_post_says_so_and_exits_1(rig, stub, plann
     assert lines[0].startswith("sent ")
     assert "NOT recorded: the round's log is locked" in lines
     assert "moxi rounds ask moxi \"Which branch?\" --from comms:1" in lines
+
+
+def kept_rows() -> dict:
+    """The store's `kept_asks`: message id to who keeps its questions."""
+    conn = store.open_read(check_step=True)
+    try:
+        return {str(mid): by for mid, by in conn.execute(
+            "SELECT message_id, kept_by FROM kept_asks")}
+    finally:
+        conn.close()
+
+
+def test_an_ask_the_provider_recorded_is_marked_as_kept_by_it(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    assert kept_rows() == {str(posted(rig)[-1].id): "stub"}
+
+
+def test_an_ask_recorded_in_part_is_marked_as_kept(rig, stub, planner):
+    stub.recorded = {"lines": ["recorded as moxi P7"], "failed": "the round is closed",
+                     "commands": ["moxi rounds ask moxi \"And when?\" --from comms:1"]}
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--ask", "And when?")
+    assert code == 1 and "NOT recorded: the round is closed" in out, out
+    assert kept_rows() == {str(posted(rig)[-1].id): "stub"}
+
+
+def test_an_ask_whose_recording_failed_whole_is_not_marked(rig, stub, planner):
+    stub.recorded = {"lines": [], "failed": "the round's log is locked", "commands": []}
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 1, out
+    assert kept_rows() == {}
+
+
+def test_an_ask_whose_record_raised_is_not_marked(rig, stub, planner, monkeypatch):
+    def broken(plan, message_id):
+        raise RuntimeError("the log moved")
+
+    monkeypatch.setattr(stub, "record", broken)
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 1 and "NOT recorded: RuntimeError: the log moved" in out, out
+    assert kept_rows() == {}
+
+
+def test_an_ask_sent_where_nothing_keeps_questions_is_not_marked(rig, stub, planner):
+    stub.uses_rounds = False
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    assert stub.of("record") == [] and kept_rows() == {}
+
+
+def test_a_mark_that_cant_be_written_leaves_the_send_as_it_was(rig, stub, planner,
+                                                                 monkeypatch, caplog):
+    # A store a newer comms wrote refuses every open of this one: the ask stays counted
+    # by comms, and the send says and exits what it would have.
+    def too_new(*a, **k):
+        raise moxi_store.StoreTooNew("comms.db", 14, 13)
+
+    monkeypatch.setattr(kept_asks, "open_write", too_new)
+    with caplog.at_level(logging.WARNING, logger="comms.kept_asks"):
+        code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0 and "recorded as moxi P7" in out, out
+    assert kept_rows() == {}
+    assert "couldn't mark message" in caplog.text
+
+
+def test_a_store_from_before_the_mark_reads_no_marks(tmp_path):
+    # An older comms' store has no `kept_asks`: every ask there is counted by comms.
+    conn = moxi_store.connect(tmp_path / "comms.db")
+    try:
+        moxi_store.migrate(conn, store.STEPS[:12])
+        assert kept_asks.kept(conn, ["4611686018427387905"]) == {}
+    finally:
+        conn.close()
+
+
+def test_a_mark_never_makes_a_store(tmp_path):
+    target = tmp_path / "store" / "comms.db"
+    assert not kept_asks.keep("4611686018427387905", "rounds", target=target)
+    assert not target.parent.exists()
 
 
 def test_check_prepares_and_records_nothing(rig, stub, planner):

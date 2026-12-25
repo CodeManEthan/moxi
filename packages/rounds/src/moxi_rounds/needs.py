@@ -20,9 +20,19 @@ modification time and file id), and a later need of the same round in the block 
 it from there while the stamp holds; a log that changed is read and folded again, so a
 need reads what it reads outside the block. Each entry of rounds (a verb, a call of the
 read API, the notice timer's pass, a page gather) opens one block. Nothing is kept past
-the block, and a thread the call starts reads as outside it. Inside a block each
-project's home is also resolved once, so a walk that asks after many needs does not
-look the project up again for every read.
+the block, also when it raises, and a thread the call starts reads as outside it unless
+it is handed the block (`handed`). Inside a block each project's home is also resolved
+once, so a walk that asks after many needs does not look the project up again for every
+read.
+
+The block keeps more than needs, each under the stamp taken before its file was read,
+so a file that changed is read again: the fold of each round's log a reader asks for
+through `round_state` (a need, a ruling of another round a trace row cites, whether a
+round is closed, a round shown), the fold of each project's own log (`project_state`),
+shared by every round of the project, and the index's summary of each log
+(`kept_summary`). A read that fails is not kept. What the block gives is shared by its
+readers, and none of them changes it. Several threads handed one block read each file
+once between them: one reads it while the others wait for what it read.
 """
 
 from __future__ import annotations
@@ -30,10 +40,12 @@ from __future__ import annotations
 import contextvars
 import os
 import re
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import ending, folders, log, questions, write
 from . import settings as own
@@ -96,9 +108,29 @@ class Needed:
     status: str
 
 
-#: The reads of the innermost `reading()` block: each log's path to its stamp and what
-#: it said. None outside any block.
-_READS: contextvars.ContextVar[dict[Path, tuple[tuple[int, int, int], Needed]] | None] = (
+Stamp = tuple[int, int, int]
+
+
+@dataclass
+class _Block:
+    """What one `reading()` block keeps, each entry by its key with the stamp of the file
+    it was read from: `needed`, what each needed round's log said; `folds`, each log's
+    fold; `summaries`, the index's summary of each log. `lock` guards the dicts, and each
+    key's own lock (`locks`) is held while that key is read, so one thread reads it."""
+
+    needed: dict[Path, tuple[Stamp, Needed]] = field(default_factory=dict)
+    folds: dict[tuple[str, Path], tuple[Stamp, states.State]] = field(default_factory=dict)
+    summaries: dict[tuple, tuple[Stamp, Any]] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    locks: dict[object, threading.Lock] = field(default_factory=dict)
+
+    def key_lock(self, key: object) -> threading.Lock:
+        with self.lock:
+            return self.locks.setdefault(key, threading.Lock())
+
+
+#: The reads of the innermost `reading()` block. None outside any block.
+_READS: contextvars.ContextVar[_Block | None] = (
     contextvars.ContextVar("moxi_rounds_need_reads", default=None))
 
 #: The homes of the innermost `reading()` block, by project and the settings object
@@ -109,21 +141,35 @@ _HOMES: contextvars.ContextVar[
     contextvars.ContextVar("moxi_rounds_need_homes", default=None))
 
 
+#: Guards the writes of the threads a block was handed to into its homes.
+_homes_lock = threading.Lock()
+
+
 @contextmanager
 def reading() -> Iterator[None]:
     """Read each needed round's log once inside the block while it is unchanged, and
-    resolve each project's home once there. A block inside another shares the outer
-    one's reads and homes; when the outermost ends, they go."""
+    resolve each project's home once there; keep there too the folds and summaries the
+    module's text names. A block inside another shares the outer one's reads and homes;
+    when the outermost ends, also by an exception, they go."""
     if _READS.get() is not None:
         yield
         return
-    token = _READS.set({})
-    homes_token = _HOMES.set({})
+    block, homes = _Block(), {}
+    token = _READS.set(block)
+    homes_token = _HOMES.set(homes)
     try:
         yield
     finally:
         _READS.reset(token)
         _HOMES.reset(homes_token)
+        # A context copied inside the block may outlive it: what it read goes now.
+        with block.lock:
+            block.needed.clear()
+            block.folds.clear()
+            block.summaries.clear()
+            block.locks.clear()
+        with _homes_lock:
+            homes.clear()
 
 
 def _home(project: str, settings) -> folders.Home:
@@ -137,34 +183,112 @@ def _home(project: str, settings) -> folders.Home:
     if had is not None and had[0] is settings:
         return had[1]
     found = folders.home(project, settings)
-    kept[key] = (settings, found)
+    with _homes_lock:
+        kept[key] = (settings, found)
     return found
+
+
+def home(project: str, settings) -> folders.Home:
+    """The home of `project` under `settings`: inside `reading()` resolved once per
+    project and kept to the block's end, else resolved now."""
+    return _home(project, settings)
+
+
+#: The stamp of a file that is not there.
+_ABSENT: Stamp = (-1, -1, -1)
+
+
+def _stamp(path: Path) -> Stamp | None:
+    """The file's size, modification time and id; `_ABSENT` when there is no file, and
+    None when it can't be stat'ed."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        return _ABSENT
+    except OSError:
+        return None
+    return (found.st_size, found.st_mtime_ns, found.st_ino)
+
+
+def _once(block: _Block, table: dict, key, path: Path, make: Callable[[], Any], *,
+          keeps: Callable[[Any], bool] = lambda _made: True):
+    """What `make()` reads of the file `path`, from `table` of the block while the
+    file's stamp is the one it was read at, else read now and kept there when `keeps`
+    says so. The stamp is the one taken before the read, so a file appended between the
+    two reads as changed next time and is read again. A read that raises is not kept."""
+    with block.key_lock((id(table), key)):
+        stamp = _stamp(path)
+        with block.lock:
+            had = table.get(key)
+        if had is not None and stamp is not None and had[0] == stamp:
+            return had[1]
+        made = make()
+        if stamp is not None and keeps(made):
+            with block.lock:
+                table[key] = (stamp, made)
+        return made
+
+
+def in_block() -> bool:
+    """Whether a `reading()` block is open here."""
+    return _READS.get() is not None
+
+
+def round_state(path: Path) -> states.State:
+    """The fold of the round's log `path`: inside `reading()` the block's while the
+    log is unchanged, else read and folded now. Raises as `log.read_round` does. The
+    state may be shared: a reader changes nothing of it."""
+    block = _READS.get()
+    if block is None:
+        return states.fold(log.read_round(path))
+    return _once(block, block.folds, ("round", Path(path)), Path(path),
+                 lambda: states.fold(log.read_round(path)))
+
+
+def project_state(path: Path) -> states.State:
+    """The fold of the project's own log `path`: inside `reading()` the block's while the
+    log is unchanged, shared by every round of the project, else read and folded now.
+    Raises as `log.read` does. The state may be shared: a reader changes nothing of
+    it."""
+    block = _READS.get()
+    if block is None:
+        return states.fold(log.read(path))
+    return _once(block, block.folds, ("project", Path(path)), Path(path),
+                 lambda: states.fold(log.read(path)))
+
+
+def kept_summary(key: tuple, path: Path, read: Callable[[], Any]):
+    """The index's summary `read()` gives of the log `path`, kept under `key`: inside
+    `reading()` the block's while the log is unchanged, else read now. A summary of a log
+    that can't be read is not kept."""
+    block = _READS.get()
+    if block is None:
+        return read()
+    return _once(block, block.summaries, key, Path(path), read,
+                 keeps=lambda made: getattr(made, "unreadable", None) is None)
+
+
+def handed(call: Callable[[], Any]) -> Callable[[], Any]:
+    """`call`, to run in another thread with this thread's context, the `reading()`
+    block and its homes included."""
+    context = contextvars.copy_context()
+    return lambda: context.run(call)
 
 
 def _needed(path: Path) -> Needed:
     """What the round log `path` says a need reads, from the block's reads while the
     log's stamp holds, else read and folded. Raises as `log.read_round` does; a log
     that can't be read is not kept."""
-    kept = _READS.get()
-    stamp = None
-    if kept is not None:
-        try:
-            found = os.stat(path)
-        except OSError:
-            pass
-        else:
-            stamp = (found.st_size, found.st_mtime_ns, found.st_ino)
-            had = kept.get(path)
-            if had is not None and had[0] == stamp:
-                return had[1]
-    state = states.fold(log.read_round(path))
-    needed = Needed(finished=questions.finished_stages(state),
-                    left=questions.left_stages(state), status=state.status)
-    if kept is not None and stamp is not None:
-        # The stamp is the one taken before the read, so a log appended between the
-        # two reads as changed next time and is read again.
-        kept[path] = (stamp, needed)
-    return needed
+    block = _READS.get()
+
+    def made() -> Needed:
+        state = round_state(path)
+        return Needed(finished=questions.finished_stages(state),
+                      left=questions.left_stages(state), status=state.status)
+
+    if block is None:
+        return made()
+    return _once(block, block.needed, Path(path), Path(path), made)
 
 
 def read(need: str, *, settings=None) -> str:
@@ -301,4 +425,5 @@ def add(target: str, stage_id: str, text: str, *, by: str, settings=None,
 
 __all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "WAIT_KIND", "GONE_KIND",
            "Needed", "Needing", "Reader",
-           "add", "is_need", "parse", "read", "reading", "split", "unmet", "waits"]
+           "add", "handed", "home", "in_block", "is_need", "kept_summary", "parse", "project_state",
+           "read", "reading", "round_state", "split", "unmet", "waits"]

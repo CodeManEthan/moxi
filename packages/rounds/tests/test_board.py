@@ -14,10 +14,11 @@ from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (board, checking, closing, drift, events, freezing, index,
-                         listing, log, next_step, on_hold, opening, render_step, ruling,
-                         showing, steps, step_workers, switches, verdicts, workers)
+from moxi_rounds import (board, checking, closing, commissioning, drift, events, freezing,
+                         index, listing, log, next_step, on_hold, opening, render_step,
+                         ruling, showing, steps, step_workers, switches, verdicts, workers)
 from moxi_rounds import settings as own
+from moxi_rounds import state as states
 from moxi_rounds.errors import Unmet
 
 ROUND = "kestrel/billing-export"
@@ -709,7 +710,11 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     made = part()
     assert all(one["then"] == [] for one in made.groups)
     found = board.record(made, "commission", "B1", board.Items())
-    assert found["next"]["then"] == [f"moxi rounds commission {ROUND} B1 --builder NAME"]
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    expected = [f"moxi rounds commission {ROUND} B1 --builder NAME {told.words}"]
+    if told.kinds:
+        expected.append(told.kinds)
+    assert found["next"]["then"] == expected
     assert found["next"]["by"] == "lead"
     assert found["state"] == "owed"
 

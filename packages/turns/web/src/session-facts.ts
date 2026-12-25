@@ -1,7 +1,8 @@
 // <moxi-turns-session-facts>: turns' facts for Home. It draws nothing; it reports, in a
 // bubbling, composed `moxi-home-facts` event, what `homeFacts` makes of `/api/sessions`:
 // by session claim, `<harness>/<session id>`, whether each session turns can read is
-// working or idle. Home hands those facts to the row components that draw sessions.
+// working or idle, and since when. Home hands those facts to the row components that draw
+// sessions.
 //
 // It reads `/api/sessions` when it is connected, then follows turns' topic `sessions` and
 // reads again every 30 seconds. It reads nothing of another module's. While the document

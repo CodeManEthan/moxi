@@ -587,7 +587,7 @@ system prompt.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.13/packages/turns/contracts/socket-protocol.md).
 `moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
 session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
@@ -1036,11 +1036,11 @@ such a text plain if that field is ever dropped — in that case files named in 
 would be attached again until the host is fixed, while a leading `/` stays plain. The
 text itself is not changed, and the endpoint keeps it as sent. On a session with no
 window this includes text sent through turns' interface, or its `/api/send`, `/api/next`
-and `/api/interrupt`: it no longer runs a command or skill or attaches a file there,
-though the agent can still use a skill or read a file the text names. Text sent from
-comms' page reaches such a session inside comms' own frame, so a slash in it never ran
-a command there; a file named in it was attached before, and no longer is. No page sends
-text straight to such a session. In a window nothing changes. At each turn's end the
+and `/api/interrupt`: it runs no command or skill and attaches no file there, though the
+agent can still use a skill or read a file the text names. Text sent from comms' page
+reaches such a session inside comms' own frame, so a slash in it runs no command there
+either, and a file named in it isn't attached. No page sends text straight to such a
+session. At each turn's end the
 host checks Claude Code's transcript for the mark the field leaves: a row without it
 warns once a session, in the host's log and the session's trouble line, and
 `moxi doctor turns` shows the last version that left the mark, or `not seen yet` when
@@ -1257,8 +1257,8 @@ Windows, letters of a profile path that aren't English can print as question mar
 line; the file is still `moxi-turns.json` in Grok's hooks folder.
 
 **What doesn't run there.** Question mode, tool lists, run limits and the kill guard don't
-run in Grok's terminal hook. Grok's other tool names, its Cursor preset's `Shell` and its
-daemon route's `Execute`, are not judged.
+run in Grok's terminal hook. Grok's other tool names, such as its daemon route's `Execute`,
+are not judged.
 
 **On Moxi's own screen.** turns' ACP host sets `MOXI_TURNS_GROK_HOST` in Grok's
 environment, so there the hook never makes a session worse: only a guard's own refusal
@@ -1878,10 +1878,15 @@ tells Home which sessions are working. It draws nothing. It sends what ui's
 `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
 session in the Projects page's `live` (above, so the same sessions, by the same rules),
 keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
-`working` while a turn is open and `idle` otherwise:
+`working` while a turn is open and `idle` otherwise, and `since`, an ISO time, when that
+state began: while working the open turn's start, while idle the end of the session's
+last turn, the `ended_at` its row on the panel carries. A fact turns has no such time for
+(an open turn still waiting for its tie, or no turn end seen at this session id) has no
+`since`; turns names no time it did not see.
 
 ```json
-{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working",
+            "since": "2026-11-18T18:59:00.000Z"}]}
 ```
 
 Home hands these facts to the row components that draw sessions, such as launcher's
@@ -2033,7 +2038,7 @@ Limits:
 ## Requirements
 
 - Linux and Python 3.12 or later.
-- `moxi`, Moxi's core, 0.1.12 or later.
+- `moxi`, Moxi's core, 0.1.16 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
   Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
@@ -2064,4 +2069,4 @@ Limits:
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.13/packages/turns/LICENSE).

@@ -303,6 +303,7 @@ from .. import checks as _checks
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
+from .. import constants as _constants
 from .. import directors as _directors
 from .. import directory as _directory
 from .. import kinds as _kinds
@@ -317,10 +318,6 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from .. import words as _words
-from ..adapters import acp_wrapper as _acp_wrapper
-from ..adapters import codex_wrapper as _codex_wrapper
-from ..adapters import opencode_wrapper as _opencode_wrapper
-from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..client import DaemonError, DaemonOffline
@@ -346,7 +343,7 @@ CODEX_RESUME = True
 TERMINAL_WRAPPER = True
 
 #: The options `moxi comms acp` hands to turns' ACP host as given (interface 12).
-ACP_WRAPPER_FLAGS = _acp_wrapper.ACP_WRAPPER_FLAGS
+ACP_WRAPPER_FLAGS = _constants.ACP_WRAPPER_FLAGS
 
 #: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
 #: host flags.
@@ -366,10 +363,10 @@ ENDS_ON_BIND_TIMEOUT = frozenset({
 
 #: The longest the hosted wrappers wait for their bind, in seconds.
 BIND_WAIT = max(
-    _acp_wrapper.READY_WAIT_S,
-    _claude_wrapper.READY_WAIT,
-    _codex_wrapper.READY_WAIT,
-    _opencode_wrapper.READY_WAIT,
+    _constants.ACP_READY_WAIT_S,
+    _constants.CLAUDE_READY_WAIT_S,
+    _constants.CODEX_READY_WAIT_S,
+    _constants.OPENCODE_READY_WAIT_S,
 )
 
 #: A read's default wait for the daemon, in seconds.
