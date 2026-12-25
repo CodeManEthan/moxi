@@ -473,9 +473,9 @@ def test_the_status_row_says_when_and_never_shows_the_id():
 
 # --------------------------------------------------------------------------- the provider
 
-_host = modules.load("connector", interface=3)
-needs_3 = pytest.mark.skipif(
-    not _host.ok, reason=f"the connector module with interface 3 is not installed: "
+_host = modules.load("connector", interface=8)
+needs_8 = pytest.mark.skipif(
+    not _host.ok, reason=f"the connector module with interface 8 is not installed: "
                          f"{_host.reason}")
 
 
@@ -486,18 +486,18 @@ def fake_link(identity, operator):
                            pending=lambda: [])
 
 
-@needs_3
-def test_under_interface_3_the_provider_takes_the_session_and_gives_its_note():
+@needs_8
+def test_the_provider_takes_the_session_and_gives_its_note():
     api = _host.api
     comms, provider = connector.build(api, make_link=fake_link)
     assert provider.note == connector.NOTE
     assert api.note_problem(provider.note) is None
-    assert provider.on_chat_session == comms.take_session
+    assert provider.on_identified_session == comms.take_identified
     with pytest.raises(RuntimeError):
-        provider.on_chat_session(A)
+        provider.on_identified_session(ME, A)
     asyncio.run(provider.start(dict(os.environ)))
     started = time.monotonic()
-    provider.on_chat_session(A)
+    provider.on_identified_session(ME, A)
     assert time.monotonic() - started < 1.0
     assert read()["session"] == A
     rows = {r.name: r for r in provider.status()}
@@ -505,12 +505,12 @@ def test_under_interface_3_the_provider_takes_the_session_and_gives_its_note():
     assert A not in rows["chat address"].text
 
 
-@needs_3
+@needs_8
 def test_the_started_identity_keeps_its_file_when_the_config_changes_or_breaks():
     write_config(None, '[connector]\nidentity = "bob-app"\n')
     comms, provider = connector.build(_host.api, make_link=fake_link)
     asyncio.run(provider.start(dict(os.environ)))
-    provider.on_chat_session(A)
+    provider.on_identified_session(ME, A)
     state = path_of().parent
 
     def looked():
@@ -528,7 +528,7 @@ def test_the_started_identity_keeps_its_file_when_the_config_changes_or_breaks()
     # identity changed, before the restart its start-read asks for: the same.
     write_config(None, '[connector]\nidentity = "carol-app"\n')
     assert looked() == (A, None)
-    provider.on_chat_session(B)
+    provider.on_identified_session(ME, B)
     assert looked() == (B, None)
     assert json.loads((state / address.FILE).read_text(encoding="utf-8"))["identity"] \
         == "bob-app"
@@ -543,7 +543,7 @@ def _open_attempt_long_ago(name):
     assert ring.view(read(name))["attempt"] is not None
 
 
-@needs_3
+@needs_8
 def test_start_closes_an_aged_attempt_in_each_listed_names_file():
     write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     for name in NAMES:
@@ -556,7 +556,7 @@ def test_start_closes_an_aged_attempt_in_each_listed_names_file():
         assert closed["messages"]["7"]["state"] == ring.DONE, name
 
 
-@needs_3
+@needs_8
 def test_status_gives_an_address_row_for_each_listed_name():
     write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     comms, provider = connector.build(_host.api, make_link=fake_link)
@@ -578,49 +578,29 @@ def test_startup_is_told_the_word_while_ringing_is_on_and_nothing_is_rung(rings,
     comms, provider = connector.build(_host.api, make_link=fake_link)
     comms.config = SimpleNamespace(identity=ME, names=(ME,), ring_chat=rings)
     comms.env = dict(os.environ)
-    said = [provider.on_chat_session(A)]
+    said = [provider.on_identified_session(ME, A)]
     update(lambda old: after(OK_A, doc=old))
-    said.append(provider.on_chat_session(A))
+    said.append(provider.on_identified_session(ME, A))
     update(lambda old: after(GONE_A, doc=old))
-    said.append(provider.on_chat_session(A))
+    said.append(provider.on_identified_session(ME, A))
     update(lambda old: after(DEAD_A, doc=old))
-    said.append(provider.on_chat_session(B))
+    said.append(provider.on_identified_session(ME, B))
     assert said == (["not-tested", "works", "refused-before", "no-command"] if rings
-                    else [None] * 4)
-    assert set(said) <= {*words, None}
+                    else [True] * 4)
+    assert set(said) <= {*words, True}
     assert read()["session"] == B and read()["attempt"] is None
     assert ran == []
 
 
-@needs_3
-def test_a_connector_without_the_words_gets_no_answer_and_the_id_is_kept():
-    api = _host.api
-    older = SimpleNamespace(**{n: getattr(api, n) for n in (
-        "Gate", "NOTE_MAX_CHARS", "Provider", "Reading", "Result", "Section", "StatusRow",
-        "Tool")})
-    comms, provider = connector.build(older, make_link=fake_link)
+@needs_8
+def test_a_connector_without_the_words_gets_no_word_and_the_id_is_kept():
+    from connector_kit import interface_8
+
+    comms, provider = connector.build(interface_8(_host.api), make_link=fake_link)
     comms.config = SimpleNamespace(identity=ME, names=(ME,), ring_chat=True)
     comms.env = dict(os.environ)
-    assert provider.on_chat_session(A) is None
+    assert provider.on_identified_session(ME, A) is True
     assert read()["session"] == A
-
-
-def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():
-    api2 = modules.load("connector", interface=2).api
-    if api2 is None:
-        pytest.skip("the connector module is not installed")
-
-    def provider(**kw):
-        assert "on_chat_session" not in kw and "note" not in kw
-        return api2.Provider(**kw)
-
-    names = ("Result", "StatusRow", "Tool", "Gate", "Ctx", "Section", "Reading")
-    older = SimpleNamespace(Provider=provider, **{n: getattr(api2, n) for n in names})
-    assert connector.has_sections(older) and not connector.takes_sessions(older)
-    comms, built = connector.build(older, make_link=fake_link)
-    assert built.on_chat_session is None and built.note is None
-    asyncio.run(built.start(dict(os.environ)))
-    assert all(r.name != "chat address" for r in built.status())
 
 
 def test_interface_falls_back_from_11_to_9_to_8_and_no_further(monkeypatch):

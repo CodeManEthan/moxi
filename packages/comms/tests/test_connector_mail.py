@@ -23,11 +23,10 @@ from moxi_comms.paths import comms_db
 from moxi_comms.store import books as books_mod
 
 from conftest import store_rows, wait_until
-from connector_kit import interface_3
 
-_host = modules.load("connector", interface=2)
+_host = modules.load("connector", interface=8)
 if not _host.ok:
-    pytest.skip(f"the connector module with interface 2 is not installed: {_host.reason}",
+    pytest.skip(f"the connector module with interface 8 is not installed: {_host.reason}",
                 allow_module_level=True)
 provider_api = _host.api
 Reading = provider_api.Reading
@@ -715,35 +714,6 @@ def test_the_provider_declares_the_mail_section_keyed_on_the_identifier(rig, lin
     assert wait_until(lambda: link.bound)
     got = section.read("any-chat")
     assert isinstance(got, Reading) and got.counts == {"waiting": 0, "front": 0}
-
-
-def test_on_a_host_older_than_interface_6_the_section_is_unkeyed(rig, link):
-    comms, provider = connector.build(interface_3(provider_api),
-                                      make_link=lambda identity, operator: link,
-                                      record=rig.record)
-    assert provider.section.keyed is False
-    assert provider.section.read().lines == (mail.UNREACHABLE,)
-
-
-def _older_api():
-    """The host's interface 1 as an older host offers it: no Section, no Reading, and a
-    Provider that takes no section."""
-    def provider(**kw):
-        assert "section" not in kw
-        return provider_api.Provider(**kw)
-
-    names = ("Result", "StatusRow", "Tool", "Gate", "Ctx")
-    return SimpleNamespace(Provider=provider, **{n: getattr(provider_api, n) for n in names})
-
-
-def test_with_only_interface_1_the_provider_serves_its_tools_without_a_section(rig, link):
-    older = _older_api()
-    assert not connector.has_sections(older)
-    comms, provider = connector.build(older, make_link=lambda identity, operator: link,
-                                      record=rig.record)
-    assert provider.section is None
-    assert [t.name for t in provider.tools] == list(tools_mod.NAMES)
-    assert all(r.name != "mail section" for r in provider.status())
 
 
 def test_the_status_says_why_the_mail_section_is_off(monkeypatch, rig, link):

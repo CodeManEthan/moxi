@@ -1,8 +1,8 @@
 """comms' connector acting for several names: `[connector] identities`, the tools' optional
-`identifier`, and what an older host does with names listed; then the app names a
-sign-in acts as on a host offering interface 11, which name each call acts for, how an
-app name joins and leaves, and the load on older hosts. Against a real daemon on the rig,
-through the provider the host loads; nothing here starts the connector's listener."""
+`identifier`; then the app names a sign-in acts as on a host offering interface 11, which
+name each call acts for, how an app name joins and leaves, and older hosts. Against a
+real daemon on the rig, through the provider the host loads; nothing here starts the
+connector's listener."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ from moxi_comms.config import APP_NAMES
 from moxi_comms.connector import identities as identities_mod
 from moxi_comms.connector import mail
 from moxi_comms.connector import tools as tools_mod
-from moxi_comms.connector.link import BOUND, HELD, WAITING, Link
+from moxi_comms.connector.link import BOUND, HELD, Link
 from moxi_comms.paths import comms_db, daemon_socket
 
-from connector_kit import check, host_at, interface_3
+from connector_kit import check, host_at, interface_8
 from conftest import wait_until, write_config
 
 _host = modules.load("connector", interface=1)
@@ -525,47 +525,22 @@ def test_the_identified_hand_off_raises_before_start():
         comms.take_identified(ME, SESSION)
 
 
-def test_on_an_older_host_names_listed_get_the_nameless_line_and_no_session_is_taken(rig):
-    write_config(None, QUIET)
-    comms, provider, _tools = built(interface_3(api))
-    assert provider.on_chat_session is None
-    assert provider.note is None
-    assert provider.section.keyed is False
-
-    async def go():
-        await provider.start(dict(os.environ))
-        try:
-            assert wait_until(lambda: comms.link.bound)
-            return provider.section.read(), comms.take_session(SESSION)
-        finally:
-            await provider.stop()
-
-    reading, word = asyncio.run(go())
-    assert reading.state == "off" or reading.lines == (mail.NAMELESS,)
-    assert reading.counts == {}
-    assert ME not in mail.NAMELESS and CALL not in mail.NAMELESS
-    assert word is None
-    assert address.read(name=ME, names=(ME, CALL)) is None
-
-
 def test_the_fixed_lines_are_redacted_and_off_when_secrets_cant_redact():
     def plain():
         return (lambda text: text.replace("names", "[x]")), None
 
-    got = mail.read_fixed(mail.NAMELESS, api.Reading, redact=plain)
-    assert got.lines == (mail.NAMELESS.replace("names", "[x]"),) and got.counts == {}
+    got = mail.read_fixed(mail.NO_NAME, api.Reading, redact=plain)
+    assert got.lines == (mail.NO_NAME.replace("names", "[x]"),) and got.counts == {}
     got = mail.read_fixed(mail.NO_NAME, api.Reading, redact=lambda: (None, "no secrets"))
     assert (got.state, got.why) == ("off", mail.OFF_WHY)
-    got = mail.read_fixed(mail.NAMELESS, api.Reading,
+    got = mail.read_fixed(mail.NO_NAME, api.Reading,
                           redact=lambda: ((lambda text: mail.UNSCANNED), None))
     assert got.lines == () and got.unscanned == 1
 
 
-def test_a_config_changed_after_the_build_records_nothing(rig):
-    write_config(None, ONE_NAME)
-    comms, provider, _tools = built()
-    assert provider.on_chat_session == comms.take_session
+def test_a_hand_off_without_an_identifier_records_nothing_while_names_are_listed(rig):
     write_config(None, QUIET)
+    comms, provider, _tools = built()
 
     async def go():
         await provider.start(dict(os.environ))
@@ -595,19 +570,19 @@ def test_no_reply_line_from_the_host_while_names_are_listed(rig):
 
 # --------------------------------------------------------------------------- an older host
 
-def test_on_an_older_host_only_identity_is_bound_and_the_others_wait(rig):
+def test_on_a_host_at_8_every_name_is_bound_and_tells_its_own_wake_line(rig):
     write_config(None, LISTED)
-    older = interface_3(api)
-    assert connector.takes_sessions(older) and not connector.identifies(older)
+    older = interface_8(api)
+    assert not connector.has_reply_line(older)
     comms, provider, tools = built(older)
+    assert provider.on_identified_session == comms.take_identified
+    assert provider.section.keyed is True and provider.note == connector.NOTE
 
     async def go():
         await provider.start(dict(os.environ))
         try:
-            assert wait_until(lambda: comms.link.bound)
-            assert comms.links[CALL].state == WAITING
-            assert list(comms.named) == [ME]
-            assert comms.tools.ringer is not None and comms.tools.ringer.identity == ME
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            assert {n: t.ringer.identity for n, t in comms.named.items()} == {ME: ME, CALL: CALL}
             answers = {}
             for name in tools_mod.NAMES:
                 for identifier in (CALL, None, "grok", ME, "BAD!"):
@@ -615,60 +590,47 @@ def test_on_an_older_host_only_identity_is_bound_and_the_others_wait(rig):
                     if identifier is not None:
                         args["identifier"] = identifier
                     got, ctx = await call(comms, tools, name, args)
-                    answers[name, identifier] = (got.refusal if got.is_error else "ok",
-                                                 ctx.fields.get("identity"))
-            return answers, {r.name: (r.level, r.text) for r in provider.status()}
+                    answers[name, identifier] = (got.refusal, ctx.fields.get("identity"))
+            taken = await asyncio.to_thread(comms.take_identified, CALL, SESSION)
+            return (answers, taken, [t.tells_wake for t in comms.named.values()],
+                    {r.name: r.level for r in provider.status()})
         finally:
             await provider.stop()
 
-    answers, rows = asyncio.run(go())
-    assert CALL not in rig.daemon.bindings
+    answers, taken, tells, rows = asyncio.run(go())
     for name in tools_mod.NAMES:
-        assert answers[name, CALL] == ("needs-interface-6", None)
-        for identifier in (None, "grok", ME, "BAD!"):
+        assert answers[name, "BAD!"] == ("bad-input", None)
+        assert answers[name, CALL][1] == CALL
+        for identifier in (None, "grok", ME):
             assert answers[name, identifier][1] == ME, (name, identifier)
-    level, text = rows[f"identity: {CALL}"]
-    assert level == "warn" and "interface 6" in text and "waits" in text
-    level, text = rows["new chat addresses"]
-    assert level == "warn" and "interface 6" in text
-    db = directory.connect(comms_db(), read_only=True)
-    try:
-        assert directory.standing_row(db, CALL, "global") is not None
-    finally:
-        db.close()
+    assert taken is True                              # no word for a host without them
+    assert address.read(name=CALL, names=(ME, CALL))["session"] == SESSION
+    assert tells == [True, True]
+    assert rows["identity"] == rows[f"identity: {CALL}"] == "ok"
 
 
-def test_on_an_older_host_the_listed_name_that_waits_unbound_is_held_too(rig):
-    write_config(None, LISTED)
-    comms, provider, _tools = built(interface_3(api))
+def test_with_one_name_a_host_at_8_leaves_the_wake_line_to_the_tools(rig):
+    write_config(None, ONE_NAME)
+    told = {}
+    for host in (interface_8(api), api):
+        comms, provider, _tools = built(host)
 
-    async def go():
-        await provider.start(dict(os.environ))
-        try:
-            assert wait_until(lambda: comms.link.bound)
-            assert comms.links[CALL].state == WAITING
-            other = DaemonClient(daemon_socket()).connect()
+        async def go(comms=comms, provider=provider):
+            await provider.start(dict(os.environ))
             try:
-                with pytest.raises(DaemonError) as caught:
-                    other.bind(name=CALL, global_=True, adapter="claude-shim")
+                return comms.tools.tells_wake
             finally:
-                other.close()
-            return caught.value, comms_api.identity_state(CALL)
-        finally:
-            await provider.stop()
+                await provider.stop()
 
-    refused, state = asyncio.run(go())
-    assert refused.code == wire.NAME_RESERVED
-    assert str(refused) == name_holders.bind_refusal(CALL)
-    assert CALL not in rig.daemon.bindings
-    assert (state.state, state.module) == ("reserved", "connector")
+        told[host is api] = asyncio.run(go())
+    assert told == {False: True, True: not connector.has_reply_line(api)}
 
 
 def test_a_provisioned_connector_name_cant_be_registered_send_only(rig, capsys):
     from moxi import exit as moxi_exit
 
     write_config(None, LISTED)
-    _comms, provider, _tools = built(interface_3(api))
+    _comms, provider, _tools = built()
 
     async def go():
         await provider.start(dict(os.environ))
@@ -677,28 +639,6 @@ def test_a_provisioned_connector_name_cant_be_registered_send_only(rig, capsys):
     asyncio.run(go())
     assert cli.main(["send-only", "add", CALL]) == moxi_exit.REFUSED
     assert "it is a standing identity" in capsys.readouterr().out
-
-
-def test_the_older_hosts_refusal_says_why_and_that_nothing_was_done(rig):
-    write_config(None, QUIET)
-    comms, provider, tools = built(interface_3(api))
-
-    async def go():
-        await provider.start(dict(os.environ))
-        try:
-            return (await call(comms, tools, "check_messages", {"identifier": CALL}))[0]
-        finally:
-            await provider.stop()
-
-    got = asyncio.run(go())
-    assert got.text == connector.NEEDS_INTERFACE_6
-    assert "Nothing was sent or read." in got.text
-
-
-def test_on_an_older_host_names_listed_declare_no_session_hand_off(rig):
-    write_config(None, QUIET)
-    _comms, provider, _tools = built(interface_3(api))
-    assert provider.on_chat_session is None
 
 
 def test_a_tool_called_before_start_is_offline_whatever_its_identifier():
@@ -1175,4 +1115,4 @@ def test_a_host_below_11_gets_no_identity_and_says_why(rig, monkeypatch, top):
 def test_a_host_at_11_is_loaded_at_11_and_older_fakes_stay_older():
     assert connector._load() == (api, connector.IDENTITY_INTERFACE)
     assert connector.build(api, make_link=make_link)[0].declares
-    assert not connector.build(interface_3(api), make_link=make_link)[0].declares
+    assert not connector.build(interface_8(api), make_link=make_link)[0].declares
