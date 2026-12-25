@@ -1538,8 +1538,9 @@ def test_a_fault_inside_a_reading_leaves_no_job_no_event_and_the_mark(
         return real(conn, job, event, at)
 
     monkeypatch.setattr(queue_store, "_add_event", fault)
-    with pytest.raises(OSError):
-        world.tick()
+    # The tick's guard keeps the fault on the job it read, and the pass goes on.
+    done = world.tick()
+    assert f"{verifying}: fault at check: the disk went away" in done.lines
     monkeypatch.setattr(queue_store, "_add_event", real)
     assert len(all_jobs()) == jobs_before
     assert len(events(verifying)) == events_before
@@ -1888,3 +1889,24 @@ def test_a_failed_run_at_the_tip_read_at_the_check_jobs_own_end_names_the_job(wo
         f"failed (exit 1): /logs/{stage.tip[:6]}.log"), "needs": "lead"}
     assert len(check_jobs()) == 1
     assert_quiet(world)
+
+
+def test_a_job_read_lately_or_read_by_another_reading_writes_nothing(world, stage):
+    stage.refuse = Refused()
+    build = world.build()
+    stale = find(build)
+    world.tick()
+    written = []
+
+    conn = store.connect()
+    try:
+        # Tried less than READ_EVERY_S ago: it writes no decision, so the tick's guard
+        # takes it as a job that did not finish `check`.
+        assert queued_check.follow(conn, find(build), stage, at=world.at,
+                                   on_written=lambda: written.append(1)) is None
+        # A stale copy whose reading another has written inside check_decision.
+        assert queued_check.follow(conn, stale, stage, at=world.at + timedelta(seconds=1),
+                                   on_written=lambda: written.append(1)) is None
+        assert written == []
+    finally:
+        conn.close()

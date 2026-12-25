@@ -11,6 +11,13 @@
   names wait on the operator's reply (`@<name>`, `waiting on you`). The rows layout and
   the phone's Home are unchanged. Needs the moxi-ui released with it. comms.db moves to
   schema step 13 at its next write; an older comms can't open it afterwards.
+- comms asks git for the project's folder through the core's `moxi.git.run`, so it needs
+  the core version that has it. The folder decides, not a `GIT_DIR` in the environment. A
+  git that gives no answer in 5 seconds, or can't start, no longer makes the project
+  `global`: the session then carries no `MOXI_COMMS_PROJECT`. On Windows, a project folder
+  with letters outside ASCII gets its right name as the project key, where it was garbled.
+  No name, message or record is kept under the project key, so nothing has to be moved; a
+  session launched before keeps the old key until it is launched again.
 - The README says how to install comms today, from the repository's main branch with
   `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
   comms is released. Before, it gave only those, which `moxi install` refuses until then.
