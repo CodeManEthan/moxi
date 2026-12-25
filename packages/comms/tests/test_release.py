@@ -188,6 +188,21 @@ def test_comms_registers_its_report_route_as_session():
         "claim", "invocation", "text"]
 
 
+def test_comms_offers_memory_its_session_names():
+    """memory asks for the caller's name through this entry; the module gives the same
+    objects as comms' API."""
+    from moxi import modules
+
+    from moxi_comms import api, session_names
+
+    group = PYPROJECT["project"]["entry-points"]["moxi.memory.session_names"]
+    assert group == {"comms": "moxi_comms.session_names"}
+    (entry,) = modules.extensions("moxi.memory.session_names", module="comms")
+    assert entry.load() is session_names
+    for name in session_names.__all__:
+        assert getattr(api, name) is getattr(session_names, name), name
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]
@@ -200,7 +215,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.SETTINGS == "settings.toml"
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
-    assert module.API == "moxi_comms.public" and module.INTERFACES == frozenset(
+    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset(
         {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     assert module.RESERVED_NAMES == ["comms-notices"]
 

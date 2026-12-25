@@ -1,5 +1,4 @@
-"""comms' interfaces 2 through 13, `moxi_comms.api`, which other code reaches as
-`moxi.modules.load("comms").api`: that is `moxi_comms.public`, which gives every name here.
+"""comms' interfaces 2 through 13: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -13,11 +12,11 @@ Interface 13 is interface 12 plus a send-only name's message that takes replies:
 loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
-`moxi_comms` is private. A Moxi module reaches only `moxi_comms.public` (the contract
-check refuses the rest); `moxi_comms.adapter` is the other public surface, for adapters
-built outside comms. `session`, `session_of` and `caller_identity` are written in
-`moxi_comms.session_names`, so asking for them through `moxi_comms.public` doesn't load
-this module.
+`moxi_comms` is private. A Moxi module reaches only this module (the contract check
+refuses the rest); `moxi_comms.adapter` is the other public surface, for adapters built
+outside comms. The names of `moxi_comms.session_names` are written there and are the same
+objects here; comms offers that module to memory in the extension group
+`moxi.memory.session_names`, so asking for the caller's name needn't load this one.
 
 **Sending.** There is one send path, and `moxi comms send` renders what it returns.
 

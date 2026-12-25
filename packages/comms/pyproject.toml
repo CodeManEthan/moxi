@@ -115,6 +115,12 @@ grok = "moxi_comms.kinds:GROK"
 connector = "moxi_comms.kinds:CONNECTOR"
 speech = "moxi_comms.kinds:SPEECH"
 
+# The caller's name and the live session behind a name, for memory: a small module it can
+# load without comms' whole API. An entry `comms` here gives `caller_identity` and
+# `session_of` as `moxi_comms.api` does.
+[project.entry-points."moxi.memory.session_names"]
+comms = "moxi_comms.session_names"
+
 # comms' tools in chat apps: the public MCP host loads this provider, and nothing in
 # comms imports it.
 [project.entry-points."moxi.connector.providers"]

@@ -1,9 +1,9 @@
 """Which session holds a comms name, and which name the calling process's session holds.
 
-Hooks and commands ask this at every start, so this module imports only what the answer
-takes: the claim files, the claim socket and the daemon's client. `moxi_comms.api` offers
-every name of `__all__` as its own, and `moxi_comms.public` gives them from here while
-`moxi_comms.api` isn't loaded.
+A command that needs only this shouldn't load the rest of comms, so this module imports
+only what the answer takes: the claim files, the claim socket and the daemon's client.
+comms offers it in memory's extension group `moxi.memory.session_names`, and
+`moxi_comms.api` offers every name of `__all__` as its own.
 """
 
 from __future__ import annotations
