@@ -1055,7 +1055,7 @@ class ClaudeShim:
         except DaemonError as exc:
             if exc.try_again or exc.code == wire.INTERNAL_ERROR:
                 # The daemon ANSWERED, but with an accident, not a refusal: a boundary
-                # read that 429'd under a restart burst, a broken record. Nobody holds
+                # read that failed under a restart burst, a broken record. Nobody holds
                 # the name; keep the backoff going. Falling into the ever-bound arm below
                 # would give the name up for good.
                 log.warning("register failed transiently (%s); retrying", exc)

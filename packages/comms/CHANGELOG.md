@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
+  `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
+  A post that fails is said as before.
 - Inside comms, an adapter no longer reads or keeps a notice of a catch-up that was cut
   short: the daemon sends every waiting message and never one. What a session is shown is
   unchanged, and `render_digest` still takes its `notice`.
