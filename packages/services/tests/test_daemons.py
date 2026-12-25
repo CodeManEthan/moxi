@@ -325,8 +325,9 @@ def test_an_upgrade_that_adds_a_daemon_leaves_the_approval_as_it_was_given(
     assert standing(extra.id) is None and _state(extra) == approvals.UNAPPROVED
     texts = _texts(teller)
     [added] = [t for t in texts if "moxi install added sched/extra" in t]
-    assert "under the switch you approved for sched/relay" in added
-    assert "sched/relay and sched/extra run now" in added
+    assert "under the switch relay.enabled, which you approved" in added
+    assert "for sched/relay. sched/relay and sched/extra run now" in added
+    assert "sched/relay reads changed since approved" in added
     assert "that approval covers sched/relay and sched/extra" in added
     assert "Its code is" in added
     assert not any("your approval goes on" in t for t in texts)
@@ -383,6 +384,162 @@ def test_an_upgrade_that_changes_only_an_approved_daemon_keeps_the_approval(
     # Told once, under whichever row of the switch the pass reached first.
     [text] = _texts(teller)
     assert "moxi install changed sched/" in text and "moxi-sched-new" in text
+
+
+def _record_timer(fake, name="sweep"):
+    entry = moxi.units.declarations("sched").timers[name]
+    fake.records[("sched", name)] = moxi.units.Written(
+        "sched", name, "timer", "", moxi.units.digest(entry), ("/usr/bin/sweep",),
+        "2026-11-08T12:00:00Z")
+
+
+def _add_extra(fake, site, text=TWO, program=("/opt/moxi/bin/moxi-sched-extra",)):
+    _upgrade(site, text)
+    fake.modules[("sched", "extra")] = Unit("daemon", enabled=True, active=True)
+    _record(fake, "extra", program=program)
+
+
+def _added_message(teller):
+    [text] = [t for t in _texts(teller) if "moxi install added sched/extra" in t]
+    return text
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_upgrade_that_adds_a_daemon_and_changes_the_approved_one_says_both(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    approve(row)
+    before = _held(standing(row.id))
+    _add_extra(fake, site, TWO.replace("moxi-sched-relay", "moxi-sched-new"))
+    _record(fake, program=("/opt/moxi/bin/moxi-sched-new",))
+    a_pass()
+    a_pass()
+    row = acts.resolve("sched/relay")
+    assert _held(standing(row.id)) == before and _state(row) == approvals.CHANGED
+    text = _added_message(teller)
+    gained = text.index("moxi install added sched/extra")
+    also = text.index("The same upgrade changed sched/relay too. Before:")
+    assert gained < also < text.index("moxi-sched-relay") < text.index("It runs now:")
+    assert not any("your approval goes on" in t for t in _texts(teller))
+
+
+@pytest.mark.parametrize("relay", ["systemd", "launchd"], indirect=True)
+def test_an_upgrade_that_adds_a_daemon_to_one_with_a_change_of_yours_says_both(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    _record(fake, at=store.stamp(clock.at - 3600))
+    ref = _ref(fake)
+    if fake.supervisor == "systemd":
+        fake.definitions[ref] = _systemd_fields(ref, Environment="PATH=/home/you/bin")
+    else:
+        body = plistlib.loads(_files(fake, ref)[0][1].encode())
+        body["EnvironmentVariables"] = {"PATH": "/home/you/bin"}
+        fake.definitions[ref] = _plist_fields(ref, body)
+    approve(row)
+    before = _held(standing(row.id))
+    _add_extra(fake, site)
+    a_pass()
+    a_pass()
+    row = acts.resolve("sched/relay")
+    assert _held(standing(row.id)) == before and _state(row) == approvals.CHANGED
+    text = _added_message(teller)
+    gained = text.index("moxi install added sched/extra")
+    own = text.index("sched/relay carries a change of your own, which stays:")
+    assert gained < own < text.index("/home/you/bin") < text.index("It runs now:")
+    assert not any("The change stays and" in t for t in _texts(teller))
+
+
+TIMED = SCHED.replace('"switch": "sweep.enabled"', '"switch": "relay.enabled"')
+SWEPT = SCHED.replace('''"doc": "relay"}}''', '''"doc": "relay"},
+           "extra": {"command": "moxi-sched-extra", "switch": "sweep.enabled",
+                     "doc": "extra"}}''')
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_upgrade_that_adds_a_daemon_names_the_timer_behind_the_switch(
+        fake, relay, clock, teller, site):
+    _row, switches = relay
+    _upgrade(site, TIMED)
+    switches["relay.enabled"] = True
+    fake.modules[("sched", "sweep")] = Unit("timer", enabled=True)
+    _record_timer(fake)
+    row = acts.resolve("sched/relay")
+    approve(row)
+    sweep = acts.resolve("sched/sweep")
+    held = {ident: _held(standing(ident)) for ident in ("sched/relay", "sched/sweep")}
+    _add_extra(fake, site, TWO.replace('"switch": "sweep.enabled"',
+                                       '"switch": "relay.enabled"'))
+    a_pass()
+    a_pass()
+    row, sweep = acts.resolve("sched/relay"), acts.resolve("sched/sweep")
+    assert {ident: _held(standing(ident)) for ident in held} == held
+    assert _state(row) == approvals.CHANGED and _state(sweep) == approvals.CHANGED
+    text = _added_message(teller)
+    assert "for sched/relay and sched/sweep" in text
+    assert "sched/sweep stays on, on its own schedule" in text
+    assert fake.acts() == [] and fake.modules[("sched", "sweep")].enabled is True
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_a_timer_only_switch_that_gains_a_daemon_is_told(fake, relay, clock, teller,
+                                                         site):
+    _row, switches = relay
+    switches["sweep.enabled"] = True
+    fake.modules[("sched", "sweep")] = Unit("timer", enabled=True)
+    _record_timer(fake)
+    sweep = acts.resolve("sched/sweep")
+    approve(sweep)
+    before = _held(standing(sweep.id))
+    _add_extra(fake, site, SWEPT)
+    a_pass()
+    a_pass()
+    sweep = acts.resolve("sched/sweep")
+    assert _held(standing(sweep.id)) == before and _state(sweep) == approvals.CHANGED
+    text = _added_message(teller)
+    assert "under the switch sweep.enabled" in text and "for sched/sweep." in text
+    assert "sched/sweep stays on" in text and "Its code is" in text
+    assert fake.acts() == [] and fake.modules[("sched", "sweep")].enabled is True
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_a_daemon_taken_away_and_brought_back_widens_no_approval(fake, relay, clock,
+                                                                 teller, site):
+    _add_extra(fake, site)
+    row = acts.resolve("sched/relay")
+    approve(row)
+    _upgrade(site, SCHED)
+    a_pass()
+    moved = _held(standing(row.id))
+    assert set(json.loads(moved[2])) == {"sched/relay"}
+    # The removed daemon's own approval ended in the write that moved relay's on.
+    assert standing("sched/extra") is None
+    _add_extra(fake, site, TWO.replace("moxi-sched-extra", "moxi-sched-other"),
+               program=("/opt/moxi/bin/moxi-sched-other",))
+    a_pass()
+    a_pass()
+    row, extra = acts.resolve("sched/relay"), acts.resolve("sched/extra")
+    assert _held(standing(row.id)) == moved
+    assert _state(row) == approvals.CHANGED
+    assert standing(extra.id) is None and _state(extra) == approvals.UNAPPROVED
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_approval_with_no_units_is_never_moved_on_and_told_once(fake, relay, clock,
+                                                                   teller, site):
+    row, _ = relay
+    approve(row)
+    store.write(lambda conn: conn.execute("UPDATE approvals SET units = NULL"))
+    before = _held(standing(row.id))
+    _upgrade(site, SCHED.replace("moxi-sched-relay", "moxi-sched-new"))
+    _record(fake, program=("/opt/moxi/bin/moxi-sched-new",))
+    a_pass()
+    a_pass()
+    row = acts.resolve("sched/relay")
+    assert _held(standing(row.id)) == before and _state(row) == approvals.CHANGED
+    [text] = _texts(teller)
+    assert "given before Moxi kept what each approval covers" in text
+    assert "Its code is" in text
+    assert store.read_ledger().waiting(row.id) is not None
 
 
 @pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
