@@ -1308,32 +1308,46 @@ def smallest_start_chars() -> int | None:
     return None if api is None else int(api.SMALLEST_START_CHARS)
 
 
+def _off(names: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """What turns' `start_plan` is passed for the start texts `names` leaves out: nothing
+    for none, or with a turns that takes no such list and so gives every text."""
+    from . import start_text
+
+    found = tuple(names)
+    return {"off": found} if found and start_text.turns_takes_it() else {}
+
+
 def start_plan(harness: str, kids: Iterable[Child], *,
-               env: Mapping[str, str] | None = None):
+               env: Mapping[str, str] | None = None, off: Iterable[str] = ()):
     """turns' start plan for a session of `harness` whose launch turns `kids` on, their
     `parent_instructions` taken off its total first as the launcher's kept text; None
     without turns, with a turns too old to keep text whole, or when no child sets
     `parent_instructions`. A harness turns does not know reads as the smallest total
-    turns gives any harness, with no entries."""
+    turns gives any harness, with no entries. `off` names the start texts the launch goes
+    without (`start_text.names`), which take no room."""
     api = kept_api()
     kept = parent_instructions(kid.settings for kid in kids)
     if api is None or not kept:
         return None
     try:
-        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)})
+        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)},
+                              **_off(off))
     except ValueError:
         least = int(api.SMALLEST_START_CHARS)
         return api.StartPlan(harness, least, 0, least, (), ())
 
 
-def kept_room(plan, *, env: Mapping[str, str] | None = None) -> int:
+def kept_room(plan, *, env: Mapping[str, str] | None = None,
+              off: Iterable[str] = ()) -> int:
     """The most kept text the launcher's start entry holds whole in `plan` (from
-    `start_plan`): its total less the separator turns puts before the entry when it is
-    not first on the start list. The total when the plan has no such entry."""
+    `start_plan`, with the same `off`): its total less the separator turns puts before the
+    entry when it is not first of the texts the launch gets. The total when the plan has
+    no such entry."""
     api = kept_api()
     if api is None or not any(e.name == START_ENTRY for e in plan.entries):
         return plan.total
-    full = api.start_plan(plan.harness, env, kept_chars={START_ENTRY: plan.total})
+    full = api.start_plan(plan.harness, env, kept_chars={START_ENTRY: plan.total},
+                          **_off(off))
     return next((e.kept_chars for e in full.entries if e.name == START_ENTRY),
                 plan.total)
 
@@ -1364,16 +1378,19 @@ def start_warnings(kids: Sequence[Child], total: int,
 
 
 def seat_start(harness: str, kids: Sequence[Child], *,
-               env: Mapping[str, str] | None = None):
+               env: Mapping[str, str] | None = None, off: Iterable[str] = ()):
     """The start plan of a launch of `harness` that turns `kids` on (`start_plan`) and
     the warnings `presets check` and `preview` give for it: `start_warnings`, or
-    `TURNS_TOO_OLD` alone, with no plan, when turns is too old to keep text whole."""
+    `TURNS_TOO_OLD` alone, with no plan, when turns is too old to keep text whole. `off`
+    names the start texts the launch goes without; `presets check` passes none, since it
+    judges the whole start list."""
+    off = tuple(off)
     if not parent_instructions(kid.settings for kid in kids):
         return None, ()
-    plan = start_plan(harness, kids, env=env)
+    plan = start_plan(harness, kids, env=env, off=off)
     if plan is None:
         return None, ((TURNS_TOO_OLD,) if turns_too_old() else ())
-    return plan, start_warnings(kids, plan.total, kept_room(plan, env=env))
+    return plan, start_warnings(kids, plan.total, kept_room(plan, env=env, off=off))
 
 
 def warnings(child: Child) -> tuple[str, ...]:

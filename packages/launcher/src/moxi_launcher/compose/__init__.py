@@ -54,7 +54,7 @@ from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
                 own_key, presets, scratch, settings, skills, slots, start_text,
-               store)
+                store)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,

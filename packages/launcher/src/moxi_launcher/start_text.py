@@ -14,6 +14,9 @@ no harm, so what can't be left out is a warning (`warnings`):
 - a comms too old to leave its own out (`COMMS_NAME` missing from its API) gives it where
   comms' wrappers write it, and goes on with what continues it;
 - a name that is neither on the start list nor an installed module leaves nothing out.
+
+A preview says what is off (`line`), or that this launch gets no start text at all
+(`reached`).
 """
 
 from __future__ import annotations
@@ -40,6 +43,9 @@ PLAN_HARNESS = "claude"
 OLD_TURNS = "start_text_off needs a newer moxi-turns; every start text stays"
 OLD_COMMS = ("start_text_off needs a newer moxi-comms; comms' start text, or what "
              "continues it, stays")
+#: What a preview says is off, and what it says where no start text reaches the session.
+OFF = "start text off: {names}"
+NOTHING = "start text off: nothing to take away here"
 UNKNOWN = ("start_text_off names {name}, which is neither on turns' start list nor an "
            "installed module, so no text is left out for it")
 
@@ -103,6 +109,34 @@ def warnings(values: Mapping[str, object], *,
     return tuple(lines)
 
 
+def reached(composition) -> bool:
+    """Whether start text reaches the session `composition` starts, read from how it is
+    composed: over ACP or under turns' Codex or OpenCode host, behind comms' terminal
+    wrapper, or as a Claude Code or Pi launch that loads turns, which stamps turns'
+    `COMMANDS_ENV`. Any other launch runs the tool by itself."""
+    from . import compose, named_terminal
+
+    if composition.mode in ("acp", "host"):
+        return True
+    if named_terminal.runs_named(composition.harness, composition.values):
+        return True
+    turns = modules.load("turns")
+    return (composition.harness in compose.ADDITIONS and turns.ok
+            and getattr(turns.api, "COMMANDS_ENV", None) in composition.env)
+
+
+def line(composition) -> str | None:
+    """What a preview of `composition` says of the start texts it goes without: the names
+    as the row has them, or `NOTHING` where no start text reaches the session. None when
+    the row names none, and with a turns that gives every text, which `warnings` says."""
+    found = names(composition.values)
+    if not found:
+        return None
+    if not reached(composition):
+        return NOTHING
+    return OFF.format(names=", ".join(found)) if turns_takes_it() else None
+
+
 def _start_list(turns, env: Mapping[str, str] | None) -> frozenset[str] | None:
     """Every entry of turns' start list, the ones it skips included, or None when it can't
     be read."""
@@ -116,13 +150,17 @@ def _start_list(turns, env: Mapping[str, str] | None) -> frozenset[str] | None:
 
 __all__ = [
     "COMMS_NAME",
+    "NOTHING",
+    "OFF",
     "OLD_COMMS",
     "OLD_TURNS",
     "ROW",
     "TURNS_INTERFACE",
     "UNKNOWN",
     "LauncherText",
+    "line",
     "names",
+    "reached",
     "refuse",
     "stamp_value",
     "turns_takes_it",

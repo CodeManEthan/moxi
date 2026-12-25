@@ -2736,8 +2736,9 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
 
     A row not in `values` is not offered here and is not looked at. First come
     `refuse_scratch_recycle`, `refuse_warn_mark`, `refuse_stop_mark`,
-    `refuse_hand_in_root` and `start_text.refuse`, so a launch, its preview, `presets check` and a preset's save
-    all refuse those in their own words. Run limits are checked
+    `refuse_hand_in_root` and `start_text.refuse`, so a launch, its preview,
+    `presets check` and a preset's save all refuse those in their own words. Run limits
+    are checked
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)

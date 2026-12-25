@@ -1,6 +1,7 @@
 """The start_text_off row: empty by default, the nearest list counting whole, stamped under
 turns' name on every composer's launch, scrubbed from a launch made inside a session, copied
-by a fork, the launcher's own text refused, and a warning for what can't be left out."""
+by a fork, the launcher's own text refused, a warning for what can't be left out, and what a
+preview says is off."""
 
 from __future__ import annotations
 
@@ -12,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import api, catalog, compose, presets, start_text
-from moxi_launcher.compose import Context, acp, claude, codex, common, opencode, pi
+from moxi_launcher import api, catalog, cli, compose, presets, start_text
+from moxi_launcher.compose import Context, acp, claude, codex, common, opencode, pi, plain
 from moxi_launcher.presets import Request
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -44,16 +45,18 @@ def stand_in(monkeypatch, *, turns: str = "new", comms: str = "new",
     comms_api = SimpleNamespace(**({start_text.COMMS_NAME: True} if comms == "new" else {}))
     missing = SimpleNamespace(ok=False, api=None, state="absent", session_env={}, reason="")
 
+    def present(module_api, session_env):
+        return SimpleNamespace(ok=True, api=module_api, state=modules.PRESENT,
+                               session_env=session_env, reason="")
+
     def load(name, *, interface=None):
         if name == "turns" and turns == "absent":
             return missing
         if name == "turns" and interface in (None, start_text.TURNS_INTERFACE):
             ok = interface is None or turns == "new"
-            return SimpleNamespace(ok=True, api=turns_api, session_env={OFF_ENV: ""}) \
-                if ok else missing
+            return present(turns_api, {OFF_ENV: ""}) if ok else missing
         if name == "comms" and interface is None:
-            return missing if comms == "absent" else SimpleNamespace(
-                ok=True, api=comms_api, session_env={})
+            return missing if comms == "absent" else present(comms_api, {})
         return real(name, interface=interface)
 
     monkeypatch.setattr(modules, "load", load)
@@ -259,6 +262,100 @@ def test_the_warnings_come_with_the_composed_launch(monkeypatch, tmp_path):
     assert OFF_ENV not in got.env
     plain = api.preview(dataclasses.replace(request, typed={ROW: []}))
     assert not [line for line in plain.warnings if ROW in line]
+
+
+# -- what a preview says -------------------------------------------------------------------
+
+
+NOTHING = "start text off: nothing to take away here"
+
+
+def previewed(monkeypatch, capsys, composition) -> list[str]:
+    """The lines `preview` prints about start text for `composition`."""
+    monkeypatch.setattr(api, "preview", lambda _request: composition)
+    assert cli.main(["preview"]) == 0
+    return [ln for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("start text")]
+
+
+@pytest.fixture
+def commands(monkeypatch, new):
+    """The stand-in turns, which also stamps the commands a session it is loaded in gets."""
+    modules.load("turns").api.COMMANDS_ENV = "MOXI_TURNS_COMMANDS"
+
+
+def test_a_preview_names_what_is_off_as_the_setting_has_it(monkeypatch, capsys, tmp_path):
+    stand_in(monkeypatch, listed=("run:~/rules", "memory"))
+    asked = {"harness": "grok", "target": "acp", "cwd": str(tmp_path)}
+    over_acp = acp.compose({**asked, ROW: ["run:~/rules", "memory", "memory"]},
+                           ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host"))
+    assert previewed(monkeypatch, capsys, over_acp) == ["start text off: run:~/rules, memory"]
+    none = acp.compose(asked, ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host"))
+    assert previewed(monkeypatch, capsys, none) == []
+
+
+def test_a_launch_that_runs_the_tool_by_itself_has_nothing_to_take_away(
+        commands, monkeypatch, capsys, tmp_path):
+    asked = {"cwd": str(tmp_path), ROW: THREE}
+    with_turns = frozenset({"turns"})
+    made = [
+        plain.compose({"harness": "grok", "target": "terminal", **asked},
+                      ctx(session_id=None)),
+        plain.compose({"harness": "grok", "target": "headless", "brief": "hi", **asked},
+                      ctx(session_id=None, brief="hi")),
+        claude.compose({"harness": "claude", **asked}, ctx()),
+        pi.compose({"harness": "pi", **asked}, ctx()),
+        # turns is installed, but without its host it isn't in the session.
+        codex.compose({"harness": "codex", **asked},
+                      ctx(session_id=None, modules=with_turns, mode="interactive")),
+    ]
+    for got in made:
+        assert previewed(monkeypatch, capsys, got) == [NOTHING], (got.harness, got.mode)
+
+
+def test_a_launch_with_turns_around_or_in_it_names_what_is_off(
+        commands, monkeypatch, capsys, tmp_path):
+    asked = {"cwd": str(tmp_path), ROW: THREE}
+    with_turns = frozenset({"turns"})
+    named = {"identity": "ann-tool", "target": "terminal"}
+    made = [
+        claude.compose({"harness": "claude", **asked}, ctx(modules=with_turns)),
+        pi.compose({"harness": "pi", **asked}, ctx(modules=with_turns)),
+        codex.compose({"harness": "codex", **asked},
+                      ctx(session_id=None, modules=with_turns, mode="host",
+                          host="/env/bin/moxi-turns-codex-host")),
+        *(plain.compose({"harness": harness, **named, **asked},
+                        ctx(session_id=None, modules=frozenset({"comms"}),
+                            comms_wrapper=True))
+          for harness in ("grok", "muse")),
+    ]
+    for got in made:
+        assert previewed(monkeypatch, capsys, got) == [
+            "start text off: comms, memory, machines"], (got.harness, got.mode)
+
+
+def test_with_an_older_turns_only_the_warning_speaks_of_what_stays(
+        monkeypatch, capsys, tmp_path):
+    stand_in(monkeypatch, turns="old")
+    got = acp.compose({"harness": "grok", "target": "acp", "cwd": str(tmp_path), ROW: THREE},
+                      ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host"))
+    assert start_text.line(got) is None
+    assert previewed(monkeypatch, capsys, got) == []
+
+
+def test_a_preview_inside_a_session_uses_the_new_launchs_own_list(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv(OFF_ENV, '["notes"]')
+    write(PRESET)
+    words = ["preview", "--seat", "a", "--cwd", str(tmp_path)]
+    assert cli.main(words) == 0
+    out = capsys.readouterr().out
+    assert "start text off: comms, memory, machines" in out.splitlines()
+    assert "notes" not in out
+    write('[seat.a]\nharness = "claude"\n')
+    assert cli.main(words) == 0
+    out = capsys.readouterr().out
+    assert "start text" not in out and OFF_ENV not in out
 
 
 # -- with the real turns -------------------------------------------------------------------
