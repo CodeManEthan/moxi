@@ -7,7 +7,7 @@
   Its label follows its folder: while the folder exists, a read that finds another label
   replaces it on the session's row and, for lines read from the cloud store under the same
   session, on its rows and tails. A local session keeps its first label, and a line a hand
-  teleport owns keeps its session and label. A copy with no folder has no label, as before.
+  teleport owns keeps its session and label. A copy with no folder has no label.
 - `moxi memory export` and the doctor's `export` row no longer read a git that gave no
   answer, or that refused to read the folder, as a folder outside git: the refusal or the
   row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own
@@ -69,13 +69,12 @@
   Antigravity `read_file` with no `Path` is refused in a seat.
 - memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
   store as one more Claude Code folder, in every tier and redacted as the rest. The
-  session table records `is_cloud` for such a session (state schema 7), which gets no
-  project label, so no start list or export takes it. A hit from one carries `is_cloud`
-  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
-  in the text. A pull that stores lines starts a catch-up walk through
-  `moxi_memory.start:stored`, as an upload does. A line a cloud session
-  teleported by hand shares with its pulled copy stays one row, under the session read
-  first. A removed copy's rows stay until `moxi memory reindex`.
+  session table records `is_cloud` for such a session (state schema 7). A hit from one
+  carries `is_cloud` true in `moxi memory search --json` and `search_memory`, and `cloud`
+  beside the harness in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session teleported by hand
+  shares with its pulled copy stays one row, under the session read first. A removed
+  copy's rows stay until `moxi memory reindex`.
 - A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
   default, on Linux and macOS only, which the launcher puts in place. Memory's part:
   `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings

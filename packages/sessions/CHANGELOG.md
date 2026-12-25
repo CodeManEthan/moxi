@@ -10,10 +10,9 @@
   remote, an SSH alias's included), in the folder the copy has, then projects' roots, then
   the local sessions' folders, newest first, within 3 seconds a call and 20 a repository,
   after the pulls and outside their locks, once a day for each repository and at once for
-  a copy never placed. The entries `cloud_sessions()` gives gain `folder` (`""` when none
-  was found) and `folder_looked_at`. Copies stored before are written again once, at the
-  next run. A copy now reads as a person's session, also one a program started. Needs the
-  core version that has `moxi.github`.
+  a copy never placed. The entries `cloud_sessions()` gives hold `folder` (`""` when none
+  was found) and `folder_looked_at`. A copy reads as a person's session, also one a
+  program started. Needs the core version that has `moxi.github`.
 - GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
   sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
   or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,

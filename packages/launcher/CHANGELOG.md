@@ -2,37 +2,28 @@
 
 ## Unreleased
 
-- One job that faults no longer stops the run queue. Each read or act on one job in a tick
-  goes through one guard, and its work is split into acts, each a part that can fail for a
-  reason of its own (`reap`, `settle`, `check`, `holds` with `after`, `scope` and `place`
-  inside it, `room <entry>`, `walk`, `fork base <entry>`, `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`,
-  `notice`, `stall`, `no-entry`, `reminder`); the fault is kept on the job that was read
-  under the name of the act it was raised in, and the tick goes on with the rest. A job whose holds can't be read is passed over
-  by the walk, the displacement pass and the share of lanes alike. A store that can't be
-  used ends the pass, and a launch it stops leaves its job `launching` where it ended
-  `failed`; the store's refusals of one request end or hold that job as before.
-- A job that faults three ticks in a row at an act another job finished is put aside:
-  held with reason `put aside: <words>`, and its notify name gets one notice with the error
-  and `moxi launcher queue release ID`. A launching or running job keeps its state and is
-  told once. The count is the job's `faults` settings key, which `queue show` prints,
-  `queue release` clears and a `queue add --again` copy leaves behind. The held-job
-  reminder says "put aside" for such a job, with the release command. A job finishes an act
-  only where the code says so: one that only waited (held, passed over, held by the memory
-  gate or a full lane) has not, nor has a running job whose run has not ended for `settle`,
-  nor a job with no binding, no lost last run or no place for `after`, `scope` or `place`,
-  and a launching job started again at the reap counts at its start.
-- A fault no job is to blame for (no other job finished that act, another job faulted at
-  that act in the same tick or is put aside for a fault there, one raised in no act, or
-  a step that belongs to no job) fails the tick, so at most one job is put aside or told
-  for an act at a time; a job alone at its act again is blamed once its count allows. A
-  job's fault that fails the tick is named in its words, three job ids at most, then how
-  many more, and the tick's other steps still run; with the
-  rotation unreadable, command jobs still start. Each fork-base build is guarded on its
-  own. A failed tick prints `this tick failed at <step>: <words>`, and `queue-tick.json`
-  reads `raised` with `step`, `words`, `launched`, `launched_in_row`, `since` and
-  `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0 while
-  `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;** with it
-  off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- One job that faults no longer stops the run queue: the tick keeps the fault on that job,
+  under the name of the part of the work it was raised in, and goes on with the rest. The
+  README names the parts ("A fault in a tick"). A job whose holds can't be read is passed
+  over. A store that can't be used ends the pass, and a launch it stops leaves its job
+  `launching` where it ended `failed`; the store's refusals of one request end or hold that
+  job as before.
+- A job that faults three ticks in a row at a part another job finished is put aside: held
+  with reason `put aside: <words>`, and its notify name gets one notice with the error and
+  `moxi launcher queue release ID`. A launching or running job keeps its state and is told
+  once. The count is the job's `faults` settings key, which `queue show` prints, `queue
+  release` clears and a `queue add --again` copy leaves behind. The held-job reminder says
+  "put aside" for such a job, with the release command. A tick in which the job only
+  waited doesn't end its count.
+- A fault that isn't one job's own (no other job finished that part, another job faulted
+  there too or is put aside for it, or the step belongs to no job) fails the tick instead,
+  so at most one job is put aside or told for a part at a time. The tick's other steps still
+  run; with the rotation unreadable, command jobs still start. A failed tick prints `this
+  tick failed at <step>: <words>`, with the ids of three jobs at most, and
+  `queue-tick.json` reads `raised` with `step`, `words`, `launched`, `launched_in_row`,
+  `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
+  while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
+  with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
 - A new setting, `watch.queue_stop` (on as shipped), alone decides whether the watch tells
   of a queue stop; `watch.enabled` now turns on only the cold-lead check. **Whoever has
   `watch.enabled` off, as shipped, now hears of a queue stop: `moxi config set launcher
@@ -104,12 +95,12 @@
   with long names beside it, which passed the 260-character path limit first. The temp
   name is now `.<8 hex>.tmp`.
 - On Windows, a Claude or Codex launch whose `claude` or `codex` is npm's `.cmd` shim
-  runs what the shim runs: its `node` and script, or its `.exe`. Through `cmd.exe` a `codex exec` launch got
-  only the first line of its brief, and lost its model, folder and `--sandbox` with the
-  rest of the line, while it said exit 0; a window's opening prompt was cut the same
-  way. The launch's record and `moxi launcher preview` show that command. Another
-  `.cmd` or `.bat` Claude or Codex is refused (`batch-prompt`) when its command line
-  would carry the first turn or a line break.
+  runs what the shim runs: its `node` and script, or its `.exe`. Through `cmd.exe` a
+  `codex exec` launch got only the first line of its brief, and lost its model, folder and
+  `--sandbox` with the rest of the line, while it said exit 0; a window's opening prompt
+  was cut the same way. The launch's record and `moxi launcher preview` show that command.
+  Another `.cmd` or `.bat` Claude or Codex is refused (`batch-prompt`) when its command
+  line would carry the first turn or a line break.
 - A job carrying a round step hands its end to rounds before its notices are told. The
   write that ends it marks it `drive_owed` and holds that write's notices; each tick
   hands rounds every marked end through `drive_due` (interface 14), with no ends too,

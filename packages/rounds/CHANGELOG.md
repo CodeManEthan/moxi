@@ -80,11 +80,11 @@
 - A cloud session's booking names the request it is for. A check that finds the cloud
   full gives that booking away, at its own polls, once nothing is going for the request:
   it was never sent, or its session has given its result. A booking someone is sending,
-  one whose session may still be going, one that can't be read, and one an older rounds
-  wrote, keep the place until `cloud_check.wait_s`. `at_once` is unchanged. One look
-  over the bookings reads the remote for 30 seconds at most and ends at the first read
-  that fails, so a remote that hangs never holds up the machines' polls or lets the
-  check's ticket go stale; the next look starts at the booking after that one.
+  one whose session may still be going and one that can't be read keep the place until
+  `cloud_check.wait_s`. One look over the bookings reads the remote for 30 seconds at most
+  and ends at the first read that fails, so a remote that hangs never holds up the
+  machines' polls or lets the check's ticket go stale; the next look starts at the booking
+  after that one.
 - A check whose cloud is full waits in the machines' line, beside the machines named
   ahead of the cloud, and the first free place takes it. A try gives the turn back at
   once when the turn is taken or the cloud is full, and records a request only when a
@@ -332,10 +332,10 @@
 - A project checked in a cloud session can name the cloud as one place among its machines:
   `"cloud"` in `check_places`, with `check_by = "cloud"` and `cloud_check.start` set. A
   build outside the cloud's `packages_max` and `not_packages` then goes to the next place
-  that fits, a lane included, where it always ran here. Machines named ahead of the cloud
-  are asked once, and a cloud with `at_once` sessions going is waited for. A cloud that
-  takes nothing is noted for the whole project: its checks wait for their machines
-  meanwhile, one at a time tries again, and the rest follow in their order.
+  that fits, a lane included, where it always ran here. A cloud with `at_once` sessions
+  going is waited for, beside the machines named ahead of it. A cloud that takes nothing is
+  noted for the whole project: its checks wait for their machines meanwhile, one at a time
+  tries again, and the rest follow in their order.
 - In such a project a check starts no session beside a whole check on record at the tip, and
   makes no more than three requests there; `--again` goes past both. A plain check never
   sends: it reads once what a session left, or records the request. `--lane NAME` works for
