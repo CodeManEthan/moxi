@@ -276,11 +276,11 @@ def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
 
 def test_a_seat_that_sets_no_identity_opens_by_its_name_with_the_name_as_its_comms_name(
         page, shell):
-    folder = Path(shell.env["HOME"]) / "work" / "drafts"
-    folder.mkdir(parents=True, exist_ok=True)
+    drafts_dir = Path(shell.env["HOME"]) / "work" / "drafts"
+    drafts_dir.mkdir(parents=True, exist_ok=True)
     file = presets.path(env=shell.env)
     file.write_text(SEATS + f'[seat.drafter]\nharness = "claude"\nmodel = "opus"\n'
-                            f'cwd = "{folder.as_posix()}"\n')
+                            f'cwd = "{drafts_dir.as_posix()}"\n')
     piece = opened(page, "/m/ui/box/name/drafter")
     expect(piece.locator("[data-line=seat] b")).to_have_text("drafter")
     expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")

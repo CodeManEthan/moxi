@@ -41,7 +41,7 @@ SEAT, PRESET, LOG, AGENT = "seat", "preset", "log", "agent"
 #: How many of the names only the launch log knows a read gives when `limit` is left out.
 LOG_SHOWN = 200
 #: Where an agent works: its own agent project, another project, a folder, or nowhere set.
-OWN, PROJECT, FOLDER = "own", "project", "folder"
+OWN, PROJECT, WORK_DIR = "own", "project", "folder"
 
 
 @dataclass
@@ -110,8 +110,8 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _gone(folder: str | None) -> bool:
-    return folder is not None and not os.path.isdir(os.path.expanduser(folder))
+def _gone(work_dir: str | None) -> bool:
+    return work_dir is not None and not os.path.isdir(os.path.expanduser(work_dir))
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ def place_of(row: Agent, projects: Mapping[str, Any] | None) -> Place:
             continue
         key, cwd = row.places[source]
         if key is None:
-            return Place(cwd=cwd, works=FOLDER, missing=source != LOG and _gone(cwd))
+            return Place(cwd=cwd, works=WORK_DIR, missing=source != LOG and _gone(cwd))
         known = None if projects is None else projects.get(key.casefold())
         if known is None:
             return Place(project_key=key, cwd=cwd if source == LOG else None, works=PROJECT)

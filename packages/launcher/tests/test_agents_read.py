@@ -117,7 +117,7 @@ def test_a_name_only_the_log_knows_and_failed_launches(log):
     assert (row["last_request"], row["harness"], row["running"]) == ("new", "codex", 0)
 
 
-def test_an_agent_whose_folder_is_gone_says_so(monkeypatch, tmp_path):
+def test_an_agent_whose_work_dir_is_gone_says_so(monkeypatch, tmp_path):
     with_projects(monkeypatch, _project("scribe", tmp_path / "scribe", kind="agent"),
                   _project("atlas", tmp_path, lead="atlas-lead"))
     write_presets(f'[seat.walker]\nidentity = "walker"\ncwd = "{(tmp_path / "nope").as_posix()}"\n'
