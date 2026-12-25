@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Rounds page's server no longer grows each time a branch moves. The answers kept from
+  git about a commit go once a branch leaves that commit, in every process that reads a
+  repo's branches, and a round's row that is made again reads that round's log and no
+  longer the log of each round it needs or cites, while those are unchanged.
 - The round notice timer's pass and the driver tell what they stand. Each error the
   driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
   dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after

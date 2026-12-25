@@ -2,7 +2,7 @@
 builds reads that round's log once in one command, one call of the read API, one
 notice-timer pass or one page gather while the log is unchanged, however many needs,
 steps or past events ask; a log that changes is read again, and nothing is kept past
-the call."""
+the call but by a caller that hands in its own `needs.Kept`, as the page's board does."""
 
 from __future__ import annotations
 
@@ -285,6 +285,27 @@ def test_a_fold_let_go_leaves_what_a_need_and_a_citation_read(repo, tmp_path,
     assert [answering.of(one, cited) for one in cited.rulings] == [
         answering.of(one, whole) for one in whole.rulings]
     assert answering.of(cited.rulings[-1], cited)["line"] == "the second"
+
+
+def test_what_a_need_and_a_citation_read_stays_in_the_kept_handed_in(planned, reads):
+    _own, other = planned
+    path, kept = log.round_log(other), needs.Kept()
+
+    def ask() -> str:
+        with needs.reading(kept):
+            needs.cited(path)
+            return needs.read(f"{OTHER}:B1")
+
+    assert ask() == ask() == needs.WAITING
+    assert reads.needs == 1
+    append(other, "finish.done", {"stage": "B1", "tip": BASE})
+    assert ask() == ask() == needs.FINISHED
+    assert reads.needs == 2
+    kept.keep_only({str(path)})
+    assert ask() == needs.FINISHED and reads.needs == 2
+    kept.keep_only(set())
+    assert not kept.needed and not kept.cited
+    assert ask() == needs.FINISHED and reads.needs == 3
 
 
 def test_a_block_inside_another_shares_the_outer_one_s_reads(planned, reads):

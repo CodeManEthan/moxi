@@ -1,6 +1,6 @@
 """The git reader's kept answers: a read only the commit graph decides runs git
-once, however often the queue's passes ask it; a branch's position is read fresh
-every time, because it moves."""
+once, however often the queue's passes ask it, and is kept until a branch leaves a
+commit it names; a branch's position is read fresh every time, because it moves."""
 
 from __future__ import annotations
 
@@ -103,6 +103,67 @@ def test_a_branch_moved_after_a_snapshot_is_read_by_the_next_one(git_repo):
     assert snapshot.branch("main") == first != later
     assert Git(git_repo.root).snapshot().branch("main") == later
     assert gitreads.Snapshots().git(git_repo.root).branch("main") == later
+
+
+def _ask_of_main(git_repo, base: str, side: str) -> None:
+    """What a pass asks of a build whose target is main, as main stands."""
+    git = Git(git_repo.root).snapshot()
+    main = git.branch("main")
+    assert git.is_ancestor(base, main) and git.merge_bases(side, main) == (base,)
+    assert git.newest([base, main]) == main
+    assert git.changed_paths(base, main) and git.numstat(base, main)
+    assert git.between(base, main) and git.between(base, side, nor=(main,)) == [side]
+
+
+def _side(git_repo) -> tuple[str, str]:
+    """Main's head, and the head of a branch cut there with a commit of its own."""
+    base = git_repo.rev()
+    git_repo.switch("side", new_from="main")
+    side = git_repo.commit("side.txt")
+    git_repo.switch("main")
+    return base, side
+
+
+def test_answers_about_a_head_a_branch_left_do_not_pile_up(git_repo, counted):
+    base, side = _side(git_repo)
+    kept = []
+    for n in range(4):
+        git_repo.commit(f"main-{n}.txt")
+        _ask_of_main(git_repo, base, side)
+        kept.append(len(gitreads._MEMO))
+    assert kept == kept[:1] * 4 and kept[0] >= 7
+
+
+def test_a_moved_branch_leaves_the_answers_about_other_commits(git_repo, counted):
+    base, side = _side(git_repo)
+    left = git_repo.commit("main.txt")
+    _ask_of_main(git_repo, base, side)
+    git = Git(git_repo.root)
+    apart = git.changed_paths(base, side)
+    git_repo.commit("later.txt")
+    git.snapshot()
+    counted.clear()
+    assert git.changed_paths(base, side) == apart
+    assert counted == []
+    # One about the commit main left is read once more, and then kept again.
+    for _ in range(2):
+        git.snapshot()
+        assert git.is_ancestor(base, left)
+    assert sum("--is-ancestor" in call for call in counted) == 1, counted
+
+
+def test_a_branch_moved_in_one_repo_leaves_another_repo_s_answers(git_repo, counted):
+    base, side = _side(git_repo)
+    git_repo.commit("main.txt")
+    other = GitRepo(git_repo.root.parent / "other")
+    shutil.copytree(git_repo.root, other.root, symlinks=True)
+    for repo in (git_repo, other):
+        _ask_of_main(repo, base, side)
+    git_repo.commit("later.txt")
+    Git(git_repo.root).snapshot()
+    counted.clear()
+    _ask_of_main(other, base, side)
+    assert [call for call in counted if "for-each-ref" not in call] == []
 
 
 def test_snapshots_read_each_repo_once(git_repo, counted):

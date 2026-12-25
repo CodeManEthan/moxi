@@ -16,8 +16,8 @@ repo, `usual_time.usual`) from the span items of every round the listing gives, 
 closed or dropped, so no log is folded for it, and a round whose log can't be read
 gives none. A repo with too few build times and an open build still with its builder
 gets the guess (`usual_time.guessed`) from the count of files at its target's head, as
-this gather's reading of that build gives the head: one git read per commit in the
-process's life (`gitreads.Git.file_count`). A build that couldn't be read, or a count
+this gather's reading of that build gives the head: one git read per commit while it is
+the head (`gitreads.Git.file_count`). A build that couldn't be read, or a count
 git fails, gives no guess, and the gather goes on. Nothing is written: not a log, not
 the index.
 
@@ -40,6 +40,10 @@ gather goes on. Git can change with no file written, so every `GIT_PASS_S` secon
 gather runs whatever the token says (the git pass). A round's part and its fold go once
 its row is made (`needs.let_go`), so a gather holds a few rounds whole and never all of
 them; another round that cites it reads the little that is kept of it (`needs.cited`).
+What needs and citations read of a round stays from one gather to the next while its log
+is unchanged and a row names it (`needs.Kept`), so a row made again reads its own log and
+none of the rounds it cites.
+
 **When a gather runs.** One gather runs at a time, in a thread of its own that the
 server's end doesn't wait for, and every asker shares it. Whoever wants the value, the
 poller or a route, takes the token: when it matches the last gather's and the git pass is
@@ -464,6 +468,8 @@ class Board:
         self.git_at: float | None = None
         self.rows: dict[str, kept_rows.Row] = {}
         self.closed: dict[str, Closed] = {}
+        #: What the rows' needs and citations read of other rounds (`needs.Kept`).
+        self.cited = needs.Kept()
         self.held = Held()
         #: The whole rounds the records were made from (`Keep`).
         self.records = Keep(clock)
@@ -875,8 +881,9 @@ class Board:
         """One gather, inside one `needs.reading()` block: each log's index summary,
         each round's and each project's fold, and each needed or cited round's log are
         read once while unchanged, and let go when the gather ends, a round's fold once
-        its row is made."""
-        with needs.reading():
+        its row is made; what needs and citations read stays while a row names its log
+        (`cited`)."""
+        with needs.reading(self.cited):
             return self._gather_all(token, git_pass=git_pass)
 
     def _gather_all(self, token: Token, *, git_pass: bool) -> dict:
@@ -1050,6 +1057,8 @@ class Board:
             usual=_usual(given, by_round))
         self.rows = rows
         self.closed = closed
+        self.cited.keep_only({key for one in rows.values() for kind, key, _value
+                              in one.answers if kind == kept_rows.FILE})
         with self.ended_lock:
             for gone in [name for name in self.ended if name not in round_dirs]:
                 del self.ended[gone]

@@ -22,7 +22,7 @@ from test_drift_trial import configure, ready, repo, round_dir  # noqa: F401
 from test_page_gather_work import NEEDING, TALLY, Clock, fresh, rich  # noqa: F401
 
 from moxi_rounds import (at_once, board, build_count, by_name, checking, folders,
-                         kept_rows, leads, log, open_builds, opening, queue_file,
+                         gitreads, kept_rows, leads, log, open_builds, opening, queue_file,
                          step_workers, switches, trial)
 from moxi_rounds import state as states
 
@@ -250,8 +250,8 @@ def test_midnight_reaches_no_row(kit, monkeypatch, made):
 
 @pytest.fixture
 def built(ready, monkeypatch):
-    """B1's worktree, with the trial merge run only by `trial_answer`, and every board
-    `boards` gives closed at the end."""
+    """B1's worktree, `boards()`, which gives a new board, closed at the end, and the real
+    trial merge, which nothing else runs."""
     tree = ready()
     real = trial.run
     monkeypatch.setattr(trial, "run", trial_kit._no_run)
@@ -293,6 +293,26 @@ def test_a_worktree_made_dirty_gives_a_new_board_s_at_the_git_pass(built, made):
     after = _same_closed(board_, clock, made)
     assert made == [trial_kit.ROUND]
     assert after != before
+
+
+def test_landings_give_a_new_board_s_and_leave_no_answers_behind(repo, built, made):
+    """Each time main moves the row is made again, and the git answers kept about the
+    head main left go."""
+    _tree, boards, _real = built
+    board_ = boards()
+    clock = board_.clock
+    _same_closed(board_, clock)
+    kept = []
+    for n in range(4):
+        repo.commit(f"landed-{n}.txt")
+        made.clear()
+        clock.now_s += ph.GIT_PASS_S
+        _same_closed(board_, clock, made)
+        assert made == [trial_kit.ROUND]
+        root, main = str(folders.root("proj-a")[1]), repo.rev("main")
+        assert any(main in key for key in gitreads._MEMO)
+        kept.append(sum(key[0] == root for key in list(gitreads._MEMO)))
+    assert kept[1:] == kept[1:2] * 3
 
 
 def test_a_trial_answer_kept_gives_a_new_board_s(repo, built, made):
@@ -345,6 +365,31 @@ def test_one_changed_log_makes_one_row(kit, made):
     page_kit.asking.ask(page_kit.FRESH, "Which?", by="scout", origin="comms:1")
     board_.current()
     assert made == [page_kit.FRESH]
+
+
+def test_a_row_made_again_reads_no_round_it_needs_or_cites(kit, made, monkeypatch):
+    """What the rows' needs and citations read of other rounds stays from the last
+    gather, for the logs a row names and no others."""
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    board_.current()
+    reads: list[str] = []
+    real = log.read_round
+    monkeypatch.setattr(log, "read_round",
+                        lambda path: reads.append(Path(path).parent.name) or real(path))
+    made.clear()
+    page_kit.asking.ask(NEEDING, "Which?", by="scout", origin="comms:1")
+    reads.clear()
+    board_.current()
+    assert made == [NEEDING]
+    assert reads == [NEEDING.partition("/")[2]]
+    named = {key for row in board_.rows.values() for kind, key, _value in row.answers
+             if kind == kept_rows.FILE}
+    assert board_.closed  # rounds read for the strip, which no row names
+    for table in (board_.cited.needed, board_.cited.cited):
+        assert log.round_log(kit / "tally") in table
+        assert {str(path) for path in table} <= named
+    _same(board_, clock)
 
 
 def test_no_fold_of_a_log_is_alive_after_a_gather(kit, monkeypatch):

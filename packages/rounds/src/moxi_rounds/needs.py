@@ -20,10 +20,11 @@ modification time and file id), and a later need of the same round in the block 
 it from there while the stamp holds; a log that changed is read and folded again, so a
 need reads what it reads outside the block. Each entry of rounds (a verb, a call of the
 read API, the notice timer's pass, a page gather) opens one block. Nothing is kept past
-the block, also when it raises, and a thread the call starts reads as outside it unless
-it is handed the block (`handed`). Inside a block each project's home is also resolved
-once, so a walk that asks after many needs does not look the project up again for every
-read.
+the block, also when it raises, but what a need and a citation read, when the caller
+hands in its `Kept` (the page's board does); and a thread the call starts reads as
+outside the block unless it is handed it (`handed`). Inside a block each project's home
+is also resolved once, so a walk that asks after many needs does not look the project up
+again for every read.
 
 The block keeps more than needs, each under the stamp taken before its file was read,
 so a file that changed is read again: the fold of each round's log a reader asks for
@@ -43,7 +44,7 @@ import contextvars
 import os
 import re
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,6 +118,24 @@ Stamp = tuple[int, int, int]
 
 
 @dataclass
+class Kept:
+    """What a need (`needed`) and a citation (`cited`) read of other rounds, kept from one
+    `reading()` block to the next by a caller that opens many: a few facts of each round
+    and no fold, each under its log's path with the stamp of the log it was read from and
+    the answers its read used, so a log that changed is read again. Used by one block at
+    a time."""
+
+    needed: dict[Path, tuple[Stamp, Needed, tuple]] = field(default_factory=dict)
+    cited: dict[Path, tuple[Stamp, answering.Cited, tuple]] = field(default_factory=dict)
+
+    def keep_only(self, paths: Collection[str]) -> None:
+        """Let go of every log that is not one of `paths`, once no reader names it."""
+        for table in (self.needed, self.cited):
+            for path in [path for path in table if str(path) not in paths]:
+                del table[path]
+
+
+@dataclass
 class _Block:
     """What one `reading()` block keeps, each entry by its key with the stamp of the file
     it was read from and the answers its read used (`kept_rows.recorded`): `needed`,
@@ -154,15 +173,18 @@ _homes_lock = threading.Lock()
 
 
 @contextmanager
-def reading() -> Iterator[None]:
+def reading(kept: Kept | None = None) -> Iterator[None]:
     """Read each needed round's log once inside the block while it is unchanged, and
     resolve each project's home once there; keep there too the folds and summaries the
     module's text names. A block inside another shares the outer one's reads and homes;
-    when the outermost ends, also by an exception, they go."""
+    when the outermost ends, also by an exception, they go. With `kept`, what needs and
+    citations read is taken from it and stays in it past the outermost block."""
     if _READS.get() is not None:
         yield
         return
     block, homes = _Block(), {}
+    if kept is not None:
+        block.needed, block.cited = kept.needed, kept.cited
     token = _READS.set(block)
     homes_token = _HOMES.set(homes)
     try:
@@ -172,8 +194,7 @@ def reading() -> Iterator[None]:
         _HOMES.reset(homes_token)
         # A context copied inside the block may outlive it: what it read goes now.
         with block.lock:
-            block.needed.clear()
-            block.cited.clear()
+            block.needed, block.cited = {}, {}  # `kept` has its own still
             block.folds.clear()
             block.summaries.clear()
             block.locks.clear()
