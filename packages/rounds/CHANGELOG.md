@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The round notice timer's pass and the driver tell what they stand. Each error the
+  driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
+  dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
+  a verb; an install step `installed` skipped is said too. The driver's due file gains a
+  key `failed`: the calls in a row that put each round back with an error, counted once
+  another round's drive went through in the same call or since the round was last put
+  back (`through_at`); at the third its lead is told once per streak, and a round put back
+  with an error goes behind the rounds that wait. A full call, another drive's lock and a
+  refusal already told neither count nor clear, and a sweep clears no count of a round
+  still due. A round's fault that is the timer pass's names the round. The
+  timer keeps a record of its passes (`passes/notices.json`): each of its steps is
+  guarded, a fault fails the pass at that step and the later steps still run, the third
+  failed pass in a row is told once to comms' queue owner (else the leads of the rounds
+  due) and its end once, and a pass that counted its fault exits 0 where a fault in the
+  stall reading ended it with 1. The timer's step `lander look` tells the lander's names
+  once when two passes in a row find builds waiting with no lander, and once when one runs
+  again or nothing waits. `pass_record.Telling` takes a loop's own words and count. The
+  doctor gains a `notice timer` row, and its queue row says, with `notices.timer` off,
+  that nobody is told of a member waiting with no lander.
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
