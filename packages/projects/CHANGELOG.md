@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 0.1.6 (2026-12-24)
-
 - The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
   `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
   twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
@@ -19,6 +17,9 @@
   are resolved, says a root that is gone or can't be read, answers within 1.5 s on a folder
   that hangs, reads each root on threads of its own so one that hangs holds up no other,
   writes nothing, and isn't reached from the phone.
+
+## 0.1.6 (2026-12-24)
+
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when

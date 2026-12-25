@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 0.2.10 (2026-12-24)
-
 - The Settings and Modules pages are drawn with the shared kit. Each has a page header with
   its title and a summary line of counts; the Modules page's checked time and Check again
   sit at the header's right. Settings lists its modules in two groups, Core and shell and
@@ -16,6 +14,9 @@
   at a phone's width) with its own bottom edge, each line under it shows one edge, and the
   band's current page is in the accent at 600 with an underline, each name keeping its
   width at 600 so the band wraps the same on every page.
+
+## 0.2.10 (2026-12-24)
+
 - In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
   written to that day's file. After midnight it went to the new day's file before.
 - A module can fill Home's side panels. A block component that declares `panel`
