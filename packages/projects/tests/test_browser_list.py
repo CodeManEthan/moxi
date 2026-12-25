@@ -35,10 +35,11 @@ BY_KEY = [row.key for row in kit.SEVEN]
 #: the latest activity, newest first.
 BY_ACTIVITY = ["atlas-api", "lumen-docs", "quill-mobile", "kestrel-web", "orbit-cli",
                "harbor-infra", "reviewer-home"]
-#: Each project's folder as line one shows it.
-WHERE = {row.key: f"~/{row.root}" for row in kit.SEVEN} | {
-    "reviewer-home": "~/agents/reviewer · agent's home"}
-#: Line two's words for the folder that doesn't exist.
+#: Each project's folder in `~` form.
+FOLDER = {row.key: f"~/{row.root}" for row in kit.SEVEN}
+#: Each project's kind column label.
+KIND = {row.key: ("agent's home" if row.kind == "agent" else "code project") for row in kit.SEVEN}
+#: Problem note words for the folder that doesn't exist.
 MISSING = "Its folder doesn't exist"
 MISSING_FIX = "point it at where the folder went, or remove it"
 
@@ -97,6 +98,11 @@ def timed_page(fixture_shell, ui_contexts, ui_times):
 
 def test_the_small_install_lists_each_project_where_it_is_by_key(small_shell, ui_contexts):
     panel = open_list(ui_contexts(small_shell).pages[0])
+    expect(panel.locator("section.moxi-page")).to_have_count(1)
+    table = panel.get_by_role("table", name="Projects")
+    expect(table).to_be_visible()
+    headers = [text.strip() for text in table.get_by_role("columnheader").all_text_contents()]
+    assert headers[:5] == ["Project", "Folder", "Kind", "Status", "Last active"], headers
     expect(rows(panel)).to_have_count(7)
     expect_order(panel, BY_KEY)
     expect(panel.locator('[data-line="count"]')).to_have_text("7 projects")
@@ -108,61 +114,67 @@ def test_the_small_install_lists_each_project_where_it_is_by_key(small_shell, ui
     expect(panel.locator('[data-part="facts"] > *')).to_have_count(0)
     for key in BY_KEY:
         item = row(panel, key)
-        expect(item).to_have_attribute("name", key)
-        expect(item).to_have_attribute("where", WHERE[key])
-        # No activity source: no time at the right, and no claim that it went unused.
-        assert item.get_attribute("fact") is None
-        act = item.locator('[slot="acts-one"]')
-        expect(act).to_have_text("Open")
-        expect(act).to_be_visible()
+        expect(item).to_have_attribute("layout", "table")
+        expect(item.locator('[data-line="name"]')).to_have_text(key)
+        expect(item.locator('[data-line="folder"]')).to_have_text(FOLDER[key])
+        expect(item.locator('[data-line="kind"]')).to_have_text(KIND[key])
+        # No activity source: no time in Last active, and no claim that it went unused.
+        expect(item.locator('[data-line="active"]')).to_have_count(0)
+        chevron = item.get_by_role("button", name=f"Open {key}")
+        expect(chevron).to_be_visible()
+        expect(chevron).to_have_attribute("aria-expanded", "false")
         if key == kit.MISSING:
             continue
-        # A quiet row is one line.
-        expect(line_two(item)).to_be_hidden()
-        expect(item.locator('[slot="acts"]')).to_have_count(0)
-        for name in ("lead", "rest", "tail"):
-            assert item.get_attribute(name) is None, (key, name)
+        # A quiet row has no problem note and no row act.
+        assert item.get_attribute("note") is None, key
+        expect(item.locator('[data-line="status"]')).to_have_count(0)
+        expect(item.locator('[data-action="change-folder"]')).to_have_count(0)
 
 
-def test_a_missing_root_says_so_on_line_two_and_keeps_its_place_by_key(
+def test_a_missing_root_says_so_on_its_problem_line_and_keeps_its_place_by_key(
         small_shell, ui_contexts):
     panel = open_list(ui_contexts(small_shell).pages[0])
     item = row(panel, kit.MISSING)
-    expect(item).to_have_attribute("lead", MISSING)
-    expect(item).to_have_attribute("lead-heavy", "")
-    expect(item).to_have_attribute("lead-more", MISSING_FIX)
-    expect(line_two(item)).to_be_visible()
-    expect(line_two(item)).to_contain_text(re.compile(f"{MISSING}\\s*·\\s*{MISSING_FIX}"))
-    fix = item.locator('[slot="acts"]')
-    expect(fix).to_have_text("Change folder")
+    expect(item).to_have_attribute("data-mark", "failed")
+    expect(item).to_have_attribute("note", f"{MISSING} · {MISSING_FIX}")
+    fix = item.get_by_role("button", name="Change folder")
     expect(fix).to_be_visible()
     # With no activity source the list stays by key: bad news doesn't move a row.
     expect_order(panel, BY_KEY)
     assert keys_in_order(panel).index(kit.MISSING) == BY_KEY.index(kit.MISSING)
 
 
-def test_open_opens_the_row_once_and_close_closes_it(small_shell, ui_contexts):
+def test_the_chevron_opens_the_row_in_place_and_closes_it(small_shell, ui_contexts):
     panel = open_list(ui_contexts(small_shell).pages[0])
     item = row(panel, "orbit-cli")
-    act = item.locator('[slot="acts-one"]')
     toggles = item.evaluate("""row => {
       window.__toggles = 0;
       row.addEventListener("moxi-row-toggle", () => { window.__toggles += 1; });
     }""")
     assert toggles is None
-    act.click()
+    open_btn = item.get_by_role("button", name="Open orbit-cli")
+    expect(open_btn).to_have_attribute("aria-expanded", "false")
+    open_btn.click()
     expect(item).to_have_attribute("open", "")
-    expect(act).to_have_text("Close")
-    expect(act).to_have_attribute("aria-expanded", "true")
-    # A press of Open is not the row's: it sends no toggle of its own.
-    assert panel.page.evaluate("() => window.__toggles") == 0
-    act.click()
-    expect(item).not_to_have_attribute("open", "")
-    expect(act).to_have_text("Open")
-    # The row's own line opens it too.
-    item.get_by_role("button", name="orbit-cli").click()
-    expect(item).to_have_attribute("open", "")
+    close_btn = item.get_by_role("button", name="Close orbit-cli")
+    expect(close_btn).to_have_attribute("aria-expanded", "true")
     assert panel.page.evaluate("() => window.__toggles") == 1
+    close_btn.click()
+    expect(item).not_to_have_attribute("open", "")
+    expect(item.get_by_role("button", name="Open orbit-cli")).to_have_attribute("aria-expanded", "false")
+    # Clicking on the row's line opens it too.
+    item.locator('[data-line="name"]').click()
+    expect(item).to_have_attribute("open", "")
+    assert panel.page.evaluate("() => window.__toggles") == 3
+    # Pressing Change folder on a missing row does not emit moxi-row-toggle.
+    quill = row(panel, kit.MISSING)
+    quill.evaluate("""row => {
+      window.__quillToggles = 0;
+      row.addEventListener("moxi-row-toggle", () => { window.__quillToggles += 1; });
+    }""")
+    quill.get_by_role("button", name="Change folder").click()
+    expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_have_attribute("data-panel", "edit")
+    assert panel.page.evaluate("() => window.__quillToggles") == 0
 
 
 # --- the fixture install -----------------------------------------------------------------
@@ -179,9 +191,9 @@ def test_the_page_places_the_fixtures_facts_hidden_with_every_project_and_the_op
     assert facts.get_attribute("open") is None
     # The fixture says nothing: no activity source, so the list is by key.
     expect_order(panel, BY_KEY)
-    row(panel, "kestrel-web").locator('[slot="acts-one"]').click()
+    row(panel, "kestrel-web").get_by_role("button", name="Open kestrel-web").click()
     expect(facts).to_have_attribute("open", "kestrel-web")
-    row(panel, "kestrel-web").locator('[slot="acts-one"]').click()
+    row(panel, "kestrel-web").get_by_role("button", name="Close kestrel-web").click()
     expect(row(panel, "kestrel-web")).not_to_have_attribute("open", "")
     expect(facts).not_to_have_attribute("open", "kestrel-web")
     assert facts.get_attribute("open") is None
@@ -199,30 +211,28 @@ def test_the_fixtures_times_order_the_list_with_bad_news_first(fixture_shell, ti
     expect_order(panel, BY_ACTIVITY)
     for key in kit.AGO_S:
         when = kit.shown_clock(report["projects"][key]["at"], ui_times.zone, ui_times.clock)
-        expect(row(panel, key)).to_have_attribute("fact", f"last active {when}")
+        expect(row(panel, key).locator('[data-line="active"]')).to_have_text(f"last active {when}")
     ui_times.check(panel)
     # The fixture is a source of all activity and gave quill-mobile no time.
-    expect(row(panel, kit.MISSING)).to_have_attribute("fact", "not used yet")
+    expect(row(panel, kit.MISSING).locator('[data-line="active"]')).to_have_text("not used yet")
 
     atlas = row(panel, "atlas-api")
-    expect(atlas).to_have_attribute("lead", f"queue-worker failed at {kit.clock_word('18:31', ui_times.clock)}")
-    expect(atlas).to_have_attribute("lead-heavy", "")
-    expect(atlas).to_have_attribute("tail", "2 running · $8.49 today")
+    expect(atlas).to_have_attribute("data-mark", "failed")
+    expect(atlas).to_have_attribute("note", f"queue-worker failed at {kit.clock_word('18:31', ui_times.clock)}")
+    expect(atlas.locator('[data-line="status"]')).to_have_text("2 running · $8.49 today")
     lumen = row(panel, "lumen-docs")
-    expect(lumen).to_have_attribute("lead", f"a git hook broke at {kit.clock_word('17:55', ui_times.clock)}")
-    expect(lumen).to_have_attribute("rest", "docs-preview is stopped")
-    expect(lumen).to_have_attribute("rest-strong", "")
-    expect(lumen).to_have_attribute("tail", "1 active recently · $0.36 today")
+    expect(lumen).to_have_attribute("data-mark", "failed")
+    expect(lumen).to_have_attribute("note", f"a git hook broke at {kit.clock_word('17:55', ui_times.clock)}")
+    expect(lumen.locator('[data-line="status"]')).to_have_text("docs-preview is stopped · 1 active recently · $0.36 today")
     orbit = row(panel, "orbit-cli")
-    expect(orbit).to_have_attribute("rest", f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)}")
-    expect(orbit).to_have_attribute("tail", "1 active recently · $1.55 today")
-    assert orbit.get_attribute("lead") is None
-    expect(row(panel, "harbor-infra")).to_have_attribute("tail", "1 running · $3.30 today")
+    expect(orbit.locator('[data-line="status"]')).to_have_text(
+        f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)} · 1 active recently · $1.55 today")
+    assert orbit.get_attribute("note") is None
+    expect(row(panel, "harbor-infra").locator('[data-line="status"]')).to_have_text("1 running · $3.30 today")
     quill = row(panel, kit.MISSING)
-    expect(quill).to_have_attribute("lead", MISSING)
-    expect(quill.locator('[slot="acts"]')).to_have_text("Change folder")
-    for item in (atlas, lumen, orbit, quill):
-        expect(line_two(item)).to_be_visible()
+    expect(quill).to_have_attribute("data-mark", "failed")
+    expect(quill).to_have_attribute("note", f"{MISSING} · {MISSING_FIX}")
+    expect(quill.get_by_role("button", name="Change folder")).to_be_visible()
 
 
 @pytest.mark.parametrize("route", ["open/kestrel-web", "edit/kestrel-web", "remove/harbor-infra"])
@@ -311,13 +321,12 @@ def test_a_failed_read_draws_the_list_without_the_fixtures_parts(fixture_shell, 
     expect_order(panel, BY_KEY)
     for key in BY_KEY:
         item = row(panel, key)
-        expect(item).not_to_have_attribute("fact", "not used yet")
-        assert item.get_attribute("fact") is None, key
+        expect(item.locator('[data-line="active"]')).to_have_count(0)
         if key != kit.MISSING:
-            assert item.get_attribute("tail") is None, key
-            expect(line_two(item)).to_be_hidden()
-    expect(row(panel, kit.MISSING)).to_have_attribute("lead", MISSING)
+            expect(item.locator('[data-line="status"]')).to_have_count(0)
+            assert item.get_attribute("note") is None, key
+    expect(row(panel, kit.MISSING)).to_have_attribute("note", f"{MISSING} · {MISSING_FIX}")
     kit.fail(fixture_shell, enabled=False)
     expect_order(panel, BY_ACTIVITY)
-    expect(row(panel, "atlas-api")).to_have_attribute("tail", "2 running · $8.49 today")
+    expect(row(panel, "atlas-api").locator('[data-line="status"]')).to_have_text("2 running · $8.49 today")
     ui_times.check(panel)

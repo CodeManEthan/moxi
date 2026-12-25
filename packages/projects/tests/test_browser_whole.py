@@ -131,9 +131,9 @@ def test_forty_projects_have_the_find_field_the_kind_filter_and_the_earlier_fold
 def test_the_small_install_with_no_project_says_what_a_project_is_and_no_more(small_shell, small_page):
     kit.seed(small_shell, (), with_notes=False)
     panel = open_list(small_page, "empty")
-    empty = panel.locator('[data-part="empty"]')
-    expect(empty.locator('[data-line="empty"]')).to_have_text("No projects yet.")
-    expect(empty.locator('[data-line="sentence"]')).to_have_text("A project is a folder with a short name.")
+    empty = panel.locator('moxi-ui-empty[data-part="empty"]')
+    expect(empty).to_have_attribute("line", "No projects yet.")
+    expect(empty).to_have_attribute("detail", "A project is a folder with a short name.")
     empty.get_by_role("button", name="Add a project").click()
     expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_be_visible()
     # No activity source: no folders worked in, no count and no rows.
@@ -152,8 +152,8 @@ def test_a_part_over_the_texts_length_is_left_out_and_the_rest_drawn(fixture_she
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page)
     orbit = panel.locator('moxi-ui-row[data-key="orbit-cli"]')
-    expect(orbit).to_have_attribute("tail", "1 active recently · $1.55 today")
-    expect(orbit).to_have_attribute("rest", f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)}")
+    expect(orbit.locator('[data-line="status"]')).to_have_text(
+        f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)} · 1 active recently · $1.55 today")
     ui_times.check(panel)
     deadline = time.monotonic() + pytest.importorskip("moxi_ui.testing").WAIT_S
     while not any("over 200 characters" in text for text in messages) and time.monotonic() < deadline:
@@ -173,19 +173,18 @@ def test_the_list_with_every_fact_an_opened_project_and_its_remove_fit_the_width
     expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
     ui_width_check(fixture_page, width=width)
     ui_times.check(panel)
-    # Each row's time and act stay on its first line.
-    for item in panel.locator('section[data-part="projects"] moxi-ui-row').all():
-        act = item.locator('[slot="acts-one"]').bounding_box()
-        name = item.locator(".l1").bounding_box()
-        assert act["y"] < name["y"] + name["height"], (item.get_attribute("data-key"), act, name)
-    # `Add a project` is drawn at every width, under the count or beside it, and opens
-    # the panel.
-    count = panel.locator('section[data-part="projects"] [data-line="count"]')
-    add = panel.locator('section[data-part="projects"] .gk [data-action="add"]')
+    # `Add a project` is drawn in the header at every width, and opens the panel.
+    add = panel.locator('.moxi-header-acts [data-action="add"]')
     expect(add).to_be_visible()
     box = add.bounding_box()
     assert box["width"] > 0 and box["x"] + box["width"] <= width, box
-    assert box["y"] < count.bounding_box()["y"] + 40, (box, count.bounding_box())
+    if width <= 720:
+        # At narrow widths each row is a stacked card with its column labels.
+        atlas = panel.locator('moxi-ui-row[data-key="atlas-api"]')
+        labels = atlas.locator('[slot="cell"][data-label]').evaluate_all(
+            "els => els.map(el => [el.dataset.label, getComputedStyle(el, '::before').content])")
+        assert [label for label, _ in labels] == ["Folder", "Kind", "Status", "Last active"], labels
+        assert all(content and content != "none" for _, content in labels), labels
     add.click()
     expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_be_visible()
     expect(fixture_page).to_have_url(re.compile(r"/m/projects/add$"))
@@ -210,6 +209,67 @@ def test_the_small_install_fits_the_width(small_page, ui_width_check, width):
     small_page.goto("/m/projects/open/quill-mobile")
     expect(panel.locator('moxi-ui-row[data-key="quill-mobile"] [data-part="opened"]')).to_be_visible()
     ui_width_check(small_page, width=width)
+
+
+def test_no_text_is_cut_at_all_four_widths_with_long_rows_and_open_row(
+        fixture_shell, fixture_page, ui_times):
+    from moxi_ui.testing.browser import check_clipped
+
+    long_row = kit.Row(
+        "platform-observability-pipeline-worker",
+        "code/organization-workspace/platform-observability-pipeline-worker",
+        "project", "builder-1", ("reviewer",),
+        "notes/code/platform-observability-pipeline-worker",
+    )
+    kit.seed(fixture_shell, kit.SEVEN + (long_row,))
+    now = kit.noon(ui_times.zone)
+    fixture_page.clock.set_fixed_time(now)
+    report = kit.full_report(fixture_shell, now, ui_times.clock)
+    report["projects"][long_row.key] = {
+        "at": int(now - 120),
+        "parts": [{"text": "awaiting approval on deployment plan", "rank": 20},
+                  {"text": "$4.12 today"}],
+    }
+    kit.say(fixture_shell, report)
+    panel = open_list(fixture_page)
+    expect(panel.locator(f'moxi-ui-row[data-key="{long_row.key}"]')).to_have_attribute("data-mark", "yours")
+    check_clipped(fixture_page)
+    # With a row open (atlas-api) at all four widths: no text clipped.
+    panel.locator('moxi-ui-row[data-key="atlas-api"]').get_by_role("button", name="Open atlas-api").click()
+    expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-part="opened"]')).to_be_visible()
+    check_clipped(fixture_page)
+
+
+@pytest.mark.render
+def test_projects_render_with_facts_and_missing_folder(
+        fixture_shell, fixture_page, ui_times, ui_render, pytestconfig):
+    if ui_times.clock == "24-hour" and pytestconfig.getoption("--ui-shots"):
+        pytest.skip("projects render shots use 12-hour clock once")
+    waiting_row = kit.Row(
+        "release-train-coordinator",
+        "code/release-train-coordinator",
+        "project", "planner", (),
+        "notes/code/release-train-coordinator",
+    )
+    kit.seed(fixture_shell, kit.SEVEN + (waiting_row,))
+    now = kit.noon(ui_times.zone)
+    fixture_page.clock.set_fixed_time(now)
+    report = kit.full_report(fixture_shell, now, ui_times.clock)
+    report["projects"][waiting_row.key] = {
+        "at": int(now - 90),
+        "parts": [{"text": "a reply waits", "rank": 20}, {"text": "$1.20 today"}],
+    }
+    kit.say(fixture_shell, report)
+
+    panel = open_list(fixture_page)
+    expect(panel.locator(f'moxi-ui-row[data-key="{waiting_row.key}"]')).to_have_attribute("data-mark", "yours")
+    expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
+    ui_render(fixture_page, module="projects")
+
+    fixture_page.goto("/m/projects/open/atlas-api")
+    expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-part="opened"]')).to_be_visible()
+    expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-label="Services"]')).to_be_visible()
+    ui_render(fixture_page, module="projects", route="open/atlas-api")
 
 
 # --- themes -----------------------------------------------------------------------------------
@@ -246,7 +306,8 @@ def test_every_word_is_in_a_text_token_in_the_light_theme_and_the_dark(fixture_s
     panel = fixture_page.locator("#moxi-panel > moxi-projects-page")
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-label="Services"]')).to_be_visible()
     expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
-    expect(panel.locator('moxi-ui-row[data-key="lumen-docs"]')).to_have_attribute("rest-strong", "")
+    expect(panel.locator('moxi-ui-row[data-key="lumen-docs"]')).to_have_attribute("data-mark", "failed")
+    expect(panel.locator('moxi-ui-row[data-key="lumen-docs"] [data-line="status"] .st-text')).to_be_visible()
     ui_times.check(panel)
     tokens = {}
     for scheme in ("light", "dark"):

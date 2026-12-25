@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
+  `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
+  twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
+  `Change folder` for missing folders, and each row's chevron) with plain status marks,
+  problem lines under rows in trouble, a boxed `Earlier` fold, a boxed `Not a project` /
+  `Worked in this week` table, failure notices, empty state, and stacked cards with
+  column labels on narrow screens.
 - A project's GitHub repo, `github`: the `owner/name` that the `origin` remote of the
   root's own git repository names, asked of git each time and never stored. `moxi
   projects show` prints it as a `github` row (`none` for none) and `show --json` carries
