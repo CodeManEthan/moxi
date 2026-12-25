@@ -60,6 +60,7 @@ _PICK_WORDS = frozenset(("cherry-pick", "revert", "am"))
 _MOVE_WORDS = frozenset(("checkout", "clone", "merge", "pull"))
 _STEP = re.compile(r" \((start|pick|continue|finish|abort|reword|edit|squash|fixup|reset|merge"
                    r"|exec|break|label|skip)\)(?::|$)")
+_LEFT_DETACHED = re.compile(r"checkout: moving from [0-9a-f]{40,64} to ")
 _COPY = r"\.copy-[0-9]+"
 #: What origin's branches hold and ever held, by a clone's common git folder: what it was
 #: read from, and each note with each text. Reading it takes git a while.
@@ -103,6 +104,11 @@ class Line:
     @property
     def stays(self) -> bool:
         return self.old == self.new
+
+    @property
+    def left_detached(self) -> bool:
+        """Whether git left a detached HEAD here. It then names the commit it left, whole."""
+        return _LEFT_DETACHED.match(self.said) is not None
 
 
 def _sha(raw: str) -> str | None:
@@ -914,9 +920,11 @@ class _Judge:
             return False
         if state is None and (look.left_lock or was.is_first and note in self.head):
             return False
-        # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, a
-        # `--skip` of a command that stops again at once, a merge that fails.
-        unnoticed = look.is_detached or look.opens - {_SQUASHED}
+        # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, also
+        # one this look has left again, a `--skip` of a command that stops again at once, a merge
+        # that fails.
+        unnoticed = (look.is_detached or look.opens - {_SQUASHED}
+                     or any(line.left_detached for line in look.lines))
         if state == self.head.get(note) and (
                 note in look.marked or unnoticed and note not in self.touched
                 or any(line.loose and line.stays for line in look.lines)):
