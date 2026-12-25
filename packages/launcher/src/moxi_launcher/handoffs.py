@@ -29,11 +29,12 @@ for its own key (`parse`), so seats `lead` and `lead-2` each take that file as t
 waiting handoff, and `lead`'s other-seat lines leave it out even on a date with no
 `2026-10-29-lead.md`. Only a read without a key uses the same-date test above.
 
-Where one seat has to have written the file (`listen_handoff.describe`), `is_own` settles
-whose it is. A count is only added when the day's plain name is taken, so with no
-`2026-10-29-lead.md` in the folder the file is `lead-2`'s. With that name there it is
-`lead`'s, unless `lead-2` is known as a seat, by a launch or a picked handoff in the launch
-log: then either can have written it, and it counts for neither.
+Where a seat has to have written the file (`listen_handoff.describe`), `is_own` settles
+whether it counts for the seat that asks. It counts for `lead` unless `lead-2` is known as a
+seat, by a launch or a picked handoff in the launch log: a seat can number its handoffs with
+no plain one beside them. It counts for `lead-2` unless the folder holds
+`2026-10-29-lead.md`. So with that name there and `lead-2` known, it counts for neither;
+with no such name and `lead-2` unknown, it counts for both.
 
 **Other seats' handoffs.** A seat's start also lists the handoffs other keys have waiting
 in its folder (`others`), newest first, at most `OTHERS_SHOWN` lines, then how many more.
@@ -466,17 +467,16 @@ def is_own(conn, found: Handoff, key: str) -> bool:
     """Whether `found`, a file named for `key`, counts as written by the seat `key`.
 
     Only a name that ends in a count can be two seats'. `<date>-lead-2.md` counts for
-    `lead-2` when its folder has no `<date>-lead.md`. When it has one, the file counts for
     `lead` as long as the launch log `conn` (None: never made) knows no seat `lead-2`, and
-    for neither seat once it does."""
+    for `lead-2` as long as its folder has no `<date>-lead.md`."""
     whole = key if found.count == 1 else f"{key}-{found.count}"
     counted = _COUNTED.fullmatch(whole)
     if counted is None:
         return True
     plain = counted.group(1)
-    if not (found.path.parent / file_name(plain, found.date)).is_file():
-        return key == whole
-    return key == plain and not _is_known_seat(conn, whole)
+    if key == plain:
+        return not _is_known_seat(conn, whole)
+    return not (found.path.parent / file_name(plain, found.date)).is_file()
 
 
 def _is_known_seat(conn, key: str) -> bool:

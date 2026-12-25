@@ -2115,12 +2115,12 @@ block is the one read.
 - After its plugins are reloaded, a session, a fork started by hand included, gives a line
   only for a handoff last written since the reload. A line already kept stays.
 - `2026-10-29-lead-2.md` can be seat `lead`'s second handoff of the day or seat `lead-2`'s
-  first. For this line it is `lead-2`'s when the folder has no `2026-10-29-lead.md`. When it
-  has one, the file is `lead`'s, unless `lead-2` was ever launched or a handoff was given to
-  it or taken under its name: then neither seat gets a line from the file. A seat that gets
-  none is read from its next newest. So a `lead-2` started by hand gives no line from that
-  file on a day `lead` wrote first, and until the launcher knows `lead-2`, a running `lead`
-  can take it for its own.
+  first. For this line, `lead` passes it over once `lead-2` was ever launched, or a handoff
+  was given to it or taken under its name; `lead-2` passes it over when the folder has a
+  `2026-10-29-lead.md`. Where both hold, neither seat gets a line from the file. A seat
+  that passes it over is read from its next newest. While `lead-2` was only ever started by
+  hand, and none of its handoffs was given or taken, a running `lead` can take the line of
+  its handoff, whether or not `lead` wrote one that day.
 - In turns' terminal host (Grok, Muse, Antigravity), a clear or a resume typed in the
   window reaches no listener, so the session after it gives no line.
 

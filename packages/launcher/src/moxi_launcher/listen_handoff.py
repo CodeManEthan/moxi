@@ -71,10 +71,10 @@ one log line per endpoint, which never holds the text.
   headless launch, a fork, a launch whose key is only its project's, which many sessions
   share, and a session started from inside the launched one: this endpoint has to hold the
   launch already. It never claims one.
-- **Which file.** The seat's newest handoff, passing over one another seat can have written
-  under the same name (`handoffs.is_own`): `<date>-lead-2.md` is seat `lead`'s second of the
-  day or seat `lead-2`'s first, and where either can have written it, it gives neither a
-  line.
+- **Which file.** The seat's newest handoff, passing over one that counts as another seat's
+  (`handoffs.is_own`): `<date>-lead-2.md` can be seat `lead`'s, numbered, or seat `lead-2`'s
+  first of the day. Where `lead-2` is a seat the launch log doesn't know, `lead` can take it
+  for its own.
 - **Whether this session wrote it.** The file was last written after the session began, and
   no pick names it. A launched session began when its launch first knew its id
   (`store.seen_at`), or when this endpoint last heard a return to the id, whichever is

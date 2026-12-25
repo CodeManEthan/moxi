@@ -293,12 +293,35 @@ def both_seats_looked(conn, *, lead_2_launched: bool):
     return looked(stamped("turn", FIRST, "r1")), looked(turn)
 
 
-@pytest.mark.parametrize("lead_2_launched", [True, False])
-def test_a_counted_name_without_the_plain_one_is_the_counted_seats(conn, lead_2_launched):
+def test_a_counted_name_without_the_plain_one_is_a_launched_counted_seats(conn):
     lead_before = write("lead", ago_s=200, date="2026-10-28")
     shared = write("lead-2", ago_s=10)
     assert shared.name == handoffs.file_name("lead", DAY, 2)
-    assert both_seats_looked(conn, lead_2_launched=lead_2_launched) == (lead_before, shared)
+    assert both_seats_looked(conn, lead_2_launched=True) == (lead_before, shared)
+
+
+def test_a_counted_name_without_the_plain_one_is_both_seats_while_only_one_is_known(conn):
+    # A `lead-2` only ever started by hand looks the same as `lead` numbering its own.
+    write("lead", ago_s=200, date="2026-10-28")
+    shared = write("lead-2", ago_s=10)
+    assert both_seats_looked(conn, lead_2_launched=False) == (shared, shared)
+
+
+def test_a_seat_that_counts_on_with_no_plain_name_gives_its_line(conn, saved):
+    launched(conn, name="keeper")
+    write("keeper", 60, ago_s=100, date="2026-10-28", text=about("sixty"))
+    write("keeper", 61, ago_s=10, text=about(LINE))
+    listen_handoff.describe(stamped("turn"))
+    assert saved == [(HARNESS, FIRST, LINE)]
+
+
+def test_a_running_count_that_names_a_launched_seat_is_that_seats_alone(conn, saved):
+    launched(conn, "r1", session_id=FIRST, name="keeper")
+    launched(conn, "r2", session_id=SECOND, name="keeper-61")
+    write("keeper", 61, ago_s=10, text=about(LINE))
+    listen_handoff.describe(stamped("turn", FIRST, "r1"))
+    listen_handoff.describe(stamped("turn", SECOND, "r2"))
+    assert saved == [(HARNESS, SECOND, LINE)]
 
 
 @pytest.mark.parametrize("known_by", ["launch", "taken"])
