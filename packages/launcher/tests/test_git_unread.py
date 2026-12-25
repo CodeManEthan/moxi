@@ -3,8 +3,10 @@ is recorded on the run (`git_unread`), and nothing is decided from it; what git 
 answer is used."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from moxi import proc
 from moxi_launcher import queue, queue_store, tick
 from test_queue_marks import (commit, commit_notices, fire, git, run_tick, started,
                               write_handoff)
-from test_queue_stop_counts import build_job, real, told, unasked, work_dir
+from test_queue_stop_counts import build_job, real, repo, told, tree, unasked, work_dir
 from test_queue_stop_counts import settle as settle_build
 from test_tick import (HARNESS_A, Comms, Usage, end_row, find, notice_texts,
                        write_rotation)
@@ -717,3 +719,140 @@ def test_a_git_gone_at_the_settle_holds_back_no_other_ended_run(
     for job_id in ("j", "k"):
         unread = find(job_id).runs[0]["git_unread"]
         assert (unread["at"], unread["said"]) == ("end", "no git is on PATH")
+
+
+# -- a git ended in the middle of its work --------------------------------------------------
+
+
+#: A clean filter that never comes to its end on its first `sys.argv[1]` runs, each kept
+#: as a file beside it, and hands its input on after that.
+SLOW_FILTER = """\
+import pathlib, shutil, sys, time
+runs = pathlib.Path(__file__).with_name("runs")
+runs.mkdir(exist_ok=True)
+n = len(list(runs.iterdir()))
+(runs / str(n)).touch()
+if n < int(sys.argv[1]):
+    time.sleep(60)
+shutil.copyfileobj(sys.stdin.buffer, sys.stdout.buffer)
+"""
+
+
+def held_add(work: Path, tmp_path: Path, times: int) -> Path:
+    """Leave work in `work` that a real `git add` hangs on, the first `times` times;
+    returns the dir that holds one file for each time git began on it."""
+    script = tmp_path / "filter" / "slow.py"
+    script.parent.mkdir()
+    script.write_text(SLOW_FILTER, encoding="utf-8")
+    (work / ".git" / "info").mkdir(exist_ok=True)
+    (work / ".git" / "info" / "attributes").write_text("slow.txt filter=slow\n")
+    git(work, "config", "filter.slow.clean",
+        f'"{Path(sys.executable).as_posix()}" -I "{script.as_posix()}" {times}')
+    (work / "slow.txt").write_bytes(b"work\n")
+    return script.parent / "runs"
+
+
+def ended_outright(monkeypatch) -> list[str]:
+    """End each git that outlasts its limit with no signal before, as Windows always
+    does, so that it can't clear up; returns the last argument of each one ended."""
+    real_run = proc.run
+    ended: list[str] = []
+
+    def run(argv, *args, **kwargs):
+        if os.name != "nt":
+            kwargs = {**kwargs, "first_signal": "SIGKILL", "grace_s": 0}
+        try:
+            return real_run(argv, *args, **kwargs)
+        except subprocess.TimeoutExpired:
+            ended.append(str(argv[-1]))
+            raise
+
+    monkeypatch.setattr(proc, "run", run)
+    return ended
+
+
+def test_an_add_ended_at_its_limit_leaves_nothing_the_second_try_meets(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "TREE_WAIT_S", 5.0)
+    work = repo(tmp_path)
+    runs = held_add(work, tmp_path, 1)
+    ended = ended_outright(monkeypatch)
+    reads = tick.GitReads(str(work), budget_s=tick.SETTLE_GIT_S, at="end")
+    found = tick.work_tree(str(work), reads)
+    assert ended == ["--all"] and len(list(runs.iterdir())) == 2
+    assert reads.unread() is None
+    assert git(work, "ls-tree", "--name-only", str(found)).split() == \
+        ["slow.txt", "start.txt"]
+    assert not (work / ".git" / "index.lock").exists()
+
+
+def test_a_work_tree_whose_add_is_ended_twice_leaves_progress_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "TREE_WAIT_S", 3.0)
+    fire(monkeypatch)
+    job = build_job(tmp_path)
+    held_add(work_dir(tmp_path), tmp_path, 9)
+    ended = ended_outright(monkeypatch)
+    write_handoff(job, "state: left")
+    end_row(job.request_id, 0)
+    settle_build()
+    run = find("j").runs[0]
+    assert ended == ["--all", "--all"]
+    assert run["end"]["outcome"] == "left" and run["commits"] == []
+    assert run["progress"] is None
+    assert (run["git_unread"]["at"], run["git_unread"]["open"]) == ("end", ["progress"])
+
+
+def test_a_start_whose_add_is_ended_twice_records_its_work_tree_as_unread(
+        usage, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "TREE_WAIT_S", 3.0)
+    fire(monkeypatch)
+    build_job(tmp_path)
+    write_handoff(find("j"), "state: left")
+    end_row(find("j").request_id, 0)
+    monkeypatch.setattr(tick, "run_trees", lambda runs, **kwargs: {"progress": True})
+    held_add(work_dir(tmp_path), tmp_path, 9)
+    ended_outright(monkeypatch)
+    settle_build()
+    run = find("j").runs[1]
+    assert "head" in run and "start_work_tree" not in run
+    assert (run["git_unread"]["at"], run["git_unread"]["open"]) == ("start", ["progress"])
+
+
+@pytest.mark.parametrize("step", ["read-tree", "--all", "write-tree"])
+def test_each_step_of_the_work_tree_read_can_be_tried_again(tmp_path, monkeypatch, step):
+    work = repo(tmp_path)
+    (work / "new.txt").write_bytes(b"new\n")
+    expected = tick.work_tree(str(work))
+    if step == "read-tree":
+        (work / ".git" / "index").unlink()
+    real_run = proc.run
+    locks: list[Path] = []
+
+    def run(argv, *args, **kwargs):
+        if step in argv and not locks:
+            index = Path(kwargs["env"]["GIT_INDEX_FILE"])
+            locks.append(index.with_name(f"{index.name}.lock"))
+            locks[0].touch()
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout_s"])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(proc, "run", run)
+    assert expected != tree(work)
+    assert tick.work_tree(str(work)) == expected
+    assert len(locks) == 1
+
+
+def test_reading_the_work_tree_writes_no_submodule_s_index(tmp_path):
+    work, library = repo(tmp_path), tmp_path / "library"
+    library.mkdir()
+    git(library, "init", "-q", "-b", "main")
+    real(library, "part")
+    git(work, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add",
+        library.as_posix(), "library")
+    git(work, "commit", "-q", "-m", "library")
+    part = work / "library" / "part.txt"
+    os.utime(part, (1_000_000_000, 1_000_000_000))  # its index entry is out of date
+    index = work / ".git" / "modules" / "library" / "index"
+    before = index.read_bytes()
+    assert tick.work_tree(str(work)) == tree(work)
+    assert index.read_bytes() == before

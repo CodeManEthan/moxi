@@ -3774,8 +3774,8 @@ class GitReads:
     def __init__(self, work_dir: str, *, budget_s: float, at: str,
                  on_timed_out: Callable[[], None] | None = None) -> None:
         self.work_dir, self.budget_s, self.at = work_dir, budget_s, at
-        #: How long the reads have taken, answered or not.
-        self.used_s = 0.0
+        #: How long the reads have taken, answered or not, and those git answered alone.
+        self.used_s = self.answered_s = 0.0
         self._on_timed_out = on_timed_out
         self._timed_out = False
         self._asked_again = False
@@ -3789,20 +3789,26 @@ class GitReads:
         return self.said is not None
 
     def ask(self, *args: str, wait_s: float = GIT_WAIT_S,
-            extra_env: Mapping[str, str] | None = None,
+            env_of_try: Callable[[], Mapping[str, str]] | None = None,
             tell_no_repo: bool = False) -> git.Answer | None:
-        """git's answer to `git -C <work_dir> <args>`, or None once git is silent."""
+        """git's answer to `git -C <work_dir> <args>`, or None once git is silent.
+        `env_of_try` is called for each try and gives its `extra_env`: a command that
+        writes gets files of its own there, since a git ended at its limit may leave a
+        lock that the next one would be refused by."""
         found: git.Answer | None = None
         while self.said is None:
             left_s = self.budget_s - self.used_s
             if left_s <= 0:
                 self.run_out(f"its git reads used their {self.budget_s:g} seconds")
                 break
+            extra_env = env_of_try() if env_of_try is not None else None
             asked_at = time.monotonic()
             found = git.run(self.work_dir, *args, timeout_s=min(wait_s, left_s),
                             extra_env=extra_env, tell_no_repo=tell_no_repo)
-            self.used_s += time.monotonic() - asked_at
+            took_s = time.monotonic() - asked_at
+            self.used_s += took_s
             if found.answered:
+                self.answered_s += took_s
                 return found
             self._timed_out = self._timed_out or found.state == git.TIMED_OUT
             if self._asked_again:
@@ -5209,36 +5215,52 @@ def work_tree(work_dir: str, reads: GitReads | None = None) -> str | None:
 
     It is read through a second index file in a temporary folder outside the work tree,
     begun as a copy of the work tree's own index (else from HEAD), with `git add --all`
-    and `git write-tree`: the work tree's index, refs and files stay as they were. What
-    it leaves is objects: the blobs of files that differ from HEAD and the trees, loose
-    in the repository's object store, reachable from no ref, for git's own `gc` to prune.
-    The second index is named to git in `extra_env`, never through its folder's own.
-    None outside git, or when a step fails or the whole read outlasts `TREE_WAIT_S`;
-    through `reads` when given, which is then silent when git gave no answer in time."""
+    and `git write-tree`: the work tree's index, refs and files stay as they were, and so
+    do its submodules'. What it leaves is objects: the blobs of files that differ from
+    HEAD and the trees, loose in the repository's object store, reachable from no ref, for
+    git's own `gc` to prune. Each try of a step works on a new copy of the index the step
+    before it left, so a git ended part-way leaves nothing the next one meets. The copy is
+    named to git in `extra_env`, never through its folder's own.
+    None outside git, when a step fails, or when what git answered took `TREE_WAIT_S` in
+    all; through `reads` when given, which is then silent when git gave no answer in
+    time."""
     reads = reads or GitReads(work_dir, budget_s=TREE_WAIT_S, at="end")
-    deadline = time.monotonic() + TREE_WAIT_S
+    answered_before_s = reads.answered_s
     found = reads.ask("rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
     if found is None or not found.ok or not found.line.strip():
         return None
     git_dir = found.line.strip()
-    quiet = ("-c", "core.fsmonitor=false", "-c", "index.splitIndex=false",
-             "-c", "gc.auto=0")
+    # Without `--no-optional-locks` the add has each submodule's index written anew.
+    quiet = ("--no-optional-locks", "-c", "core.fsmonitor=false",
+             "-c", "index.splitIndex=false", "-c", "gc.auto=0")
     with tempfile.TemporaryDirectory(prefix="moxi-work-tree-",
                                      ignore_cleanup_errors=True) as temp_dir:
-        index = Path(temp_dir) / "index"
-        second = {"GIT_INDEX_FILE": str(index)}
+        indexes = [Path(temp_dir) / "index-0"]
+
+        def copy_index() -> dict[str, str]:
+            indexes.append(Path(temp_dir) / f"index-{len(indexes)}")
+            if left.is_file():
+                shutil.copyfile(left, indexes[-1])
+            return {"GIT_INDEX_FILE": str(indexes[-1])}
+
         try:
-            shutil.copyfile(Path(git_dir) / "index", index)
+            shutil.copyfile(Path(git_dir) / "index", indexes[0])
             steps: list[tuple[str, ...]] = []
         except OSError:
+            indexes[0].unlink(missing_ok=True)
             steps = [("read-tree", "HEAD")]
         steps += [("add", "--all"), ("write-tree",)]
         for step in steps:
-            left_s = deadline - time.monotonic()
+            # The index the step before this one left: its last try's, which git answered.
+            left = indexes[-1]
+            left_s = TREE_WAIT_S - (reads.answered_s - answered_before_s)
             if left_s <= 0:
                 reads.run_out(f"git gave no answer in {TREE_WAIT_S:g} seconds")
                 return None
-            found = reads.ask(*quiet, *step, wait_s=left_s, extra_env=second)
+            try:
+                found = reads.ask(*quiet, *step, wait_s=left_s, env_of_try=copy_index)
+            except OSError:  # no room for the copy
+                return None
             if found is None or not found.ok:
                 return None
         return found.shown.strip() or None

@@ -17,11 +17,14 @@
   such run in a row that would go on by its hand-off or its context stop fails the job
   `git-unread`, told why git was silent and the row's hand-offs.
 - A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
-  paths; one second try, 40 seconds of git's own time in all). What git gives no answer for is not known:
-  the run records it as `git_unread`, a job whose branch git didn't read settles by its
-  hand-off, no commit count is told from commits git didn't list, and a build job's
-  `progress` is null for a tree git didn't give. A branch git read as another one is
-  still off-branch, and a folder git can't read fails with git's own words.
+  paths; one second try, 40 seconds of git's own time in all). What git gives no answer
+  for is not known: the run records it as `git_unread`, a job whose branch git didn't
+  read settles by its hand-off, no commit count is told from commits git didn't list, and
+  a build job's `progress` is null for a tree git didn't give, one it was ended in the
+  middle of included: a second try at a work tree works on a new index, not on the one a
+  killed git left locked. Reading a work tree no longer rewrites its submodules' indexes.
+  A branch git read as another one is still off-branch, and a folder git can't read fails
+  with git's own words.
 - The launcher's git calls (the trust root and the shared git folder, a fork base's
   folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
   tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
