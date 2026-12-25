@@ -81,12 +81,20 @@ level = "shelf"
 """
 
 
-def change(stage: str = "B2") -> str:
-    return f"change it with moxi rounds mark {ROUND} {stage} --kind KIND --reason TEXT"
+#: Who runs the mark a line hands the lead, when the lead is the build's builder.
+AS_NAME = f"(as NAME: the operator or a lead other than {LEAD}, its builder)"
+
+
+def change(stage: str = "B2", *, builder_is_lead: bool = True) -> str:
+    if not builder_is_lead:
+        return f"change it with moxi rounds mark {ROUND} {stage} --kind KIND --reason TEXT"
+    return (f"change it {AS_NAME} with moxi rounds mark {ROUND} {stage} --kind KIND "
+            "--reason TEXT --as NAME")
 
 
 def give_one(stage: str = "B2") -> str:
-    return f"give it one with moxi rounds mark {ROUND} {stage} --kind KIND --reason TEXT"
+    return (f"give it one {AS_NAME} with moxi rounds mark {ROUND} {stage} --kind KIND "
+            "--reason TEXT --as NAME")
 
 
 def give_round_kind(kind: str) -> None:
@@ -267,7 +275,7 @@ def test_a_kind_gone_from_config_is_passed_over_and_shown_by_name(
                                     "why": start_kinds.NOT_CONFIGURED}]
     assert (made["kind"], made["builder"]) == ("work", "coder-9")
     assert ("kind work: the configured start kind (passed over: kind fast, the start kind "
-            f"set ahead: it is not configured); {change()}") in done.line
+            f"set ahead: it is not configured); {change(builder_is_lead=False)}") in done.line
 
 
 def test_a_guard_that_cant_read_another_round_passes_the_kind_over(
@@ -490,15 +498,54 @@ def test_under_wait_a_commission_by_hand_is_refused_and_the_self_start_goes_belo
 
 # -- the told line's command ----------------------------------------------------------------
 
-def test_the_command_in_the_told_line_is_accepted_and_moves_the_level(planned, comms):
+def run_told(line: str, *, reader: str, name: str, kind: str = "low") -> int:
+    """Run the mark a line ends with as `reader`, the one it is told to: `KIND` is
+    `kind`, `TEXT` a reason and `NAME`, where the line has its reader give one, `name`;
+    a command with no `--as` runs as its reader."""
+    command = line.rpartition(" with moxi rounds ")[2]
+    words = [{"KIND": kind, "TEXT": "it can wait", "NAME": name}.get(one, one)
+             for one in command.split()]
+    return main(words if "--as" in words else [*words, "--as", reader])
+
+
+@pytest.mark.parametrize("name", [OPERATOR, "lead-2"])
+def test_the_command_told_to_the_lead_runs_as_the_reader_it_names(planned, comms, name):
     own_dir = planned()
     finished(own_dir)
     [done] = start(comms)
-    command = done.line.rpartition("change it with moxi rounds ")[2]
-    words = command.replace("KIND", "low").replace("TEXT", "it can wait").split()
-    words[words.index("--reason") + 1:] = ["it can wait"]
 
-    assert main([*words, "--as", OPERATOR]) == 0
+    assert run_told(done.line, reader=LEAD, name=name) == 0
+    assert done.line.endswith(change())
+
+    assert levels.recorded(folded(own_dir), "B2")["level"] == "low"
+
+
+def test_with_a_builder_given_ahead_the_lead_runs_the_told_command_as_itself(
+        planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder", by=LEAD)
+    finished(own_dir)
+    [done] = start(comms)
+
+    assert done.line.endswith(change(builder_is_lead=False))
+    assert run_told(done.line, reader=LEAD, name="unused") == 0
+
+    assert levels.recorded(folded(own_dir), "B2")["level"] == "low"
+
+
+def test_the_block_of_a_parked_start_names_who_releases_it(planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", kind="backlog", by=LEAD)
+    finished(own_dir)
+    [done] = start(comms)
+    block = done.block.read_text(encoding="utf-8").splitlines()
+    [parked] = [one for one in block if one.startswith("parked: ")]
+
+    assert run_told(done.line, reader=LEAD, name="lead-2", kind="work") == 0
+    assert run_told(parked, reader=LEAD, name=OPERATOR, kind="low") == 0
+    assert parked.endswith(f"until a lead releases it {AS_NAME} with moxi rounds mark "
+                           f"{ROUND} B2 --kind KIND --reason TEXT --as NAME")
+    assert f"kind backlog: the start kind set ahead; {change()}" in block
 
     assert levels.recorded(folded(own_dir), "B2")["level"] == "low"
 

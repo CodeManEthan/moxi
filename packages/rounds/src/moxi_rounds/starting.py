@@ -616,9 +616,14 @@ def _never_runs(commissioned: dict) -> bool:
 
 
 def _kind_words(ctx: _Context, commissioned: dict) -> str | None:
+    """The words of the build's kind as the lead is told them. A lead that is the
+    build's builder, as with no builder given ahead, can't change its level, so then the
+    mark names who runs it."""
+    builder = commissioned.get("builder")
     return start_kinds.words(ctx.name, ctx.stage, kind=commissioned.get("kind"),
                              came_from=commissioned.get("kind_from"),
-                             passed_over=commissioned.get("passed_over") or ())
+                             passed_over=commissioned.get("passed_over") or (),
+                             builder=builder if builder and builder == ctx.lead else None)
 
 
 def _goes_in(ctx: _Context, commissioned: dict, line: dict | None,

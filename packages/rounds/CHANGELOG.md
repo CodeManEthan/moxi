@@ -9,8 +9,10 @@
   kind, at the plain level; the self-start is never refused and never waits for a kind,
   `wait` reading as `below` there. `build.commissioned` records `kind_from` and
   `passed_over`, and `stage.start_set` `unblocks`, `reason` and `record`; the block and
-  the line told to the lead name the kind and where it came from. A kind whose level never
-  runs is commissioned parked and told once, and queued after its release. A self-started
+  the line told to the lead name the kind and where it came from, and the mark that
+  changes it, with who runs it (`--as NAME`, the operator or another lead) where the lead
+  is the build's builder. A kind whose level never runs is commissioned parked and told
+  once, and queued after its release. A self-started
   build now has a level on record, so `finish --urgent` is refused for it and `mark
   --level` is the way. `moxi config rounds check` refuses a `start_kind` that names no
   configured kind. A `--start-*` mark beside `--kind`, `--level`, `--rank`, `--step`,

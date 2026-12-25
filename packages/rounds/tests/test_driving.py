@@ -15,6 +15,7 @@ import pytest
 from moxi import files
 from test_queue_read import Launcher, stand_in
 from test_queue_read import job as queue_job
+from test_self_start import GOES_IN as SELF_GOES_IN
 from test_self_start import ON as SELF_START
 from test_self_start import ROUND as SELF_ROUND
 from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
@@ -689,9 +690,7 @@ def test_the_ready_line_is_today_s_with_drive_off_and_names_the_driver_with_it_o
               "queue it with mark --step build --queued --brief F, or start its builder "
               "(and claim it); the driver takes it from its hand-in: first verification, "
               "fixes, re-checks, landing")
-    goes_in = ("; it goes in at normal, kind work: the configured start kind; change it "
-               f"with moxi rounds mark {SELF_ROUND} B2 --kind KIND --reason TEXT")
-    assert told.text == (driven if drive else today) + goes_in
+    assert told.text == (driven if drive else today) + SELF_GOES_IN
     assert done.line == told.text
 
 

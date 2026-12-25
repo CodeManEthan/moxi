@@ -1092,10 +1092,12 @@ kind came from (`kind_from`: `stage`, `round` or `config`) and each kind passed 
 (`passed_over`), the block says it below its `level:` line, and the line told ends
 `; it goes in at normal, kind work: the configured start kind; change it with moxi rounds
 mark ROUND B<n> --kind KIND --reason TEXT` (`while Q1 is open` while a question about its
-level is, and with no kind `the plain level, with no kind (passed over: ...)`). That
-command is run under another name than the builder's (`--as NAME`): a builder never
-changes its own build's level, and with no builder named ahead the round's lead is the
-builder. A taken-up start says the same from the log, or `; it stands at low now, kind
+level is, and with no kind `the plain level, with no kind (passed over: ...)`). A builder
+never changes its own build's level, and with no builder named ahead the round's lead is
+the builder, so then the line says who runs the command: `change it (as NAME: the
+operator or a lead other than LEAD, its builder) with moxi rounds mark ROUND B<n> --kind
+KIND --reason TEXT --as NAME`. The block of a self-started build names its builder the
+same way in its kind's line and in how a parked build is released. A taken-up start says the same from the log, or `; it stands at low now, kind
 work` where a later level line stands. A kind whose level never runs is commissioned at
 that level and nothing is queued: the lead is told once that nothing builds it until a
 lead releases it, and the first pass after the release writes the brief, queues the

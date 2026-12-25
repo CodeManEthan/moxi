@@ -27,8 +27,10 @@ LEAD = "lead-1"
 OPERATOR = "operator"
 ON = "[defaults]\nstart_when_ready = true\n"
 #: The end of the line told for a build of the shipped start kind.
-GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change it with "
-           f"moxi rounds mark {ROUND} B2 --kind KIND --reason TEXT")
+#: With no builder given ahead the lead is the builder, so the mark names who runs it.
+GOES_IN = ("; it goes in at normal, kind work: the configured start kind; change it (as "
+           f"NAME: the operator or a lead other than {LEAD}, its builder) with "
+           f"moxi rounds mark {ROUND} B2 --kind KIND --reason TEXT --as NAME")
 
 
 class FakeComms:

@@ -161,23 +161,36 @@ def _why_not(kind: str, came_from: str, *, kinds: dict[str, kind_guards.Kind],
     return unmet[0].reason if unmet else None
 
 
+def mark(name: str, stage: str, *, builder: str | None = None) -> str:
+    """The mark that gives the build of `stage` its kind, after the word that leads into
+    it: ` with` and the command; with `builder`, the name the build was commissioned to,
+    who runs it as well, since a builder never changes its own build's level
+    (`kind_guards.change`), so the command carries `--as NAME`."""
+    command = f"moxi rounds mark {name} {stage} --kind KIND --reason TEXT"
+    if builder is None:
+        return f" with {command}"
+    return (f" (as NAME: the operator or a lead other than {builder}, its builder) with "
+            f"{command} --as NAME")
+
+
 def words(name: str, stage: str, *, kind: str | None, came_from: str | None,
-          passed_over: Iterable[Mapping] = ()) -> str | None:
+          passed_over: Iterable[Mapping] = (), builder: str | None = None) -> str | None:
     """The kind of a self-started build in one line: the kind and where it came from,
     what was passed over and why, and the mark that changes it; with no kind, what was
-    passed over and the mark that gives one. None when there is nothing to say: a kind
-    the self-start did not choose, or no kind with nothing passed over."""
+    passed over and the mark that gives one. With `builder`, the mark says who runs it
+    (`mark`). None when there is nothing to say: a kind the self-start did not choose,
+    or no kind with nothing passed over."""
     over = "; ".join(f"kind {one.get('kind')}, {SAID.get(one.get('from'), one.get('from'))}: "
                      f"{one.get('why')}" for one in passed_over)
-    mark = f"moxi rounds mark {name} {stage} --kind KIND --reason TEXT"
+    given = mark(name, stage, builder=builder)
     if kind is None:
-        return None if not over else f"no kind (passed over: {over}); give it one with {mark}"
+        return None if not over else f"no kind (passed over: {over}); give it one{given}"
     if came_from not in SAID:
         return None
     head = f"kind {kind}: {SAID[came_from]}"
     if over:
         head = f"{head} (passed over: {over})"
-    return f"{head}; change it with {mark}"
+    return f"{head}; change it{given}"
 
 
 __all__ = [
@@ -195,6 +208,7 @@ __all__ = [
     "ahead",
     "choose",
     "configured_kinds",
+    "mark",
     "setting",
     "words",
     # keep-sorted end

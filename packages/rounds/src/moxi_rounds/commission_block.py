@@ -339,14 +339,16 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
 def level_of(event: Mapping) -> dict | None:
     """What the block says of a build's level, read from its `build.commissioned`: the
     `kind`, `level`, `rank` and `as_set` a commission with a kind recorded, and for one
-    of the self-start's the `kind_from` and `passed_over` it recorded; None for a build
-    with neither, whose block is what it was before kinds."""
+    of the self-start's the `kind_from` and `passed_over` it recorded, with its
+    `builder`; None for a build with neither, whose block is what it was before kinds."""
     said = {}
     if event.get("kind") is not None:
         said = {key: event.get(key) for key in ("kind", "level", "rank", "as_set")}
     for key in ("kind_from", "passed_over"):
         if event.get(key):
             said[key] = event[key]
+    if (said.get("kind_from") or said.get("passed_over")) and event.get("builder"):
+        said["builder"] = event["builder"]
     return said or None
 
 
@@ -354,20 +356,24 @@ def _level_lines(level: Mapping | None, *, name: str, stage: str) -> list[str]:
     """The build's level, kind and rank as its commission recorded them, at a level that
     never runs how it is released, and for a build of the self-start's the words of its
     kind (`start_kinds.words`); nothing for a build with no kind and nothing passed
-    over."""
+    over. The self-start commissions to the round's lead when no builder was given
+    ahead, and a builder never changes its own build's level, so for a build of the
+    self-start's the release and the words' mark say who runs them (`start_kinds.mark`)."""
     if level is None:
         return []
     said = []
+    builder = level.get("builder")
     if level.get("kind") is not None:
         said.append(f"level: {level.get('level')}, kind {level.get('kind')}, "
                     f"rank {level.get('rank', 0)}")
         if (level.get("as_set") or {}).get("runs") == "never":
+            release = (f": moxi rounds mark {name} {stage} --kind KIND --reason TEXT"
+                       if builder is None else start_kinds.mark(name, stage, builder=builder))
             said.append("parked: nothing launches and the lander takes nothing of it "
-                        f"until a lead releases it: moxi rounds mark {name} {stage} --kind "
-                        "KIND --reason TEXT")
+                        f"until a lead releases it{release}")
     words = start_kinds.words(name, stage, kind=level.get("kind"),
                               came_from=level.get("kind_from"),
-                              passed_over=level.get("passed_over") or ())
+                              passed_over=level.get("passed_over") or (), builder=builder)
     if words is not None:
         said.append(words)
     return said
