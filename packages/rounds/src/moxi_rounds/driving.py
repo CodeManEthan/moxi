@@ -62,8 +62,10 @@ then the fault is the call's own, and the notice timer's pass counts it at its s
 `sweep`. At the `TELL_AT`th in a row its lead is told once for the streak, under
 `(FAILED_KEY, round, since, id)`, with the error's words. A round put back past
 `drive.per_tick` or for the lock, and one whose drive met a refusal it told (a verb's or
-the self-start's, or a `Refused` raised), neither counts nor clears; a drive that ran to
-its end, a round that is gone, and one no sweep lists any more clear it. An older rounds
+the self-start's, or a `Refused` raised), neither counts nor clears; nor does the notice
+timer's sweep for a round of a project with only the self-start on, which that sweep does
+not drive. A drive that ran to its end, a round that is gone, and one no sweep lists any
+more clear it. An older rounds
 that writes the file drops the key, and the count starts again.
 
 **What it says.** Each error the driver stands is one line: through the timer's log in
@@ -1005,7 +1007,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
         if sweep:
             due["sweep_at"] = now
             listed = {*first, *swept}
-            for name in [one for one in due[FAILED] if one not in listed]:
+            for name in [one for one in due[FAILED] if one not in listed
+                         and not _start_alone(settings, one, start=start)]:
                 due[FAILED].pop(name)
         return due
 
@@ -1040,6 +1043,8 @@ def _drive_due(ended: Sequence[Mapping], *, settings, comms, start: bool, env=No
                     neither.add(name)
             else:
                 answers[name] = None
+                if _start_alone(settings, name, start=start):
+                    neither.add(name)
         except UnfencedTest:
             raise
         except NoRound:
@@ -1206,6 +1211,13 @@ def failed_rounds(env=None) -> dict[str, dict]:
 def _wanted(settings, project: str, *, start: bool) -> bool:
     """Whether a drive with or without row 1 (`start`) has anything to do in `project`."""
     return any_on(settings, project) if start else _rows_on(settings, project)
+
+
+def _start_alone(settings, name: str, *, start: bool) -> bool:
+    """Whether the round `name` is one only a call with row 1 drives, and this is a call
+    without it: its count of failed drives is then not this call's to clear."""
+    project = name.partition("/")[0]
+    return not start and any_on(settings, project) and not _rows_on(settings, project)
 
 
 def _any_wanted(settings, *, start: bool) -> bool:

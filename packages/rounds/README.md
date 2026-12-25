@@ -1125,8 +1125,9 @@ timer counts it as a failed pass at its step `sweep`. At the third in a row the 
 lead is told once, with the words, and not again until a drive of it goes through and
 it breaks anew; the launcher calls the driver each minute, so three in a row can be
 three minutes. A round put back past `drive.per_tick` or for another drive's lock, and
-one whose drive met a refusal it told, neither counts nor clears; a round that is gone
-or closed clears. The doctor's `notice timer` row names each counted round. An older
+one whose drive met a refusal it told, neither counts nor clears, and the notice timer's
+sweep, which drives no round of a project with only `start_when_ready` on, clears no
+count there; a round that is gone or closed clears. The doctor's `notice timer` row names each counted round. An older
 rounds that writes the file drops `failed`, and the count starts again. Each error the
 driver stands is one line, in the timer's log in its pass and on stderr as `rounds
 driver: ...` after a verb, which changes no verb's output or exit code.

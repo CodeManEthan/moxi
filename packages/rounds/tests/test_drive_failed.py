@@ -326,3 +326,35 @@ def test_the_sweep_says_a_round_it_cant_read_and_takes_the_others(
     [line] = lines
     assert line.startswith(f"{BAD}: the sweep passes over it, as it can't be read")
     capsys.readouterr()
+
+
+def test_the_timers_sweep_keeps_the_count_of_a_round_only_the_self_start_drives(
+        due, comms, add_project, write_config, tmp_path, monkeypatch):
+    """The timer's sweep drives no round of a project with only `start_when_ready` on, so
+    it clears no count there: the round's lead hears once, however many timer passes come
+    between the calls. With the switch off too, the count goes."""
+    alone = "proj-b/bad"
+    add_project("proj-b", notes_root=tmp_path / "notes-b")
+    switches = ("[drive]\nsweep_minutes = 1\nper_tick = 4\n[projects.proj-a]\ndrive = true\n"
+                "[projects.proj-b]\nstart_when_ready = {}\n")
+    write_config(switches.format("true"))
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(driving.time, "time", lambda: clock[0])
+    monkeypatch.setattr(driving, "open_rounds",
+                        lambda settings=None, *, start=True, **_options:
+                        [GOOD, alone] if start else [GOOD])
+    monkeypatch.setattr(driving, "lead_of", lambda name, *, settings: "lead-b")
+    due.outcome[alone] = OSError(WORDS)
+
+    def call(start: bool) -> None:
+        clock[0] += 61
+        driving._drive_due((), settings=own.load(), comms=comms, start=start)
+
+    for _ in range(3):
+        for start in (True, True, False):
+            call(start)
+    assert failed(alone)["count"] == 6 and len(told(comms)) == 1
+
+    write_config(switches.format("false"))
+    call(False)
+    assert failed(alone) is None

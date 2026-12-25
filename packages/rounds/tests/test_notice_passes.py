@@ -4,6 +4,7 @@ code, and the look for a lander that is gone."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -338,7 +339,8 @@ def test_one_project_s_fault_stops_no_other_and_all_failing_is_the_step_s(
 
 
 def test_a_lander_process_seen_running_is_read_from_its_lock_file(queued, monkeypatch):
-    """`lander.seen_running` as it is, with a live process named `land` and one gone."""
+    """`lander.seen_running` as it is: a live process named `land`, one gone, and a pid
+    that another program has taken over since."""
     monkeypatch.setattr(lander, "seen_running", REAL_SEEN_RUNNING)
     comms = Owned("owner-a")
     join()
@@ -359,6 +361,8 @@ def test_a_lander_process_seen_running_is_read_from_its_lock_file(queued, monkey
         holder.communicate("", timeout=PROC_WAIT_S)
     assert lander.seen_running(REPO) is False
     look(comms)
+    path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    assert lander.seen_running(REPO) is False
     look(comms)
     assert len(told(comms, pass_record.FAILS_KEY)) == 1 and queued.reads == [REPO, REPO]
 
