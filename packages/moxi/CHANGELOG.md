@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi.place.Item` takes `form="copy"`: that one item is copied, a folder or a file, on
+  every system, whatever `skills.form` says. An item without it is placed as before.
 - `moxi.harnesses.config_dir`, new: the folder a harness reads your own files from, such as
   skills, agents and rules. For OpenCode, Muse and Antigravity that is not the harness's
   own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness

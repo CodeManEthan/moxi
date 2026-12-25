@@ -408,7 +408,8 @@ behalf, and `moxi uninstall` removes what it wrote:
   lists. `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
-  `skills.harnesses` and `harnesses` choose the agents and folders.
+  `skills.harnesses` and `harnesses` choose the agents and folders. A module can have one
+  item copied on every system, with `form="copy"` on its `moxi.place.Item`.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   On Windows a task runs with your user and system PATH, read at each start. On Linux and
