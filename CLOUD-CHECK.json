@@ -1,0 +1,30 @@
+{
+  "tip": "19017b52a314caea4890781a5a88b0286b78a2bc",
+  "base": "8a1ca8394c458ad8c4f3fb725843849fbeec2a4b",
+  "command": "uv run --locked moxi-dev check --base \"8a1ca8394c458ad8c4f3fb725843849fbeec2a4b\" (as checker, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800, timeout -s INT -k 30 3600)",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "usage": "passed",
+    "launcher": "failed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_replay.py::test_a_resume_into_a_slot_starts_a_chain_of_its_own",
+    "packages/ui/tests/test_testing_first_load.py::test_a_sign_in_refused_on_the_shell_s_document_reloads_it_where_it_stands"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 55,
+    "usage": 3,
+    "ui": 24,
+    "launcher": 1
+  },
+  "duration_s": 3266,
+  "notes": "Static steps all pass. launcher's suite stopped at ~42% (5874 of 13729 tests ran, 352 s) with no pytest summary and no bound message (xdist workers: 'OSError: cannot send (already closed?)' at sessionfinish), so the rest of launcher never ran; its one failure (and ui's one browser failure) passed alone on rerun. git 2.43.0 (PPA blocked); browsers ran via preinstalled chromium-1243 linked as 1248.",
+  "failure_text": {
+    "packages/launcher/tests/test_replay.py::test_a_resume_into_a_slot_starts_a_chain_of_its_own": "                if session_id:\n                    holders = [r[0] for r in conn.execute(\n                        \"SELECT request_id FROM session_ids WHERE session_id = ?\",\n                        (session_id,))]\n                    if holders and not (resume_of is not None and resume_of in holders):\n                        raise SessionTaken(session_id, holders[0])\n                    if resume_of is not None:\n                        for holder in holders:\n                            held = get(conn, holder)\n                            how = _running(held, parse_time(at), starting_s or 0.0)\n                            if how is not None:\n>                               raise SessionLive(session_id, held, how)\nE                               moxi_launcher.store.SessionLive: session 5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f: launch r1 runs it\n\nsrc/moxi_launcher/store.py:1221: SessionLive",
+    "packages/ui/tests/test_testing_first_load.py::test_a_sign_in_refused_on_the_shell_s_document_reloads_it_where_it_stands": "        parsed_st = _attach_api_call_information(\n            getattr(task, \"__pw_stack__\", None) or _capture_stack_trace(),\n            is_internal,\n            title,\n        )\n        self._api_zone.set(parsed_st)\n        try:\n            return await cb()\n        except Exception as error:\n>           raise rewrite_error(error, f\"{parsed_st['apiName']}: {error}\") from None\nE           playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 3000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page\")\n\n../../.moxi-dev/env-3.12/lib/python3.12/site-packages/playwright/_impl/_connection.py:636: TimeoutError"
+  }
+}
