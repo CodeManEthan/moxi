@@ -76,7 +76,7 @@ def test_setup_and_teardown_on_a_fresh_env_with_no_harness_roots(spawned,
     assert code == 0
     for name in ("Claude Code", "Codex", "OpenCode", "Pi"):
         assert f"memory: {name}: no sessions found" in said
-    assert not any(name in said.lower() for name in ("grok", "muse", "antigravity"))
+    assert not any(name in said.lower() for name in ("grok", "muse", "antigravity", "copilot"))
     assert "not started through turns" not in said
     assert "auto memory" not in said            # no Claude Code here: nothing to turn off
     assert f"start the first full ingest with: {setup.INGEST_LINE}" in said
@@ -137,8 +137,8 @@ def test_root_lines_name_harnesses_from_the_core_table():
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    harnesses = set(settings.read()["harnesses"]) - {"grok", "muse", "antigravity"}
-    # with no store here of those three
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "muse", "antigravity", "copilot"}
+    # with no store here of those four
     items = api.retention()
     for item in items:
         for line in item.lines:

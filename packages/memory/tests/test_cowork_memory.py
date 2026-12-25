@@ -145,11 +145,11 @@ def test_two_subagents_of_one_audit_log_keep_separate_keys_and_cursors(cowork_en
 
     key_a = f"{audit_path}#{call_a}"
     key_b = f"{audit_path}#{call_b}"
-    assert ingest._claude_subagent("claude", key_a)
-    assert ingest._claude_subagent("claude", key_b)
-    assert not ingest._claude_subagent("claude", str(audit_path))
+    assert ingest._is_subagent_key("claude", key_a)
+    assert ingest._is_subagent_key("claude", key_b)
+    assert not ingest._is_subagent_key("claude", str(audit_path))
     assert ingest._lookup("claude", str(cowork_env["cowork"]), key_a) == SID_CW_AUDIT
-    assert not ingest._gone(key_a)
+    assert not ingest._gone("claude", key_a)
 
     with index.open_read() as reader:
         source_keys = {r[0] for r in reader.conn.execute(
@@ -164,7 +164,7 @@ def test_two_subagents_of_one_audit_log_keep_separate_keys_and_cursors(cowork_en
 
     # Removing audit.jsonl marks the subagent key gone
     audit_path.unlink()
-    assert ingest._gone(key_a)
+    assert ingest._gone("claude", key_a)
 
 
 def test_failed_cowork_read_retries_by_session_of_and_keeps_since(cowork_env, monkeypatch):
