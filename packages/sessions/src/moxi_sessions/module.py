@@ -36,7 +36,8 @@ session), the verb
 sessions' own upload store, a setup that prints how long each harness keeps its
 transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
 sessions and shows one session's last turns, and a block other pages may place for that
-view. With the `secrets` extra, `moxi sessions read` redacts what it prints. With the
+view. With the `secrets` extra, `moxi sessions read` redacts what it prints, and a
+session's description is redacted before it is kept and as it is read. With the
 `turns` extra, turns enforces sessions' transcript-read guard, off until the install's
 question or its switch turns it on. With the `projects` extra and the `ui` one, the page
 server folds the sessions into projects, and the `project-facts` component reports them
@@ -62,7 +63,8 @@ OPTIONAL = {
           "window block other pages place.",
     "secrets": "Redaction for `moxi sessions read`: each message and tool call line passes "
                "through secrets' credentials and broad sets before it is printed. Without "
-               "it the read prints as written and says so.",
+               "it the read prints as written and says so. A session's description passes "
+               "through the same sets before it is kept and each time it is given.",
     "turns": "The transcript-read guard: turns refuses an agent's Read, Grep, Glob or shell "
              "read of a harness transcript and points it to `moxi sessions read`, once "
              "guard.transcript_read is on.",
@@ -108,8 +110,13 @@ SEGMENT = None
 # the stop that holds every pull until a person ends it (moxi_sessions.cloudstop). Its
 # doctor rows check each harness's root, report retention, those stores and the uploads,
 # say whether the transcript-read guard is on and enforced, and check the cloud pulls.
+# The descriptions other modules save, one line per session (moxi_sessions.descriptions),
+# are kept too, since no transcript holds them; the core's doctor checks that store.
 ANNOUNCES = 1
 STORES = {
+    "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
     "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                     "private": True, "retention": "8M", "rebuildable": False,
                     "lazy": True},

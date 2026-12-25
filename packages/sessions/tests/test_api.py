@@ -40,6 +40,9 @@ def test_the_announcement_offers_interfaces_2_to_22():
 def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.ANNOUNCES == 1
     assert module.STORES == {
+        "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
+                         "private": True, "retention": "keep", "rebuildable": False,
+                         "lazy": True},
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
                         "lazy": True},
