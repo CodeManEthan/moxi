@@ -94,7 +94,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags` |
+| `moxi rounds rule ROUND --text TEXT [--said SAID unless PTR is comms:<digits>] [--build-kind KIND] --record PTR [--reason TEXT] [--stages B<n>[,...]] [--tags LIST]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all, and `--tags` its tags (see Tags); every form of `rule` takes `--tags`. `--build-kind` is needed while the round has a stage not yet commissioned and no kind (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND --standing --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--scope SPEC] [--tags LIST]`, `rule PROJECT --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR [--scope SPEC] [--tags LIST]` | record a standing ruling in the project's register, as `S<n>` |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT [--said SAID unless PTR is comms:<digits>] \| --chose K) --record PTR` | answer a question; the question's asker is told, when it is a comms name other than yours |
 | `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> --answered-by REF` | close a question an earlier ruling answers, REF being `C<n>` or `S<n>` of the same round or project, or `<project>/<slug>:C<n>` (see Closing a question an earlier ruling answers) |
@@ -108,7 +108,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-precheck:B<n> --record PTR` | let one stage's check run without the pre-check's gate (see The pre-check, under Config); the check's record names the ruling's pointer. Taken back, the gate applies again |
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
-| `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds) |
+| `moxi rounds rule ROUND ... --build-kind KIND --record PTR` | record the kind of build the round's work is, on a plain ruling or an answer to a question; a kind whose level asks puts the operator its question, and hurry words in the ruling's words (`--said`, the ask included, or `--text`) put a question whether the work goes first (see Urgency levels and kinds). A plain ruling needs it while the round has a stage not yet commissioned and no kind; an answer never does |
 | `moxi rounds rule ROUND kind:KIND --record PTR` | open a configured kind that declares `needs_ruling` to the round's builds, so `mark --kind KIND` may give it; `revoke:` takes it back (see Urgency levels and kinds) |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
 | `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT [--said SAID unless PTR is comms:<digits>]]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
@@ -2099,6 +2099,17 @@ answers Q1: Should search read archived notes too?
 Words copied from a comms message print as `said: ...`. Words whoever recorded the ruling
 typed with `--said` print as `said (typed): ...`, so a reader can tell the two apart. A
 ruling recorded before `said_from` was kept prints `said: ...`, as it always did.
+
+In a round with a kind and a stage not yet commissioned, a plain ruling, a correction of
+one and an answer end their block with the level the round's work goes in at, so the
+operator can name another in a word (see Urgency levels and kinds):
+
+```text
+Recorded as C2: Search reads the live notes only
+said (typed): "Live ones only, as before"
+tags: none
+goes in at: normal (kind work, the round's kind); say another level to change it
+```
 
 The same lines go under a ruling wherever rounds prints one: `show` (and `show --json`,
 as `said`, `said_from` and `answers`, the question's or decision's `id`, `text`, the key
@@ -5779,6 +5790,52 @@ later ruling with no `--build-kind` is not checked. `rule` prints `ROUND's work:
 KIND (given by C<n>), level LEVEL`, with `agreed by` the ruling that agreed to it, and
 the questions put or named.
 
+**A kind owed.** While a round has a stage not yet commissioned (one built here with no
+build open or finished: never commissioned, its build dropped, on hold or waiting) and no
+ruling that names a kind stands, `moxi rounds rule` refuses a plain ruling of the round
+that gives no `--build-kind`, with nothing written and exit 3, listing the kinds
+configured in the config's order, each with its level and doc, and the command:
+
+```text
+moxi rounds rule: refused, with nothing written:
+  - alpha/search has stages not yet commissioned and no kind for its work; the kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ..., backlog (parked): backlog and design-only work; it never builds until released
+    run: moxi rounds rule alpha/search --text TEXT [--said SAID unless PTR is comms:<digits>] --build-kind KIND --record PTR
+```
+
+The other commands the same refusal prints, for a missing pointer or a stage the round
+doesn't have, carry `--build-kind KIND` too. Never refused for want of a kind: an answer
+to a question (`--text`, `--chose` or `--answered-by`); a correction with `--supersedes`;
+a ruling of an item (`revoke:`, `park:`, `narrow:`, `withdraw:`, a skip, `flow:`,
+`credit:`, `unstage:`, `unafter:`, `kind:`, a decision, a switch); a standing ruling; a
+round with no stage declared, or whose stages each have an open or finished build, left
+the plan or stand for a child round; and a round that has ended, which refuses a new
+ruling as it always has. Once a kind stands no ruling needs the flag, even when the kind
+is no longer configured; taking back the ruling that gave it leaves the round owing one
+again. Only the command line refuses: a call of `ruling.rule`, the page and the connector
+record what they always did, and the page's and the connector's message to the lead puts
+`--build-kind KIND` in the command for a plain ruling and lists the kinds.
+
+While a round has a kind and a stage not yet commissioned, a plain ruling, a correction
+of one and an answer to a question print, last in their block, the level the round's work
+goes in at, as a commission with the round's kind takes it, read from the log once the
+ruling is written:
+
+```text
+goes in at: normal (kind work, the round's kind); say another level to change it
+goes in at: priority, and critical once Q1 is answered yes (kind red-main, the round's kind); say another level to change it
+goes in at: critical, once Q1 is answered yes (kind lander, the round's kind); say another level to change it
+goes in at: no level (kind old, the round's kind, or its level is no longer configured); give a kind with --build-kind KIND
+```
+
+The second is a level that asks with no yes on record: what its `unanswered` gives until
+then (`below`: the level `below` gives), and the level itself once its question is
+answered yes. `target-red` adds `or while its target reads red` after `yes` for a kind
+that needs its target red, `reason` adds `or when its commission gives a reason`, and
+`wait` gives the third. With no question about that level open, `once it has a yes`
+stands in place of `once Q1 is answered yes`. After a no, or an answer to a hurry
+question, the line gives the level answered; an open hurry question changes nothing
+until it is answered.
+
 **A kind at commission.** `moxi rounds commission ROUND B<n> --builder NAME --kind KIND
 [--rank N] [--unblocks REF] [--reason TEXT]` gives the build its kind when it is made.
 `--rank`, `--unblocks` and `--reason` go only with `--kind`, and are refused before
@@ -6193,7 +6250,11 @@ Who records each answer:
   says that TEXT names the item, that the item stays open until it is accepted or
   rejected, answered, or marked done, and that a plain ruling applies to every stage
   unless `--stages LIST` narrows it, so in a round with a design it holds up commissions
-  until a fold cites it. Words on an item of a round that has ended get no command, and
+  until a fold cites it. In a round that has a stage not yet commissioned and no kind,
+  the command is `moxi rounds rule ROUND --text TEXT --said SAID --build-kind KIND
+  --record page:rounds/<act id>@<time>`, and a line under it says what KIND is and lists
+  the kinds; the way out from a correction of a taking back of a plain ruling names
+  `--build-kind KIND` the same way. Words on an item of a round that has ended get no command, and
   the message and the receipt say that such a round takes no new ruling. For a
   correction, the message quotes the words and gives the command that records the
   agent's wording of them at the page's own act, `moxi rounds rule ROUND [ITEM] --text TEXT --said
@@ -6454,7 +6515,9 @@ message says that the words came through the connector, whose sign-in shows that
 user's app was connected and not who was speaking, and that the Claude app wrote them
 down. The user's words on an item that is not a question go the same way, with the
 command for a plain ruling that `TEXT` makes name the item, `--text TEXT --said SAID
---record page:connector/<act>@<time>`, and the item stays open; a correction of a
+--record page:connector/<act>@<time>` (`--text TEXT --said SAID --build-kind KIND
+--record ...`, with the kinds listed, in a round that has a stage not yet commissioned
+and no kind), and the item stays open; a correction of a
 ruling no second ruling replaces, and words on an item of an ended round, get no command
 but the reason, as on the page. For a correction and for the user's words on any item,
 the quote above the command, the one SAID stands for, is `said`; a `words` that differs from it is shown

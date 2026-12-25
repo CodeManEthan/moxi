@@ -497,3 +497,75 @@ def test_declare_refusals_carry_kind_and_the_kinds_sentence(repo, declare, round
         f"moxi rounds commission {ROUND} --repo KEY --branch NAME --builder NAME --kind "
         f"KIND, or name a stage of the plan: moxi rounds commission {ROUND} B<n> "
         f"--builder NAME --kind KIND; {told.kinds}")
+
+
+# -- the level a ruling says the round's work goes in at, against the commission's --------
+
+def goes_in(line: str) -> str:
+    """The level a ruling's `goes in at` line names first: what a commission gives now."""
+    assert line.startswith("goes in at: ") and line.endswith(
+        "the round's kind); say another level to change it")
+    return line.removeprefix("goes in at: ").split(" ")[0].rstrip(",")
+
+
+def test_a_kind_that_does_not_ask_goes_in_at_the_level_the_line_says(
+        repo, declare, round_log):
+    declare(round_log)
+    line = give_kind("work").goes_in_at
+    assert line == "goes in at: normal (kind work, the round's kind); say another level to change it"
+    commission(kind="work")
+    assert made(round_log)[0]["level"] == goes_in(line) == "normal"
+
+
+@pytest.mark.parametrize("chose, line", [
+    (None, "priority, and critical once Q1 is answered yes"),
+    ("a", "critical"), ("b", "priority")])
+def test_a_kind_that_asks_goes_in_where_the_line_says_before_and_after_the_answer(
+        repo, declare, round_log, chose, line):
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    declare(round_log)
+    given = give_kind("red-main")
+    if chose is not None:
+        given = ruling.rule(ROUND, item="Q1", chose=chose, record="comms:9", by="operator")
+    assert given.goes_in_at == (f"goes in at: {line} (kind red-main, the round's kind); say "
+                                "another level to change it")
+    commission(kind="red-main")
+    assert made(round_log)[0]["level"] == goes_in(given.goes_in_at)
+
+
+@pytest.mark.parametrize("unanswered, kind, reason, also, level", [
+    ("below", "lander", None, "", "priority"),
+    # Under target-red the line says both: the kind that needs its target red takes
+    # critical at once with the target red, the one that does not takes priority.
+    ("target-red", "red-main", None, " or while its target reads red", "critical"),
+    ("target-red", "lander", None, "", "priority"),
+    # Under reason, a commission with a reason takes critical at once.
+    ("reason", "lander", None, " or when its commission gives a reason", "priority"),
+    ("reason", "lander", "a red fix", " or when its commission gives a reason", "critical"),
+])
+def test_each_unanswered_value_reads_in_the_line_as_the_commission_places_it(
+        repo, declare, round_log, configure, unanswered, kind, reason, also, level):
+    configure(LEVELS.format(unanswered=unanswered))
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    declare(round_log)
+    line = give_kind(kind).goes_in_at
+    assert line == (f"goes in at: priority, and critical once Q1 is answered yes{also} "
+                    f"(kind {kind}, the round's kind); say another level to change it")
+    commission(kind=kind, reason=reason)
+    assert made(round_log)[0]["level"] == level
+    # The line names what a commission takes now, and with a case it can't read, the
+    # level that case gives at once.
+    assert level in ({goes_in(line), "critical"} if also else {goes_in(line)})
+
+
+def test_under_wait_the_line_says_the_level_waits_and_the_commission_is_refused(
+        repo, declare, round_log, configure):
+    configure(LEVELS.format(unanswered="wait"))
+    declare(round_log)
+    line = give_kind("lander").goes_in_at
+    assert line == ("goes in at: critical, once Q1 is answered yes (kind lander, the "
+                    "round's kind); say another level to change it")
+    assert refused(kind="lander")[0].endswith("to Q1, so nothing is commissioned yet")
+    yes = ruling.rule(ROUND, item="Q1", chose="a", record="comms:9", by="operator")
+    commission(kind="lander")
+    assert made(round_log)[0]["level"] == goes_in(yes.goes_in_at) == "critical"

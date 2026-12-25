@@ -43,14 +43,23 @@ of those that is batched and doesn't ask.
 Its `about` names the level each key gives, so the answer is read from the question's
 own record and never from the config as it is later. Choosing a level that asks is the
 operator's yes to it (`agreed`). One hurry question for a round while it is open.
+
+**A kind owed.** A round that has not ended and whose plan holds a stage built here with
+no build open or finished (`has_uncommissioned`: never commissioned, or its build dropped)
+owes a kind while no ruling that names one stands (`owes_kind`), whether or not that kind
+is still configured; the command line refuses it a plain ruling that gives none. The line
+a ruling prints of the round's work (`goes_in_at`) says the level a commission with the
+round's kind gives: the level `round_kind` gives; for a level that asks with no yes on
+record, what its `unanswered` gives until then and the level itself once its question is
+answered yes; and that the kind, or its level, is no longer configured.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import (builds, checking, kind_guards, levels, log, pointers, questions, queue_file,
-               queue_log, widening, write)
+from . import (builds, checking, ending, kind_guards, levels, log, pointers, questions,
+               queue_file, queue_log, stages, widening, write)
 from . import state as states
 from .corrections import stands
 
@@ -351,6 +360,60 @@ def round_kind(state: states.State, *, configured: tuple[levels.Level, ...],
                      asked=asked)
 
 
+def kind_ruling(state: states.State) -> states.Ruling | None:
+    """The newest ruling of the round that names a kind for its work and stands, whether
+    or not that kind is still configured; None when none does."""
+    return next((ruling for ruling in reversed(state.rulings)
+                 if ruling.build_kind and stands(ruling)), None)
+
+
+def has_uncommissioned(state: states.State) -> bool:
+    """Whether the round has not ended and its plan holds a stage built here (not one
+    that stands for a child round) with no build that is open or finished: one never
+    commissioned, or whose build was dropped, on hold or waiting or not."""
+    if ending.how(state) is not None:
+        return False
+    return any(stage.round is None and stages.build_of(state, stage.id) is None
+               for stage in stages.in_plan(state))
+
+
+def owes_kind(state: states.State) -> bool:
+    """Whether a plain ruling of the round must name the kind of its work: it has a
+    stage not yet commissioned (`has_uncommissioned`) and no ruling that names a kind
+    stands (`kind_ruling`). Reads the log alone, no settings."""
+    return has_uncommissioned(state) and kind_ruling(state) is None
+
+
+def goes_in_at(state: states.State, *, configured: tuple[levels.Level, ...],
+               kinds: dict[str, kind_guards.Kind]) -> str | None:
+    """The line that says the level a commission with the round's kind gives its build
+    (`kind_placed`), for the operator to correct in a word; None when the round has no
+    kind. For a level that asks with no yes on record it says both what the build takes
+    until then, as the level's `unanswered` declares it, and what it takes once its
+    question (`open_question`) is answered yes; and that the kind, or its level, is no
+    longer configured when it is not."""
+    given = round_kind(state, configured=configured, kinds=kinds)
+    if given is None:
+        return None
+    if given.level is None:
+        return (f"goes in at: no level (kind {given.kind}, the round's kind, or its level "
+                "is no longer configured); give a kind with --build-kind KIND")
+    level = next(one for one in configured if one.name == given.level)
+    whose = f"(kind {given.kind}, the round's kind); say another level to change it"
+    if not level.asks or given.agreed is not None:
+        return f"goes in at: {level.name} {whose}"
+    waiting = open_question(state, level.name)
+    yes = "it has a yes" if waiting is None else f"{waiting.id} is answered yes"
+    how = level.unanswered or BELOW
+    if how == WAIT:
+        return f"goes in at: {level.name}, once {yes} {whose}"
+    also = (" or while its target reads red"
+            if how == TARGET_RED and kinds[given.kind].needs_target_red
+            else " or when its commission gives a reason" if how == REASON else "")
+    return (f"goes in at: {levels.below(configured).name}, and {level.name} once "
+            f"{yes}{also} {whose}")
+
+
 def origin_of(build: builds.Build, stage: str) -> str:
     """The origin of a question a mark puts with no pointer: the stage, at the newest
     commit the build's records hold, else its base."""
@@ -528,15 +591,19 @@ __all__ = [
     "answer_about",
     "answered",
     "as_set",
+    "goes_in_at",
+    "has_uncommissioned",
     "hurry_entry",
     "hurry_levels",
     "is_hurry_question",
     "is_level_question",
     "kind_placed",
+    "kind_ruling",
     "move_waiting",
     "open_hurry",
     "open_question",
     "origin_of",
+    "owes_kind",
     "placed",
     "question_entry",
     "round_asks",
