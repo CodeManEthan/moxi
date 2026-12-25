@@ -40,6 +40,10 @@
 // each drawing itself at the column's full width. Rows draw no line there: they stay
 // placed and hidden, and reach the page only through the count line. Sections report and
 // take facts as rows do. The phone, and a desk without a `tools` component, keep the rows.
+//
+// Each draw, in either layout, hands every row's and section's last report to the shell's
+// needs list (`SENDERS_EVENT`), which the right side panel reads too, and the count line
+// draws the count the list gives back.
 
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
@@ -47,8 +51,8 @@ import { repeat } from "lit/directives/repeat.js";
 import { components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
 
 import "./home-count.ts";
-import { countOf, failingAt } from "./home-count-model.ts";
-import type { Sender } from "./home-count-model.ts";
+import { countOf, failingAt, SENDERS_EVENT } from "./home-count-model.ts";
+import type { Count, Handed } from "./home-count-model.ts";
 import { anyNeeds, HALF_DESK_PX, handedFacts, inOrder, readFacts, readReport, readSide, rowMode, rowOpen, shownRows,
          SIDE_FROM_PX, sideMargin } from "./home-model.ts";
 import type { About, HandedFact, KeyedFact, RowReport } from "./home-model.ts";
@@ -80,6 +84,8 @@ interface Row extends HomeSeat {
   clicked: boolean;
   /** Its script did not load. */
   failed: boolean;
+  /** It has reported since Home placed it. */
+  heard: boolean;
 }
 
 /** One facts component on Home. */
@@ -276,7 +282,7 @@ export class UiHome extends LitElement {
       const host = document.createElement("div");
       host.className = item.as === "row" ? "seat" : "part";
       host.hidden = item.as === "row";
-      const row: Row = { ...item, key, url, host, report: null, clicked: false, failed: false };
+      const row: Row = { ...item, key, url, host, report: null, clicked: false, failed: false, heard: false };
       host.addEventListener(REPORT, (event) => {
         event.stopPropagation();
         this.#heard(row, (event as CustomEvent).detail);
@@ -352,6 +358,7 @@ export class UiHome extends LitElement {
 
   #heard(row: Row, detail: unknown): void {
     row.report = readReport(detail);
+    row.heard = true;
     this.#handFacts();
     // A component that holds itself open, or no longer opens, is closed once it lets go.
     // On the desk one whose failing words are gone is closed too: it never opens unasked.
@@ -419,7 +426,8 @@ export class UiHome extends LitElement {
     const desk = this.#isDesk();
     this.toggleAttribute("desk", desk);
     this.#margin();
-    if (desk) return this.#desk();
+    const count = this.#count();
+    if (desk) return this.#desk(count);
     const rows = this.rows.filter((row) => row.as === "row");
     const shown = shownRows(rows);
     const phone = gateway();
@@ -436,20 +444,28 @@ export class UiHome extends LitElement {
   }
 
   /** What the count line reads: every row and section, and every refused one. */
-  #senders(): Sender[] {
+  #senders(): Handed[] {
     const page = (module: string): string | null => (components(module).some((comp) => comp.name === "page")
       ? `/m/${module}/${module === "ui" ? "modules" : ""}` : null);
     return [
       ...this.rows.map((row) => ({ key: row.key, title: row.title, order: row.order, page: page(row.module),
                                    tools: row.as === "tools", section: row.as !== "row", failed: row.failed,
-                                   report: row.report })),
+                                   report: row.report, heard: row.heard || row.failed })),
       ...this.#refused.map((item) => ({ key: item.key, title: item.title, order: Infinity, page: null, tools: false, section: false,
-                                        failed: true, report: null })),
+                                        failed: true, report: null, heard: true })),
     ];
   }
 
-  #desk() {
-    const count = countOf(this.#senders());
+  /** Hands the senders to the shell's needs list, which the right panel reads too, and
+   * takes back the count it works out; without a shell, works it out here. */
+  #count(): Count {
+    const senders = this.#senders();
+    const detail: { senders: Handed[]; count: Count | null } = { senders, count: null };
+    dispatchEvent(new CustomEvent(SENDERS_EVENT, { detail }));
+    return detail.count ?? countOf(senders);
+  }
+
+  #desk(count: Count) {
     const opened = this.rows.find((row) => row.clicked && count.failing.some((fail) => fail.key === row.key && fail.opens));
     const failing = (event: Event): void => {
       const row = this.rows.find((one) => one.key === (event as CustomEvent).detail?.key);

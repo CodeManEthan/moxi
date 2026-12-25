@@ -62,7 +62,7 @@ def _windows() -> bool:
 
 
 class Keeper:
-    """One run's copies and the placer's moves it matched, in `kept`."""
+    """One run's copies and the moves the placer told the run of, in `kept`."""
 
     def __init__(self) -> None:
         self.kept: list[dict] = []

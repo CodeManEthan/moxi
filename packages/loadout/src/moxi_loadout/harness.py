@@ -174,27 +174,25 @@ class Refused(harnessfile.Refused):
     """A harness file loadout can't use as it is: one line naming it and why."""
 
 
-# What loadout does about a file the core's `Doc` refuses, after the core's line.
-_NOT_PLAIN = "; loadout leaves it, so its entries for this harness are not written"
-_NOT_OBJECT = "; loadout leaves it"
+# What loadout does about a file the core's `Doc` refuses, after the core's line, by the
+# refusal's cause.
+_LEFT = {
+    harnessfile.NOT_JSON:
+        "; loadout leaves it, so its entries for this harness are not written",
+    harnessfile.NOT_OBJECT: "; loadout leaves it",
+}
 
 
 class Doc(harnessfile.Doc):
     """One harness file as read: `raw` (None when missing), and `data` (a dict for JSON,
     a str for text) that the writers change in place. A refusal is loadout's `Refused`,
-    its line saying what loadout does about the file."""
+    its line saying what loadout does about the file and its `cause` the core's."""
 
     def __init__(self, path: Path, kind: str):
         try:
             super().__init__(path, kind)
         except harnessfile.Refused as exc:
-            line = str(exc)
-            where = Path(path)
-            if line.startswith(f"{where} is not plain JSON ("):
-                line += _NOT_PLAIN
-            elif line == f"{where} is not a JSON object":
-                line += _NOT_OBJECT
-            raise Refused(line) from None
+            raise Refused(f"{exc}{_LEFT.get(exc.cause, '')}", cause=exc.cause) from None
 
 
 def write(doc: Doc, harness: str, keep: int, *, remove_empty: bool = False,
@@ -203,11 +201,9 @@ def write(doc: Doc, harness: str, keep: int, *, remove_empty: bool = False,
     With `keep_copy`, `keep_copy(path, now)` is called first with the bytes just read
     again and checked; when it raises `OSError` nothing is written. Returns None when
     written, else the line saying why not."""
-    line = harnessfile.write(doc, _backups(harness), keep, remove_empty=remove_empty,
-                             keep_copy=keep_copy)
-    if line == f"{doc.path} changed since it was read":
-        return f"{doc.path} changed while planning; run install again"
-    return line
+    return harnessfile.write(
+        doc, _backups(harness), keep, remove_empty=remove_empty, keep_copy=keep_copy,
+        changed_line=f"{doc.path} changed while planning; run install again")
 
 
 def backup(path: Path, harness: str, data: bytes, keep: int) -> Path:
