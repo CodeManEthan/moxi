@@ -1,11 +1,13 @@
 """A loop's record of its failed passes: one JSON file per loop in rounds' state directory.
 
-A loop that runs a pass every so often (the lander of a repo, `lander_loop`) keeps here
-how many of its passes failed in a row, at which step the newest failed, since when, its
-last words, whether that was told and to whom, and whether a pass is under way. The file
-is `passes/<loop>.json` in rounds' state directory (`path`). It is rebuildable: a file
-that is lost or can't be read starts the count at 0. It is not in a queue file, since a
-queue file that can't be read or written is itself one of the faults it counts.
+A loop that runs a pass every so often (the lander of a repo, `lander_loop`; the round
+notice timer, `NOTICES_LOOP`; the timer's look for a repo's lander, `look_loop`) keeps
+here how many of its passes failed in a row, at which step the newest failed, since
+when, its last words, whether that was told and to whom, and whether a pass is under
+way. The file is `passes/<loop>.json` in rounds' state directory (`path`). It is
+rebuildable: a file that is lost or can't be read starts the count at 0. It is not in a
+queue file, since a queue file that can't be read or written is itself one of the faults
+it counts.
 
 **A pass** is marked as begun (`begin`) before its first step and ended (`end`) with the
 steps it got through and the step it failed at, if any. A pass that never ended (the
@@ -19,9 +21,10 @@ never ended is counted at `ENDED_STEP`; the pass itself is what failed, so a lat
 that gets through the step pass ends that streak. When the loop has nothing left to
 do, `clear` empties the record.
 
-**Telling** (`Telling`). At the `TELL_AT`th failed pass in a row the agent in charge is
-told once: comms' queue owner with the names the loop names beside it (`Telling.named`:
-the project's director for the lander), or, with none of these set, the leads of the
+**Telling** (`Telling`). At the `TELL_AT`th failed pass in a row (the loop's own
+`Telling.tell_at` where it gives one) the agent in charge is told once: comms' queue
+owner with the names the loop names beside it (`Telling.named`: the project's director
+for the lander), or, with none of these set, the leads of the
 work that waits in the loop (`Telling.leads`), each once. The names it was told to are
 kept, and the end of the streak is told to the same ones: that the failed step went
 through again, or, from `clear`, that nothing waits any more and the fault wasn't seen to
@@ -30,6 +33,12 @@ sends go through comms' shared teller under the keys `("loop-fails", <loop>, <si
 and `("loop-runs", <loop>, <since>)`; a tell that raises isn't marked told, so the next
 pass tells it, and each pass asks comms to try again a send it still holds (`owed`).
 Without comms nothing is sent: the doctor and the loop's own log show the count.
+
+A loop may bring its own words and its own count (`Telling.fails_text`, `runs_text`,
+`cleared_text`, `tell_at`): the round notice timer (`notice_timer`, the loop `notices`)
+tries again at each of its passes, every 15 minutes, and its look for a lander that is
+gone counts passes that found builds waiting with no lander, told at the second. A
+loop that brings none gets the lander's words and `TELL_AT`.
 
 A pass may ask for more (`end`'s `also`, `at_once`): names told beside those of the
 loop (the leads of the builds whose merge failed, for the lander), and a stop told at
@@ -40,6 +49,7 @@ waiting builds the lander tried a merge of), emptied when the streak ends.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -65,6 +75,8 @@ ENDED_WORDS = "a pass ended before it finished: its process was stopped or crash
 #: The first segments of the shared teller's keys of a stop and of its end.
 FAILS_KEY = "loop-fails"
 RUNS_KEY = "loop-runs"
+#: The loop name of the round notice timer's passes.
+NOTICES_LOOP = "notices"
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -72,6 +84,15 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 def lander_loop(repo: str) -> str:
     """The loop name of `repo`'s lander."""
     return f"lander-{repo}"
+
+
+def look_loop(repo: str) -> str:
+    """The loop name of the notice timer's look for `repo`'s lander: `lander.look-`,
+    the repo's name with what a file name can't hold replaced, and a digest of the
+    name as given, so that no project's name makes its record meet another's, a
+    lander's (`lander_loop`) or the timer's own (`NOTICES_LOOP`)."""
+    digest = hashlib.sha256(repo.encode("utf-8")).hexdigest()[:12]
+    return f"lander.look-{_UNSAFE.sub('_', repo)}.{digest}"
 
 
 def path(loop: str, env=None) -> Path:
@@ -173,7 +194,11 @@ class Telling:
     proj-a"), `fix` is what to look at; `named()` gives the names the loop tells beside
     the queue owner (the director), `leads()` the leads of the work that waits in the
     loop, asked only when neither the owner nor `named()` gives a name; `comms` is
-    comms' API, None for none; `say` prints a line to the loop's log."""
+    comms' API, None for none; `say` prints a line to the loop's log. `tell_at` is the
+    failed passes in a row at which the stop is told; `fails_text`, `runs_text` and
+    `cleared_text`, each given the record before the streak's end forgets it, are the
+    loop's own words of the stop, of the failed step going through again, and of
+    `clear`; None gives the lander's."""
 
     what: str
     comms: Any | None
@@ -181,6 +206,10 @@ class Telling:
     leads: Callable[[], list[str]] = lambda: []
     fix: str = ""
     say: Callable[[str], None] = print
+    tell_at: int = TELL_AT
+    fails_text: Callable[[Record], str] | None = None
+    runs_text: Callable[[Record], str] | None = None
+    cleared_text: Callable[[Record], str] | None = None
 
     def owner(self) -> str:
         """comms' queue owner, empty when none is set or it can't be read."""
@@ -284,6 +313,8 @@ def _what(telling: Telling | None, record: Record) -> str:
 
 
 def _fails_text(record: Record, telling: Telling | None) -> str:
+    if telling is not None and telling.fails_text is not None:
+        return telling.fails_text(record)
     when = times.near(record.since) if record.since else "an unknown time"
     fix = f" {telling.fix}" if telling is not None and telling.fix else ""
     return (f"{_what(telling, record)}: {record.failed} passes in a row failed, since "
@@ -293,11 +324,15 @@ def _fails_text(record: Record, telling: Telling | None) -> str:
 
 
 def _runs_text(record: Record, telling: Telling | None) -> str:
+    if telling is not None and telling.runs_text is not None:
+        return telling.runs_text(record)
     return (f"{_what(telling, record)}: the step {record.step} went through again, after "
             f"{record.failed} failed passes in a row.")
 
 
 def _cleared_text(record: Record, telling: Telling | None) -> str:
+    if telling is not None and telling.cleared_text is not None:
+        return telling.cleared_text(record)
     return (f"{_what(telling, record)}: nothing waits any more, so its count of "
             f"{record.failed} failed passes (the newest at the step {record.step}) is "
             "cleared; the fault wasn't seen to go away.")
@@ -305,10 +340,11 @@ def _cleared_text(record: Record, telling: Telling | None) -> str:
 
 def _tell_stop(record: Record, telling: Telling | None, *,
                also: tuple[str, ...] | list[str] = (), at_once: bool = False) -> None:
-    """Tell the stop once, from the `TELL_AT`th failed pass on (from the first when
-    `at_once`), until a tell goes; `also` is told beside the loop's names."""
-    if (record.failed < TELL_AT and not at_once) or record.told is not None \
-            or telling is None:
+    """Tell the stop once, from the `Telling.tell_at`th failed pass on (`TELL_AT` for
+    the lander; from the first when `at_once`), until a tell goes; `also` is told beside
+    the loop's names."""
+    if telling is None or record.told is not None \
+            or (record.failed < telling.tell_at and not at_once):
         return
     if telling.comms is None:
         return
@@ -393,5 +429,5 @@ def _retry_owed(record: Record, telling: Telling | None, before: list[list[str]]
     record.owed = still
 
 
-__all__ = ["ENDED_STEP", "ENDED_WORDS", "FAILS_KEY", "RECORDS_DIR", "RUNS_KEY", "TELL_AT", "Record", "Telling", "begin", "clear", "end", "lander_loop",
-           "path", "read", "write"]
+__all__ = ["ENDED_STEP", "ENDED_WORDS", "FAILS_KEY", "NOTICES_LOOP", "RECORDS_DIR", "RUNS_KEY", "TELL_AT", "Record", "Telling", "begin", "clear", "end", "lander_loop",
+           "look_loop", "path", "read", "write"]

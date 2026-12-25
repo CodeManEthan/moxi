@@ -320,12 +320,13 @@ def _corrected(which):
 
 
 def _run_unchanged(command, text, said):
-    """Run a printed command as a lead does, with only TEXT and SAID filled in."""
+    """Run a printed command as a lead does, with only TEXT, SAID and KIND (as work)
+    filled in."""
     import shlex
     words = shlex.split(command)
     assert words[:2] == ["moxi", "rounds"]
-    return cli.main([text if one == pageacts.TEXT else said if one == pageacts.SAID else one
-                     for one in words[1:]])
+    filled = {pageacts.TEXT: text, pageacts.SAID: said, pageacts.KIND: "work"}
+    return cli.main([filled.get(one, one) for one in words[1:]])
 
 
 def _quoted(message, after):
@@ -735,12 +736,16 @@ def test_words_on_an_item_that_is_no_question_record_a_plain_ruling(kit, item): 
     [receipt] = result.structured["receipts"]
     pointer = receipt["record"]
     assert pointer.startswith("page:connector/") and pointer.endswith("@" + NOW)
+    # B2 is not commissioned yet and the round has no kind, so the command names one.
     assert receipt["command"] == (f"moxi rounds rule {ROUND} --text TEXT --said SAID "
-                                  f"--record {pointer}")
+                                  f"--build-kind KIND --record {pointer}")
     [message] = comms.to("atlas-lead")
     assert _commands(message) == [receipt["command"]]
     assert pageacts.THROUGH_CONNECTOR in message and "signed in" not in message
     assert f"TEXT names {item}" in message and pageacts.STAGES in message
+    assert ("KIND is the kind of build the round's work is, since the round has stages not "
+            "yet commissioned and no kind; leave --build-kind out once it has one. The "
+            "kinds are: red-main (critical): a fix to a red target, ") in message
     assert _run_unchanged(receipt["command"], f"{item}: retried three times.",
                           "retry it three times") == 0
     newest = [one for one in events() if one["type"] == "ruling.recorded"][-1]
@@ -770,6 +775,43 @@ def test_words_on_a_decision_take_the_same_choice_of_quote(kit, given, quote,  #
         assert _quoted(message, pageacts.WORDING) == wording
 
 
+def test_words_in_a_round_with_a_kind_keep_the_plain_form(kit):  # noqa: F811
+    ruling.rule(ROUND, text="The export is nightly.", said="nightly", record="comms:122",
+                by="atlas-lead", build_kind="work")
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{ROUND} B1.M1", "kind": "words",
+                             "said": "retry it three times"}])
+
+    [receipt] = result.structured["receipts"]
+    assert receipt["command"] == (f"moxi rounds rule {ROUND} --text TEXT --said SAID "
+                                  f"--record {receipt['record']}")
+    assert "KIND" not in comms.to("atlas-lead")[0]
+    assert _run_unchanged(receipt["command"], "B1.M1: retried three times.",
+                          "retry it three times") == 0
+
+
+def test_answers_through_the_connector_are_taken_in_a_round_that_owes_a_kind(kit):  # noqa: F811
+    from moxi_rounds import level_asks
+    from moxi_rounds import state as states
+
+    assert level_asks.owes_kind(states.fold(events()))
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    comms = Comms()
+
+    result = answer(comms, [{"item": f"{ROUND} Q1", "kind": "pick", "choice": "a",
+                             "said": "the first one"},
+                            {"item": f"{ROUND} Q2", "kind": "answered-by",
+                             "ruling": ruled.id, "said": "that ruling answers it"}])
+
+    picked, sent = result.structured["receipts"]
+    assert picked["state"] == "recorded" and sent["state"] == "sent"
+    assert _run_unchanged(sent["command"], "unused", "unused") == 0
+    assert [one.get("rules") for one in events() if one["type"] == "ruling.recorded"][-2:] == [
+        "Q1", "Q2"]
+
+
 def test_a_correction_of_a_taking_back_gives_the_pointer_and_no_command(kit):  # noqa: F811
     first = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
                         record="comms:123", by="atlas-lead")
@@ -783,10 +825,13 @@ def test_a_correction_of_a_taking_back_gives_the_pointer_and_no_command(kit):  #
     [receipt] = result.structured["receipts"]
     pointer = receipt["record"]
     assert "command" not in receipt and pointer.startswith("page:connector/")
-    assert "a taking back" in receipt["reason"] and f"--record {pointer}" in receipt["reason"]
+    assert "a taking back" in receipt["reason"]
+    assert f"--record {pointer} and --build-kind KIND" in receipt["reason"]
+    assert "the kinds are: red-main (critical)" in receipt["reason"]
     [message] = comms.to("atlas-lead")
     assert receipt["reason"] in message and _commands(message) == []
-    assert _run_unchanged(f"moxi rounds rule {ROUND} --text TEXT --said SAID --record {pointer}",
+    assert _run_unchanged(f"moxi rounds rule {ROUND} --text TEXT --said SAID --build-kind KIND "
+                          f"--record {pointer}",
                           "The export is a TSV file.", "keep it, as a TSV") == 0
 
 

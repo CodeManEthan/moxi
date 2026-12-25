@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import moxi.units
-from moxi.units import (Acted, Applied, ArmedTimers, Definition, Program, UnitChange,
-                        UnitState, Wrapped)
+from moxi.units import (Acted, Applied, ArmedTimers, Definition, Program, PutBack,
+                        UnitChange, UnitState, Wrapped)
 
 from moxi_services import units as services_units
 
@@ -119,6 +119,13 @@ class FakeUnits:
     #: what `program` reads, by ref: the argv, or a problem's text. A ref with none set
     #: can't be read.
     programs: dict = field(default_factory=dict)
+    #: how `put_back` of (module, name) goes: `problem` (its text, after the copy),
+    #: `copy_fails` (nothing changed), `left` (files left, the program not back),
+    #: `restored` (the files it says it wrote, in place of the one it would), each as a
+    #: key of the dict given; with none set, the recorded program is back.
+    put_backs: dict = field(default_factory=dict)
+    #: the folders `put_back` was given its copies in, in order.
+    kept: list = field(default_factory=list)
     #: the foreign daemons a hold keeps, and the refs whose hold or release fails.
     held_refs: set = field(default_factory=set)
     hold_fails: set = field(default_factory=set)
@@ -352,6 +359,43 @@ class FakeUnits:
         if isinstance(found, str):
             return Program(ref, self.supervisor, problem=found)
         return Program(ref, self.supervisor, tuple(found))
+
+    def put_back(self, module, name, *, keep, runner=None):
+        """As the core's: the whole file copied into `keep` first (a drop-in on systemd,
+        the plist on launchd, the task's XML on Task Scheduler), then the recorded program
+        is what the unit starts. It never touches whether a unit runs."""
+        self.calls.append(("put_back", module, name))
+        record = self.records.get((module, name))
+        if self.supervisor is None:
+            return PutBack(module, name, None, problem=moxi.units.NO_SUPERVISOR)
+        if record is None:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"{module}/{name} has no complete unit write record")
+        how = self.put_backs.get((module, name), {})
+        keep = Path(keep)
+        self.kept.append(keep)
+        ref = self.ids(module, name, record.kind)[-1]
+        if self.supervisor == "systemd":
+            source = (Path.home() / ".config" / "systemd" / "user" / f"{ref}.d"
+                      / "override.conf")
+        elif self.supervisor == "launchd":
+            source = Path.home() / "Library" / "LaunchAgents" / f"{ref}.plist"
+        else:
+            source = Path.home() / "tasks" / f"{name}.xml"
+        if "copy_fails" in how:
+            return PutBack(module, name, self.supervisor,
+                           problem=f"could not copy {source} before changing it")
+        keep.mkdir(parents=True, exist_ok=True)
+        copy = keep / source.name
+        copy.write_text(f"the old {ref}\n")
+        if "left" in how:
+            return PutBack(module, name, self.supervisor, (copy,), (), tuple(how["left"]))
+        self.programs[ref] = tuple(record.program)
+        if self.supervisor != "systemd":
+            # The whole plist or task is written as recorded: its other edits go too.
+            self.definitions.pop(ref, None)
+        return PutBack(module, name, self.supervisor, (copy,),
+                       tuple(how.get("restored", (source,))), problem=how.get("problem"))
 
     def hold(self, ref, *, runner=None):
         self.calls.append(("hold", ref))

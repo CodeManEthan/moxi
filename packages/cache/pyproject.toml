@@ -1,6 +1,6 @@
 [project]
 name = "moxi-cache"
-version = "0.1.8"
+version = "0.1.9"
 description = "Know when a session's prompt cache goes cold, and act before it does."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,13 +19,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.14,<0.2", "moxi-sessions>=0.2.12,<0.3"]
+dependencies = ["moxi>=0.1.16,<0.2", "moxi-sessions>=0.2.13,<0.3"]
 
 [project.optional-dependencies]
 # The browser UI shell: with it, cache's panel and its chip show there.
-ui = ["moxi-ui>=0.2.9,<0.3"]
+ui = ["moxi-ui>=0.2.10,<0.3"]
 # turns: the watcher lists the sessions turns' hosts run, which claude agents does not.
-turns = ["moxi-turns>=0.2.11,<0.3"]
+turns = ["moxi-turns>=0.2.13,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

@@ -268,3 +268,24 @@ test("when turns' list can't be read, each launch with a session says so; withou
     assert.deepEqual([row.lead, row.leadMore, row.note, row.liveLines], [null, null, null, null], JSON.stringify(options));
   }
 });
+
+test("a running row's mark: idle where turns says its turn is closed, running while it is open or turns has none", () => {
+  const turnsRead = turnsUp([
+    session("k-a", { session_id: "s-a" }),
+    session("k-b", { session_id: "s-b", facts: facts({ turn_open: false }) }),
+  ]);
+  const [a, b, c] = rowsOf(turnsRead, [entry("a"), entry("b", { activity: { at: iso("18:38"), by: "agent", text: "x" } }),
+                                       entry("c", { activity: { at: iso("17:20"), by: "agent", text: "y" } })]);
+  assert.deepEqual([a.working, a.state], [true, { mark: "running", words: "working", heavy: false, more: null }]);
+  assert.deepEqual([b.working, b.state], [false, { mark: "idle", words: "running", heavy: false, more: null }]);
+  assert.deepEqual([c.working, c.state.mark], [false, "running"]);
+  const view = listView(state, { launcher: true, running: up([entry("a"), entry("b"), entry("c")]), times: UTC, readsTurns: true,
+                                 turnsRead });
+  assert.deepEqual(view.summary.map((part) => part.text), ["3 running", "1 working", "1 session"]);
+});
+
+test("turns' trouble and comms' held mail share the problem line", () => {
+  const turnsRead = turnsUp([session("k-a", { session_id: "s-a", trouble: "it broke" })]);
+  const [a] = rowsOf(turnsRead, [entry("a")], { held: () => "2 held" });
+  assert.equal(a.note, "Its link to Moxi has trouble: it broke · 2 held");
+});

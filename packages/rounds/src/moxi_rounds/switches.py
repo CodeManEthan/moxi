@@ -79,15 +79,18 @@ The fold reads neither: what is open, due and closed comes from the log alone.
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import functools
 import json
 import re
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import corrections, ending, folders, places, pointers, questions, telling, write
+from . import at_once
+from . import corrections, ending, folders, places, pointers, questions, telling, walks, write
 from . import settings as own
 from . import stages as planned
 from . import state as states
@@ -368,7 +371,13 @@ def hows_changed(state: states.State, n: int) -> tuple[HowChange, ...]:
 
 def _fold(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, ...]]:
     """The switches of the round, as `of_round` gives them, and every change of a
-    switch's `how` a report's row made, in the order of the log."""
+    switch's `how` a report's row made, in the order of the log: worked out in one pass
+    and kept beside the state while it holds that history (`walks.kept`)."""
+    return walks.kept(state, "switches", _folded)
+
+
+def _folded(state: states.State) -> tuple[tuple[Switch, ...], tuple[HowChange, ...]]:
+    """What `_fold` gives, read from the history."""
     found: dict[str, Switch] = {}
     #: Of each switch, the `how` a verb gave last, or the first one on record.
     said: dict[str, str] = {}
@@ -587,8 +596,12 @@ def parse_show(text: str, name: str) -> Reading:
     return Reading(declared=False, problem=f"the installed module declares no {name}")
 
 
-#: One listing's show text, on the thread that opened it; unset outside one.
-_SHOWS = threading.local()
+#: One listing's show text, by module, in the context that opened it and the threads
+#: it hands its context to (`at_once.each`); None outside one. `_shows_lock` guards
+#: the writes of those threads.
+_SHOWS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "moxi_rounds_module_shows", default=None)
+_shows_lock = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -596,12 +609,27 @@ def one_show_per_module():
     """While this is open, `module_show` runs `moxi config <module> show --json` once
     per module and reuses that text for every later key of the module. A listing
     inside another keeps the outer one's text."""
-    previous = getattr(_SHOWS, "cached", None)
-    _SHOWS.cached = {}
+    token = _SHOWS.set({})
     try:
         yield
     finally:
-        _SHOWS.cached = previous
+        _SHOWS.reset(token)
+
+
+def read_shows(modules: Iterable[str]) -> None:
+    """Inside `one_show_per_module`, run the show of each module of `modules` not read
+    yet, at most `at_once.AT_MOST` at a time, each in a thread of its own, so each later
+    key of those modules reads its text from there. Outside one, nothing runs. A refusal
+    of the test fence in one of the threads is raised here."""
+    cached = _SHOWS.get()
+    if cached is None:
+        return
+    wanted = [module for module in dict.fromkeys(modules) if module not in cached]
+    outcomes = at_once.each([functools.partial(_show_module, module) for module in wanted])
+    for module, outcome in zip(wanted, outcomes, strict=True):
+        text = outcome.get()
+        with _shows_lock:
+            cached.setdefault(module, text)
 
 
 def _show_module(module: str) -> str:
@@ -624,13 +652,14 @@ def module_show(module: str) -> str:
     """The text of one `moxi config <module> show --json`. Inside
     `one_show_per_module`, the first call for a module runs it and every later call
     reuses that text; outside, every call runs it."""
-    cached = getattr(_SHOWS, "cached", None)
+    cached = _SHOWS.get()
     if cached is None:
         return _show_module(module)
     found = cached.get(module)
     if found is None:
         found = _show_module(module)
-        cached[module] = found
+        with _shows_lock:
+            found = cached.setdefault(module, found)
     return found
 
 
@@ -1242,6 +1271,7 @@ __all__ = [
     "Reading",
     "reading_of",
     "read_key",
+    "read_shows",
     "RECORDED",
     "record",
     "restate",

@@ -356,10 +356,18 @@ unit = "packages"
 [defaults.start_when_ready]
 type = "bool"
 default = false
-doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. The driver runs it: at each finish, each pass of the round notice timer, and each drive of the round (moxi rounds drive, and, where drive or land_command is on, a drive after a verdict, a hand-in, a ruling, a skip or a drop). With drive on, the line told for a stage with no brief given ahead says what the driver takes from its hand-in."
+doc = "Start every stage by itself once every stage it waits for, and every build of another round it needs, has finished: rounds commissions it, with the builder its lead named ahead (mark --start-builder) or else the round's lead and the kind its lead set ahead (mark --start-kind), else the round's kind, else start_kind, queues it when the lead gave a brief ahead (mark --start-queued), and tells the round's lead. The driver runs it: at each finish, each pass of the round notice timer, and each drive of the round (moxi rounds drive, and, where drive or land_command is on, a drive after a verdict, a hand-in, a ruling, a skip or a drop). With drive on, the line told for a stage with no brief given ahead says what the driver takes from its hand-in."
 read = "use"
 label = "Start a stage once what it waits for has finished"
 line = "Commissions the stage and tells its lead; queues it when a brief was given ahead."
+
+[defaults.start_kind]
+type = "string"
+default = "work"
+doc = "The kind of a stage the self-start commissions when no kind was set ahead for it (mark --start-kind) and its round has none: a configured kind. A kind that can't be given leaves the build with no kind, at the plain level."
+read = "use"
+label = "The kind of a self-started build"
+line = "A configured kind, used when none was set ahead and the round has none."
 
 [defaults.drive]
 type = "bool"

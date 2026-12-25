@@ -56,7 +56,7 @@ import {
   markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneUsual, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
-  lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
+  lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, readingWords, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
   sheetMarks, sheetQuestions, SHOW_LINE, usualAll,
   slugOf, stateWords, stepCell, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
@@ -295,6 +295,8 @@ export class RoundsPage extends LitElement {
   /** The open record: its route, what was read, its round's `rev` then, and `#acts` when
    * its read began. */
   #record: { route: string; read: RecordRead | null; rev: string | null; seen: number } | null = null;
+  /** Whether the open record answered `reading`, so it is read again once the board is whole. */
+  #recordAgain = false;
   /** How many times a send answered the open item; a record read before the last of them
    * may not show that answer yet. */
   #acts = 0;
@@ -341,9 +343,10 @@ export class RoundsPage extends LitElement {
     this.#untray = this.#tray.listen(() => this.requestUpdate());
     const feed = new Feed<Board>(() => api(MODULE, "api/rounds"), parseBoard, () => this.#onValue(feed));
     this.#feed = feed;
-    void feed.refresh().then(() => {
-      if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
-    });
+    void feed.refresh();
+    // Beside the first read, not after it: the topic's count of the server's first
+    // reading shows while the route still waits for the board.
+    this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     if (installed("turns")) void this.#readSessions();
     if (installed("sessions") && installed("comms")) void this.#readRoster();
     void this.#readAgents();
@@ -462,6 +465,10 @@ export class RoundsPage extends LitElement {
 
   #onValue(feed: Feed<Board>): void {
     const value = feed.value;
+    if (value !== null && this.#recordAgain && feed.reading === null && this.#address) {
+      this.#recordAgain = false;
+      void this.#readRecord(this.#address);
+    }
     if (value !== null) {
       this.#openFromAddress(value);
       const round = this.#record && this.#address ? this.#roundOf(this.#address, value) : null;
@@ -581,6 +588,12 @@ export class RoundsPage extends LitElement {
     const read = await readRecord(() => api(MODULE, route));
     // A read begun before a later one that has landed already is older than what shows.
     if (this.#record?.route !== route || (this.#record.read !== null && this.#record.seen > seen)) return;
+    if (read.kind === "reading") {
+      // The server reads its first board: what was asked stays, and is read once it is whole.
+      this.#recordAgain = true;
+      this.requestUpdate();
+      return;
+    }
     if (read.kind === "gone" && this.#record?.read?.kind === "record" && this.#trayHolds(address)) {
       // An item answered from the page keeps its popover, on the record it had, for the receipt.
       this.#record = { ...this.#record, rev };
@@ -759,6 +772,7 @@ export class RoundsPage extends LitElement {
     const value = feed.value;
     if (value === null) {
       if (feed.failure) return html`<p class="lead">${CANT_READ}</p><p class="dim">${feed.failure.why}</p>`;
+      if (feed.reading) return html`<p class="dim" data-line="reading">${readingWords(feed.reading)}</p>`;
       return this.#slow ? html`<p class="dim">${READING}</p>` : nothing;
     }
     if (value.state === "error") {
@@ -784,7 +798,7 @@ export class RoundsPage extends LitElement {
   }
 
   #desk(value: Board): TemplateResult {
-    const stale = this.#feed?.failure ? "stale" : "";
+    const stale = this.#feed?.failure || this.#feed?.reading ? "stale" : "";
     return html`
       <div class=${stale}>
         ${this.#waitingLine(value)}
@@ -972,7 +986,8 @@ export class RoundsPage extends LitElement {
 
   #foot(value: Board): TemplateResult {
     const feed = this.#feed!;
-    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times), ...this.#notes];
+    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times,
+                                feed.behind || feed.reading !== null), ...this.#notes];
     const parked = parkedWords(value);
     // The parked questions' list opens from the foot at the desk only: the phone does not act.
     return html`<div class="foot">${lines.map((one) => (one === parked && !this.#phone
@@ -1504,7 +1519,7 @@ export class RoundsPage extends LitElement {
         ${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
-    return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
+    return html`<div class="phone ${this.#feed?.failure || this.#feed?.reading ? "stale" : ""}">
       <div class="waiting ${counted ? "" : "none"}">${this.#oneMark(counted ? { ...DONE, state: "yours", settled: false }
         : DONE)}<span class="strong">${phoneWaiting(value)}</span></div>
       ${this.#unresolved(value)}

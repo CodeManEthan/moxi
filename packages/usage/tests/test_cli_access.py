@@ -540,8 +540,9 @@ SITES = {
 
 
 class Turns:
-    """turns as `modules.load` gives it, with `refused_command` replaced (`helper`), or
-    taken away (`helper` None); every other name is the installed turns' own."""
+    """turns as `modules.load` gives it, with `refused_command` replaced (`helper`),
+    taken away (`helper` None), or failing when it is read (`helper` an exception); every
+    other name is the installed turns' own."""
 
     def __init__(self, real, helper):
         self._real, self._helper = real, helper
@@ -551,6 +552,8 @@ class Turns:
         if name == "refused_command":
             if self._helper is None:
                 raise AttributeError(name)
+            if isinstance(self._helper, Exception):
+                raise self._helper
             return self._call
         if self._real is None:
             raise AttributeError(name)
@@ -605,13 +608,14 @@ def test_a_text_names_the_user_where_turns_refuses_its_command(turns, tmp_path, 
 
 @pytest.mark.parametrize("site", SITES)
 @pytest.mark.parametrize("how", ["no-stamp", "all", "turns-admits", "turns-lacks-it",
-                                 "turns-fails"])
+                                 "turns-part-missing", "turns-fails"])
 def test_a_text_is_as_it_was_where_nothing_refuses(monkeypatch, turns, tmp_path, site, how):
     fn, today, _person = SITES[site]
     if how == "all":
         monkeypatch.setenv(access.CLI_ENV, "all")
     elif how != "no-stamp":
         turns({"turns-admits": lambda _env, _words: None, "turns-lacks-it": None,
+               "turns-part-missing": ModuleNotFoundError("import of moxi_turns halted"),
                "turns-fails": failing}[how])
     assert fn(tmp_path) == today
 

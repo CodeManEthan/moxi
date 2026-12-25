@@ -1,29 +1,42 @@
 // <moxi-ui-settings route="settings…">: the Settings page at the desk, placed by
-// <moxi-ui-page> on its settings routes.
+// <moxi-ui-page> on its settings routes, in the shared kit's page frame (`kitStyles`).
 //
-// Two columns: the list of modules with settings (the core, ui, then A to Z, from the
-// read's `listed`), each with its count of changed settings once its section is in; and
-// the pane, one module's settings at a time: its rows by type, the keys marked `common`
-// first and the rest behind `More`, under their sub-heads, and its foot. The rows,
-// counts and words come from `settings-model.ts`; the addresses from `find-model.ts`.
+// The header: the title, Settings, and one summary line: how many modules are listed,
+// how many settings differ from their defaults once every section is in, and that they
+// are read and written through `moxi config`, each number in bold. Under it the toolbar,
+// the find field alone (36 px, at most 560 px, with the find icon); 24 px apart.
 //
-// A table a module keeps in a file of its own (`table_title` on its keys) is drawn after
-// the module's other keys and their `More` line, never behind it: one open block under the
-// table's title and line, its rows under their sub-heads, and the foot names its file. A
+// Two columns, 220 px and the rest, 32 px apart: the list of modules with settings (from
+// the read's `listed`), held 16 px from the window's top as the page scrolls, in two
+// groups, `Core and shell` (the core and ui) and `Modules` (the rest, A to Z), each name
+// with a chip counting its changed settings once its section is in, and `All changed`
+// with its chip at the foot; and the pane, one module's settings at a time. The pane's
+// head names the module, how many of its settings are changed, and the file they are
+// kept in. Its rows are one box: each row its text at the left (the label at 600 with its
+// key, its line, then its default and Reset where it is changed) and 340 px for its
+// control at the right; a changed row has a 3 px edge in the text colour. The keys marked
+// `common` come first and the rest behind `More`, the box's foot, under their sub-heads,
+// heading rows of the box. The rows, counts and words come from `settings-model.ts`; the
+// addresses from `find-model.ts`.
+//
+// A table a module keeps in a file of its own (`table_title` on its keys) is a section of
+// its own after the module's rows and their `More`, never behind it: its title and line
+// over its own box, its rows under their sub-heads, and the pane's foot names its file. A
 // table whose file can't be read shows its error and fix and no row. When the module's own
-// config file can't be read, the pane says so and the tables' blocks stay editable.
+// config file can't be read, the pane says so in a failure notice and the tables' boxes
+// stay editable.
 //
-// ui's pane ends, after its More, with the Phone group while the gateway is installed
-// (`GET /api/gateway/state`, read with ui's section and every 30 s while ui is shown):
-// `Phone access` as a word with where phones reach it, `Phone port`, then the phones
-// (`<moxi-ui-phones>`). Its `gateway.*` keys count, match in Find and show in the changed
-// view only while the group shows.
+// ui's pane ends, after its More, with the Phone group, a section of its own, while the
+// gateway is installed (`GET /api/gateway/state`, read with ui's section and every 30 s
+// while ui is shown): `Phone access` as a word with where phones reach it, `Phone port`,
+// then the phones (`<moxi-ui-phones>`). Its `gateway.*` keys count, match in Find and
+// show in the changed view only while the group shows.
 //
-// Above both, the find field. Typed in, Find's results take the columns' place: every
-// drawn key of every listed module that matches, grouped by module with `<matches> of
-// <count>`, four rows a module until `Show them`, the matched words underlined, each row
-// editable there. `N changed` under the list opens the changed view, laid out the same way
-// with every changed key. A group holding a change has its own Save line for its module.
+// Typed in, the find field's results take the columns' place: every drawn key of every
+// listed module that matches, a section per module with `<matches> of <count>`, four rows
+// a module until `Show them`, the matched words underlined, each row editable there.
+// `All changed` opens the changed view, laid out the same way with every changed key. A
+// module holding a change has its own Save line there.
 //
 // A module's pane opens with its install choices (`install` on its keys), under their
 // sub-head, in schema order, and its other rows leave them out. An answered choice is its
@@ -37,7 +50,8 @@
 //
 // Nothing is written until Save. A change is held per module (`save-model.ts`): its row
 // is heavier and says what it was, with Undo; `Reset` holds the default the same way.
-// The Save line at the pane's foot sends the shown module's changes and nothing else
+// The Save line, a box held at the window's foot under the pane, with Save the page's
+// one primary button, sends the shown module's changes and nothing else
 // (`POST /api/settings/save`), says what each answer was, and turns into a confirm when
 // a change can hurt. While any change is held the page holds the shell (`holdLeave`), so
 // nothing leaves it without asking in the Save line's place.
@@ -53,7 +67,7 @@ import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
-import { api, components, holdLeave, installed, setAddress, setTheme, times } from "/m/ui/client.js";
+import { api, components, holdLeave, installed, kitStyles, setAddress, setTheme, times } from "/m/ui/client.js";
 import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
@@ -69,10 +83,10 @@ import {
 import type { Confirm, SaveResult } from "./save-model.ts";
 import { checkedClock, checkedZone } from "./times.ts";
 import {
-  answerFailed, blocksOf, CORE, defaultOf, drawnKeys, INSTALL_HEAD, INSTALL_LINE, installChoices, isInstall, isPhoneKey,
-  listEntries, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys, paneKeys, paneState, PATH_HINT, PHONE_MODULE,
-  questionWords, READING, READING_AFTER_MS, readFailed, readKeys, readonlyKey, rowOf, splitMore, tableFileWords, tablesOf,
-  totalChanged, unansweredWords, unreadableWords, valueOf,
+  answerFailed, blocksOf, changedCount, changedEdge, CORE, defaultOf, drawnKeys, INSTALL_HEAD, INSTALL_LINE, installChoices,
+  isInstall, isPhoneKey, listEntries, listGroups, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys, paneKeys, paneState,
+  PATH_HINT, PHONE_MODULE, questionWords, READING, READING_AFTER_MS, readFailed, readKeys, readonlyKey, rowOf,
+  settingsSummary, splitMore, tableFileWords, tablesOf, totalChanged, unansweredWords, unreadableWords, valueOf,
 } from "./settings-model.ts";
 import type { Control, Install, Row, Section, Setting, Toggle } from "./settings-model.ts";
 
@@ -121,8 +135,10 @@ function fresh(): Held {
 let carried: { path: string; held: Held } | null = null;
 
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; font-size: var(--moxi-font-size); }
+  :host { display: block; min-width: 0; font-size: var(--moxi-font-size); }
   * { box-sizing: border-box; }
+  /* The shell's panel already gives the page its sides and its top. */
+  .moxi-page { padding: 0; }
   p { margin: 0; overflow-wrap: anywhere; }
   code { font-family: var(--moxi-font-mono); }
   button { font: inherit; color: inherit; }
@@ -130,179 +146,240 @@ const STYLES = css`
   .dim { color: var(--moxi-text-dim); }
   .link { padding: 0; border: 0; background: none; color: var(--moxi-text); cursor: pointer; }
   .link.dim { color: var(--moxi-text-dim); }
-  .cols { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-top: 1px solid var(--moxi-border);
-          padding: 0 2px; }
-  .mods { position: sticky; top: 8px; align-self: start; padding: 12px 12px 0 0; font-size: 14px; min-width: 0; }
-  .mods a { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; line-height: 28px;
-            color: var(--moxi-text-dim); text-decoration: none; }
-  .mods a[aria-current] { color: var(--moxi-text); }
-  .mods a i { font-style: normal; font-size: 13px; color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
-  .mods .under { display: block; font-size: 12px; line-height: 16px; color: var(--moxi-text); margin: -5px 0 5px; }
-  .mods .total { display: block; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-top: 10px;
-                 padding-top: 10px; border-top: 1px solid var(--moxi-border); }
-  .mods .error { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-top: 10px; }
-  .pane { min-width: 0; padding-top: 5px; }
-  .set { padding: 7px 0; }
-  .set + .set { border-top: 1px solid var(--moxi-border); }
-  .l1 { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; min-height: 28px;
-        font-size: 14px; line-height: 20px; column-gap: 14px; row-gap: 4px; }
-  .lb { min-width: 0; overflow-wrap: anywhere; }
-  .key { font-size: 12px; line-height: 18px; color: var(--moxi-text-dim); margin-left: 10px; cursor: copy; }
-  .key.own { font-size: 14px; line-height: 20px; color: var(--moxi-text); margin-left: 0; }
-  .copied { font-size: 12px; margin-left: 8px; }
-  .l2 { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 18px; font-size: 13px;
-        line-height: 18px; color: var(--moxi-text-dim); margin-top: -1px; }
-  .l2 .said { max-width: 440px; flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
-  .l2 .nt { margin-left: auto; }
+  .moxi-summary code { font-size: 13px; color: var(--moxi-text-dim); }
+  .moxi-button[aria-expanded="true"] moxi-ui-icon[name="chevron"] { transform: rotate(180deg); }
+  .moxi-button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .moxi-button.wn { border-color: var(--moxi-danger); color: var(--moxi-danger); }
+  /* The find field: 36 px, at most 560 px, the find icon before it. */
+  .find { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; max-width: 560px;
+          height: 36px; padding: 0 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+          background: var(--moxi-bg-raised); color: var(--moxi-text-dim); }
+  .find:focus-within { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
+  .find input { flex: 1 1 auto; min-width: 0; height: auto; border: 0; padding: 0; background: none; font: inherit;
+                color: var(--moxi-text); }
+  .find input::placeholder { color: var(--moxi-text-dim); }
+  .find input:focus-visible { outline: none; }
+  .find .link { font-size: 14px; }
+  /* The module list at the left, 220 px, and the pane, 32 px apart. */
+  .cols { display: grid; grid-template-columns: 220px minmax(0, 1fr); column-gap: 32px; align-items: start; }
+  .mods { position: sticky; top: 16px; align-self: start; min-width: 0; font-size: 14px; }
+  .mods .glabel { margin: 0 0 4px; padding: 0 10px; color: var(--moxi-text-dim); font-size: var(--moxi-font-size-xs);
+                  font-weight: 600; letter-spacing: 0.04em; line-height: 18px; text-transform: uppercase; }
+  .mods .glabel + a { margin-top: 0; }
+  .mods a + .glabel, .mods .under + .glabel { margin-top: 16px; }
+  .mods a { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 32px;
+            padding: 0 10px; border-radius: var(--moxi-radius); color: var(--moxi-text-dim); text-decoration: none;
+            overflow-wrap: anywhere; }
+  .mods a:hover { background: var(--moxi-bg-hover); }
+  .mods a[aria-current] { background: var(--moxi-selected-soft); color: var(--moxi-text); font-weight: 600; }
+  .mods a.u { color: var(--moxi-text); }
+  .mods a .moxi-chip { flex: none; font-weight: 400; }
+  .mods .under { display: block; padding: 0 10px; font-size: 12px; line-height: 16px; color: var(--moxi-text);
+                 margin: -4px 0 6px; }
+  .mods .total { margin-top: 12px; padding-top: 0; border-top: 0; font-size: 14px; position: relative; }
+  .mods .total::before { content: ""; position: absolute; left: 0; right: 0; top: -7px; border-top: 1px solid var(--moxi-border); }
+  .mods .error { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-top: 10px; padding: 0 10px; }
+  .pane { min-width: 0; }
+  /* The pane's head: the module's name, how many are changed, and its file at the right. */
+  .phead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
+  .phead h2 { margin: 0; font-size: var(--moxi-font-size-lg); font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+  .phead .file { margin-left: auto; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere;
+                 min-width: 0; }
+  .phead .file code { font-size: 12px; color: var(--moxi-text-dim); }
+  /* A section of the pane (install choices, a module's table, ui's Phone group): its
+     heading and its line over a box of its own. */
+  .psec { margin-top: 24px; }
+  .psec:first-child { margin-top: 0; }
+  .sech { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 8px; }
+  .sech h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; color: var(--moxi-text); }
+  .sech .tbll { color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; flex-basis: 100%; }
+  .psec + .rows, .rows + .psec, .notice + .rows, .notice + .psec, .psec + .notice { margin-top: 24px; }
+  .rows + .rows { margin-top: 16px; }
+  /* The rows of one box, a hairline between each two; a group's sub-head a heading row. */
+  .rows > * + * { border-top: 1px solid var(--moxi-border); }
+  .rows > :first-child { border-top-left-radius: calc(var(--moxi-radius-lg) - 1px);
+                         border-top-right-radius: calc(var(--moxi-radius-lg) - 1px); }
+  .rows > :last-child { border-bottom-left-radius: calc(var(--moxi-radius-lg) - 1px);
+                        border-bottom-right-radius: calc(var(--moxi-radius-lg) - 1px); }
+  .rows > .subh { display: flex; align-items: center; min-height: 34px; padding: 0 20px; background: var(--moxi-bg);
+                  color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
+  /* A row: the text at the left, 340 px for its control at the right, 32 px apart. A
+     control that needs the width goes under the text across the row. */
+  .set { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 340px; column-gap: 32px;
+         align-items: start; padding: 16px 20px; }
+  .set > .l1 { display: contents; }
+  .set > * { grid-column: 1; min-width: 0; }
+  .set .lb { grid-column: 1; min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; line-height: 22px; }
+  /* The control's 36 px are centred on the label's first line, 22 px tall. */
+  .set .ctl { grid-column: 2; grid-row: 1 / span 8; display: flex; flex-wrap: wrap; justify-content: flex-end;
+              align-items: center; gap: 8px; min-width: 0; min-height: 36px; margin-top: -7px; }
+  .set > .wide, .set > textarea, .set > .items, .set > .table, .set > .entries { grid-column: 1 / -1; }
+  /* A setting that differs from its default: a 3 px edge in the text colour at the box's
+     left side. */
+  .set[data-changed]::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px;
+                               background: var(--moxi-text); }
+  .key { font-family: var(--moxi-font-mono); font-size: 12px; font-weight: 400; line-height: 18px;
+         color: var(--moxi-text-dim); margin-left: 10px; cursor: copy; }
+  .key.own { font-size: 14px; line-height: 22px; color: var(--moxi-text); margin-left: 0; font-weight: 600; }
+  .copied { font-size: 12px; font-weight: 400; margin-left: 8px; }
+  .l2 { font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); margin-top: 2px; overflow-wrap: anywhere; }
+  .l2.dl { font-size: 13px; line-height: 18px; margin-top: 6px; }
+  .l2 .said { display: block; min-width: 0; overflow-wrap: anywhere; }
   .l2 code { font-family: var(--moxi-font-mono); color: var(--moxi-text); font-size: 12px; overflow-wrap: anywhere; }
-  .ctl { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-  .fld { border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 3px 9px; font: inherit;
-         font-size: 14px; line-height: 20px; background: none; color: var(--moxi-text); }
-  .fld.num { width: 88px; text-align: right; font-variant-numeric: tabular-nums; }
-  .fld.txt { width: 190px; max-width: 100%; }
+  .l2 .nt { display: inline; }
+  .l2.prob { display: flex; align-items: flex-start; gap: 8px; color: var(--moxi-text); font-weight: 600; margin-top: 6px; }
+  .l2.prob moxi-ui-icon { flex: none; margin-top: 2px; }
+  .small { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; margin-left: 2px;
+           border: 0; border-radius: var(--moxi-radius); background: none; color: var(--moxi-text-dim); cursor: pointer;
+           font-size: 13px; }
+  .small:hover:not(:disabled) { background: var(--moxi-bg-hover); color: var(--moxi-text); }
+  /* Controls: 32 px for a button, 36 px for a field or a pick, 26 px inside a list. */
+  .fld { box-sizing: border-box; height: 36px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+         padding: 0 10px; font: inherit; font-size: 14px; line-height: 20px; background: var(--moxi-bg-raised);
+         color: var(--moxi-text); min-width: 0; }
+  .fld.num { width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+  .fld.txt { width: 100%; }
   .fld:disabled, button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .fld:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
   select.fld { text-align: left; }
-  .pick { position: relative; display: inline-flex; align-items: center; }
-  .pick select.fld { appearance: none; padding: 3px 20px 3px 9px; text-align: right;
-                     text-align-last: right; cursor: pointer; }
-  .pick .caret { position: absolute; right: 6px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
+  .pick { position: relative; display: inline-flex; align-items: center; width: 100%; }
+  .pick select.fld { width: 100%; appearance: none; padding: 0 28px 0 10px; cursor: pointer; }
+  .pick .caret { position: absolute; right: 7px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
                  pointer-events: none; }
   .unit { color: var(--moxi-text-dim); font-size: 13px; }
-  .tri { display: inline-flex; flex-wrap: wrap; font-size: 13px; line-height: 1; }
-  .tri button { padding: 5px 7px; border: 1px solid transparent; border-radius: var(--moxi-radius); background: none;
-                color: var(--moxi-text-dim); cursor: pointer; }
-  .tri button[aria-checked="true"] { color: var(--moxi-text); border-color: var(--moxi-border-strong); }
-  .sw { display: inline-block; position: relative; width: 26px; height: 14px; padding: 0; border-radius: 7px;
-        border: 1px solid var(--moxi-text-dim); background: none; cursor: pointer; vertical-align: -2px; }
-  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%;
+  .tri { display: inline-flex; flex-wrap: wrap; gap: 4px; font-size: 13px; line-height: 1; }
+  .tri button { height: 32px; padding: 0 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                background: var(--moxi-bg-raised); color: var(--moxi-text-dim); cursor: pointer; }
+  .tri button[aria-checked="true"] { color: var(--moxi-text); font-weight: 600; border-color: var(--moxi-text); }
+  .sw { display: inline-block; position: relative; flex: none; width: 36px; height: 20px; padding: 0; border-radius: 10px;
+        border: 1px solid var(--moxi-text-dim); background: var(--moxi-bg-raised); cursor: pointer; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%;
                background: var(--moxi-text-dim); }
   .sw[aria-checked="true"] { background: var(--moxi-text); border-color: var(--moxi-text); }
-  .sw[aria-checked="true"]::after { left: 14px; background: var(--moxi-bg); }
-  .toks { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
-  .tok { padding: 4px 7px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
-  .wide { display: block; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 5px 9px;
-          font-size: 13px; line-height: 18px; margin: 3px 0 2px; overflow-wrap: anywhere; }
-  .entries { display: grid; gap: 0; padding: 2px 0 2px 16px; }
+  .sw[aria-checked="true"]::after { left: 19px; background: var(--moxi-bg); }
+  .toks { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; font-size: 13px; }
+  .tok { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 8px;
+         border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); background: var(--moxi-bg-raised);
+         overflow-wrap: anywhere; }
+  .tok .link { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+               color: var(--moxi-text-dim); font-size: 13px; line-height: 1; border-radius: 4px; }
+  .tok .link:hover { background: var(--moxi-bg-hover); color: var(--moxi-text); }
+  .ctl .link, .ctl .link.dim { min-height: 32px; padding: 0 12px; border: 1px solid var(--moxi-border-strong);
+                               border-radius: var(--moxi-radius); background: var(--moxi-bg-raised); font-size: 13px; }
+  .ctl .toks .link.dim { min-height: 26px; padding: 0 8px; }
+  .ctl .tok .link { min-height: 0; padding: 0; border: 0; background: none; }
+  .ctl > span.dim { font-size: 13px; }
+  .ctl > span.dim .link { margin-left: 4px; }
+  .wide { display: block; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 6px 10px;
+          font-size: 13px; line-height: 18px; margin-top: 10px; overflow-wrap: anywhere; background: var(--moxi-bg-sunken); }
+  .entries { display: grid; gap: 0; margin-top: 10px; padding: 0 0 0 16px; }
   .entry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 14px;
-           font-size: 14px; line-height: 20px; min-height: 26px; padding: 3px 0; }
+           font-size: 14px; line-height: 20px; min-height: 26px; padding: 6px 0; }
   .entries .entry + .entry { border-top: 1px solid var(--moxi-border); }
-  .entry .l2 { flex-basis: 100%; }
+  .entry .l2 { flex-basis: 100%; margin-top: 0; font-size: 13px; line-height: 18px; }
+  .entry .l2 .said { display: inline; }
+  .entry .l2 .nt { margin-left: 8px; }
   .table { display: grid; column-gap: 8px; row-gap: 0; align-items: center; font-size: 13px; line-height: 18px;
-           padding: 4px 0; overflow-x: auto; }
+           margin-top: 10px; }
   .table .trow { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center;
-                 padding: 3px 0; }
+                 padding: 4px 0; }
   .table .trow:not(:last-child) { border-bottom: 1px solid var(--moxi-border); }
-  .table .h { color: var(--moxi-text-dim); }
-  .table .fld { font-size: 13px; padding: 3px 8px; min-width: 0; width: 100%; }
-  .subh { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); border-top: 1px solid var(--moxi-border);
-          margin-top: 6px; padding: 11px 0 2px; }
-  .pane > .subh:first-child { border-top: 0; margin-top: 0; padding-top: 7px; }
-  .more { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 14px;
-          border-top: 1px solid var(--moxi-border); margin-top: 6px; padding: 11px 0 10px; font-size: 14px;
-          line-height: 20px; color: var(--moxi-text-dim); }
-  .more { align-items: baseline; }
-  .more > span { flex: 1 1 0; min-width: 0; }
-  .more b { font-weight: 400; color: var(--moxi-text); margin-right: 10px; }
-  .more[data-open] + .subh { border-top: 0; margin-top: 0; padding-top: 0; }
+  .table .h { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .table .fld { height: 26px; font-size: 13px; padding: 0 8px; min-width: 0; width: 100%; }
+  /* More, the box's foot: its words wrap beside Show, which keeps to their first line. */
+  .more { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; column-gap: 14px; row-gap: 4px;
+          padding: 10px 20px; background: var(--moxi-bg-sunken); font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); }
+  .rows > .more { border-top-color: var(--moxi-border-strong); }
+  .more > span { flex: 1 1 0; min-width: 12em; }
+  .more b { font-weight: 600; color: var(--moxi-text); margin-right: 10px; }
+  .more > .moxi-button { margin: -3px 0; }
   .note { font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); padding: 12px 0; }
-  .unreadable { display: grid; gap: 6px; padding: 12px 0; font-size: 14px; line-height: 20px; }
-  .unreadable .fix { color: var(--moxi-text-dim); }
-  .unreadable code { color: var(--moxi-text); overflow-wrap: anywhere; }
+  /* A failure notice: the neutral box, the problem icon in the failed state's colour, its
+     words at 600, its fix as code with Copy, and Try again where it has one. */
+  .notice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; padding: 12px 16px;
+            border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg);
+            background: var(--moxi-bg-raised); font-size: 14px; line-height: 20px; }
+  .notice > .mk { display: inline-flex; align-items: center; height: 20px; color: var(--moxi-state-failed); }
+  .notice > .words { display: grid; gap: 6px; justify-items: start; min-width: 0; overflow-wrap: anywhere; }
+  .notice .sum { font-weight: 600; }
+  .notice .fix { color: var(--moxi-text-dim); font-size: 13px; }
+  .notice code { color: var(--moxi-text); overflow-wrap: anywhere; }
+  .notice + .notice { margin-top: 8px; }
   .foot { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 18px; font-size: 13px;
-          line-height: 18px; color: var(--moxi-text-dim); border-top: 1px solid var(--moxi-border); margin-top: 6px;
-          padding: 12px 0 28px; }
+          line-height: 18px; color: var(--moxi-text-dim); margin-top: 12px; padding: 0 2px 28px; }
   .foot .files { display: grid; min-width: 0; }
   .foot .file { overflow-wrap: anywhere; min-width: 0; }
-  .tblh { font-size: 14px; line-height: 20px; color: var(--moxi-text); border-top: 1px solid var(--moxi-border);
-          margin-top: 6px; padding: 11px 0 2px; }
-  .tbll { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); padding-bottom: 2px; }
-  .tbl .unreadable { padding-top: 6px; }
-  .inst { padding-bottom: 6px; }
-  .inst .tbll { padding-bottom: 4px; }
-  .ask { padding: 6px 0 2px; }
-  .ask + .ask { border-top: 1px solid var(--moxi-border); }
-  .ask .q { margin: 0; font-size: 14px; line-height: 20px; color: var(--moxi-text); overflow-wrap: anywhere; }
-  .ask .set { padding-top: 2px; }
-  .ask .acts { display: inline-flex; align-items: center; column-gap: 10px; }
   .foot a { color: var(--moxi-text); text-decoration: none; }
-  .foot.after { border-top: 0; margin-top: 0; }
+  .inst .ask { padding: 16px 20px; position: relative; }
+  .ask .q { margin: 0; font-size: 14px; line-height: 20px; color: var(--moxi-text); overflow-wrap: anywhere; }
+  .ask .set { position: static; padding: 10px 0 0; }
+  .ask .acts { display: inline-flex; align-items: center; column-gap: 10px; }
   .set.un .lb { font-weight: 600; }
-  .set.un .lb .key { font-weight: 400; }
-  .set.un .fld { border-color: var(--moxi-border-strong); }
+  .set.un .fld { border-color: var(--moxi-text-dim); }
   .set.dg .lb, .l2 .w { color: var(--moxi-danger); }
   .set.dg .lb .key { color: var(--moxi-text-dim); }
   .set.dg .sw[aria-checked="true"] { background: var(--moxi-danger); border-color: var(--moxi-danger); }
   .l2 b { font-weight: 600; color: var(--moxi-text); }
   .l2 .w b { color: var(--moxi-danger); }
   .entry.un > span:first-child { font-weight: 600; }
-  .mods a.u { font-weight: 600; color: var(--moxi-text); }
-  .tok { display: inline-flex; align-items: center; gap: 4px; }
-  .tok .link { color: var(--moxi-text-dim); font-size: 12px; line-height: 1; }
-  .fld.add { width: 120px; font-size: 13px; padding: 3px 7px; text-align: left; }
-  textarea.fld { display: block; width: 100%; min-height: 5rem; margin: 3px 0 2px; font-family: var(--moxi-font-mono);
-                 font-size: 13px; line-height: 18px; resize: vertical; }
-  .items { display: grid; gap: 4px; margin: 3px 0 2px; }
+  .fld.add { width: 140px; height: 26px; font-size: 13px; padding: 0 8px; text-align: left; }
+  textarea.fld { display: block; width: 100%; height: auto; min-height: 5rem; margin-top: 10px; padding: 6px 10px;
+                 font-family: var(--moxi-font-mono); font-size: 13px; line-height: 18px; resize: vertical; }
+  .items { display: grid; gap: 4px; margin-top: 10px; }
   .items .item { display: flex; align-items: center; gap: 8px; }
   .items .item + .item { border-top: 1px solid var(--moxi-border); padding-top: 4px; }
-  .items .fld { flex: 1 1 auto; min-width: 0; font-size: 13px; }
-  .save { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between;
-          align-items: center; gap: 8px 18px; border-top: 1px solid var(--moxi-border); margin-top: 6px; padding: 12px 0;
-          font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); background: var(--moxi-bg); }
+  .items .fld { flex: 1 1 auto; height: 26px; min-width: 0; font-size: 13px; }
+  /* The Save line: a box of its own 16 px under the rows, held at the window's foot over
+     what scrolls under it. With nothing held it is drawn quietly. */
+  .savebar { position: sticky; bottom: 0; z-index: 1; padding: 16px 0; background: var(--moxi-bg); }
+  .save { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 18px;
+          padding: 12px 16px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg);
+          background: var(--moxi-bg-raised); font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); }
+  .save[data-state="rest"] { padding: 4px 16px; border-color: transparent; background: var(--moxi-bg); }
   .save.conf { align-items: flex-start; }
   .save .msg { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
   .save .msg b { font-weight: 600; color: var(--moxi-text); }
   .save .msg b.w { color: var(--moxi-danger); }
   .save .msg span { display: block; }
-  .save .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; flex: none; }
-  .btn { font-weight: 600; font-size: 14px; line-height: 1; border: 1px solid var(--moxi-border);
-         border-radius: var(--moxi-radius); padding: 8px 16px; background: none; color: var(--moxi-text-dim);
-         cursor: pointer; }
-  .btn.acc { background: var(--moxi-accent); border-color: var(--moxi-accent); color: var(--moxi-on-accent); }
-  .btn.wn { color: var(--moxi-danger); border-color: var(--moxi-danger); }
-  .btn.stay { color: var(--moxi-text); }
+  .save .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
   .missing { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); padding-bottom: 28px; }
-  .failed { display: grid; gap: var(--moxi-gap); justify-items: start; padding: 12px 0; }
-  .failed button { padding: 2px 10px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
-                   background: none; cursor: pointer; }
-  .find { display: flex; align-items: center; gap: 12px; border: 1px solid var(--moxi-border);
-          border-radius: var(--moxi-radius-lg); padding: 10px 14px; margin-bottom: 16px; font-size: 15px; line-height: 22px; }
-  .find:focus-within { border-color: var(--moxi-border-strong); }
-  .find input { flex: 1 1 auto; min-width: 0; border: 0; padding: 0; background: none; font: inherit; color: var(--moxi-text); }
-  .find input::placeholder { color: var(--moxi-text-dim); }
-  .find input:focus-visible { outline: none; }
-  .find .link { font-size: 14px; }
-  .resh { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 18px; margin-top: -6px;
-          padding: 0 2px 10px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+  .resh { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 18px; margin-bottom: 16px;
+          padding: 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   .resh a { color: var(--moxi-text); text-decoration: none; }
-  .cols.res .mods { position: static; padding-top: 12px; line-height: 20px; color: var(--moxi-text-dim); }
-  .cols.res .mods a { display: block; line-height: 20px; color: var(--moxi-text-dim); }
-  .cols.res .mods small { display: block; font-size: 12px; line-height: 16px; }
-  .cols.res .pane { padding-bottom: 5px; }
-  .cols.res .ln { border-top: 1px solid var(--moxi-border); }
-  .cols.res .save { margin-bottom: 6px; }
-  .morein { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); padding: 4px 0 8px; }
-  .help { max-width: 440px; padding-top: 10px; font-size: 13px; line-height: 18px; }
+  .res .moxi-section { margin-bottom: 24px; }
+  .res .moxi-section-head h2 a { color: var(--moxi-text); text-decoration: none; }
+  .res .moxi-section-head h2 a:hover { text-decoration: underline; }
+  .res .savebar { padding-bottom: 0; }
+  .morein { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 10px 20px;
+            background: var(--moxi-bg-sunken); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+  .rows > .morein { border-top-color: var(--moxi-border-strong); }
+  .help { max-width: 440px; padding-top: 6px; font-size: 13px; line-height: 18px; }
   .aside { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); border-top: 1px solid var(--moxi-border);
            padding: 10px 2px 0; }
   .help ~ .aside { max-width: 440px; border-top: 0; padding: 8px 0 0; }
   .hit { color: var(--moxi-text); text-decoration: underline; text-decoration-color: var(--moxi-text-dim);
          text-underline-offset: 3px; }
-  /* On a wide page a row's control keeps its label's first line in any face: the label
-     and key take the width left beside it and wrap there. */
-  @media not all and (max-width: 720px) {
-    .l1 { flex-wrap: nowrap; align-items: flex-start; }
-    .lb { flex: 1 1 auto; padding-top: 4px; }
-    .ctl { flex: none; max-width: 60%; min-height: 28px; }
+  /* Where the text and the control don't fit side by side, the control goes under the
+     text, at the row's full width. */
+  @container (max-width: 659px) {
+    .set { grid-template-columns: minmax(0, 1fr); }
+    .set .ctl { grid-column: 1; grid-row: auto; order: 1; justify-content: flex-start; margin-top: 10px; }
+    .set > .wide, .set > textarea, .set > .items, .set > .table, .set > .entries { order: 2; }
+    .set .ctl .pick, .set .ctl .fld.txt { width: 100%; }
+    .toks { justify-content: flex-start; }
   }
   @media (max-width: 720px) {
-    .cols { grid-template-columns: minmax(0, 1fr); }
-    .cols.res .mods { display: flex; column-gap: 10px; align-items: baseline; border-bottom: 0; padding: 10px 0 0; }
-    .cols.res .ln + .pane { border-top: 0; }
-    .mods { position: static; display: flex; flex-wrap: wrap; column-gap: 14px; padding: 8px 0;
-            border-bottom: 1px solid var(--moxi-border); }
-    .mods a { line-height: 24px; }
-    .mods .under { margin: 0; align-self: center; }
-    .mods .total, .mods .error { flex-basis: 100%; margin-top: 4px; padding-top: 4px; }
+    .cols { grid-template-columns: minmax(0, 1fr); row-gap: 16px; }
+    .mods { position: static; display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; row-gap: 2px;
+            padding-bottom: 12px; border-bottom: 1px solid var(--moxi-border); }
+    .mods .glabel { flex-basis: 100%; margin: 6px 0 2px; }
+    .mods a + .glabel, .mods .under + .glabel { margin-top: 8px; }
+    .mods .under { margin: 0 6px 0 -4px; padding: 0; align-self: center; }
+    .mods .total { margin-top: 0; }
+    .mods .total::before { content: none; }
+    .mods .error { flex-basis: 100%; margin-top: 4px; }
+    .set { padding: 14px 16px; }
+    .rows > .subh, .more, .morein { padding-left: 16px; padding-right: 16px; }
   }
 `;
 
@@ -313,7 +390,7 @@ function namedIn(route: string): string {
 }
 
 export class UiSettings extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -816,9 +893,9 @@ export class UiSettings extends LitElement {
 
   render() {
     if (this.#failed !== null) {
-      return html`<div class="failed" data-part="failed">
-        <p data-line="failed">${this.#failed}</p>
-        <button type="button" @click=${() => this.#retry()}>Try again</button></div>`;
+      return html`<div class="moxi-page">${this.#header()}<div class="notice failed" data-part="failed"><span class="mk"><moxi-ui-icon
+          name="problem"></moxi-ui-icon></span><div class="words"><p class="sum" data-line="failed">${this.#failed}</p>
+        <button type="button" class="moxi-button moxi-small" @click=${() => this.#retry()}>Try again</button></div></div></div>`;
     }
     const at = this.#held.address;
     const query = this.#held.query.trim();
@@ -832,18 +909,30 @@ export class UiSettings extends LitElement {
         <section class="pane" data-part="pane" data-module=${at?.module ?? nothing}>${this.#pane()}</section>
       </div>`;
     }
-    return html`${this.#findField()}${body}`;
+    return html`<div class="moxi-page">${this.#header()}${this.#findField()}${body}</div>`;
+  }
+
+  /** The page's name and, once the read lists its modules, its counts: the changed
+   * settings only once every section is in. */
+  #header() {
+    const parts = settingsSummary(this.#held.listed, this.#held.sections, this.#phone());
+    return html`<header class="moxi-header"><div>
+      <h1 class="moxi-title">Settings</h1>
+      ${parts.length > 0 ? html`<p class="moxi-summary" data-line="summary">${parts.map((part, i) => html`${i > 0 ? " · " : ""}${part.figure
+        !== null ? html`<b>${part.figure}</b>` : nothing}${part.text}${part.code ? html`<code>${part.code}</code>` : nothing}`)}</p>`
+        : nothing}
+    </div></header>`;
   }
 
   #findField() {
     const text = this.#held.query;
-    return html`<div class="find" data-part="find">
+    return html`<div class="moxi-toolbar"><div class="find" data-part="find"><moxi-ui-icon name="find"></moxi-ui-icon>
       <input type="text" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off" spellcheck="false"
         .value=${live(text)} @input=${(event: Event) => this.#search((event.target as HTMLInputElement).value)}
         @keydown=${(event: KeyboardEvent) => { if (event.key === "Escape" && text !== "") { event.preventDefault(); this.#clear(); } }}>
       ${text !== "" ? html`<button type="button" class="link dim" data-act="clear" @click=${() => this.#clear()}>Clear</button>`
         : nothing}
-    </div>`;
+    </div></div>`;
   }
 
   /** `still reading <k> modules` after a count, while sections are out. */
@@ -888,21 +977,23 @@ export class UiSettings extends LitElement {
    * `Show them`, and its own Save line while it holds a change, at the right. */
   #groups(groups: Group[], query: string, kind: "found" | "changed") {
     if (groups.length === 0) return nothing;
-    return html`<div class="cols res" data-part=${kind}>${groups.map((group, i) => {
+    return html`<div class="res" data-part=${kind}>${groups.map((group) => {
       const section = this.#held.sections.get(group.module) as Section;
       const saving = this.#saving === group.module;
-      const ruled = i > 0 ? "ln" : "";
-      return html`<div class=${`mods ${ruled}`} data-group-of=${group.module}>
-          <a href=${`/m/ui/settings/${group.module}`} data-open=${group.module}
-            @click=${(event: MouseEvent) => this.#openModule(event, group.module)}>${group.module}</a>
-          <small data-line="tally">${group.tally}</small></div>
-        <section class=${`pane ${ruled}`} data-part="group" data-module=${group.module}>
-          ${group.keys.map((key) => this.#row(section, key, readonlyKey(section, key) || saving, query))}
-          ${group.more !== null ? html`<p class="morein" data-line="more-in">${group.more.replace(/ · Show them$/, "")} · <button
-              type="button" class="link" data-act="show-all" @click=${() => this.#showAll(group.module)}>Show them</button></p>`
-            : nothing}
+      return html`<section class="moxi-section" data-group-of=${group.module}>
+        <div class="moxi-section-head"><h2><a href=${`/m/ui/settings/${group.module}`} data-open=${group.module}
+            @click=${(event: MouseEvent) => this.#openModule(event, group.module)}>${group.module}</a></h2>
+          <span class="moxi-note" data-line="tally">${group.tally}</span></div>
+        <div class="pane" data-part="group" data-module=${group.module}>
+          <div class="moxi-box rows">
+            ${group.keys.map((key) => this.#row(section, key, readonlyKey(section, key) || saving, query))}
+            ${group.more !== null ? html`<p class="morein" data-line="more-in">${group.more.replace(/ · Show them$/, "")} · <button
+                type="button" class="moxi-button moxi-quiet moxi-small" data-act="show-all"
+                @click=${() => this.#showAll(group.module)}>Show them</button></p>` : nothing}
+          </div>
           ${this.#groupSave(section)}
-        </section>`;
+        </div>
+      </section>`;
     })}</div>`;
   }
 
@@ -937,18 +1028,20 @@ export class UiSettings extends LitElement {
     const total = totalChanged(listed, sections, this.#phone());
     // While a listed module's section is out, the list says so to whoever reads its marks.
     return html`<nav class="mods" data-part="list" aria-label="Modules" ?data-reading=${total === null}>
-      ${listEntries(listed, sections, this.#phone()).map((entry) => {
-        const shown = current && address?.view === "module" && address.module === entry.module;
-        const held = pending.count(entry.module);
-        return html`<a href=${`/m/ui/settings/${entry.module}`} data-list=${entry.module} class=${held > 0 ? "u" : ""}
-            aria-current=${shown ? "page" : nothing} @click=${(event: MouseEvent) => this.#openModule(event, entry.module)}
-          >${entry.module}${entry.changed !== null
-            ? html`<i title=${`${entry.changed} changed from the default`}>${entry.changed}</i>` : nothing}</a>
-          ${held > 0 ? html`<span class="under" data-line="unsaved">${held} not saved</span>` : nothing}
-          ${entry.unreadable ? html`<span class="under" data-line="unreadable">can't be read</span>` : nothing}`;
-      })}
+      ${listGroups(listEntries(listed, sections, this.#phone())).map((group) => html`<p class="glabel" data-line="group">${group.label}</p>
+        ${group.entries.map((entry) => {
+          const shown = current && address?.view === "module" && address.module === entry.module;
+          const held = pending.count(entry.module);
+          return html`<a href=${`/m/ui/settings/${entry.module}`} data-list=${entry.module} class=${held > 0 ? "u" : ""}
+              aria-current=${shown ? "page" : nothing} @click=${(event: MouseEvent) => this.#openModule(event, entry.module)}
+            >${entry.module}${entry.changed !== null ? html`<span class="moxi-chip moxi-count" data-line="count"
+              title=${`${entry.changed} changed from the default`}>${entry.changed}</span>` : nothing}</a>
+            ${held > 0 ? html`<span class="under" data-line="unsaved">${held} not saved</span>` : nothing}
+            ${entry.unreadable ? html`<span class="under" data-line="unreadable">can't be read</span>` : nothing}`;
+        })}`)}
       ${total !== null && total > 0 ? html`<a class="total" href="/m/ui/settings/changed" data-line="changed"
-          @click=${(event: MouseEvent) => this.#openChanged(event)}>${total} changed</a>` : nothing}
+          @click=${(event: MouseEvent) => this.#openChanged(event)}>All changed<span class="moxi-chip moxi-count"
+          >${total}</span></a>` : nothing}
       ${error !== null ? html`<p class="error" data-line="error">${error}</p>` : nothing}
     </nav>`;
   }
@@ -965,22 +1058,38 @@ export class UiSettings extends LitElement {
         return html`${this.#slow ? html`<p class="note" data-line="reading">${READING}</p>` : nothing}${ask}${missing}`;
       case "unreadable": {
         const it = section as Section;
-        return html`${this.#unreadable(it)}${ask}${this.#foot(it, ask !== nothing)}${missing}`;
+        return html`${this.#paneHead(it)}${this.#unreadable(it)}${ask}${this.#foot(it)}${missing}`;
       }
       case "empty":
-        return html`<p class="note" data-line="empty">${NOTHING_HERE}</p>${ask}${this.#foot(section as Section, ask !== nothing)}${missing}`;
+        return html`${this.#paneHead(section as Section)}<moxi-ui-empty icon="settings" line=${NOTHING_HERE}
+          data-line="empty"></moxi-ui-empty>${ask}${this.#foot(section as Section)}${missing}`;
       default:
-        return html`${this.#rows(section as Section, at)}${this.#saveLine(section as Section)}${this.#foot(section as Section, true)}${missing}`;
+        return html`${this.#paneHead(section as Section)}${this.#rows(section as Section, at)}${this.#saveLine(section as Section)}${this.#foot(section as Section)}${missing}`;
     }
+  }
+
+  /** The pane's head: the module's name, `<n> changed` when any is, and at the right the
+   * file its keys are kept in. */
+  #paneHead(section: Section) {
+    const changed = changedCount(section, this.#phone());
+    return html`<div class="phead" data-part="pane-head">
+      <h2 data-line="name">${section.module}</h2>
+      ${changed > 0 ? html`<span class="dim" data-line="changed-count">${changed} changed</span>` : nothing}
+      ${section.file ? html`<span class="file" data-line="file">Kept in <code>${section.file}</code></span>` : nothing}
+    </div>`;
+  }
+
+  /** A failure notice: its words at 600, then its fix as code with Copy. */
+  #failure(part: string, line: string, words: string, fixLine: string, fix: string | null) {
+    return html`<div class="notice" data-part=${part}><span class="mk"><moxi-ui-icon name="problem"></moxi-ui-icon></span>
+      <div class="words"><p class="sum" data-line=${line}>${words}</p>
+        ${fix ? html`<p class="fix" data-line=${fixLine}>Fix: <code>${fix}</code>
+          ${this.#copyButton(fix)}</p>` : nothing}</div></div>`;
   }
 
   /** Why the module's own config file can't be read, and its fix. */
   #unreadable(section: Section) {
-    return html`<div class="unreadable" data-part="unreadable">
-        <p data-line="unreadable">${unreadableWords(section)}</p>
-        ${section.fix ? html`<p class="fix" data-line="fix">Fix: <code>${section.fix}</code>
-          ${this.#copyButton(section.fix)}</p>` : nothing}
-      </div>`;
+    return this.#failure("unreadable", "unreadable", unreadableWords(section), "fix", section.fix || null);
   }
 
   #rows(section: Section, at: Address) {
@@ -991,26 +1100,29 @@ export class UiSettings extends LitElement {
     const phone = section.module === PHONE_MODULE ? this.#phoneGroup(section, at, off) : nothing;
     const head = html`${section.error !== null ? this.#unreadable(section) : nothing}${this.#install(section, off)}`;
     const tables = this.#tables(section, keys, saving);
-    if (more === null) return html`${head}${this.#blocks(section, first, off)}${tables}${phone}`;
+    if (more === null) {
+      const box = first.length > 0 ? html`<div class="moxi-box rows" data-part="rows">${this.#blocks(section, first, off)}</div>` : nothing;
+      return html`${head}${box}${tables}${phone}`;
+    }
     const words = moreWords(more);
-    return html`${head}${this.#blocks(section, first, off)}
+    return html`${head}<div class="moxi-box rows" data-part="rows">${this.#blocks(section, first, off)}
       <div class="more" data-part="more" ?data-open=${at.more}>
         <span><b>More</b><span data-line="more">${words.text}${words.changed ? ` · ${words.changed}` : ""}</span></span>
-        <button type="button" class="link" aria-expanded=${String(at.more)} @click=${() => this.#toggleMore()}
-          >${at.more ? "Hide" : "Show"}</button>
+        <button type="button" class="moxi-button moxi-quiet moxi-small" aria-expanded=${String(at.more)}
+          @click=${() => this.#toggleMore()}>${at.more ? "Hide" : "Show"}<moxi-ui-icon name="chevron"></moxi-ui-icon></button>
       </div>
-      ${at.more ? this.#blocks(section, more, off) : nothing}${tables}${phone}`;
+      ${at.more ? this.#blocks(section, more, off) : nothing}</div>${tables}${phone}`;
   }
 
   /** The module's install choices, first in its pane, under their sub-head and line. */
   #install(section: Section, off: boolean) {
     const choices = installChoices(section.module, readKeys(section));
     if (choices.length === 0) return nothing;
-    return html`<div class="inst" data-part="install">
-      <div class="subh" data-group="install">${INSTALL_HEAD}</div>
-      <p class="tbll" data-line="install-line">${INSTALL_LINE}</p>
-      ${choices.map((key) => this.#choice(section, key, off))}
-    </div>`;
+    return html`<section class="psec inst" data-part="install">
+      <div class="sech"><h3 class="subh" data-group="install">${INSTALL_HEAD}</h3>
+        <p class="tbll" data-line="install-line">${INSTALL_LINE}</p></div>
+      <div class="moxi-box rows">${choices.map((key) => this.#choice(section, key, off))}</div>
+    </section>`;
   }
 
   /** One install choice: its question, then the key's own row when it is answered, or On
@@ -1021,7 +1133,7 @@ export class UiSettings extends LitElement {
     const at = `${module}/${key.name}`;
     const said = this.#answerSaid.get(at);
     const question = html`<p class="q" data-line="question">${questionWords(install)}</p>`;
-    const saidLine = said !== undefined ? html`<div class="l2"><span class="said" data-line="answer-said">${said}</span></div>`
+    const saidLine = said !== undefined ? html`<div class="l2 dl"><span class="said" data-line="answer-said">${said}</span></div>`
       : nothing;
     if (install.answered) {
       return html`<div class="ask" data-install=${key.name} data-answered>${question}${this.#row(section, key, off)}${saidLine}</div>`;
@@ -1040,12 +1152,12 @@ export class UiSettings extends LitElement {
             <span class="tri" role="radiogroup" aria-label=${row.label} data-control=${row.name}>${[true, false].map((value) => html`<button
               type="button" role="radio" data-value=${value ? "on" : "off"} aria-checked=${String(value === on)}
               ?disabled=${locked} @click=${() => this.#pick(at, value)}>${value ? "On" : "Off"}</button>`)}</span>
-            <button type="button" class="link" data-act="answer" ?disabled=${locked}
+            <button type="button" class="moxi-button" data-act="answer" ?disabled=${locked}
               @click=${() => void this.#answer(module, key.name, on)}>${busy ? "Answering…" : "Confirm"}</button>
           </span>
         </div>
-        <div class="l2"><span class="said">${row.lines.map((line, i) => html`${i > 0 ? " " : ""}<span data-line="line">${line}</span>`)}</span>
-          <span class="nt" data-line="unanswered">${unansweredWords(install, valueOf(key) === true)}</span></div>
+        <div class="l2"><span class="said">${row.lines.map((line, i) => html`${i > 0 ? " " : ""}<span data-line="line">${line}</span>`)}</span></div>
+        <div class="l2 dl"><span class="nt" data-line="unanswered">${unansweredWords(install, valueOf(key) === true)}</span></div>
       </div>
       ${saidLine}
     </div>`;
@@ -1054,31 +1166,29 @@ export class UiSettings extends LitElement {
   /** Each table's open block: its title, its line, then its rows under their sub-heads, or
    * its file's error and fix. Its rows are read-only only while a save runs. */
   #tables(section: Section, keys: Setting[], saving: boolean) {
-    return tablesOf(section.keys, keys).map((table) => html`<div class="tbl" data-part="table" data-table=${table.title}>
-      <div class="tblh" data-line="table-title">${table.title}</div>
-      ${table.line !== null ? html`<p class="tbll" data-line="table-line">${table.line}</p>` : nothing}
-      ${table.error !== null ? html`<div class="unreadable" data-part="table-error">
-          <p data-line="table-error">${table.error}</p>
-          ${table.fix !== null ? html`<p class="fix" data-line="table-fix">Fix: <code>${table.fix}</code>
-            ${this.#copyButton(table.fix)}</p>` : nothing}</div>`
-        : this.#blocks(section, table.keys, saving)}
-    </div>`);
+    return tablesOf(section.keys, keys).map((table) => html`<section class="psec tbl" data-part="table" data-table=${table.title}>
+      <div class="sech"><h3 class="tblh" data-line="table-title">${table.title}</h3>
+        ${table.line !== null ? html`<p class="tbll" data-line="table-line">${table.line}</p>` : nothing}</div>
+      ${table.error !== null ? this.#failure("table-error", "table-error", table.error, "table-fix", table.fix)
+        : html`<div class="moxi-box rows">${this.#blocks(section, table.keys, saving)}</div>`}
+    </section>`);
   }
 
   /** ui's Phone group, after its More, while the gateway is installed: `Phone access` and
    * its other keys as rows, then the phones. A state that can't be read says so instead. */
   #phoneGroup(section: Section, at: Address, off: boolean) {
     const { gateway, gatewayError } = this.#held;
+    const head = html`<div class="sech"><h3 class="subh" data-group="phone">${PHONE_HEAD}</h3></div>`;
     if (gateway === null && gatewayError !== null) {
-      return html`<div class="subh" data-group="phone">${PHONE_HEAD}</div>
-        <p class="note" data-line="phone-failed">${gatewayError}</p>`;
+      return html`<section class="psec" data-part="phone">${head}${this.#failure("phone-failed", "phone-failed", gatewayError, "", null)}</section>`;
     }
     if (gateway?.installed !== true) return nothing;
     const keys = drawnKeys(section.module, section.keys, true).filter((key) => isPhoneKey(section.module, key));
-    return html`<div class="subh" data-group="phone">${PHONE_HEAD}</div>
-      ${keys.map((key) => this.#row(section, key, off))}
+    return html`<section class="psec" data-part="phone">${head}
+      ${keys.length > 0 ? html`<div class="moxi-box rows">${keys.map((key) => this.#row(section, key, off))}</div>` : nothing}
       <moxi-ui-phones .state=${gateway} ?pairing=${at.pair}
-        @phone-pair=${(event: CustomEvent<{ open: boolean }>) => this.#pairing(event.detail.open)}></moxi-ui-phones>`;
+        @phone-pair=${(event: CustomEvent<{ open: boolean }>) => this.#pairing(event.detail.open)}></moxi-ui-phones>
+    </section>`;
   }
 
   /** `Pair a phone` opened or closed: the page writes its address for it. */
@@ -1118,21 +1228,25 @@ export class UiSettings extends LitElement {
       >${this.#marked(row.name, query)}</code>`;
     const said = note !== undefined || row.lines.length > 0 || row.defaults !== null || held !== null;
     const classes = ["set", held !== null ? "un" : "", warned ? "dg" : ""].filter(Boolean).join(" ");
-    return html`<div class=${classes} data-key=${row.name} ?data-locked=${locked} ?data-held=${held !== null}>
+    const lines = note !== undefined || row.lines.length > 0;
+    const foot = held !== null || row.defaults !== null;
+    return html`<div class=${classes} data-key=${row.name} ?data-locked=${locked} ?data-held=${held !== null}
+        ?data-changed=${changedEdge(key)}>
       <div class="l1">
         <span class="lb">${row.labelled ? html`<span data-line="label">${this.#marked(row.label, query)}</span><wbr>${name}` : name}${copied}</span>
         <span class="ctl">${this.#control(module, key, row, locked)}</span>
       </div>
       ${row.control.kind === "switches" ? nothing : this.#under(module, key, row, locked)}
-      ${said ? html`<div class="l2">
+      ${said && lines ? html`<div class="l2">
         <span class="said">${note !== undefined ? this.#note(note.text, note.copy)
           : row.lines.map((line, i) => html`${i > 0 ? " " : ""}<span data-line="line">${this.#marked(line, query)}</span>`)}</span>
-        ${held !== null ? this.#heldLine(module, row.name, held.text, held.hurts)
-          : row.defaults !== null ? html`<span class="nt" data-line="default">default ${row.defaults.words}${row.defaults.reset
-          ? html` · <button type="button" class="link" data-act="reset" ?disabled=${locked}
-              @click=${() => { pending.reset(module, key); this.#changed(module); }}>Reset</button>` : nothing}</span>` : nothing}
       </div>` : nothing}
-      ${row.refused !== null || row.warning !== null ? html`<div class="l2"><span class="said">${row.refused !== null
+      ${said && foot ? html`<div class="l2 dl">${held !== null ? this.#heldLine(module, row.name, held.text, held.hurts)
+          : row.defaults !== null ? html`<span class="nt" data-line="default">default ${row.defaults.words}${row.defaults.reset
+          ? html` · <button type="button" class="small" data-act="reset" ?disabled=${locked}
+              @click=${() => { pending.reset(module, key); this.#changed(module); }}><moxi-ui-icon
+              name="reset"></moxi-ui-icon>Reset</button>` : nothing}</span>` : nothing}</div>` : nothing}
+      ${row.refused !== null || row.warning !== null ? html`<div class="l2 prob"><moxi-ui-icon name="problem"></moxi-ui-icon><span class="said">${row.refused !== null
           ? html`<span data-line="refused">${this.#marked(row.refused, query)}</span>` : nothing}${row.refused !== null
           && row.warning !== null ? " " : ""}${row.warning !== null
           ? html`<span data-line="warning">${this.#marked(row.warning, query)}</span>` : nothing}</span></div>` : nothing}
@@ -1171,7 +1285,7 @@ export class UiSettings extends LitElement {
     const [head, ...rest] = text.split(" · ");
     const words = head === "not saved" ? html`<b>${head}</b>${rest.length > 0 ? ` · ${rest.join(" · ")}` : ""}` : text;
     return html`<span class="nt" data-line="held"><span class=${hurts ? "w" : ""}>${words}</span> · <button type="button"
-      class="link" data-act="undo" ?disabled=${this.#saving === module}
+      class="small" data-act="undo" ?disabled=${this.#saving === module}
       @click=${() => { this.#held.pending.undo(module, name); this.#changed(module); }}>Undo</button></span>`;
   }
 
@@ -1398,24 +1512,24 @@ export class UiSettings extends LitElement {
     const words = bold !== null
       ? html`<b>${bold[0]}</b>${where}${head.slice(bold[0].length)}${rest.length > 0 ? ` · ${rest.join(" · ")}` : ""}` : text;
     const open = changes.length > 0 && !saving;
-    return html`<div class="save" data-part="save" data-state=${saving ? "saving" : open ? "held" : "rest"}>
+    return html`<div class="savebar"><div class="save" data-part="save" data-state=${saving ? "saving" : open ? "held" : "rest"}>
       <p class="msg" data-line="save">${words}</p>
-      <span class="btns">${open ? html`<button type="button" class="link" @click=${() => this.#discard(module)}
+      <span class="btns">${open ? html`<button type="button" class="moxi-button moxi-quiet" @click=${() => this.#discard(module)}
           >Discard</button>` : nothing}
-        <button type="button" class=${open ? "btn acc" : "btn"} ?disabled=${!open} @click=${() => void this.#save(module)}
-          >Save</button></span>
-    </div>`;
+        <button type="button" class=${open ? "moxi-button moxi-primary" : "moxi-button"} ?disabled=${!open}
+          @click=${() => void this.#save(module)}>Save</button></span>
+    </div></div>`;
   }
 
   /** The confirm in the Save line's place: each act's question and sentence, Go back, and
    * the button that goes on with `go`. */
   #confirmLine(confirm: Confirm, go: () => void) {
-    return html`<div class="save conf" data-part="save" data-state="confirm">
+    return html`<div class="savebar"><div class="save conf" data-part="save" data-state="confirm">
       <p class="msg" data-line="save">${confirm.asks.map((ask, i) => html`${i > 0 ? " " : ""}<b class="w"
         data-line="ask">${ask.ask}</b> ${ask.confirm}`)} ${confirm.rest}</p>
-      <span class="btns"><button type="button" class="link" @click=${() => this.#goBack()}>${confirm.back}</button>
-        <button type="button" class="btn wn" @click=${go}>${confirm.button}</button></span>
-    </div>`;
+      <span class="btns"><button type="button" class="moxi-button moxi-quiet" @click=${() => this.#goBack()}>${confirm.back}</button>
+        <button type="button" class="moxi-button wn" @click=${go}>${confirm.button}</button></span>
+    </div></div>`;
   }
 
   /** The ask when the shell would move off the page with changes held; `shown` is the module
@@ -1431,24 +1545,25 @@ export class UiSettings extends LitElement {
     const [question, ...lines] = ask.lines;
     const one = ask.buttons.includes("Save and leave");
     const [lead, ...tail] = one ? question.split("? ") : [question.replace(/\?$/, ""), ""];
-    return html`<div class="save conf" data-part="save" data-state="leave">
+    return html`<div class="savebar"><div class="save conf" data-part="save" data-state="leave">
       <p class="msg" data-line="save"><b>${lead}?</b>${one ? ` ${tail.join("? ")}` : nothing}
         ${lines.map((line) => html`<span data-line="leave">${line}</span>`)}</p>
       <span class="btns">${one
-        ? html`<button type="button" class="link" @click=${() => this.#stay()}>Stay</button>
-          <button type="button" class="link" @click=${() => this.#leaveWithout()}>Leave without saving</button>
-          <button type="button" class="btn acc" @click=${() => void this.#saveAndLeave(shown as string)}>Save and leave</button>`
-        : html`<button type="button" class="link" @click=${() => this.#leaveWithout()}>Leave without saving</button>
-          <button type="button" class="btn stay" @click=${() => this.#stay()}>Stay</button>`}</span>
-    </div>`;
+        ? html`<button type="button" class="moxi-button moxi-quiet" @click=${() => this.#stay()}>Stay</button>
+          <button type="button" class="moxi-button moxi-quiet" @click=${() => this.#leaveWithout()}>Leave without saving</button>
+          <button type="button" class="moxi-button moxi-primary" @click=${() => void this.#saveAndLeave(shown as string)}
+            >Save and leave</button>`
+        : html`<button type="button" class="moxi-button moxi-quiet" @click=${() => this.#leaveWithout()}>Leave without saving</button>
+          <button type="button" class="moxi-button" @click=${() => this.#stay()}>Stay</button>`}</span>
+    </div></div>`;
   }
 
-  #foot(section: Section, after = false) {
+  /** Under the module's rows: the files its tables are kept in, and the link to its page. */
+  #foot(section: Section) {
     const page = this.#pageOf(section.module);
     const tables = tablesOf(section.keys, []).map(tableFileWords).filter((line): line is string => line !== null);
-    return html`<div class=${after ? "foot after" : "foot"} data-part="foot">
-      <span class="files"><span class="file" data-line="file">${section.file ? `Kept in ${section.file}` : ""}</span>${
-        tables.map((line) => html`<span class="file" data-line="table-file">${line}</span>`)}</span>
+    return html`<div class="foot" data-part="foot">
+      <span class="files">${tables.map((line) => html`<span class="file" data-line="table-file">${line}</span>`)}</span>
       ${page !== null ? html`<a href=${`/m/${section.module}/${page.route}`} data-module=${section.module}
         data-route=${page.route} data-line="page">${page.title}</a>` : nothing}
     </div>`;

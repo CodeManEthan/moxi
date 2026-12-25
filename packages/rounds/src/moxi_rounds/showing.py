@@ -95,7 +95,7 @@ from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions,
                done_when, drift, findings, finish_actions, folders, hand_in,
-               index, leads, levels, log, numbers, on_hold,
+               index, leads, levels, log, needs, numbers, on_hold,
                open_builds, places, queue_file, queue_log, queue_read, questions, sizing,
                skips, small_fixes, step_workers,
                steps, switches, tracing, versions, waits, workers)
@@ -155,7 +155,9 @@ def show(name: str, *, settings=None, refresh: bool = True,
     index is left as it is, and nothing at all is written. With `reads_core` its
     switches are shown as the core reads their keys (`Shown.reads_core`), and with
     `reads_queues` its open builds with what the merge queue and the launcher's queue
-    hold of them (`Shown.reads_queues`).
+    hold of them (`Shown.reads_queues`). Inside `needs.reading()` the round's log and its
+    project's are each folded once while unchanged, and the project's fold is shared by
+    its rounds (`needs.round_state`, `needs.project_state`).
 
     Raises `Refused` for a project's key, `BadName` or `BadArgument` for a name that
     is neither, `UnknownProject` or `NoFolder` for a project with no rounds folder,
@@ -170,7 +172,7 @@ def show(name: str, *, settings=None, refresh: bool = True,
             "rounds are listed", f"moxi rounds list {name}")])
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
-    home = folders.home(project, settings)
+    home = needs.home(project, settings)
     found = {"name": f"{home.project}/{slug}", "project": home.project, "slug": slug,
              "round_dir": home.round_dir(slug)}
     try:
@@ -180,14 +182,15 @@ def show(name: str, *, settings=None, refresh: bool = True,
         if summary.unreadable is not None:
             return Shown(**found, unreadable=summary.unreadable)
         # The whole state is the log's; the index answers only the summary of it.
-        state = states.fold(log.read_round(log.round_log(home.round_dir(slug))))
+        # Inside `needs.reading()` the fold is the block's while the log is unchanged.
+        state = needs.round_state(log.round_log(home.round_dir(slug)))
     except NoLog:
         raise NoRound(found["name"]) from None
     except Unreadable as exc:
         return Shown(**found, unreadable=exc)
     register, register_unreadable = None, None
     try:
-        register = states.fold(log.read(log.project_log(home.rounds_dir)))
+        register = needs.project_state(log.project_log(home.rounds_dir))
     except NoLog:
         register = states.State()
     except Unreadable as exc:

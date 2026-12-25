@@ -172,7 +172,7 @@ class Round:
     #: The step it is at, as `{"step", "stage", "state"}`: the first of its flow that
     #: is neither done nor skipped. None for a round at no step, and one that ended.
     #: Listed with git not read, a step git decides is `{"step": None, "stage",
-    #: "state": None, "read": False}`.
+    #: "state": None, "read": False}`; listed with no step asked for, None.
     step: Mapping | None = None
     counts: tuple[tuple[str, int | None], ...] = ()
     #: What the verification of its design stands at, for a round whose design was
@@ -254,7 +254,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
            read: open_builds.OpenBuilds | None = None,
            seen: Mapping[str, Mapping] | None = None,
            on_closed: Callable[[str], bool] | None = None,
-           read_git: bool = True) -> Rounds:
+           read_git: bool = True, read_step: bool = True) -> Rounds:
     """The open rounds of every project, or of `project`, each with its flow and its
     counts; with `ended`, the rounds that are open no longer. `settings` is what
     `settings.load()` gives, read now when left out, and `now` the second the listing
@@ -270,6 +270,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
     With `read_git` false git is not read and no process starts: a round whose step git
     decides has its step as `{"step": None, "stage", "state": None, "read": False}`,
     `stage` the one whose build is open; a step the settings decide is read with them.
+    With `read_step` false no round's step is worked out, and no log is read for one:
+    every round's `step` is None.
 
     Raises `Refused` when `project` names a round, and `UnknownProject` or `NoFolder`
     for a project with no rounds folder."""
@@ -324,7 +326,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     broken=next((dict(item.body)
                                  for item in summary.of(index.BROKEN)), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
-                               on_closed=on_closed, read_git=read_git),
+                               on_closed=on_closed, read_git=read_git)
+                    if read_step else None,
                     standing=next((item.body.get("standing")
                                    for item in summary.of(index.VERSION)), None),
                     counts=tuple((key, count(summary, one))
@@ -633,6 +636,21 @@ def _switches(project: Project) -> Sequence:
     return found
 
 
+def _shown_modules(readable: Sequence[Project]) -> list[str]:
+    """The module of each open switch `_switches` reads the core for, in order: a keyed
+    one with an open step, of an open round that can be read."""
+    found = []
+    for project in readable:
+        for summary in project.rounds:
+            if summary.unreadable is not None or summary.status != states.OPEN:
+                continue
+            for item in summary.of(index.SWITCH):
+                one = switches.from_body("", item.body)
+                if one.step is not None and one.key is not None:
+                    found.append(one.module)
+    return found
+
+
 def _switch_lines(rows: Sequence, now: str) -> list[str]:
     lines = []
     for row in rows:
@@ -774,7 +792,8 @@ def waiting(project: str | None = None, *, settings=None,
     for a project with no rounds folder.
 
     One listing reads each module once: every open keyed switch of a module shares
-    one `moxi config <module> show --json`."""
+    one `moxi config <module> show --json`, and the shows of the modules its rows read
+    run first, at most `at_once.AT_MOST` at a time (`switches.read_shows`)."""
     now = log.stamp() if now is None else now
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
@@ -790,6 +809,7 @@ def waiting(project: str | None = None, *, settings=None,
     for one in readable:
         unreadable += [error.reason for error in one.rows.unreadable]
     with switches.one_show_per_module():
+        switches.read_shows(_shown_modules(readable))
         rows = tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
                      for kind in WAITING)
     return Waiting(

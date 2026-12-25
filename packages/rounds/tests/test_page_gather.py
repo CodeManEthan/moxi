@@ -5,10 +5,13 @@ share, the records, the strip's closed rounds, and that nothing is written."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import design_kit
 import pytest
@@ -16,7 +19,7 @@ from conftest import GitRepo
 
 from moxi_rounds import (asking, board, checking, freezing, gitreads, listing, log, next_step,
                          open_builds, opening, paths, showing, steps, verdicts)
-from moxi_rounds.errors import RoundsError
+from moxi_rounds.errors import RoundsError, UnfencedTest
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
 
@@ -270,92 +273,477 @@ def test_the_poller_asks_nothing_while_a_gather_runs(kit, monkeypatch):
     route.join(10)
 
 
-def _feed(board_):
-    """A feed of `board_` on the running loop, its poller stopped, and the values it
-    published."""
-    feed = ph._Feed(asyncio.get_running_loop(), board_)
-    feed.task.cancel()
-    published = []
-    real = feed.topics.publish
-
-    def publish(name, value):
-        published.append(value)
-        real(name, value)
-
-    feed.topics.publish = publish
-    return feed, published
+def _published(board_) -> list[dict]:
+    """The topic values `board_` publishes from now on."""
+    published: list[dict] = []
+    board_.publish = published.append
+    return published
 
 
-def test_a_poller_after_a_route_s_gather_gathers_nothing_and_publishes_it(kit):
+def test_a_poller_tick_after_a_route_s_gather_gathers_nothing(kit):
     board_ = ph.Board(clock=Clock())
-    value = board_.current()
+    board_.current()
 
     async def run():
-        feed, published = _feed(board_)
+        feed = ph._Feed(asyncio.get_running_loop(), board_)
+        feed.task.cancel()
         await feed.tick()
         await feed.tick()
-        return published
+        return feed
 
-    published = asyncio.run(run())
+    feed = asyncio.run(run())
     assert board_.gathers == 1
-    assert published == [value]
+    assert feed.topics._latest([ph.TOPIC]) == [(ph.TOPIC, board_.topic)]
 
 
-def test_the_poller_publishes_only_a_value_that_changed(kit, monkeypatch):
-    # The value carries read_at to the second: two gathers either side of a second
-    # would differ for that alone.
+def test_the_topic_carries_the_mark_and_moves_n_only_for_a_board_that_differs(
+        kit, monkeypatch):
+    stamp = ["2026-01-01T00:00:00Z"]
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: stamp[0])
+    board_ = ph.Board(clock=Clock())
+    published = _published(board_)
+    first = board_.current()
+    stamp[0] = "2026-01-01T00:00:01Z"
+    board_.git_at = None
+    second = board_.current()
+    assert second["read_at"] != first["read_at"]
+    assert second["mark"] == first["mark"] == f"{board_.start}.1"
+    ask(QUIET)
+    third = board_.current()
+    assert third["mark"] == f"{board_.start}.2"
+    told = [one for one in published if one["reading"] is None]
+    assert told == [{"mark": one["mark"], "read_at": one["read_at"], "reading": None}
+                    for one in (first, second, third)]
+    assert all(len(json.dumps(one)) < 1024 for one in published)
+    # Another board's marks never meet this one's, at any count.
+    assert ph.Board().start != board_.start
+
+
+def test_the_first_reading_is_counted_and_told_at_most_every_two_seconds(kit):
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    published = _published(board_)
+    board_.current()
+    reading = [one for one in published if one["reading"] is not None]
+    # Told as it starts, before any round is read; the rounds read in under 2 s add none.
+    assert reading == [{"mark": f"{board_.start}.0", "read_at": None,
+                        "reading": {"done": 0, "of": 3}}]
+    board_.reading, published[:] = {"done": 1, "of": 3}, []
+    # Over 4.5 s, told at 2 s and at 4 s.
+    for _ in range(9):
+        clock.now_s += 0.5
+        board_._told_reading()
+    assert len(published) == 2
+
+
+def test_a_round_counts_as_read_once_its_part_is_made_or_failed(kit, monkeypatch):
+    monkeypatch.setattr(ph, "READING_EVERY_S", 0.0)
+    board_ = ph.Board(clock=Clock())
+    published = _published(board_)
+    real, held, all_held, go = ph._make, [], threading.Event(), threading.Event()
+
+    def make(name, *args, **kwargs):
+        held.append(name)
+        if len(held) == 3:
+            all_held.set()
+        go.wait(10)
+        if name == held[0]:
+            raise ValueError("this round's part can't be made")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    asker = threading.Thread(target=board_.current, daemon=True)
+    asker.start()
+    assert all_held.wait(10)
+    # Every part is being made and none is done: nothing counts as read yet.
+    assert board_.reading == {"done": 0, "of": 3}
+    go.set()
+    asker.join(10)
+    told = [one["reading"]["done"] for one in published if one["reading"] is not None]
+    assert told == [0, 1, 2, 3]
+
+
+def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
     monkeypatch.setattr(log, "stamp", lambda when_s=None: "2026-01-01T00:00:00Z")
     board_ = ph.Board(clock=Clock())
+    started, go = _held(monkeypatch)
+    waiting = asyncio.run(board_.answer())
+    assert started.is_set()
+    assert waiting == {"mark": f"{board_.start}.0", "behind": False,
+                       "reading": {"done": 0, "of": 3}}
+    go.set()
+    first = board_.current()
+    # Ten minutes on, a change and a held gather: the board read then, marked behind.
+    go.clear()
+    started.clear()
+    ask(QUIET)
+    behind = asyncio.run(board_.answer())
+    assert started.is_set()
+    assert behind["behind"] is True and behind["reading"] is None
+    assert (behind["read_at"], behind["mark"]) == (first["read_at"], first["mark"])
+    assert behind["rounds"] == first["rounds"]
+    go.set()
+
+
+def test_a_token_that_is_slow_to_take_is_answered_in_time_and_starts_its_gather(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
+    board_ = ph.Board(clock=Clock())
+    go = threading.Event()
+    real = ph.take_token
+
+    def take(memo):
+        go.wait(10)
+        return real(memo)
+
+    monkeypatch.setattr(ph, "take_token", take)
+
+    async def asked():
+        """An answer given while the token is held, and whether it was, then the gather
+        that token starts, with no other asker."""
+        go.clear()
+        before = board_.gathers
+        answer = await board_.answer()
+        early = not go.is_set() and board_.gathers == before
+        go.set()
+        for _ in range(1000):
+            if board_.gathers > before and board_.run is None:
+                break
+            await asyncio.sleep(0.01)
+        return answer, early, board_.gathers - before
+
+    first, early, gathers = asyncio.run(asked())
+    assert first == {"mark": f"{board_.start}.0", "behind": False,
+                     "reading": {"done": 0, "of": 0}}
+    assert early and gathers == 1
+    ask(QUIET)
+    second, early, gathers = asyncio.run(asked())
+    assert second["behind"] is True and second["mark"] == f"{board_.start}.1"
+    assert early and gathers == 1
+    assert board_.value["mark"] == f"{board_.start}.2"
+
+
+def test_the_token_s_time_comes_off_the_wait_for_the_gather(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 1.5)
+    board_ = ph.Board(clock=Clock())
+    _started, go = _held(monkeypatch)
+    real = board_._wanted
+
+    def wanted():
+        time.sleep(1.2)
+        return real()
+
+    monkeypatch.setattr(board_, "_wanted", wanted)
 
     async def run():
-        feed, published = _feed(board_)
-        await feed.tick()
-        board_.git_at = None
-        await feed.tick()
-        assert len(published) == 1
-        ask(QUIET)
-        await feed.tick()
-        return published
+        began = time.monotonic()
+        answer = await board_.answer()
+        return answer, time.monotonic() - began
 
-    published = asyncio.run(run())
+    answer, took = asyncio.run(run())
+    run_ = board_.run
+    go.set()
+    assert run_ is None or run_.done.wait(10)
+    assert "rounds" not in answer
+    assert took < 2.6  # the whole wait after the token would make it 2.7 or more
+
+
+@pytest.mark.parametrize("why", ["a change", "the git pass"])
+def test_an_asker_while_the_new_board_is_marked_never_gets_the_old_one_as_present(
+        kit, monkeypatch, why):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    first = board_.current()
+    marking, go = threading.Event(), threading.Event()
+    real = board_._marked
+
+    def marked(value):
+        marking.set()
+        go.wait(10)
+        return real(value)
+
+    monkeypatch.setattr(board_, "_marked", marked)
+    if why == "a change":
+        ask(QUIET)
+    else:
+        clock.now_s += ph.GIT_PASS_S
+    gather = threading.Thread(target=board_.current)
+    gather.start()
+    assert marking.wait(10)
+    during = asyncio.run(board_.answer())
+    go.set()
+    gather.join(10)
+    assert during["mark"] == first["mark"] and during["behind"] is True
+    after = asyncio.run(board_.answer())
+    assert after["behind"] is False
+    if why == "a change":
+        assert after["mark"] == f"{board_.start}.2"
+
+
+def test_a_change_made_while_a_gather_runs_is_in_the_first_answer_not_behind(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    board_ = ph.Board(clock=Clock())
+    board_.current()
+    ask(OTHER)
+    started, go = _held(monkeypatch)
+    poller = threading.Thread(target=board_.current)
+    poller.start()
+    assert started.wait(10)
+    ask(QUIET, "Which ledger keeps the change made during the gather?")
+    threading.Timer(0.3, go.set).start()
+    answer = asyncio.run(board_.answer())
+    poller.join(10)
+    assert answer["behind"] is False
+    texts = [one["text"] for one in answer["waiting"]["questions"]]
+    assert "Which ledger keeps the change made during the gather?" in texts
     assert board_.gathers == 3
-    assert len(published) == 2
+
+
+def test_files_that_change_during_every_gather_give_each_finished_board(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.5)
+    board_ = ph.Board(clock=Clock())
+    board_.current()
+    real = open_builds.read
+    asked = []
+
+    def read(*args, **kwargs):
+        asked.append(1)
+        ask(QUIET, f"Which ledger keeps the line written in gather {len(asked)}?")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(open_builds, "read", read)
+    ask(OTHER)
+    for _ in range(4):
+        finished = board_.n
+        answer = asyncio.run(board_.answer())
+        # Never the count: the newest board finished before it was asked, or a newer one.
+        assert "rounds" in answer
+        assert int(answer["mark"].rpartition(".")[2]) >= finished
+        if board_.run is not None:
+            board_.run.done.wait(10)
+    assert board_.n >= 4
+
+
+def test_requests_past_the_waiting_cap_are_answered_at_once(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    board_ = ph.Board(clock=Clock())
+    monkeypatch.setattr(ph, "BOARD", board_)
+    started, go = _held(monkeypatch)
+    timer = threading.Timer(2.0, go.set)
+    timer.start()
+
+    async def run():
+        tasks = [asyncio.ensure_future(board_.answer()) for _ in range(20)]
+        await asyncio.sleep(0.5)
+        early = [task.result() for task in tasks if task.done()]
+        waiting = board_.waiting
+        took = time.monotonic()
+        record = ph.record(SimpleNamespace(query={"what": "card", "round": QUIET}))
+        took = time.monotonic() - took
+        await asyncio.gather(*tasks)
+        return early, waiting, record, took, [task.result() for task in tasks]
+
+    early, waiting, record, took, answers = asyncio.run(run())
+    timer.cancel()
+    assert started.is_set()
+    assert len(early) == 4 and waiting == ph.WAITING_MAX == 16
+    assert all(one["reading"] is not None and "rounds" not in one for one in early)
+    assert record == {"gone": False, "reading": True, "record": None} and took < 1
+    assert sum(1 for one in answers if "rounds" in one) == 16
+
+
+def test_a_gather_that_raises_gives_each_waiting_asker_error_and_the_next_gathers(
+        kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+    started, go = _held(monkeypatch)
+    real = board_._gather
+    calls = []
+
+    def gather(token, *, git_pass):
+        calls.append(1)
+        if len(calls) == 1:
+            started.wait(10)
+            raise RuntimeError("the gather broke")
+        return real(token, git_pass=git_pass)
+
+    monkeypatch.setattr(board_, "_gather", gather)
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+
+    async def run():
+        tasks = [asyncio.ensure_future(board_.answer()) for _ in range(2)]
+        for _ in range(500):
+            if board_.waiting == 2:
+                break
+            await asyncio.sleep(0.01)
+        started.set()
+        return await asyncio.gather(*tasks)
+
+    go.set()
+    got = asyncio.run(run())
+    assert [one["state"] for one in got] == ["error", "error"]
+    assert "the gather broke" in got[0]["detail"]
+    assert board_.current()["state"] == "up"
+    assert len(calls) == 2
+
+
+# -- a test's fence refusal during a gather ----------------------------------------------
+
+def _refusal() -> UnfencedTest:
+    return UnfencedTest("a write past the fence", call="test", path="/nowhere")
+
+
+def _asked(board_) -> tuple[threading.Thread, dict]:
+    """`board_.current()` asked on a thread of its own; what it returned or raised."""
+    got: dict = {}
+
+    def ask_():
+        try:
+            got["value"] = board_.current()
+        except BaseException as exc:  # noqa: BLE001 - the test reads it
+            got["error"] = exc
+
+    asker = threading.Thread(target=ask_, daemon=True)
+    asker.start()
+    return asker, got
+
+
+def _run_ends(board_) -> bool:
+    for _ in range(500):
+        if board_.run is None:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_a_refusal_raised_in_a_failed_gather_s_handling_reaches_its_waiter(
+        kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+
+    def gather(token, *, git_pass):
+        raise RuntimeError("the gather broke")
+
+    def log_once(err, what):
+        raise _refusal()
+
+    monkeypatch.setattr(board_, "_gather", gather)
+    monkeypatch.setattr(ph, "_log_once", log_once)
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_taking_the_next_gather_s_token_reaches_its_waiter(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    board_ = ph.Board(clock=Clock())
+    started, go = _held(monkeypatch)
+    first, _first_got = _asked(board_)
+    assert started.wait(10)
+    ask(QUIET, "Which ledger keeps the change made during the gather?")
+    second, got = _asked(board_)
+    for _ in range(500):
+        if board_.next_run is not None:
+            break
+        time.sleep(0.01)
+    assert board_.next_run is not None
+
+    def take_token(memo):
+        raise _refusal()
+
+    monkeypatch.setattr(ph, "take_token", take_token)
+    go.set()
+    second.join(5)
+    first.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_telling_the_first_reading_reaches_the_waiter(kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+
+    def publish(topic):
+        if topic["reading"] is not None:
+            raise _refusal()
+
+    board_.publish = publish
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_telling_the_finished_board_ends_the_gather_and_is_raised(
+        kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+    raised: list[BaseException] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args.exc_value))
+
+    def publish(topic):
+        if topic["reading"] is None:
+            raise _refusal()
+
+    board_.publish = publish
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert got["value"]["state"] == "up"
+    assert _run_ends(board_)
+    assert [type(one) for one in raised] == [UnfencedTest]
+    board_.publish = None
+    ask(QUIET, "Which ledger keeps the change made after the refusal?")
+    asker, got = _asked(board_)
+    asker.join(5)
+    texts = [one["text"] for one in got["value"]["waiting"]["questions"]]
+    assert "Which ledger keeps the change made after the refusal?" in texts
+
+
+def test_a_close_during_a_held_gather_does_not_wait_for_it(kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+    started, go = _held(monkeypatch)
+    asker = threading.Thread(target=board_.current, daemon=True)
+    asker.start()
+    assert started.wait(10)
+    took = time.monotonic()
+    board_.close()
+    assert time.monotonic() - took < 1
+    assert board_.run is not None and board_.closing is True
+    go.set()
+    asker.join(10)
+    assert board_.queues == {} and board_.closing is False
 
 
 def test_the_poller_outlives_a_failed_tick(kit, monkeypatch):
     board_ = ph.Board(clock=Clock())
     monkeypatch.setattr(ph, "PERIOD_S", 0.01)
     failures = []
+    real = board_.kick
 
-    def due():
+    def kick():
         if not failures:
             failures.append(1)
             raise OSError("a passing failure")
-        return True
+        real()
 
-    monkeypatch.setattr(board_, "due", due)
-    monkeypatch.setattr(ph._Feed, "tick", _tick_always_due)
+    monkeypatch.setattr(board_, "kick", kick)
 
     async def run():
         feed = ph._Feed(asyncio.get_running_loop(), board_)
-        for _ in range(200):
+        for _ in range(500):
             await asyncio.sleep(0.01)
             if board_.gathers:
                 break
         feed.task.cancel()
 
     asyncio.run(run())
+    board_.run and board_.run.done.wait(10)
     assert failures == [1]
     assert board_.gathers >= 1
 
-
-async def _tick_always_due(self):
-    from moxi import aio
-    if await aio.offload(self.board.due):
-        await self.snapshot.on_changed()
-
-
-# -- the records -------------------------------------------------------------------------
 
 def test_the_record_route_never_gathers(kit, made):
     board_ = ph.Board(clock=Clock())

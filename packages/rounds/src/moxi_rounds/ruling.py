@@ -76,7 +76,15 @@ an act on the process, a decision or a switch, on an answer to a level or hurry 
 (whose answer sets the level itself), and on a round that has ended, a replacement
 included. The returned ruling says what the round's kind is once it is written
 (`level_asks.round_kind`), whenever the ruling gives a kind, replaces or takes back one
-that gave one, or answers a level or hurry question.
+that gave one, or answers a level or hurry question. A caller that asks for a kind
+(`asks_kind`, which the command line passes) is refused a plain ruling of the round, with
+nothing written and the kinds configured listed, that gives none while the round owes one
+(`level_asks.owes_kind`: a stage not yet commissioned and no ruling that names a kind
+standing); an answer, a replacement, a ruling of an item and a standing ruling are never
+refused for want of one, and once a kind stands no ruling needs it again. A plain ruling
+of the round, a replacement included, and an answer to one of its questions return, while
+the round has a kind and a stage not yet commissioned, the line that says the level the
+round's work goes in at (`level_asks.goes_in_at`), read from the log as written.
 
 **Corrections.** A ruling may replace an earlier one, or take one back; `corrections`
 has the rules. To replace, the same thing is ruled again with `supersedes`, the id of
@@ -174,6 +182,9 @@ TEXT_AND_SAID = corrections.TEXT_AND_SAID
 #: A stage's id.
 STAGE = questions.STAGE
 
+# Where a printed command takes the kind of the round's work, which the round owes.
+_KIND_FLAG = " --build-kind KIND"
+
 # What `PTR` is, for a fix that names it in a sentence and shows no `--record PTR`.
 _PTR_IS = ", where PTR is the pointer given to --record"
 
@@ -192,7 +203,9 @@ class Asked:
     of the option an answer names, and `supersedes` the id of the ruling this one
     replaces. `at` is the time the ruling is recorded at, when the call fixed one
     before taking the lock; None when the append stamps it. `settings` are rounds'
-    settings as the call read them."""
+    settings as the call read them. `build_kind` is the kind given for the round's work,
+    and `asks_kind` whether the caller asks for one where the round owes it
+    (`_owes_kind`)."""
 
     name: str
     standing: bool
@@ -206,6 +219,8 @@ class Asked:
     supersedes: str | None = None
     at: str | None = None
     settings: object = None
+    build_kind: str | None = None
+    asks_kind: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,7 +250,8 @@ class Ruled:
     gives them, None for a ruling that answers none, and `asked_by` who asked the
     question. `failed` pairs each after-append callback that raised with what it raised.
     `note` says why no words were copied from the comms message the ruling points at,
-    None when they were or it points at none."""
+    None when they were or it points at none. `goes_in_at` is read from the log as
+    written, never from the kind the call gave."""
 
     id: str
     name: str
@@ -257,6 +273,10 @@ class Ruled:
     kind_named: tuple[str, ...] = ()
     #: Why an option it chose set no level, None when it did or chose none.
     kind_note: str | None = None
+    #: The line that says the level the round's work goes in at
+    #: (`level_asks.goes_in_at`), for a plain ruling of the round or an answer to one
+    #: of its questions while it has a stage not yet commissioned and a kind; else None.
+    goes_in_at: str | None = None
 
     @property
     def holder(self) -> str:
@@ -296,8 +316,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
          until: str | None = None, chose: str | None = None,
          supersedes: str | None = None, said: str | None = None,
          answered_by: str | None = None, tags: str | Iterable[str] | None = None,
-         build_kind: str | None = None, settings=None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> Ruled:
+         build_kind: str | None = None, asks_kind: bool = False, settings=None,
+         wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
     """Record one ruling on `target`, a round `<project>/<slug>` or a project's key, and
     return it as recorded.
 
@@ -338,6 +358,11 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       out or empty. An answer to a question takes the question's tags before them.
     - `build_kind`: the kind the round's work goes in at, a configured kind, on a
       round's own plain ruling or answer to a question.
+    - `asks_kind`: refuse a plain ruling of the round, one with no item, not standing
+      and replacing none, that gives no `build_kind` while the round owes a kind
+      (`level_asks.owes_kind`) and `settings` configure kinds; and print
+      `--build-kind KIND` in the commands its other refusals print. The command line
+      asks it; every other caller is refused nothing for want of a kind.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
@@ -358,8 +383,9 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     question does not offer, a second ruling of a thing that does not name the first,
     a correction of a ruling that is of the other log, that the log does not hold,
     that no longer stands, or that rules another thing, and an answer that would carry
-    more than `tagging.MAX_TAGS` tags with its question's. A refusal leaves both logs
-    as they were.
+    more than `tagging.MAX_TAGS` tags with its question's, and with `asks_kind` a
+    plain ruling that gives no kind in a round that owes one, which lists the kinds
+    configured. A refusal leaves both logs as they were.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what the ruling is on",
@@ -432,10 +458,11 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     flags = (() if worded is None
              else tuple(own.round_setting(settings, home.project, "widening_words")))
     name = home.project if slug is None else f"{home.project}/{slug}"
-    form = _form(item, Asked(name=name, standing=standing, text=text, stages=staged,
-                             slug=slug, record=record, until=until,
-                             scoped=scope is not None, chose=chose,
-                             supersedes=supersedes, at=at, settings=settings))
+    asked = Asked(name=name, standing=standing, text=text, stages=staged, slug=slug,
+                  record=record, until=until, scoped=scope is not None, chose=chose,
+                  supersedes=supersedes, at=at, settings=settings, build_kind=build_kind,
+                  asks_kind=asks_kind)
+    form = _form(item, asked)
     note = None
     if from_message:
         # Read before any lock is taken: no comms call is made under the round's.
@@ -464,15 +491,23 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             "no --text")
     # The command that records it, with the sentence only where the form has one.
     kind_given = "" if build_kind is None else f" --build-kind {build_kind}"
-    if answered_by is not None:
-        again = (f"moxi rounds rule {name} {item} --answered-by {answered_by.strip()}"
-                 f"{kind_given}"
-                 f"{' --standing' if standing and slug is not None else ''}")
-    else:
-        again = (f"moxi rounds rule {name}{'' if item is None else ' ' + item}"
-                 f"{'' if chose is None else ' --chose ' + chose}"
-                 f"{TEXT_AND_SAID if 'text' in form.fields else ''}{kind_given} "
-                 f"--record PTR{' --standing' if standing and slug is not None else ''}")
+
+    def command(kind_flag: str) -> str:
+        if answered_by is not None:
+            return (f"moxi rounds rule {name} {item} --answered-by {answered_by.strip()}"
+                    f"{kind_flag}"
+                    f"{' --standing' if standing and slug is not None else ''}")
+        return (f"moxi rounds rule {name}{'' if item is None else ' ' + item}"
+                f"{'' if chose is None else ' --chose ' + chose}"
+                f"{TEXT_AND_SAID if 'text' in form.fields else ''}{kind_flag} "
+                f"--record PTR{' --standing' if standing and slug is not None else ''}")
+
+    again = command(kind_given)
+
+    def owed(view) -> bool:
+        # Only a plain ruling of the round, from a caller that asks, owes a kind.
+        return item is None and _owes_kind(view, asked)
+
     corrects = supersedes is not None or (item or "").startswith(corrections.REVOKE)
     gates = [*form.gates]
     if (not corrects or build_kind is not None) and not standing:
@@ -483,6 +518,16 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     if build_kind is not None:
         gates += _kind_gates(build_kind, form, name=name, settings=settings,
                              again=again)
+
+    def gives_a_kind(view):
+        if not owed(view):
+            return None
+        return Unmet(f"{name} has stages not yet commissioned and no kind for its work; "
+                     "the kinds are: "
+                     f"{kind_guards.listed(kind_guards.configured(settings))}",
+                     command(_KIND_FLAG))
+
+    gates.append(gives_a_kind)
     hurry_words = (() if build_kind is None
                    else tuple(own.round_setting(settings, home.project, "hurry_words")))
     asks: list[level_asks.Asks] = [level_asks.Asks()]
@@ -495,12 +540,13 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     asked_by: list[str | None] = [None]
 
     def has_a_pointer(view):
+        fix = command(_KIND_FLAG) if owed(view) else again
         if record is None:
             return Unmet(
                 "a ruling is the operator's and needs a pointer to where the operator "
                 "said it; "
-                f"PTR below is one token: {pointers.SHAPES}", again)
-        return pointers.unmet(record, again)
+                f"PTR below is one token: {pointers.SHAPES}", fix)
+        return pointers.unmet(record, fix)
 
     def carried_tags(view) -> tuple[str, ...]:
         # An answer to a question takes the question's tags, then the ones given.
@@ -601,14 +647,16 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         raise NoRound(name) from None
     event = written.events[0]
     sentence = event.get("text")
-    bears, now, kind_note = (False, None, None) if standing else _kind_after(
-        event, written.round_events, settings)
+    after = None if standing else states.fold(list(written.round_events))
+    bears, now, kind_note = (False, None, None) if after is None else _kind_after(
+        event, after, settings)
+    goes = None if after is None else _goes_in_at(event, after, settings)
     return Ruled(id=event["id"], name=name, standing=standing, text=sentence, event=event,
                  long=sentence is not None and len(sentence) > LONG, ended=ended[0],
                  answers=answers[0], failed=written.failed, asked_by=asked_by[0],
                  note=note, kind_bears=bears, round_kind=now,
                  kind_put=tuple(str(one.fields["id"]) for one in asks[0].entries),
-                 kind_named=asks[0].named, kind_note=kind_note)
+                 kind_named=asks[0].named, kind_note=kind_note, goes_in_at=goes)
 
 
 def _gives_a_kind(build_kind: str, *, slug: str | None, standing: bool,
@@ -652,13 +700,12 @@ def _kind_gates(build_kind: str, form: Form, *, name: str, settings,
     return [guards, answers_no_level_question]
 
 
-def _kind_after(event: dict, round_events, settings
+def _kind_after(event: dict, after: states.State, settings
                 ) -> tuple[bool, level_asks.RoundKind | None, str | None]:
     """Whether the ruling just written bears on its round's kind (it gives one, replaces
     or takes back one that gave one, or answers a level or hurry question), the round's
-    kind as the log now gives it, and a note when the option it chose gives a level no
-    longer configured."""
-    after = states.fold(list(round_events))
+    kind as the log `after` it was written gives it, and a note when the option it chose
+    gives a level no longer configured."""
     corrected = event.get("supersedes") or event.get("revokes")
     was = None if corrected is None else corrections.find(after, corrected)
     question = questions.find(after, event.get("rules") or "") if event.get("rules") else None
@@ -678,6 +725,59 @@ def _kind_after(event: dict, round_events, settings
             note = (f"{question.id}'s option {chose} gives the level {gives}, which is no "
                     "longer configured, so it sets nothing")
     return True, now, note
+
+
+def _goes_in_at(event: dict, after: states.State, settings) -> str | None:
+    """The line that says the level the round's work goes in at, read from the log
+    `after` the ruling was written, for a plain ruling of the round (a replacement
+    included) or an answer to one of its questions, while the round has a stage not yet
+    commissioned and a kind; None otherwise. The settings are read only then."""
+    rules = event.get("rules")
+    if rules is not None and not _QUESTION.fullmatch(rules):
+        return None
+    if level_asks.kind_ruling(after) is None or not level_asks.has_uncommissioned(after):
+        return None
+    return level_asks.goes_in_at(after, configured=levels.configured(settings),
+                                 kinds=kind_guards.configured(settings))
+
+
+def kinds_owed(state: states.State, settings=None) -> str | None:
+    """The kinds `settings` (read now when left out) configure, listed as the refusal
+    for want of a kind lists them, when the round `state` owes a kind for its work
+    (`level_asks.owes_kind`); None when it owes none or the settings configure none."""
+    if not level_asks.owes_kind(state):
+        return None
+    settings = own.load() if settings is None else settings
+    if not _configures_kinds(settings):
+        return None
+    return kind_guards.listed(kind_guards.configured(settings))
+
+
+def _owes_kind(view: write.View, asked: Asked) -> bool:
+    """Whether a ruling given as `asked`, of no item, must name a kind for its round's
+    work: its caller asks (`asks_kind`), it gives none, it is the round's own and
+    replaces none, its settings configure kinds, and the round owes one
+    (`level_asks.owes_kind`)."""
+    return (asked.asks_kind and asked.build_kind is None and not asked.standing
+            and asked.supersedes is None and _configures_kinds(asked.settings)
+            and level_asks.owes_kind(view.state))
+
+
+def _configures_kinds(settings) -> bool:
+    """Whether `settings` hold a table of kinds with any in it; a few callers pass
+    settings that hold none."""
+    try:
+        return bool(settings["kinds"])
+    except (KeyError, TypeError):
+        return False
+
+
+def _kind_flag(view: write.View, asked: Asked) -> str:
+    """The `--build-kind` a printed command of a plain ruling carries: the kind given,
+    `KIND` where the round owes one (`_owes_kind`), else nothing."""
+    if asked.build_kind is not None:
+        return f" --build-kind {asked.build_kind}"
+    return _KIND_FLAG if _owes_kind(view, asked) else ""
 
 
 #: A ruling an answer names as the one that answers it: `C<n>`, `S<n>`, or
@@ -762,8 +862,8 @@ def _plain(asked: Asked) -> Form:
             return None
         return Unmet(f"{', '.join(missing)} is not a stage of {asked.name}: "
                      f"{questions.stages_said(view.state)}",
-                     f"moxi rounds rule {asked.name}{TEXT_AND_SAID} --record PTR "
-                     "[--stages LIST]")
+                     f"moxi rounds rule {asked.name}{TEXT_AND_SAID}"
+                     f"{_kind_flag(view, asked)} --record PTR [--stages LIST]")
 
     return Form(kind=SUBSTANCE, fields=fields, gates=(names_stages_of_the_round,))
 
@@ -1394,4 +1494,4 @@ def parse_scope(text: str) -> list[dict]:
 
 __all__ = ["SUBSTANCE", "PROCESS", "EVERY_STAGE", "LONG", "SAID_MAX_CHARS",
            "TEXT_AND_SAID", "STAGE", "Asked", "Form",
-           "Ruled", "rule", "next_id", "parse_stages", "parse_scope"]
+           "Ruled", "rule", "kinds_owed", "next_id", "parse_stages", "parse_scope"]

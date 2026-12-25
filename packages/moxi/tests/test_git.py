@@ -157,7 +157,7 @@ time.sleep(120)
         time.sleep(0.05)
 
 
-def test_a_missing_git_is_not_run_and_one_right_here_is_left_alone(
+def test_a_missing_git_is_not_run_and_nothing_else_starts(
         tmp_path, monkeypatch):
     here = tmp_path / "here"
     empty = tmp_path / "empty"

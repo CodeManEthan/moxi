@@ -413,4 +413,4 @@ both only through their Python APIs.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-directories-v0.1.0/packages/directories/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-directories-v0.1.1/packages/directories/LICENSE).
