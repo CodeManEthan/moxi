@@ -404,7 +404,8 @@ def test_a_kind_after_the_self_start_names_the_mark(repo, declare, round_log):
         commission(kind="work")
     assert caught.value.unmet[0].fix == (
         f"moxi rounds mark {ROUND} B1 --kind work --reason TEXT")
-    assert lines(round_log) == []
+    [line] = lines(round_log)
+    assert (line["kind"], line["level"]) == ("work", "normal")
 
 
 # -- brief after a mark --------------------------------------------------------------------
