@@ -19,6 +19,11 @@
 - The README's install example is `moxi install memory`. Before, it was
   `moxi install comms`, which `moxi install` refuses while the catalogue marks comms
   unreleased.
+- `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
+  there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
+  the distributions with an entry in the group only.
+- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
+  `moxi install comms`, which `moxi install` refuses until comms' first release.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
   package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
   and a receipt it can write back. A no stops it with nothing changed, and names the fix.

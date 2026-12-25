@@ -48,6 +48,12 @@
   later is installed from its release. Such a connector can give its own version as 0.1.2
   too, so go by the failed row, not the number. The listed names' wait under it and its
   refusal, `needs-interface-6`, are gone.
+- A session's `history` tool says `waiting` for a message the daemon hasn't routed yet.
+  For a moment after a send, longer on a busy machine, it said `delivered` before
+  anyone had the message.
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
 - `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
   ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
   started before and its adapter waited for the name, so a headless launch's brief went

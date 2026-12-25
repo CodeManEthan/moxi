@@ -19,6 +19,14 @@
 - turns' `session-facts` gives each session's fact for Home a `since`, an ISO time: the
   open turn's start while it works, the end of its last turn while idle. A session with
   neither known has no `since`. It needs the moxi-ui released with it, which reads the field.
+- `moxi-turns-ping --guards-only` starts faster: it reads whether a guard runs only for the
+  guards that could cover the call, and loads a Codex host's code only when its environment
+  names a host. It imports the judges the call needs before their time starts. A module's
+  guard file may name, in `LOADS_FIRST` beside `GUARDS`, a function that imports what a
+  guard's judge imports as it judges. The imports have until shortly before the check's
+  answer is due; then every guard the call needs is asked, one whose modules are still
+  loading breaks at its own bound and its `on_error` decides, the others judge the call, and
+  the log names the guard that was still loading.
 - On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
   line, that OpenCode's own work may go on and that Release ends the turn: `session/cancel`
   ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The

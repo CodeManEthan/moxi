@@ -10,6 +10,7 @@ import inspect
 import json
 import math
 import re
+import threading
 import time
 
 import pytest
@@ -61,6 +62,11 @@ def send(tools, to, text, *, posture="none", **kw):
               "interrupt": False, "reply_to": None, "new": False, "new_name": False}
     params.update(kw)
     return call(tools, "send", **params)
+
+
+def state_of(tools, message_id) -> str:
+    got = call(tools, "history", identity=None, limit=20)
+    return {m["id"]: m["state"] for m in got.structured_content["messages"]}[message_id]
 
 
 def text_of(result) -> str:
@@ -191,7 +197,10 @@ def test_every_tool_declares_an_output_schema():
 # ======================================================================= send, reply
 
 def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, tools):
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     got = send(tools, ["reviewer"], "hello", expires="6h", interrupt=True)
+    after = time.time()
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
@@ -199,7 +208,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
-    assert abs(s["expires_at"] - (rig.clock() + 6 * 3600)) <= 2
+    assert before + 6 * 3600 <= s["expires_at"] <= after + 6 * 3600
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
@@ -488,6 +497,49 @@ def test_history_shows_each_messages_state(rig, planner, reviewer, tools):
     assert rows[waits]["state"] == "waiting"
     assert rows[withdrawn]["state"] == "withdrawn"
     assert "[withdrawn]" in text_of(got)
+
+
+def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools,
+                                                   monkeypatch):
+    """A send returns before the daemon routes its message. Until then nobody has had it
+    and no queue has a row for it."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, first) == "delivered", LIVE_S)
+    let_go, real = threading.Event(), rig.daemon._route
+
+    def held(msg, **kw):
+        assert let_go.wait(LIVE_S)
+        return real(msg, **kw)
+
+    monkeypatch.setattr(rig.daemon, "_route", held)
+    try:
+        unbound = send(tools, ["later-one"], "waits", new_name=True)
+        unbound = unbound.structured_content["message_id"]
+        bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
+        assert rig.daemon.routed_to() < int(unbound)
+        assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
+    finally:
+        let_go.set()
+    assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
+    assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
+    assert state_of(tools, first) == "delivered"
+
+
+def test_a_message_handed_over_above_a_held_mark_reads_as_delivered(rig, planner,
+                                                                    reviewer, tools):
+    """The stored mark stays below a message that wasn't routed, until a rescan. A later
+    message is routed all the same."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(first),
+                      LIVE_S)
+    rig.daemon._hold_routed()
+    later = send(tools, ["reviewer"], "later").structured_content["message_id"]
+    unbound = send(tools, ["later-one"], "waits", new_name=True)
+    unbound = unbound.structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, later) == "delivered", LIVE_S)
+    assert wait_until(lambda: rig.daemon.routed_to() >= int(unbound), LIVE_S)
+    assert rig.daemon.books.routed_through() < int(later), "the mark is held"
+    assert state_of(tools, unbound) == "waiting"
 
 
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):

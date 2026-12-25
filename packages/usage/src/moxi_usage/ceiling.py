@@ -40,8 +40,12 @@ matched agent takes the row's `warn_at` and `stop_at`, `<k>x` multiples turned i
 tokens from its own calls, latches at a request past `stop_at` or a compaction past
 `warn_at`, and with the row's `stop_at_commit` at its first commit after `warn_at`, read
 as the stop guard reads it (`moxi_usage.stop.CommitWatch`) from the agent's own record
-and the `HEAD` of the folder each of its calls runs in. For a model the table can't price
-both marks are estimates (`moxi_usage.estimates`), as the stop's are: the warning and each
+and the `HEAD` of the folder each of its calls runs in. The record is read first: where
+it latches the agent no git is started, and a git with no answer is ended `HEAD_READ_S`
+after the check began. An agent latched at a commit stays latched in every process,
+whatever folder and `HEAD` its later calls run at, and no git is started for it: `heads`
+keeps the latch with the row's name and its `warn_at`, and under another `warn_at` it
+counts as none. For a model the table can't price both marks are estimates (`moxi_usage.estimates`), as the stop's are: the warning and each
 refusal end with the sentence that says so, and the hard marker keeps what the mark
 rested on under `ESTIMATE_KEY`, so a later refusal says the same. Grok writes no priced
 request while a turn runs, only a sum over the turn when it ends, which is never a
@@ -49,8 +53,8 @@ context and never folded: a Grok agent is judged by the plain marks, and with ei
 one whose first prompt matches a scope can't be checked (`GROK_SCOPES`).
 
 **Markers** are files under `STATE/usage/ceiling/<session_id>/<agent_id>/`, `warn-<n>`
-and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`. Making
-an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
+and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`, and
+`heads` where a scope's commit switch is on. Making an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
 
 **What raises.** A judge that can't check a call raises, and None means it looked. The
 judge raises when usage's config doesn't read; when the session's or the agent's record
@@ -64,10 +68,11 @@ doesn't hold it yet, is no fault: its record isn't written yet (`_agent_source`)
 there is no such case: Grok writes a call's size before the call's check runs, so a Grok
 agent whose own record isn't found raises. An agent whose record holds no size yet has
 made no model call, and is no fault. A refusal already earned stands: an agent latched in
-memory, or by the plain rule's hard marker on disk, is refused even when its record can't
-be read now. A scope's hard marker is named by a mark that only the record gives, so in a
-new process it holds once the record reads. A marker that can't be written is no
-fault: the verdict stands, held in memory. Each fault is logged once per kind and process.
+memory, by the plain rule's hard marker on disk or at a commit (`heads`), is refused even
+when its record can't be read now. A scope's hard marker is named by a mark that only the
+record gives, so in a new process it holds once the record reads. A marker that can't be
+written is no fault: the verdict stands, held in memory. Each fault is logged once per
+kind and process.
 The guard's `on_error` is `allow`, so turns lets the call run; the guard is named in
 `LOG_ONLY_BREAKS`, so the agent reads nothing of it, and the reason goes to turns' log and
 `moxi doctor turns`.
@@ -89,6 +94,12 @@ SWITCH = "ceiling.enabled"
 STATE_DIR = "ceiling"
 #: The marker kinds.
 WARN, HARD = "warn", "hard"
+#: The file beside the markers that keeps a scope's commit switch's reads
+#: (`moxi_usage.stop.CommitWatch`).
+HEADS = "heads"
+#: The seconds from the start of a scope's check in which a git asked for `HEAD` answers
+#: or is ended: less than the guard's own bound (`moxi_usage.guards`).
+HEAD_READ_S = 1.6
 #: A scope's marker's key for what an estimated mark rested on.
 ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
@@ -344,6 +355,22 @@ def reset() -> None:
 
 # --- the judge --------------------------------------------------------------------------
 
+def load_first(call) -> None:
+    """Import what `judge` imports as it judges `call`, by the call and the scopes, for a
+    process that judges one call and ends (turns' `LOADS_FIRST`). It reads usage's config
+    and no record, marker or price; a call the ceiling doesn't judge loads no more."""
+    if _text(getattr(call, "agent_id", None)) is None:
+        return
+    r = rules()
+    if not r.active or getattr(call, "tool", None) in r.return_tools:
+        return
+    from .stop import load_reading
+
+    load_reading(call, ("Source", "find", "first_context", "last_context", "records",
+                        "records_since", "subagents"),
+                 commits=any(scope.stop_at_commit for scope in r.scopes))
+
+
 def judge(call):
     """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`. Raises
     what `decide` raises, logged once per kind."""
@@ -524,31 +551,90 @@ def _deny(reason: str):
 
 def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                 agent_id: str, env, where) -> dict | None:
-    """Read a scoped agent's own prompt and live restart-point marks; None while its
-    record isn't written yet (`_agent_source`), holds no request, or names no scope.
-    The reading's `fault` says why a mark can't be worked out, else None. Raises what a
-    read of the record raises."""
+    """Read a scoped agent's own prompt and live restart-point marks, then `HEAD` where
+    the scope's commit switch needs it; None while its record isn't written yet
+    (`_agent_source`), holds no request, or names no scope. The reading's `fault` says
+    why a mark can't be worked out, else None. Raises what a read of the record raises."""
+    import time
+
+    head_by = time.monotonic() + HEAD_READ_S
+    has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
+
+    def switched() -> bool:
+        return has_switched_scope and (agent.scope.stop_at_commit if agent.scope is not None
+                                       else not agent.scope_checked)
+
+    if switched():
+        from .stop import CommitWatch
+
+        agent.commits = agent.commits or CommitWatch(
+            None if where is None else os.path.join(where, HEADS),
+            lambda: _make_dir(where, r, env=env))
+    reading = None
+    try:
+        reading = _scope_record(agent, call, r, harness, session_id, agent_id, env, where,
+                                calls=has_switched_scope)
+    finally:
+        _take_commit_latch(agent, r)
+        # Without a reading the record may show this call later, so its read is kept.
+        if (agent.commits is not None and switched() and agent.latched is None
+                and not (reading and _past_hard(reading))):
+            from .stop import read_head
+
+            head = read_head(getattr(call, "cwd", None), head_by - time.monotonic())
+            agent.commits.before_call(getattr(call, "tool_use_id", None), head)
+            if reading is not None:
+                reading["committed"] = agent.commits.record_head(head, head_by)
+                reading["by"] = head_by
+    return reading
+
+
+def _take_commit_latch(agent: _Agent, r: Rules) -> None:
+    """Take the latch a commit gave the agent in another process, as its commit switch
+    keeps it (`CommitWatch.latch`): its own scope's, or while no record says which scope
+    that is, the one the latch names."""
+    watch = agent.commits
+    if watch is None or agent.latched is not None:
+        return
+    scope, held = agent.scope, watch.latched
+    if scope is None and not agent.scope_checked and watch.found is not None:
+        held = watch.found["latched"]
+        if held is not None:
+            scope = next((s for s in r.scopes if s.stop_at_commit and s.name == held.get("scope")
+                          and s.warn_at == watch.found["mark"]), None)
+    if (scope is None or held is None or not _count(held.get("hard"))
+            or not _count(held.get("growth"))):
+        return
+    if agent.scope is None:
+        agent.scope, agent.handoff_root = scope, _text(held.get("root"))
+    agent.latched = (held["hard"], held["growth"])
+    kept = held.get(ESTIMATE_KEY)
+    agent.estimate = kept if isinstance(kept, dict) else None
+
+
+def _past_hard(reading: dict) -> bool:
+    """Whether the record alone latches the agent."""
+    return reading["hard"] is not None and (reading["hard_crossed"] or reading["compacted"]
+                                            or reading["current"] >= reading["hard"])
+
+
+def _scope_record(agent: _Agent, call, r: Rules, harness: str, session_id: str,
+                  agent_id: str, env, where, *, calls: bool) -> dict | None:
+    """`_scope_read`'s reading from the record alone, `committed` False. With `calls` the
+    record's tool calls are read too, for the commit switch."""
     from moxi_sessions import api as sessions
 
     from . import thresholds
     from .mark import bound_thresholds
+    from .stop import _table as model_table
 
-    has_switched_scope = any(scope.stop_at_commit for scope in r.scopes)
-    watch, head = None, None
-    if has_switched_scope and (agent.scope.stop_at_commit if agent.scope is not None
-                   else not agent.scope_checked):
-        from .stop import CommitWatch, read_head
-
-        watch = agent.commits = agent.commits or CommitWatch()
-        head = read_head(getattr(call, "cwd", None))
-        watch.before_call(getattr(call, "tool_use_id", None), head)
     source = agent.source
     if source is None:
         source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id,
                                               seen=_seen(agent, where))
     if source is None:
         return None
-    kinds = ("marker", "message", "request") + (("tool_call",) if has_switched_scope else ())
+    kinds = ("marker", "message", "request") + (("tool_call",) if calls else ())
     batch = sessions.records_since(source, agent.cursor, kinds=kinds)
     if batch.reset:
         agent.cursor = None
@@ -566,11 +652,18 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     hard_crossed = False
     compacted_past_warn = False
 
+    # One model table for the whole batch: a price or window that changes counts at the
+    # next call.
+    table = None
+
     def point_for(scope: Scope):
-        point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), env=env)
+        nonlocal table
+        table = model_table(env) if table is None else table
+        point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), table=table,
+                                 env=env)
         bound_thresholds(point, hard_mark=scope.stop_at,
                          reported_window=agent.context_window,
-                         provider=agent.provider, env=env)
+                         provider=agent.provider, env=env, table=table)
         return point
 
     for record in batch.records:
@@ -663,8 +756,6 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     point = point_for(scope)
     warn = point.marks[scope.warn_at].tokens
     hard = point.marks[scope.stop_at].tokens
-    committed = (scope.stop_at_commit and agent.commits is not None
-                 and agent.commits.record_head(head))
     kept = None
     if point.estimate is not None and point.estimate.words is not None:
         from .estimates import record
@@ -678,7 +769,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                  f"{point.marks[missing].reason}")
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
-            "committed": committed, "model": point.model, "estimate": kept,
+            "committed": False, "model": point.model, "estimate": kept,
             "fault": fault}
 
 
@@ -735,6 +826,8 @@ def _select_scope(agent: _Agent, r: Rules) -> None:
         root = matched.groupdict().get("root")
         if isinstance(root, str) and os.path.isabs(root) and os.path.isdir(root):
             agent.handoff_root = os.path.normpath(root)
+        if agent.commits is not None and scope.stop_at_commit:
+            agent.commits.start(scope.warn_at)
         return
 
 
@@ -762,8 +855,7 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         return _wrap_up(call, r, agent.latched[1], None, scope=scope,
                         handoff_root=agent.handoff_root, estimate=agent.estimate)
     kept = reading.get("estimate")
-    if hard is not None and (reading["hard_crossed"] or reading["compacted"]
-                             or reading["committed"] or current >= hard):
+    if _past_hard(reading) or hard is not None and reading["committed"]:
         body = {"growth": growth, "current": current, "baseline": agent.baseline,
                 "at": now, "scope": scope.name}
         if kept is not None:
@@ -772,6 +864,10 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
             _mark(where, HARD, hard, body, r, now=now, env=env)
         agent.latched = (hard, growth)
         agent.estimate = kept
+        if reading["committed"]:
+            agent.commits.latch({"scope": scope.name, "hard": hard, "growth": growth,
+                                 "root": agent.handoff_root, ESTIMATE_KEY: kept},
+                                reading["by"])
         return _wrap_up(call, r, growth, current, scope=scope,
                         handoff_root=agent.handoff_root, estimate=kept)
     if unread is not None:
@@ -993,6 +1089,24 @@ def _hard_doc(where, hard: int) -> dict | None:
     return doc if _count(growth) and growth >= hard else None
 
 
+def _make_dir(where, r: Rules, *, now: float | None = None, env=None) -> None:
+    """Make the agent's marker directory `where` unless it is there, sweeping old ones
+    first."""
+    if os.path.isdir(where):
+        return
+    from moxi import files
+
+    if now is None:
+        import time
+
+        now = time.time()
+    try:
+        sweep(now=now, max_age_days=r.max_age_days, env=env)
+    except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
+        _fail("sweep", "the worker ceiling's sweep of old markers failed")
+    files.private_dir(where)
+
+
 def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,
           env=None) -> bool | None:
     """Make the marker `<kind>-<threshold>` in `where` unless it is there; True only for
@@ -1003,12 +1117,7 @@ def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,
     from moxi import files
 
     try:
-        if not os.path.isdir(where):
-            try:
-                sweep(now=now, max_age_days=r.max_age_days, env=env)
-            except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
-                _fail("sweep", "the worker ceiling's sweep of old markers failed")
-            files.private_dir(where)
+        _make_dir(where, r, now=now, env=env)
         made = []
 
         def create(old: bytes | None) -> bytes:

@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ from moxi_usage import mark, stop, thresholds
 from conftest import write_config
 
 SESSION = "0190b000-0000-7000-8000-0000000004d1"
+#: The stop's own limit for a git asked for HEAD, which the `repo` fixture lengthens.
+HEAD_READ_S = stop.HEAD_READ_S
 AGENT = "a0190b00000004d1"
 NOW = 1793400000.0
 
@@ -217,6 +220,48 @@ def test_the_guard_reads_a_compaction_past_the_warn_mark_without_a_listener(wher
     reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
     assert reason is not None
     assert stop.latched("claude", SESSION)["mark"] == "1x"
+
+
+def test_a_batch_reads_the_model_table_once_and_a_new_window_counts_at_the_next_call(
+        where, monkeypatch):
+    from moxi_usage import models
+
+    transcript = marked_record(request_at=55_000)          # under 1.5x
+    reads, real = [], models.table
+    monkeypatch.setattr(models, "table", lambda env=None: reads.append(1) or real(env))
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    made = call(where, env=env, record_path=str(transcript.path))
+    assert stop.decide(made) is None
+    assert len(reads) == 1                                 # five requests, one table
+    small = Path(settings_file()).read_text(encoding="utf-8").replace("100000", "50000")
+    write_config(small)
+    transcript.user("go")
+    transcript.assistant("ok", usage=sessions.testing.usage(
+        input_tokens=54_000, cache_read=1_000, cache_write=0), model="claude-small-window")
+    transcript.flush()
+    assert stop.decide(made) is not None                   # the same process
+    assert stop.latched("claude", SESSION)["threshold"] == 45_000
+
+
+def test_a_percent_mark_is_worked_out_from_the_table_it_is_given():
+    from moxi_usage import models
+
+    write_config('[[model]]\nid = "claude-small-window"\nwindow = 100000\n')
+    given = models.table()
+    write_config('[[model]]\nid = "claude-small-window"\nwindow = 50000\n')
+    fold = thresholds.Fold()
+    fold.add(thresholds.Call(9_000, cache_read=10, write_5m=0, write_1h=0,
+                             model="claude-small-window"))
+    for table, want in ((given, 60_000), (None, 30_000)):
+        point = thresholds.point(fold, table=table, marks=("60%",))
+        mark.bound_thresholds(point, hard_mark=None, reported_window=None, table=table)
+        assert point.marks["60%"].tokens == want
+
+
+def settings_file():
+    from moxi.paths import Layout
+
+    return Layout("usage").config_file()
 
 
 def test_a_compaction_under_the_warn_mark_latches_nothing(where):
@@ -1349,6 +1394,8 @@ def repo(where, monkeypatch):
     open(empty, "w").close()
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", empty)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # What a read of HEAD decides is tested here, not how soon a busy machine's git answers.
+    monkeypatch.setattr(stop, "HEAD_READ_S", 30.0)
     git(where.work, "init", "-q")
     commit(where.work)
     return where
@@ -1589,7 +1636,7 @@ def test_a_commit_before_the_crossing_is_the_baseline_and_latches_nothing(repo):
 
 def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeypatch):
     run = ClaudeRun()
-    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
     env = commit_env(repo, switch_on=False)
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x", env=env) is None
@@ -1600,7 +1647,7 @@ def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeyp
 
 def test_with_no_stop_mark_the_switch_reads_no_head(repo, monkeypatch):
     run = ClaudeRun()
-    monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
+    monkeypatch.setattr(stop, "read_head", lambda *a: pytest.fail("HEAD was read"))
     env = {**stamps(repo, "1.5x"), stop.STOP_AT_COMMIT_ENV: "1"}
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x", env=env) is None
@@ -1612,7 +1659,7 @@ def test_a_head_that_cannot_be_read_latches_nothing(repo, monkeypatch, fails):
     real = stop.read_head
     reads = iter([fails != "current", fails != "baseline"])
     monkeypatch.setattr(stop, "read_head",
-                        lambda cwd: real(cwd) if next(reads) and fails != "all" else None)
+                        lambda *a: real(*a) if next(reads) and fails != "all" else None)
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x") is None
     commit(repo.work)
@@ -1646,6 +1693,472 @@ def test_a_crossing_call_in_another_repository_still_lets_the_worktree_latch(
     run.request(crossing_tokens() + 1_000, "call_z")
     assert judged(repo, run, "call_z") is not None
     assert stop.latched(run.harness, SESSION)["mark"] == "1x"
+
+
+# --- the commit switch, a process for each call ------------------------------------------
+
+def alone(where, run, call_id, **kwargs):
+    """`judged` as a process of its own judges it: nothing is held in memory."""
+    stop.reset()
+    return judged(where, run, call_id, **kwargs)
+
+
+def kept(run):
+    """What the run's switch keeps on disk, None for no file."""
+    path = stop.heads_file(run.harness, SESSION)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_each_call_in_its_own_process_latches_at_the_first_commit_past_the_mark(repo, make):
+    run = make()
+    run.request(41_000, "call_a")
+    assert alone(repo, run, "call_a") is None
+    commit(repo.work)                                     # under the mark: no matter
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is None
+    commit(repo.work)                                     # call_y commits
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert alone(repo, run, "call_z") is not None
+    held = stop.latched(run.harness, SESSION)
+    assert (held["mark"], held["tokens"]) == ("1x", crossing_tokens())
+
+
+def test_a_process_for_each_call_keeps_the_read_before_a_crossing_shown_late(repo):
+    run = CodexRun()
+    run.calls("call_x")                                   # its count is not written yet
+    assert alone(repo, run, "call_x") is None
+    assert list(kept(run)["heads"]) == ["call_x"]
+    commit(repo.work)
+    run.count(crossing_tokens())
+    run.calls("call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+def test_the_file_drops_the_reads_of_requests_under_the_mark_and_writes_no_more_once_fixed(
+        repo, monkeypatch):
+    run = CodexRun()
+    for n in range(3):
+        run.calls(f"call_{n}")                            # judged before its count comes
+        assert alone(repo, run, f"call_{n}") is None
+        assert list(kept(run)["heads"]) == [f"call_{n}"]
+        run.count(41_000)
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    git_dir, head = stop.read_head(repo.work)
+    got = kept(run)
+    assert (got["heads"], got["baselines"]) == ({}, {git_dir: head})
+    assert (got["crossing"][0], got["crossing"][2:]) == (crossing_tokens(),
+                                                         [COMMIT_MODEL, None])
+    from moxi import files
+
+    monkeypatch.setattr(files, "atomic_write", lambda *a, **k: pytest.fail("it wrote"))
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is None
+
+
+def test_a_process_that_lives_on_writes_its_first_read_and_the_baselines_only(
+        repo, monkeypatch):
+    from moxi import files
+
+    writes, real = [], files.atomic_write
+    monkeypatch.setattr(files, "atomic_write",
+                        lambda path, *a, **k: writes.append(path) or real(path, *a, **k))
+    run = ClaudeRun()
+    for n in range(3):
+        run.request(41_000, f"call_{n}")
+        assert judged(repo, run, f"call_{n}") is None
+    assert len(writes) == 0                               # each request was shown already
+    for n in range(3):
+        run.request(crossing_tokens() + n, f"call_x{n}")
+        assert judged(repo, run, f"call_x{n}") is None
+    assert writes == [stop.heads_file("claude", SESSION)]
+    commit(repo.work)                                     # the host ends; a resume goes on
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+@pytest.mark.parametrize("judge", [alone, judged])
+def test_a_session_resumed_with_a_higher_mark_fixes_its_own_baseline_past_it(repo, judge):
+    run = ClaudeRun()
+    first, second = crossing_tokens(), settles_at("1.5x")
+    run.request(first, "call_x")
+    assert judge(repo, run, "call_x") is None
+    raised = {**commit_env(repo), **stamps(repo, "3x"), "MOXI_USAGE_WARN_AT": "1.5x"}
+    commit(repo.work)
+    run.request(first + 500, "call_y")
+    assert judge(repo, run, "call_y", env=raised) is None  # past the first mark only
+    run.request(second, "call_z")
+    assert judge(repo, run, "call_z", env=raised) is None
+    assert kept(run)["mark"] == "1.5x"
+    commit(repo.work)
+    run.request(second + 500, "call_w")
+    assert judge(repo, run, "call_w", env=raised) is not None
+    held = stop.latched("claude", SESSION)
+    assert (held["mark"], held["tokens"]) == ("1.5x", second)
+    assert first < held["threshold"] <= second
+
+
+def test_without_the_switch_nothing_is_kept_on_disk(repo):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x", env=commit_env(repo, switch_on=False)) is None
+    assert not stop.state_dir().exists()
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"{", b"[]", b"\xff\xfe", b'{"schema": 2, "heads": {}, "baselines": null}',
+    b'{"schema": 1, "heads": {}, "baselines": null, "crossing": null}',
+    *(json.dumps({"schema": 1, "mark": "1x", "heads": {}, "baselines": None, "crossing": None,
+                  "latched": None, **fault}).encode() for fault in (
+        {"heads": {"a": 5}}, {"heads": {"a": [1, 2]}},
+        {"baselines": {"/g": 1}, "crossing": [1, 1, "m", None]}, {"baselines": {}},
+        {"baselines": {}, "crossing": ["a", 1, "m", None]}, {"mark": None},
+        {"latched": True})),
+    b"[" * 100_000,
+], ids=range(14))
+def test_a_damaged_file_counts_as_none_and_the_switch_starts_again(repo, caplog, content):
+    run = ClaudeRun()
+    path = stop.heads_file("claude", SESSION)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    run.request(crossing_tokens(), "call_x")
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert alone(repo, run, "call_x") is None
+    assert "doesn't hold the commit switch's reads" in caplog.text
+    assert kept(run)["baselines"]
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert alone(repo, run, "call_y") is not None
+
+
+def test_a_file_that_cannot_be_read_or_written_leaves_the_call_judged(
+        repo, monkeypatch, caplog):
+    run = ClaudeRun()
+    stop.heads_file("claude", SESSION).mkdir(parents=True)   # a folder in its place
+    run.request(crossing_tokens(), "call_x")
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert judged(repo, run, "call_x") is None
+        commit(repo.work)
+        run.request(crossing_tokens() + 500, "call_y")
+        assert judged(repo, run, "call_y") is not None    # in memory it goes on
+    assert "goes on in memory" in caplog.text
+
+
+@pytest.fixture()
+def held_lock():
+    """`held_lock(path)` has another process hold the lock of the file `path` until the
+    test ends, 20 s at most."""
+    import subprocess
+    import sys
+
+    code = ("import sys, time\nfrom moxi.files import lock\nwith lock(sys.argv[1]):\n"
+            "    print('held', flush=True)\n    time.sleep(20)\n")
+    holders = []
+
+    def hold(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c", code, f"{path}.lock"],
+                                  stdout=subprocess.PIPE, text=True)
+        holders.append(holder)
+        assert holder.stdout.readline().strip() == "held"
+
+    yield hold
+    for holder in holders:
+        holder.kill()
+        holder.communicate()
+
+
+def test_a_lock_another_process_holds_leaves_the_switch_in_memory(
+        repo, held_lock, monkeypatch, caplog):
+    run = ClaudeRun()
+    held_lock(stop.heads_file("claude", SESSION))
+    git_dir, _ = stop.read_head(repo.work)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, *a: (git_dir, git(cwd, "rev-parse",
+                                                                        "HEAD")))
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    run.request(crossing_tokens(), "call_x")
+    began = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert judged(repo, run, "call_x") is None
+    assert time.monotonic() - began < 10
+    assert "goes on in memory" in caplog.text and kept(run) is None
+    commit(repo.work)
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is not None
+
+
+def test_a_lock_another_process_holds_leaves_the_hard_mark_decided_in_time(
+        repo, held_lock, monkeypatch):
+    run = CodexRun()
+    held_lock(stop.heads_file("codex", SESSION))
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    began = time.monotonic()
+    run.calls("call_x")                                   # its count is not written yet
+    judged(repo, run, "call_x")
+    run.count(settles_at("1.5x"))
+    assert judged(repo, run, "call_y") is not None
+    assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("left,most", [(2.0, 1.0), (0.0, 0.0), (-1.0, 0.0)])
+def test_the_wait_for_the_files_lock_takes_half_of_the_time_left_at_most(
+        tmp_path, monkeypatch, left, most):
+    from moxi import files
+
+    waits, real = [], files.lock
+    monkeypatch.setattr(files, "lock", lambda path, *, timeout_s: waits.append(timeout_s)
+                        or real(path, timeout_s=timeout_s))
+    made = watch(tmp_path / "s.heads", "x", START, shows=("x", CROSSED))
+    assert made.record_head(START, time.monotonic() + left) is False
+    made.latch({"growth": 1}, time.monotonic() + left)
+    assert len(waits) == 2 and all(0 <= wait <= most for wait in waits)
+    assert stop.CommitWatch(tmp_path / "s.heads", mark="1x").latched == {"growth": 1}
+
+
+def test_two_sessions_share_no_baseline(repo):
+    other = "0190b000-0000-7000-8000-0000000004d2"
+    assert len({stop.heads_file(harness, sid) for harness in ("claude", "codex")
+                for sid in (SESSION, other)}) == 4
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    commit(repo.work)
+    stop.reset()
+    again = SimpleNamespace(harness="claude", session_id=other, agent_id=None, tool="Grep",
+                            tool_use_id="call_x", input={"pattern": "x"}, cwd=repo.work,
+                            record_path=run.path, env=commit_env(repo), prompts=())
+    assert stop.decide(again) is None                     # its own first read is the new one
+
+
+# --- the commit switch, the record before git ---------------------------------------------
+
+@pytest.fixture()
+def hung_git(repo, monkeypatch):
+    """`on()` puts a program that never answers in git's place, under the stop's own
+    limit; `off()` gives git back. `limits` holds the limit each one was started with."""
+    import sys
+
+    from moxi import proc
+
+    real, limits = proc.run, []
+
+    def run(argv, **options):
+        limits.append(options["timeout_s"])
+        return real([sys.executable, "-c", "import time; time.sleep(60)"], **options)
+
+    def on():
+        monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+        monkeypatch.setattr(proc, "run", run)
+
+    def off():
+        monkeypatch.setattr(proc, "run", real)
+        monkeypatch.setattr(stop, "HEAD_READ_S", 30.0)
+
+    return SimpleNamespace(on=on, off=off, limits=limits)
+
+
+def asked(where, run, call_id):
+    """turns' answer for the run's call `call_id` from a process of its own, the stop's
+    judge held to its own time."""
+    runs = importlib.import_module(f"{turns.__name__}.guards.run")
+    stop.reset()
+    env = commit_env(where)
+    call = turns.ToolCall(run.harness, SESSION, None, "Grep", call_id, {"pattern": "x"},
+                          where.work, run.path, env)
+    runner = runs.GuardRunner(run.harness, env=env, settings=lambda: ([], 3000), watched=False,
+                              warms=False, record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        runner.load_judges(call, [stop.GUARD_ID])
+        return runner.ask(call, [stop.GUARD_ID])
+    finally:
+        runner.close()
+
+
+@pytest.mark.parametrize("make", [ClaudeRun, CodexRun])
+def test_the_hard_mark_is_decided_before_git_is_asked(repo, hung_git, make):
+    run = make()
+    run.request(settles_at("1.5x"), "call_x")
+    hung_git.on()
+    answer = asked(repo, run, "call_x")
+    assert answer.deny is not None and "past its stop mark" in answer.deny
+    assert answer.breaks == () and hung_git.limits == []
+    assert stop.latched(run.harness, SESSION)["mark"] == "1.5x"
+
+
+def test_a_git_with_no_answer_is_ended_within_the_checks_own_time(repo, hung_git):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert asked(repo, run, "call_x").judged == (stop.GUARD_ID,)
+    before = kept(run)
+    assert before["baselines"]
+    commit(repo.work)                                     # call_x commits
+    run.request(crossing_tokens() + 500, "call_y")
+    hung_git.on()
+    answer = asked(repo, run, "call_y")
+    assert (answer.deny, answer.breaks, answer.judged) == (None, (), (stop.GUARD_ID,))
+    # Windows' clock may not have moved since the check began.
+    assert all(0 < limit <= HEAD_READ_S + 0.001 < 0.5 for limit in hung_git.limits)
+    assert kept(run) == before
+    hung_git.off()
+    run.request(crossing_tokens() + 1_000, "call_z")
+    assert "past its stop mark" in asked(repo, run, "call_z").deny
+
+
+def test_the_records_reading_counts_towards_gits_limit(repo, monkeypatch):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    real, took, limits = sessions.records_since, 0.2, []
+
+    def slow(*args, **options):
+        time.sleep(took)
+        return real(*args, **options)
+
+    monkeypatch.setattr(stop, "HEAD_READ_S", HEAD_READ_S)
+    monkeypatch.setattr(sessions, "records_since", slow)
+    monkeypatch.setattr(stop, "read_head", lambda cwd, limit: limits.append(limit))
+    assert judged(repo, run, "call_x") is None
+    [limit] = limits
+    assert limit <= HEAD_READ_S - took + 0.05             # Windows' clock moves in steps
+
+
+@pytest.mark.parametrize("alone_each", [False, True])
+@pytest.mark.parametrize("shown_late", [False, True])
+def test_a_head_not_known_between_two_known_ones_leaves_the_baseline(
+        repo, monkeypatch, alone_each, shown_late):
+    judge = alone if alone_each else judged
+    run, real = CodexRun(), stop.read_head
+    run.calls("call_x")
+    if not shown_late:
+        run.count(crossing_tokens())
+    assert judge(repo, run, "call_x") is None
+    commit(repo.work)                                     # call_x commits
+    if shown_late:
+        run.count(crossing_tokens())
+    run.calls("call_y")
+    monkeypatch.setattr(stop, "read_head", lambda *a: None)
+    before = kept(run)
+    assert judge(repo, run, "call_y") is None
+    assert kept(run) == before
+    monkeypatch.setattr(stop, "read_head", real)
+    run.count(crossing_tokens() + 500)
+    run.calls("call_z")
+    assert judge(repo, run, "call_z") is not None
+
+
+def test_a_call_shown_under_the_mark_as_it_is_judged_keeps_no_read(repo):
+    run = ClaudeRun()
+    for n in range(3):
+        run.request(41_000, f"call_{n}")
+        assert judged(repo, run, f"call_{n}") is None
+    assert stop._record_readers["claude", SESSION].commits.heads == {}
+
+
+def test_a_call_whose_record_could_not_be_read_keeps_the_head_before_it(repo):
+    run = ClaudeRun()
+    os.rename(run.path, run.path + ".away")
+    with pytest.raises(Exception):  # noqa: B017 - whatever the read raises
+        judged(repo, run, "call_x")
+    os.rename(run.path + ".away", run.path)
+    commit(repo.work)                                     # call_x commits
+    run.request(crossing_tokens(), "call_x")
+    run.request(crossing_tokens() + 500, "call_y")
+    assert judged(repo, run, "call_y") is not None
+
+
+START, NEXT = ("/g", "a" * 40), ("/g", "b" * 40)
+CROSSED = (90, 80, "m", None)
+
+
+def watch(path, call_id, head, *, shows=()):
+    """One process's watch after it read `head` before `call_id` and then the record,
+    which shows `shows`: a call's id, or the crossing."""
+    made = stop.CommitWatch(path, mark="1x")
+    made.before_call(call_id, head)
+    for shown in shows:
+        made.request(shown) if isinstance(shown, tuple) else made.call(shown)
+    return made
+
+
+def test_two_processes_at_once_share_the_first_read(tmp_path):
+    path = tmp_path / "s.heads"
+    first = watch(path, "x1", START)                         # both start with no file
+    second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
+    assert first.record_head(START) is False                 # x1 runs, and commits
+    assert second.record_head(NEXT) is True                 # by x1's read, met at the write
+    assert stop.CommitWatch(path, mark="1x").baselines == {"/g": START[1]}
+
+
+def test_two_processes_at_once_that_both_fix_keep_the_first_baseline(tmp_path):
+    path = tmp_path / "s.heads"
+    first = watch(path, "x1", START, shows=("x1", "x2", CROSSED))
+    second = watch(path, "x2", NEXT, shows=("x1", "x2", CROSSED))
+    assert first.record_head(START) is False
+    assert second.record_head(NEXT) is True
+    assert stop.CommitWatch(path, mark="1x").baselines == {"/g": START[1]}
+
+
+def test_a_read_another_process_dropped_does_not_come_back_as_a_baseline(tmp_path):
+    path = tmp_path / "s.heads"
+    assert watch(path, "a", START).record_head(START) is False
+    late = watch(path, "x", NEXT, shows=("a", None))        # `a`'s request was under the mark
+    late.request(None)
+    late.record_head(NEXT)
+    assert set(json.loads(path.read_bytes())["heads"]) == {"x"}
+
+
+def test_a_head_not_known_fixes_and_clears_nothing():
+    made = stop.CommitWatch()
+    made.before_call("x2", START)
+    made.before_call("x1", None)
+    made.call("x1")
+    made.request(CROSSED)
+    assert made.record_head(None) is False
+    assert (made.baselines, made.heads) == (None, {"x2": START})
+    made.call("x2")                                       # x2 ran, and committed
+    made.before_call("y", NEXT)
+    assert made.record_head(NEXT) is True
+
+
+def test_a_call_judged_again_after_a_head_not_known_keeps_the_read_it_then_gets():
+    made = stop.CommitWatch()
+    made.before_call("x", None)
+    made.before_call("x", START)
+    made.before_call("x", NEXT)                           # the first known one stands
+    made.call("x")
+    made.request(CROSSED)
+    assert made.record_head(NEXT) is True
+
+
+def test_a_record_read_again_from_its_start_keeps_the_baselines_on_disk(tmp_path):
+    path = tmp_path / "s.heads"
+    made = watch(path, "x", START, shows=("x", CROSSED))
+    assert made.record_head(START) is False
+    made = stop.CommitWatch(path, mark="1x")
+    made.restart()
+    assert (made.crossed, made.crossing) == (True, CROSSED)
+    assert made.record_head(NEXT) is True
+
+
+def test_the_file_holds_the_newest_reads_only(tmp_path):
+    path = tmp_path / "s.heads"
+    for n in range(stop.HEADS_KEPT + 5):                  # calls the record never shows
+        watch(path, f"c{n}", START).record_head(START)
+    heads = list(json.loads(path.read_bytes())["heads"])
+    assert (len(heads), heads[-1]) == (stop.HEADS_KEPT, f"c{stop.HEADS_KEPT + 4}")
+
+
+def test_the_sweep_deletes_an_old_file_and_counts_latches_only(repo):
+    run = ClaudeRun()
+    run.request(crossing_tokens(), "call_x")
+    assert alone(repo, run, "call_x") is None
+    path = stop.heads_file("claude", SESSION)
+    os.utime(path, (NOW, NOW))
+    assert stop.sweep(now=NOW + 8 * 86400, max_age_days=7) == (0, [])
+    assert not path.exists()
 
 
 def test_has_commit_switch_is_on_only_for_the_stamped_value():
@@ -1705,9 +2218,11 @@ def test_read_head_ends_a_git_that_gives_no_answer_at_its_limit_at_once(repo, mo
         raise subprocess.TimeoutExpired(argv, options["timeout_s"])
 
     monkeypatch.setattr(proc, "run", run)
-    assert stop.read_head(repo.work) is None
+    assert stop.read_head(repo.work, 0.25) is None
+    assert stop.read_head(repo.work, 0.0) is None         # no time left: none is started
+    assert stop.read_head(repo.work, -1.0) is None
     [options] = seen
-    assert options["timeout_s"] == stop.HEAD_READ_S == 2.0
+    assert options["timeout_s"] == 0.25
     assert options["grace_s"] == 0
     assert options["no_window"] is True
     assert options["env"] is not None
@@ -2118,9 +2633,7 @@ def test_a_session_not_past_its_mark_stays_none_on_each_harness(where, harness):
     assert stop.judge(made) is None
 
 
-def test_the_commit_switch_does_not_act_in_a_new_process_and_raises_nothing(where):
-    """A check made by a new process can't compare `HEAD` with an earlier call's: the
-    rule simply doesn't act there."""
+def test_the_commit_switch_outside_a_repository_raises_and_keeps_nothing(where):
     transcript = marked_record(request_at=warn_at() + 1)
     env = {**marked_env(where), "MOXI_USAGE_STOP_AT_COMMIT": "1"}
     for _ in range(2):
@@ -2128,6 +2641,7 @@ def test_the_commit_switch_does_not_act_in_a_new_process_and_raises_nothing(wher
         assert stop.judge(call(where, env=env, record_path=str(transcript.path),
                                turns_call=True)) is None
     assert stop.latched("claude", SESSION) is None
+    assert not stop.heads_file("claude", SESSION).exists()
 
 
 # --- a refusal already earned stands --------------------------------------------------------

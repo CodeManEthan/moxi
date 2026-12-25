@@ -99,11 +99,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from ..config import switch_problem
 from . import _apply, _backend
 from ._act import disable, enable, restart, resume, start, stop
 from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
-from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
+from ._declare import UNITS_FROM_SECONDS, declarations, digest
 from ._home import unit_env, home_tag
 from ._hold import hold, release
 from ._listener import is_listener

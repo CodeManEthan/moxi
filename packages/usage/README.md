@@ -1019,20 +1019,29 @@ call is held even when the after-tool listener did not run.
 A launch can also turn on the commit switch, stamped `MOXI_USAGE_STOP_AT_COMMIT=1` (the
 launcher's `stop_at_commit`, off by default). The stop then latches at the run's first
 commit after its warn mark, so the slice in hand is finished and committed and no new one
-starts. Before each call the guard reads the worktree's `HEAD` (`git rev-parse` in the
-folder the call runs in, at most 2 seconds) and keeps it by the call's id. The crossing
+starts. The hard mark is decided first, from the record, and once it is passed no git is
+started. Else the guard reads the worktree's `HEAD` before the call runs (`git rev-parse` in
+the folder the call runs in, ended 0.4 seconds after the check began) and keeps it by the
+call's id. The crossing
 request is the first request the record shows at or past the warn mark. Each git
 directory has its own baseline: its first `HEAD` read before a call that request, or a
 later one, made. The first call that finds `HEAD` moved from its git directory's baseline
 latches. So a commit made by a call of the crossing request latches at the next call,
 even when the record shows that request a call late, and a later commit at the call after
-it. A `HEAD` that can't be read latches nothing. A call in another repository, even the
+it. A `HEAD` that can't be read latches nothing and leaves the baselines as they are; the
+next call reads it again. A call in another repository, even the
 crossing request's first, doesn't hide a later commit in the worktree, but it gives that
 repository a baseline of its own. So a commit there latches too, whoever made it: when two
 calls past the warn mark run in the same other repository (the main checkout, a notes
 repository) and its `HEAD` moves between them, the second call latches, even when the
 commit was a lander's or another agent's. With no warn mark stamped the switch does
-nothing.
+nothing. The reads and the baselines are kept beside the latch, in
+`STATE/usage/stop/<harness>-<session_id>.heads`, so they hold when a call is judged by a
+process of its own and when a session is resumed; the doctor's `marks` row deletes the
+file with the old latches. Where it can't be read or written, or another process holds its
+lock for longer than a part of the check's time, the switch goes on in memory. The file
+names the stop mark its baselines were read at: a session resumed with the same mark keeps
+them, and one resumed with another mark fixes its own once it is past that mark.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`
@@ -1117,8 +1126,7 @@ unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
-with no request yet and the wrap-up calls are let through as before, and the commit
-switch, which compares `HEAD` with an earlier call's, doesn't act in a new process.
+with no request yet and the wrap-up calls are let through as before.
 
 ## The worker ceiling
 
@@ -1158,7 +1166,12 @@ token-growth rule. Each row has a distinct `name`, a `match` regular expression 
 from the start of each line in the agent's first prompt, `warn_at` and `stop_at` as
 restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
 `stop_at_commit` (default false), which latches the agent at its first commit after its
-`warn_at`, read from its own record as the stop reads a run's. A matching
+`warn_at`, read from its own record as the stop reads a run's, with the `HEAD` reads kept
+in `heads` beside the agent's markers. There too the record is read first, and a git that
+gives no answer is ended 1.6 seconds after the check began. An agent latched at a commit
+stays latched, whatever folder its later calls run in and whatever `HEAD` is then, and no
+git is started for it; `heads` keeps that latch, which holds until the row's `warn_at`
+changes. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
 window. On a model the table can't price both marks are estimates, as the stop's are,
 and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
