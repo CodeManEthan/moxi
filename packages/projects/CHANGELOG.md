@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
+  where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
+  `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
+  folder and a project of kind `agent` at it together (no `git init`, no questions put),
+  leaving nothing when it fails, and `take_back(made)`, which undoes one, returning a
+  sentence for each thing that stays.
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when

@@ -1,5 +1,6 @@
 """projects' config, read through `moxi.config` at each use: which projects the chat
-apps may read through the connector, and what they may not read in each.
+apps may read through the connector, and what they may not read in each; and the agents
+folder, where a new agent's own folder goes (`agents_dir()`).
 
 The schema is `settings.toml` beside this file. `check_text(text)` is the module's whole
 loader over a config text, the announcement's `CONFIG_CHECK`: the schema's check, then
@@ -20,6 +21,7 @@ Standard library only at import; `moxi.config` is light.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -62,6 +64,16 @@ def read() -> Chat:
     from moxi import config
 
     return chat(config.load(MODULE, schema()))
+
+
+def agents_dir() -> str | None:
+    """The agents folder `agents_dir` names, read from projects' config now: an absolute
+    path, `~` expanded by the core's config; None when it isn't set. Raises
+    `moxi.config.ConfigError`, for a relative path among the rest."""
+    from moxi import config
+
+    found = config.load(MODULE, schema())["agents_dir"]
+    return None if found is None else os.path.normpath(str(found))
 
 
 def check_text(text: str) -> None:
@@ -135,5 +147,5 @@ def chat(settings) -> Chat:
     return Chat(tuple(keys), blocked, unblock)
 
 
-__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "chat", "check_text",
-           "glob_fault", "read", "schema"]
+__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "agents_dir", "chat",
+           "check_text", "glob_fault", "read", "schema"]

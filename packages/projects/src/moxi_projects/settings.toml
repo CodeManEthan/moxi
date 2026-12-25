@@ -2,6 +2,14 @@
 # `moxi config projects` shows every key and `moxi config projects init` writes the file.
 # Every key is read at its use, so an edit takes effect at the next read.
 
+[agents_dir]
+type = "path"
+default = ""
+doc = "Where a new agent's own folder goes, under its name. Not set: Moxi makes none. ~ is the home folder on every system. Moxi makes this folder itself when only its last part is missing, and never its parents."
+read = "use"
+label = "Agents folder"
+line = "Where a new agent's own folder goes, under its name. Not set: Moxi makes none."
+
 [chat.read]
 type = "list"
 items = "str"

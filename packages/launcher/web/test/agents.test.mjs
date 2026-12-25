@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actOf, allLabel, NAME_ONLY, editable, filtered, fitting, helpersOf, markOf, nameProblem, newAgentBody, ordered, parseAgents,
-  placeWords, projectChoices, rowReport, stateWord, twinLines, whereWords,
+  actOf, allLabel, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, markOf, nameProblem,
+  newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, placeWords, projectChoices, rowReport,
+  stateWord, twinLines, WHERE_LABELS, whereChoices, whereLine, whereWords,
 } from "../src/agents-model.ts";
 
 /** One agent as `/api/agents` sends it. */
@@ -172,4 +173,80 @@ test("the helpers are the child presets by name", () => {
   assert.deepEqual(helpersOf({ children: [{ name: "zed", attachments: 2 }, { name: "abe" }] }),
                    [{ name: "abe", attachments: 0 }, { name: "zed", attachments: 2 }]);
   assert.deepEqual(helpersOf(null), []);
+});
+
+/** `/api/agents-dir`'s answer. */
+function agentsDir(fields = {}) {
+  return { state: "up", detail: null, own_folder: true, path: "/home/you/agents", exists: true, problem: null, hint: null,
+           ...fields };
+}
+
+const PROJECTS = [{ key: "billing", root: "/b" }];
+
+test("its own folder is offered and picked while the agents folder can be used, a project beside it when there is one", () => {
+  const usable = parseAgentsDir(agentsDir());
+  assert.deepEqual(whereChoices(usable, PROJECTS), ["own", "project"]);
+  assert.deepEqual(whereChoices(usable, []), ["own"]);
+  assert.deepEqual(whereChoices(usable, null), ["own"]);
+  assert.equal(firstWhere(usable), "own");
+  assert.deepEqual(whereChoices(usable, PROJECTS).map((one) => WHERE_LABELS[one]), ["Its own folder", "In one of my projects"]);
+  assert.equal(folderProblem(usable), null);
+  assert.equal(whereLine("own", null, usable), "Moxi makes a folder with its name in /home/you/agents, and each launch starts there.");
+  assert.equal(whereLine("own", null, parseAgentsDir(agentsDir({ exists: false }))),
+               "Moxi makes /home/you/agents and in it a folder with its name, and each launch starts there.");
+  assert.equal(whereLine("project", "billing", usable), "It works in billing: each launch starts in that project's folder.");
+});
+
+test("an agents folder that can't be used keeps today's choices and says why under them", () => {
+  const unset = parseAgentsDir(agentsDir({ path: null, exists: false,
+    problem: "No agents folder is set, so Moxi has no place for this agent's folder.",
+    hint: "Name one in Settings, under Projects." }));
+  assert.deepEqual(whereChoices(unset, PROJECTS), ["none", "project"]);
+  assert.deepEqual(whereChoices(unset, []), []);
+  assert.equal(firstWhere(unset), "none");
+  assert.equal(whereLine("none", null, unset), whereWords(null));
+  assert.equal(folderProblem(unset),
+               "No agents folder is set, so Moxi has no place for this agent's folder. Name one in Settings, under Projects.");
+});
+
+test("without projects at the interface, or a read that failed, the form is today's with no line about folders", () => {
+  for (const dir of [parseAgentsDir({ state: "up", own_folder: false, path: null }), parseAgentsDir(null),
+                     parseAgentsDir({ state: "error", detail: "boom" })]) {
+    assert.equal(dir.ownFolder, false);
+    assert.deepEqual(whereChoices(dir, PROJECTS), ["none", "project"]);
+    assert.deepEqual(whereChoices(dir, null), []);
+    assert.equal(firstWhere(dir), "none");
+    assert.equal(folderProblem(dir), null);
+    assert.equal(whereLine("none", null, dir), "It has no folder of its own: each launch starts where the box's place says.");
+  }
+});
+
+test("its own folder posts the name to api/new-agent, every other choice a seat preset to api/preset", () => {
+  assert.deepEqual(newAgentPost("scout", "own", null), { route: "api/new-agent", body: { name: "scout" } });
+  assert.deepEqual(newAgentPost("scout", "none", null),
+                   { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout" } } });
+  assert.deepEqual(newAgentPost("scout", "project", "billing"),
+                   { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout", project: "billing" } } });
+});
+
+test("a refusal says its problem, its hint and what stays; no answer says it isn't known; a save names the folder", () => {
+  const refused = { refused: { code: "agent-not-made", row: null, problem: "The name scout is taken by the project Scout.",
+                               hint: "Pick another name." }, name: "scout", path: null, left: [], warnings: [] };
+  assert.deepEqual(newAgentOutcome("scout", 200, refused),
+                   { kind: "refused", words: "The name scout is taken by the project Scout. Pick another name." });
+  const left = { ...refused, refused: { ...refused.refused, code: "busy", problem: "The agent's settings could not be saved: the presets file is locked by another process.", hint: "try again in a moment" },
+                 left: ["The folder /home/you/agents/scout is still there: it isn't empty. Remove it yourself if you don't need it."] };
+  assert.equal(newAgentOutcome("scout", 200, left).words,
+               "The agent's settings could not be saved: the presets file is locked by another process. try again in a moment "
+               + "The folder /home/you/agents/scout is still there: it isn't empty. Remove it yourself if you don't need it.");
+  for (const [status, data] of [[0, null], [502, { refused: null }], [200, null]]) {
+    assert.deepEqual(newAgentOutcome("scout", status, data), { kind: "unknown",
+      words: "Moxi didn't answer, so it isn't known whether scout was saved. Look in All agents before you try again." });
+  }
+  const saved = { refused: null, name: "scout", path: "/home/you/agents/scout", left: [],
+                  warnings: ["skipped helper, which won't load"] };
+  assert.deepEqual(newAgentOutcome("scout", 200, saved), { kind: "saved",
+    words: "Saved scout. Its folder is /home/you/agents/scout. Start it from its tile. skipped helper, which won't load" });
+  assert.equal(newAgentOutcome("scout", 200, { ...saved, warnings: [] }).words,
+               "Saved scout. Its folder is /home/you/agents/scout. Start it from its tile.");
 });

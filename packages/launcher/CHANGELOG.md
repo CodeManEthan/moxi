@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New agent on Home's Agents row offers `Its own folder`, picked while projects' agents
+  folder is set and can be used: one press makes a folder with the agent's name in the
+  agents folder, a project of kind `agent` at it and the seat preset that starts there,
+  and leaves none of the three when one fails (`GET /api/agents-dir`,
+  `POST /api/new-agent`). While the agents folder can't be used the form says why, with
+  `Open Settings`. Needs the moxi-projects released with it (interface 4).
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first
