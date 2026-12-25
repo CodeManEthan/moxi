@@ -47,6 +47,16 @@ and `moxi loadout status` says what has drifted.
    `hooks.json` and the rules file as loadout writes them, or how Codex asks you to trust
    a new hook; the OpenCode shapes follow its published schema, also unconfirmed by a
    run. `status` notes both.
+
+   OpenCode obeys the last permission rule that matches, so loadout keeps an order in its
+   `permission` and in the `bash` part of it: the `"*"` entry, loadout's allows and asks,
+   your own entries as you ordered them, then loadout's denies. An allow or ask of
+   loadout's so never undoes a deny or your own entry for a command. Rules in another
+   order read `stale`, and any install puts them right. A shell rule for `curl` is written
+   `curl *`, which OpenCode reads as `curl` alone or with arguments. An item's own `bash`
+   table under its `opencode` key is sorted the same way, so an allow in it that is meant
+   as an exception to a deny doesn't hold. Your `"*"` standing after `bash` decides over
+   every shell rule before it; loadout leaves it, and a note names it.
 5. The global instruction file, `global.md` in your folder, reaches every session in one
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed

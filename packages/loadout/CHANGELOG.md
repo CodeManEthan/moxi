@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fixed: in OpenCode an allow or ask could undo a deny. OpenCode obeys the last rule that
+  matches, and loadout added new rules at the end, so a second item's wider allow, or an
+  allow added later, won over a deny written before it. loadout now keeps its allows and
+  asks before your own entries and its denies last, and an item's own `"*"` first. A file
+  in the wrong order reads `stale`, and the next `moxi loadout install`, of any item, puts
+  it right; your own entries keep their order. A note names your `"*"` where it stands
+  after `bash`, since OpenCode then goes by it for shell commands.
+- Fixed: an item's own `bash` table under its `opencode` key replaced the shell rules of
+  every other item. Its patterns now stand beside them, in the same order: allows, asks,
+  denies.
+- Of two items that decide one OpenCode command differently, the stricter rule is written
+  and the other reads `blocked`; before, the item listed first won.
 - Fixed: a permission rule for OpenCode also matched longer words, so a rule for `curl`
   held for `curlish` as well. loadout now writes `curl *`, which OpenCode reads as `curl`
   alone or with arguments. A rule an older loadout wrote reads `stale`, and the next

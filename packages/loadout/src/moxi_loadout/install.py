@@ -203,6 +203,9 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     rows = [r for r, _ in sourced]
     code = 0 if all(r.state in FINE for r in rows) else ERROR
+    if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
+               for r in rows):
+        notes += run.unordered   # a scoped run, whose rows don't say it
     differ = homes.note()
     if differ is not None:
         notes.append(differ)
