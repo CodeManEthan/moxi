@@ -1,0 +1,20 @@
+{
+  "tip": "913180e14a2f72889a5dcd8b5f13f46dfd29aebb",
+  "base": "1bd05abfa75fd1817cbc82d915a56001c59ad9b8",
+  "command": "uv run --locked moxi-dev check --base 1bd05abfa75fd1817cbc82d915a56001c59ad9b8",
+  "exit": 1,
+  "packages": {
+    "projects": "not run"
+  },
+  "failed_ids": [
+    "static: web packages/ui/web/test/colours.test.mjs:232 colour-fixed marks in new packages/projects/web/src/home-projects.ts:68,71 not in the allowed list"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 248,
+  "failure_text": {
+    "static: web packages/ui/web/test/colours.test.mjs:232 colour-fixed marks in new packages/projects/web/src/home-projects.ts:68,71 not in the allowed list": "not ok 11 - the repository's pages pass, and only the QR code, the scrim and the harness mark are marked\n  location: '/home/user/moxi/packages/ui/web/test/colours.test.mjs:232:1'\n    Expected values to be strictly deep-equal:\n    + actual - expected\n      [\n    +   'packages/projects/web/src/home-projects.ts',\n    +   'packages/projects/web/src/home-projects.ts',\n        'packages/ui/web/src/confirm.ts',\n        'packages/ui/web/src/harness.ts',\n        'packages/ui/web/src/harness.ts',\n        'packages/ui/web/src/phones.ts',\n        'packages/ui/web/src/phones.ts'\n  code: 'ERR_ASSERTION'"
+  },
+  "notes": "Web step failed (node test colours.test.mjs #11: two colour-fixed marks in the new home-projects.ts, lines 68 and 71, are not in the test's allowed list); check stopped before suites, so projects' suite never ran. git 2.43.0 (PPA blocked); Chromium 1243 linked as 1248 and launched fine."
+}
