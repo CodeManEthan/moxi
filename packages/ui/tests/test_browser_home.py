@@ -957,3 +957,63 @@ def test_unread_is_said_until_a_good_report_and_a_silent_component_is_never_name
     # row-one, row-two, agents and log have reported nothing, and none is named.
     for title in ("Fixture one", "Fixture two", "Fixture agents", "Fixture log"):
         expect(_count(page)).not_to_contain_text(title)
+
+
+# --- Home's picture, with data -----------------------------------------------------------
+
+#: Three questions as a module sends them, at needs 20, each counted under its noun.
+_QUESTIONS = {"parts": [{"text": "3 questions"}], "needs": 20, "items": [
+    {"key": f"q{n}", "title": title, "words": "waits for an answer", "href": "/m/fixture/",
+     "noun": {"one": "question", "many": "questions"}}
+    for n, title in enumerate(["Pick a layout for Home", "Pick a colour for the strip", "Pick the panel's width"])]}
+_FIGURES = {"parts": [], "figures": [
+    {"label": "Claude Code", "value": 4, "harness": "claude"}, {"label": "jobs running", "value": 2}]}
+
+#: A right section that sends a tile and three items when it is placed.
+_RENDER_FEED = '''
+COMPONENTS["feed"] = {"script": "feed.js", "title": "Fixture feed", "doc": "The feed's items",
+                      "contract": 1, "place": "block", "panel": "right", "icon": "start", "order": 10}
+'''
+_RENDER_FEED_JS = """customElements.define("moxi-fixture-feed", class extends HTMLElement {
+  connectedCallback() {
+    const at = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+    this.dispatchEvent(new CustomEvent("moxi-panel-feed", {bubbles: true, composed: true, detail: {
+      tiles: [{key: "live", label: "Live", count: 2, words: "builds", opens: "live"}],
+      items: [
+        {key: "b4", at: at(4), kind: "build", title: "round B4", words: "handed in"},
+        {key: "l1", at: at(12), kind: "launch", title: "planner", words: "launched", harness: "claude"},
+        {key: "b2", at: at(50), kind: "landing", title: "round B2", words: "landed by the queue"}]}}));
+  }
+});
+"""
+
+
+@pytest.fixture(scope="module")
+def render_shell(ui_shells, tmp_path_factory):
+    """The desk's sections filled: the tools figures, three questions at needs 20, and a
+    right section with its tile and items."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("render-site"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a") as fh:
+        fh.write(DESK.split('COMPONENTS["broken"]')[0] + _RENDER_FEED)
+    rows = target / "web" / "rows.js"
+    reports = {"row-two": _QUESTIONS, "tools": _FIGURES}
+    rows.write_text(f"window.moxiFixtureRows = {json.dumps(reports)};\n" + rows.read_text())
+    for name in ("agents", "log", "tools"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n')
+    (target / "web" / "feed.js").write_text(_RENDER_FEED_JS)
+    return ui_shells(site=[site], leave_out=_others())
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_home_at_the_desk_with_its_count_its_sections_and_the_right_side(render_shell, ui_contexts, ui_render):
+    page = ui_contexts(render_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.evaluate("""() => localStorage.setItem("moxi-ui-panels",
+      JSON.stringify({left: {open: true, width: 280}, right: {open: true, width: 340}}))""")
+    page.reload()
+    expect(_home(page).get_by_role("button", name="3 need you")).to_be_visible()
+    expect(page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"] .moxi-tile-figure')).to_have_text("3")
+    expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
+    ui_render(page, module="ui")

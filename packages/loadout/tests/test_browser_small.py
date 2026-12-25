@@ -36,15 +36,10 @@ def world(ui_shells, ui_shell_options, ui_contexts):
     shell.stop()
 
 
-def shelf_row(panel, name: str):
-    return panel.get_by_role(
-        "button", name=re.compile(rf"^{re.escape(name)}(?:agent|hook|permission|MCP|\s)"))
-
-
 def test_small_install_keeps_the_shelf_and_omits_optional_module_controls(world):
     panel = kit.open_page(world.page)
     expect(panel.get_by_role("heading", name="Yours")).to_be_visible()
-    expect(shelf_row(panel, "tidy-notes")).to_be_visible()
+    expect(kit.shelf_row(panel, "tidy-notes")).to_be_visible()
     expect(panel.locator('[data-action="project-page"]')).to_have_count(0)
     expect(panel).not_to_contain_text("moxi install projects")
 
@@ -54,11 +49,11 @@ def test_small_install_draws_no_use_and_reads_nothing_of_usages(world):
     world.page.on("request", lambda request: asked.append(request.url))
     panel = kit.open_page(world.page, "only/unused")
     expect(world.page).to_have_url(re.compile(r"/m/loadout/?$"))
-    expect(shelf_row(panel, "tidy-notes")).to_be_visible()
-    expect(shelf_row(panel, "review-diff")).to_be_visible()
+    expect(kit.shelf_row(panel, "tidy-notes")).to_be_visible()
+    expect(kit.shelf_row(panel, "review-diff")).to_be_visible()
     expect(panel.locator('[data-part="use"], [data-action="only-unused"], [data-line^="use-"]')).to_have_count(0)
     expect(panel.get_by_label("Sort").locator("option")).to_have_text(["A to Z", "Recently changed"])
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     expect(panel.locator('[slot="pane"] moxi-ui-markdown')).to_be_visible()
     expect(panel.locator('[data-part="pane-use"]')).to_have_count(0)
     expect(panel).not_to_contain_text("usage")
@@ -67,7 +62,7 @@ def test_small_install_draws_no_use_and_reads_nothing_of_usages(world):
 
 def test_small_install_reads_an_item_and_its_harness_lanes(world):
     panel = kit.open_page(world.page)
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_role("heading", name="tidy-notes")).to_be_visible()
     expect(pane.locator(".lane")).to_have_count(4)
@@ -82,7 +77,7 @@ def test_small_install_fits_desk_and_phone_in_both_schemes(world, width, colour)
     world.page.set_viewport_size({"width": width, "height": 860})
     world.page.emulate_media(color_scheme=colour)
     panel = kit.open_page(world.page)
-    shelf_row(panel, "tidy-notes").click()
+    kit.shelf_row(panel, "tidy-notes").click()
     expect(panel.locator('[slot="pane"]')).to_be_visible()
     assert world.page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if width == 390:
@@ -90,3 +85,25 @@ def test_small_install_fits_desk_and_phone_in_both_schemes(world, width, colour)
         expect(panel.locator("moxi-ui-frame").get_by_role("button", name="‹ Loadout")).to_be_visible()
     else:
         expect(panel.locator(".shelf-list")).to_be_visible()
+
+
+def test_at_a_phones_width_a_row_is_a_card_with_its_labels_and_every_fact(world):
+    world.page.set_viewport_size({"width": 390, "height": 844})
+    panel = kit.open_page(world.page)
+    tidy = kit.shelf_row(panel, "tidy-notes")
+    cells = [tidy.locator(f".c-{column}") for column in ("item", "kind", "does", "note", "changed")]
+    for one in cells:
+        expect(one).to_be_visible()
+    boxes = [one.bounding_box() for one in cells]
+    tops = [b["y"] for b in boxes]
+    assert tops == sorted(tops) and len(set(tops)) == len(tops), tops
+    assert len({round(b["x"]) for b in boxes}) == 1, boxes
+    labels = [one.evaluate("(el) => getComputedStyle(el, '::before').content") for one in cells]
+    assert labels == ["none", '"Kind"', "none", "none", '"Changed"'], labels
+    expect(cells[1]).to_have_text("skill")
+    expect(cells[2]).to_have_text("A skill.")
+    expect(cells[3]).to_have_text("Not committed yet")
+    expect(cells[4]).to_have_text(re.compile(r"\S"))
+    # The sort stays on a phone, in the toolbar, which wraps.
+    expect(panel.get_by_label("Sort")).to_be_visible()
+    assert world.page.evaluate("document.documentElement.scrollWidth <= innerWidth")

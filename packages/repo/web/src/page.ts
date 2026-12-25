@@ -1,19 +1,32 @@
-// <moxi-repo-page route="...">: repo's Git hooks page. Under the shell's top line, from top
-// to bottom, each group with its label in the left column:
+// <moxi-repo-page route="...">: repo's Git hooks page, drawn with the kit's `kitStyles` in
+// the page's column (`.moxi-page`). Under the shell's top line, from top to bottom:
 //
-// - `Hooks`: the verdict and `read <time>` at its right, then each thing that needs the user
-//   or warns, in three lines (what, where, the fix with `Copy` or one sentence), past five
-//   items the warnings folded to one line with `Show`. An item made from a record has
-//   `Show` for the record's whole text.
-// - `Repos`: one `<moxi-ui-row>` per repo, its pieces in run order, heavy words at the
-//   right of one in trouble, its news on lines two and three, `Open` in the row's
-//   `acts-one` slot; then, with projects, the dim line of projects with no hooks.
-// - `Pieces`: how many pieces installed modules offer, folded to one line with `Show`, and
-//   each declaration that can't be offered.
+// - The header: `Git hooks`; under it one summary line, the verdict's words when there is
+//   nothing to say (by the done mark when every repo runs its hooks), else how many repos
+//   and pieces, each number in the text's colour, and `read <time>` at its end; `Add a
+//   repo` at the right while acts are offered.
+// - What needs you (`Hooks`), one box only while something needs the user or warns: its
+//   first line the verdict, by the `yours` mark and at weight 600 while something needs the
+//   user; then each item split by hairlines, in three lines (what, where, the fix with
+//   `Copy` or one sentence), past five items the warnings folded to one line with `Show`.
+//   An item made from a record has `Show` for the record's whole text. Nothing else is
+//   folded behind a button.
+// - `Repos`: `Add a repo` opened at its top; one box with one table (`role="table"`), its
+//   column labels, then one `<moxi-ui-row layout="table">` per repo: its name, its pieces
+//   in run order, its state as a plain mark and words, its latest news, and its one act
+//   while closed (Refresh or Add). The news of a need is the row's problem line. The
+//   row's chevron, or a click on its line, opens it in place. With projects, the `No
+//   hooks` group's heading row and a row per project with its Add, five shown and the rest
+//   behind `Show`. With no repo and no project, `<moxi-ui-empty>` in the table's place.
+// - `Pieces`: a box with how many pieces installed modules offer, folded to one line with
+//   `Show`, and each declaration that can't be offered.
+//
+// Under 960 px of box the Latest column goes, then Pieces; the opened row says both. At
+// 720 px and under each row is a stacked card, a cell a line with its label.
 //
 // The models (`items-model.ts`, `rows-model.ts`, `pieces-model.ts`, `frame-model.ts`)
 // give every word; this file places them. No accent: bad news rises by its order and
-// weight 600.
+// weight 600, and only the failed mark takes the failed colour.
 //
 // The address: the route opens the page (`""`), a repo (`repo/<name>`), its `Add a piece`
 // list (`repo/<name>/add`), a project's first repo (`project/<key>`), `Add a repo` (`add`)
@@ -22,9 +35,9 @@
 // the page rewrites the browser's address with `history.replaceState` whenever what is
 // open changes.
 //
-// The states: nothing for 400 ms, then `Reading…`; a read that fails, its first line and
-// the last value dim with no acts; the listing's error, its detail in the verdict's
-// place; a 404, nothing drawn.
+// The states: nothing for 400 ms, then `Reading…`; a read that fails, one failure notice
+// with its first line and the last value under it, dim with no acts; the listing's error,
+// one failure notice with its detail; a 404, nothing drawn.
 //
 // It reads `/api/repos` when it opens, when its tab is shown again, every 60 seconds while
 // shown, and when an act answers, before it draws the answer.
@@ -36,7 +49,7 @@ import { css, html, LitElement, noChange, nothing } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, installed, navigate, readLater, times, WaitClock } from "/m/ui/client.js";
+import { api, installed, kitStyles, navigate, readLater, times, WaitClock } from "/m/ui/client.js";
 
 import {
   actRequest, addRows, answerView, confirmView, folderLine, planFailWords, planPath, refreshCommand, rowAddTitle, transportView,
@@ -49,26 +62,29 @@ import {
   NOTHING_OPEN, noSuchRepo, pageState, parseRoute, pathToWrite, READING, READING_AFTER_MS, REFRESH_MS, rowAddress,
   rowNamed, SERVER_ERROR,
 } from "./frame-model.ts";
-import type { Address, PageState } from "./frame-model.ts";
+import type { Address } from "./frame-model.ts";
 import { foldedLine, itemsOf, timeWords, verdict } from "./items-model.ts";
 import type { Item, Verdict } from "./items-model.ts";
 import { openedView, turnOffView } from "./opened-model.ts";
 import type { AutoView, EventView, OpenedView, PieceLine, RulesView, TodayLine } from "./opened-model.ts";
 import { piecesView } from "./pieces-model.ts";
 import type { PiecesView } from "./pieces-model.ts";
-import { noHooksActs, reposView } from "./rows-model.ts";
-import type { ReposView, RowView } from "./rows-model.ts";
+import { COLUMNS, headerOf, noHooksShown, reposView } from "./rows-model.ts";
+import type { NoHooks, ReposView, RowView } from "./rows-model.ts";
 import { offeredOrder } from "./pieces-model.ts";
 import { homeForm } from "./words.ts";
 
 const TAG = "moxi-repo-page";
 
 /** The words the page draws itself. */
+const TITLE = "Git hooks";
 const HOOKS = "Hooks";
 const REPOS = "Repos";
 const PIECES = "Pieces";
-const OPEN = "Open";
 const CLOSE = "Close";
+/** The chevron column's label and the act column's, for a screen reader. */
+const OPEN = "Open";
+const ACT = "Act";
 const SHOW = "Show";
 const HIDE = "Hide";
 const COPY = "Copy";
@@ -95,6 +111,8 @@ const LEAVES = "Leaves";
 /** `Add a piece` with every offered piece already in the repo. */
 const NONE_TO_ADD = "Every piece offered is here already.";
 const ADD_A_REPO = "Add a repo";
+/** The empty table's line. */
+const NO_REPO = "No repo has a hook yet.";
 const FOLDER = "Folder";
 /** How long after typing stops the folder's plan is read, in milliseconds. */
 const FOLDER_MS = 400;
@@ -126,8 +144,8 @@ const attributes = directive(Attributes);
 const flag = (on: boolean): string | null => (on ? "" : null);
 
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
-          color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px; line-height: 20px; }
+  :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px;
+          line-height: 20px; }
   /* The accent is the focus ring alone, drawn only on a focused piece. */
   * { box-sizing: border-box; outline-color: var(--moxi-accent); }
   p { margin: 0; overflow-wrap: anywhere; }
@@ -141,21 +159,16 @@ const STYLES = css`
   .d { color: var(--moxi-text-dim); }
   .h { font-weight: 600; }
   .sm { font-size: 13px; line-height: 18px; }
+  .moxi-page { font-size: 14px; line-height: 20px; }
+  .moxi-summary .moxi-state { vertical-align: baseline; }
+  .moxi-summary moxi-ui-mark { margin-right: 6px; }
 
-  p.state, p.foot { margin: 16px 0 0; padding: 0 2px; overflow-wrap: anywhere; }
+  p.state, p.foot { margin: 0 0 var(--moxi-space-5); padding: 0 2px; overflow-wrap: anywhere; }
   p.state.dim, p.foot { color: var(--moxi-text-dim); }
-  .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
+  .failure { margin-bottom: var(--moxi-space-5); }
   /* The last value kept while the repos can't be read: every word dim, the rows' own
      included, since each row draws its words in the text token. */
   .grps.kept { --moxi-text: var(--moxi-text-dim); color: var(--moxi-text-dim); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 12px 2px; }
-  .grp.rows { padding: 5px 2px; }
-  .grp .gk { color: var(--moxi-text-dim); }
-  .grp.rows .gk { padding-top: 7px; }
-  .grp .gk small { display: block; font-size: 13px; line-height: 18px; margin-top: 3px; }
-  .grp .gk small button { color: var(--moxi-text); }
-  .grp .gl { grid-column: 2; min-width: 0; }
 
   .line { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; min-width: 0; }
   .line > :first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -163,19 +176,45 @@ const STYLES = css`
   .act { flex: none; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   .act.on { color: var(--moxi-text); }
 
-  .prob { padding-top: 14px; }
+  /* What needs you: one box, the verdict first, each item under a hairline. */
+  .needs { margin-bottom: var(--moxi-space-5); }
+  .needs > .verdict, .needs > .prob, .needs > .folded, .needs > .end { padding: 12px 16px; }
+  .needs > .verdict { display: flex; align-items: baseline; gap: 8px; }
+  .needs > .verdict moxi-ui-mark { align-self: center; }
+  .needs > .prob, .needs > .folded, .needs > .verdict + .end { border-top: 1px solid var(--moxi-border); }
+  .needs > .end:empty { display: none; }
+  .needs .prob .cf { margin-top: 8px; }
   .cmd { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
   .cmd .lbl { margin-right: 8px; }
 
-  moxi-ui-row > button.do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
-  .one { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 7px 0;
-         color: var(--moxi-text-dim); }
-  .one button { flex: none; color: var(--moxi-text-dim); }
+  .moxi-section-head h2 { scroll-margin-top: 8px; }
+  .adder { margin-bottom: var(--moxi-space-3); padding: 4px 16px 10px; }
+  /* The Repos table: Repo, Pieces, State, Latest and the act; Latest goes first in a box
+     under 960 px, then Pieces; on the card, at 720 px and under, every cell shows. */
+  .repos { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 2.2fr) minmax(0, 1.5fr) minmax(0, 2.2fr) 96px; }
+  @media (min-width: 721px) {
+    @container (max-width: 959px) {
+      .repos { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 2.2fr) minmax(0, 1.5fr) 96px; }
+      .repos .c-latest { display: none; }
+    }
+    @container (max-width: 799px) {
+      .repos { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 1.5fr) 96px; }
+      .repos .c-pieces { display: none; }
+    }
+  }
+  .repos .c-act { display: flex; justify-content: flex-end; }
+  .repos [slot="cell"] .moxi-button { white-space: nowrap; }
+  .repos .moxi-group { border-top: 1px solid var(--moxi-border); }
+  .repos .moxi-labels + .moxi-group { border-top: 0; }
+  .wide, .more-row { display: block; border-top: 1px solid var(--moxi-border); }
+  .wide > div { padding: 4px 16px 12px; }
+  .more-row > div { display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
+                    padding: 9px 12px; }
+  moxi-ui-row[open] { background: var(--moxi-bg); }
 
   /* The opened repo: one labelled row each, the label dim at the left, an act at the
      right; a line's first phrase in the text's colour and the rest dim. */
-  .det { min-width: 0; margin: 9px 0 3px; padding-top: 8px; border-top: 1px solid var(--moxi-border);
+  .det { min-width: 0; margin: 4px 0 3px; padding-top: 10px; border-top: 1px solid var(--moxi-border);
          font-size: 13px; line-height: 18px; cursor: auto; }
   .det .r { display: grid; grid-template-columns: 118px minmax(0, 1fr); padding: 3px 0; align-items: baseline; }
   .det .r > .k { color: var(--moxi-text-dim); }
@@ -195,16 +234,18 @@ const STYLES = css`
   .off p + p, .off .cmd { margin-top: 4px; }
   .off .q { font-weight: 600; font-size: 14px; line-height: 20px; }
   .off .q, .off code, .off .act { color: var(--moxi-danger); }
-  .pc { padding-top: 10px; }
-  .pc .d.git { margin-left: 6px; }
   .said { padding-top: 10px; color: var(--moxi-text-dim); }
   .cmd .acts { flex: none; display: inline-flex; gap: 14px; }
-  moxi-ui-row > button.do.on { color: var(--moxi-text); }
+
+  /* Pieces: one box, the count's line first, each piece under a hairline. */
+  .pieces > .line, .pieces > .pc, .pieces > .said { padding: 12px 16px; }
+  .pieces > .pc, .pieces > .said { border-top: 1px solid var(--moxi-border); }
+  .pc .d.git { margin-left: 6px; }
 
   /* The acts in place: the question heavy, each line under its label, the button and
      Cancel; the answer under the question. No accent and no warning colour. */
   .cf { margin: 10px 0 4px; border-top: 1px solid var(--moxi-border); padding-top: 10px; }
-  .prob .cf { margin-top: 8px; }
+  .wide .cf { margin-top: 0; border-top: 0; }
   .cf .q { font-weight: 600; padding-bottom: 4px; }
   .cf .cr { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; padding: 3px 0; align-items: baseline;
             font-size: 13px; line-height: 18px; }
@@ -218,8 +259,8 @@ const STYLES = css`
   button.btn:disabled { color: var(--moxi-text-dim); border-color: var(--moxi-border); }
   button.lnk { color: var(--moxi-text-dim); }
   .ans { padding: 2px 0; font-size: 13px; line-height: 18px; }
-  /* Add a repo: at the top of Repos, closed off from the rows under it. */
-  .cf.add { border-top: 0; margin: 4px 0 4px; padding: 4px 0 10px; border-bottom: 1px solid var(--moxi-border); }
+  /* Add a repo: at the top of Repos, in a box of its own. */
+  .cf.add { border-top: 0; margin: 0; padding: 4px 0 0; }
   .cf .sub { display: block; color: var(--moxi-text-dim); overflow-wrap: anywhere; margin-top: 3px; }
   input.fld { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); background: none; width: 250px;
               max-width: 100%; border: 1px solid var(--moxi-border-strong); border-radius: 7px; padding: 4px 9px; }
@@ -230,21 +271,16 @@ const STYLES = css`
                      background: var(--moxi-text-dim); }
   button.sw[aria-checked="true"] { background: var(--moxi-text); border-color: var(--moxi-text); }
   button.sw[aria-checked="true"]::after { left: 12px; background: var(--moxi-bg); }
-  .one .t { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; }
   .ans > * + * { margin-top: 3px; }
 
   @media (max-width: 720px) {
-    :host { padding-top: 10px; }
     .det .r { grid-template-columns: minmax(0, 1fr); }
     .det .foot, .det .cmds { padding-left: 0; }
     .det .cf .cr { grid-template-columns: 76px minmax(0, 1fr) auto; }
-    .grp { display: block; padding: 8px 0 10px; }
-    .grp.rows { padding: 4px 0 6px; }
-    /* The label above its lines, its act beside it at the right. */
-    .grp .gk { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; font-size: 13px; }
-    .grp.rows .gk { padding-top: 9px; }
-    .grp .gk small { margin-top: 0; }
-    .grp:not(.rows) .gk { padding-bottom: 4px; }
+    .needs > .verdict, .needs > .prob, .needs > .folded, .needs > .end { padding: 10px 12px; }
+    .pieces > .line, .pieces > .pc, .pieces > .said { padding: 10px 12px; }
+    .wide > div { padding: 4px 12px 12px; }
+    .repos .c-act { justify-content: flex-start; padding-top: 6px; }
   }
 `;
 
@@ -283,7 +319,7 @@ interface Drawn {
 }
 
 export class RepoPage extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -310,6 +346,8 @@ export class RepoPage extends LitElement {
   #piecesShown = false;
   /** The warnings folded under the verdict are shown. */
   #foldShown = false;
+  /** Every project of the `No hooks` group is shown, past the first five. */
+  #noHooksAll = false;
   /** The items whose record's whole text is shown, by item key. */
   #recordsShown = new Set<string>();
   /** The pieces whose settings are shown, by `<root>\n<id>`. */
@@ -681,40 +719,59 @@ export class RepoPage extends LitElement {
     const state = pageState(feed, this.#waited.waitedMs());
     if (state.state === "gone") return nothing;
     const drawn = state.drawn ? this.#drawing() : null;
-    return html`<section data-part="page" data-state=${state.state}>
-      ${state.line !== null && state.state !== "error" ? html`<p class="state ${state.state === "loading" ? "dim" : ""}"
-        data-line=${state.state === "loading" ? "reading" : "failed"} role="status">${state.line}</p>` : nothing}
-      ${state.state === "error" ? html`<div class="grps">${this.#hooksError(state)}</div>` : nothing}
+    return html`<section class="moxi-page" data-part="page" data-state=${state.state}>
+      ${this.#header(drawn, feed.now(), state.acts)}
+      ${state.state === "loading" && state.line !== null
+        ? html`<p class="state dim" data-line="reading" role="status">${state.line}</p>` : nothing}
+      ${state.state === "down" ? failure(state.line ?? "", "failed") : nothing}
+      ${state.state === "error" ? failure(state.line ?? "", "error") : nothing}
       ${drawn !== null ? html`<div class=${state.acts ? "grps" : "grps kept"}>
-        ${this.#hooks(drawn, feed.now(), state.acts)}${this.#repos(drawn, state.acts)}${this.#pieces(drawn, state.acts)}
+        ${this.#hooks(drawn, state.acts)}${this.#repos(drawn, state.acts)}${this.#pieces(drawn, state.acts)}
       </div>` : nothing}
       ${this.#unknown !== null && state.acts ? html`<p class="foot" data-line="unknown">${this.#unknown}</p>` : nothing}
     </section>`;
   }
 
-  /** `Hooks` with the listing's error in the verdict's place. */
-  #hooksError(state: PageState) {
-    return html`<section class="grp" data-group="hooks"><div class="gk">${HOOKS}</div><div class="gl">
-      <p data-line="error">${state.line}</p></div></section>`;
+  /** The header: the title, the summary line once the repos are read, and `Add a repo` at
+   * the right while acts are offered. */
+  #header(drawn: Drawn | null, now: number | null, acts: boolean) {
+    const summary = drawn === null ? null : headerOf(drawn.verdict, drawn.value.repos);
+    return html`<header class="moxi-header">
+      <div><h1 class="moxi-title">${TITLE}</h1>${summary !== null ? html`<p class="moxi-summary" data-line="summary">${
+        summary.done ? html`<moxi-ui-mark plain state="done"></moxi-ui-mark>` : nothing}${counts(summary.text)}${now !== null
+        ? html` · <span data-line="read">read ${times.clock(now)}</span>` : nothing}</p>` : nothing}</div>
+      ${acts ? html`<div class="moxi-header-acts"><button type="button" class="moxi-button" data-action="add-repo"
+        aria-expanded=${this.#adding ? "true" : "false"} @click=${() => this.#toggleAdding(null)}><moxi-ui-icon
+        name="add"></moxi-ui-icon>${ADD_A_REPO}</button></div>` : nothing}
+    </header>`;
   }
 
   // -- Hooks -------------------------------------------------------------------------------
 
-  #hooks(drawn: Drawn, now: number | null, acts: boolean) {
+  /** What needs you: one box, while anything needs the user or warns, with the verdict
+   * first and every item under it; with no item, only an act whose place is gone, in a box
+   * of its own. */
+  #hooks(drawn: Drawn, acts: boolean) {
     const v = drawn.verdict;
+    const end = this.#actAt(HOOKS_END, drawn, acts);
+    if (v.needs + v.warnings === 0) {
+      return end === nothing ? nothing : html`<section class="moxi-box needs" data-group="hooks" aria-label=${HOOKS}>
+        <div class="end">${end}</div></section>`;
+    }
     const folded = foldedLine(v);
-    return html`<section class="grp" data-group="hooks"><div class="gk">${HOOKS}</div><div class="gl">
-      <div class="line"><span data-line="verdict"><span class=${v.heavy ? "h" : ""}>${v.head}</span>${v.rest === null
-        ? nothing : v.heavy ? html`<span>${v.rest}</span>` : html` <span class="d">${v.rest}</span>`}</span>${now === null
-        ? nothing : html`<span class="r d" data-line="read">read ${times.clock(now)}</span>`}</div>
+    return html`<section class="moxi-box needs" data-group="hooks" aria-labelledby="hooks-verdict">
+      <h2 class="moxi-visually-hidden">${HOOKS}</h2>
+      <p class="verdict" id="hooks-verdict" data-line="verdict">${v.heavy ? html`<moxi-ui-mark plain state="yours"></moxi-ui-mark>`
+        : nothing}<span><span class=${v.heavy ? "moxi-need" : ""}>${v.head}</span>${v.rest === null ? nothing
+        : v.heavy ? html`<span class="moxi-need">${v.rest}</span>` : html` <span class="d">${v.rest}</span>`}</span></p>
       ${repeat(v.shown, (item) => itemKey(item), (item) => this.#item(item, drawn, acts))}
-      ${folded !== null ? html`<div class="line prob" data-line="folded"><span class="d">${folded}</span><button type="button"
+      ${folded !== null ? html`<div class="line folded" data-line="folded"><span class="d">${folded}</span><button type="button"
         class="act on" data-action="show-warnings" aria-expanded=${this.#foldShown ? "true" : "false"}
         @click=${() => { this.#foldShown = !this.#foldShown; this.requestUpdate(); }}>${this.#foldShown ? HIDE : SHOW}</button></div>
         ${this.#foldShown ? repeat(v.folded, (item) => itemKey(item), (item) => this.#item(item, drawn, acts))
           : nothing}` : nothing}
-      ${this.#actAt(HOOKS_END, drawn, acts)}
-    </div></section>`;
+      ${end === nothing ? nothing : html`<div class="end">${end}</div>`}
+    </section>`;
   }
 
   /** One item in three lines: the title and its time, the dim line with `Show` for its
@@ -763,45 +820,77 @@ export class RepoPage extends LitElement {
 
   // -- Repos -------------------------------------------------------------------------------
 
+  /** `Repos`: `Add a repo` when open, then one box with the table, or the empty state with
+   * no repo and no project. */
   #repos(drawn: Drawn, acts: boolean) {
     const view = drawn.repos;
     const noHooks = view.noHooks;
-    return html`<section class="grp rows" data-group="repos"><div class="gk">${REPOS}${acts ? html`<small><button
-        type="button" data-action="add-repo" aria-expanded=${this.#adding ? "true" : "false"}
-        @click=${() => this.#toggleAdding(null)}>${ADD_A_REPO}</button></small>` : nothing}</div><div class="gl">
-      ${this.#adding && acts ? this.#adder(drawn, acts) : nothing}
-      ${repeat(view.rows, (row) => row.key, (row) => this.#row(row, drawn, acts))}
-      ${noHooks !== null ? html`<div class="one" data-line="no-hooks"><span>${noHooks.text}</span>${acts
-        ? html`<span class="t">${noHooksActs(noHooks).map((act) => html`<button type="button" data-action="add"
-          data-project=${act.project.project} @click=${() => this.#toggleAdding(homeForm(act.project.root,
-                                                                                         drawn.value.home))}>${
-          act.label}</button>`)}</span>` : nothing}</div>`
-        : nothing}
-    </div></section>`;
+    const empty = view.rows.length === 0 && noHooks === null;
+    return html`<section class="moxi-section" data-group="repos" aria-labelledby="repos-head">
+      <div class="moxi-section-head"><h2 id="repos-head"><moxi-ui-icon name="project"></moxi-ui-icon>${REPOS}</h2>${
+        empty ? nothing : html`<span class="moxi-chip moxi-count" data-line="count">${view.rows.length}</span>`}</div>
+      ${this.#adding && acts ? html`<div class="moxi-box adder">${this.#adder(drawn, acts)}</div>` : nothing}
+      ${empty ? html`<moxi-ui-empty icon="hook" line=${NO_REPO} data-line="empty">${acts ? html`<button type="button"
+          slot="act" class="moxi-button" data-action="add-repo" aria-expanded=${this.#adding ? "true" : "false"}
+          @click=${() => this.#toggleAdding(null)}><moxi-ui-icon name="add"></moxi-ui-icon>${ADD_A_REPO}</button>` : nothing}
+        </moxi-ui-empty>`
+        : html`<div class="moxi-box"><div class="moxi-table repos" role="table" aria-labelledby="repos-head">
+          <div class="moxi-labels" role="row">${COLUMNS.map((column) => html`<div role="columnheader"
+            class="c-${column.key}">${column.label !== "" ? column.label
+            : html`<span class="moxi-visually-hidden">${ACT}</span>`}</div>`)}<div role="columnheader"><span
+            class="moxi-visually-hidden">${OPEN}</span></div></div>
+          ${repeat(view.rows, (row) => row.key, (row) => this.#row(row, drawn, acts))}
+          ${noHooks !== null ? this.#noHooks(noHooks, drawn, acts) : nothing}
+        </div></div>`}
+    </section>`;
   }
 
-  #row(row: RowView, drawn: Drawn, acts: boolean) {
+  /** The `No hooks` group: its heading row with the count, a row per project with its Add
+   * (which opens `Add a repo` with the project's root filled), and past five the line of
+   * how many more with `Show`. */
+  #noHooks(noHooks: NoHooks, drawn: Drawn, acts: boolean) {
+    const shown = noHooksShown(noHooks, { all: this.#noHooksAll });
+    return html`<div class="moxi-group" role="row" data-line="no-hooks"><div role="cell"><moxi-ui-icon
+        name="project"></moxi-ui-icon>${noHooks.label}<span class="moxi-chip moxi-count">${noHooks.rows.length}</span></div></div>
+      ${repeat(shown.rows, (row) => row.key, (row) => this.#row(row, drawn, acts, {
+        add: () => this.#toggleAdding(homeForm(row.key, drawn.value.home)) }))}
+      ${shown.more !== null ? html`<div class="more-row" role="row" data-line="no-hooks-more"><div role="cell"><span
+        class="d">${shown.more}</span><button type="button" class="act on" data-action="show-no-hooks"
+        aria-expanded=${this.#noHooksAll ? "true" : "false"}
+        @click=${() => { this.#noHooksAll = !this.#noHooksAll; this.requestUpdate(); }}>${
+        this.#noHooksAll ? HIDE : SHOW}</button></div></div>` : nothing}`;
+  }
+
+  /** One row of the table: its cells, the problem line, and what it opens; a confirm opened
+   * under the closed row follows it as a row of one cell. `add` is what a project's Add in
+   * the `No hooks` group does. */
+  #row(row: RowView, drawn: Drawn, acts: boolean, { add }: { add?: () => void } = {}) {
     const open = acts && this.#open === row.key;
     const values = {
-      name: row.name, where: row.where === "" ? null : row.where, fact: row.fact, "fact-heavy": flag(row.factHeavy),
-      lead: row.lead, note: row.note, toggles: flag(acts && row.open), open: flag(open),
+      layout: "table", name: row.name, note: row.note, toggles: flag(acts && row.open), open: flag(open),
     };
     const rowAct = this.#acting !== null && this.#acting.at === `row:${row.key}` ? this.#acting.act : null;
+    const confirm = this.#actAt(`row:${row.key}`, drawn, acts);
+    const state = row.state;
     return html`<moxi-ui-row data-key=${row.key} ${attributes(values)}
         @moxi-row-toggle=${() => { if (acts && row.open) this.#toggle(row); }}>
-      ${acts && !open && row.refresh ? html`<button type="button" slot="acts-one" class="do ${rowAct === "refresh" ? "on" : ""}"
-        data-action="refresh" @click=${() => this.#startOutside("refresh", row.key, `row:${row.key}`, row.name)}>${
-        REFRESH}</button>` : nothing}
-      ${acts && !open && row.add ? html`<button type="button" slot="acts-one" class="do ${rowAct === "add-repo" ? "on" : ""}"
-        data-action="add" @click=${() => this.#startOutside("add-repo", row.key, `row:${row.key}`, row.name)}>${
-        ADD}</button>` : nothing}
-      ${acts && !open && row.addPiece ? html`<button type="button" slot="acts-one" class="do" data-action="add"
-        @click=${() => this.#openAddList(row)}>${ADD}</button>` : nothing}
-      ${acts && row.open ? html`<button type="button" slot="acts-one" class="do" data-action="open"
-        aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle(row)}>${open ? CLOSE : OPEN}</button>`
-        : nothing}
+      <div slot="cell" role="cell" class="c-repo"><span class=${state.need ? "moxi-need" : ""}>${row.name}</span></div>
+      <div slot="cell" role="cell" class="c-pieces" data-label="Pieces">${row.where}</div>
+      <div slot="cell" role="cell" class="c-state" data-label="State"><span class="moxi-state"><moxi-ui-mark plain
+        state=${state.mark}></moxi-ui-mark><span class=${state.need ? "moxi-need" : ""} data-line="state">${
+        state.words}</span></span></div>
+      <div slot="cell" role="cell" class="c-latest" data-label="Latest">${row.latest ?? ""}</div>
+      <div slot="cell" role="cell" class="c-act">${acts && !open && row.refresh ? html`<button type="button"
+        class="moxi-button moxi-small ${rowAct === "refresh" ? "on" : ""}" data-action="refresh"
+        @click=${() => this.#startOutside("refresh", row.key, `row:${row.key}`, row.name)}>${REFRESH}</button>`
+        : acts && !open && row.add ? html`<button type="button" class="moxi-button moxi-small" data-action="add"
+          data-project=${row.unindexed?.project ?? nothing} @click=${() => (add !== undefined ? add()
+            : this.#startOutside("add-repo", row.key, `row:${row.key}`, row.name))}>${ADD}</button>`
+        : acts && !open && row.addPiece ? html`<button type="button" class="moxi-button moxi-small" data-action="add"
+          @click=${() => this.#openAddList(row)}>${ADD}</button>` : nothing}</div>
       ${open && row.repo !== null ? this.#opened(row, drawn) : nothing}
-    </moxi-ui-row>${this.#actAt(`row:${row.key}`, drawn, acts)}`;
+    </moxi-ui-row>${confirm === nothing ? nothing : html`<div class="wide" role="row" data-confirm=${row.key}><div
+      role="cell">${confirm}</div></div>`}`;
   }
 
   // -- the opened repo ---------------------------------------------------------------------
@@ -1077,20 +1166,34 @@ export class RepoPage extends LitElement {
   #pieces(drawn: Drawn, _acts: boolean) {
     const view = drawn.pieces;
     const shown = this.#piecesShown;
-    return html`<section class="grp" data-group="pieces"><div class="gk">${PIECES}</div><div class="gl">
-      <div class="line"><span><span data-line="count">${view.count}</span>${view.names !== ""
-        ? html`<span class="d" data-line="names"> · ${view.names}</span>` : nothing}</span>${view.rows.length > 0
-        ? html`<button type="button" class="act" data-action="show-pieces" aria-expanded=${shown ? "true" : "false"}
-          @click=${() => this.#togglePieces()}>${shown ? HIDE : SHOW}</button>` : nothing}</div>
-      ${shown ? html`${repeat(view.rows, (row) => row.piece.id, (row) => html`<div class="pc" data-piece=${row.piece.id}>
-          <div class="line"><span>${row.name} <span class="d">${row.from}</span></span><span class="r d sm"
-            data-line="where">${row.where}</span></div>
-          <p class="sm"><span>${row.event}</span><span class="d git">${row.git}</span><span class="d"> · ${row.doc}</span></p>
-        </div>`)}
-        ${view.sentence !== null ? html`<p class="said sm" data-line="sentence">${view.sentence}</p>` : nothing}` : nothing}
-      ${view.refused.map((line) => html`<p class="said sm" data-line="refused">${line}</p>`)}
-    </div></section>`;
+    return html`<section class="moxi-section" data-group="pieces" aria-labelledby="pieces-head">
+      <div class="moxi-section-head"><h2 id="pieces-head"><moxi-ui-icon name="hook"></moxi-ui-icon>${PIECES}</h2></div>
+      <div class="moxi-box pieces">
+        <div class="line"><span><span data-line="count">${view.count}</span>${view.names !== ""
+          ? html`<span class="d" data-line="names"> · ${view.names}</span>` : nothing}</span>${view.rows.length > 0
+          ? html`<button type="button" class="act on" data-action="show-pieces" aria-expanded=${shown ? "true" : "false"}
+            @click=${() => this.#togglePieces()}>${shown ? HIDE : SHOW}</button>` : nothing}</div>
+        ${shown ? html`${repeat(view.rows, (row) => row.piece.id, (row) => html`<div class="pc" data-piece=${row.piece.id}>
+            <div class="line"><span>${row.name} <span class="d">${row.from}</span></span><span class="r d sm"
+              data-line="where">${row.where}</span></div>
+            <p class="sm"><span>${row.event}</span><span class="d git">${row.git}</span><span class="d"> · ${row.doc}</span></p>
+          </div>`)}
+          ${view.sentence !== null ? html`<p class="said sm" data-line="sentence">${view.sentence}</p>` : nothing}` : nothing}
+        ${view.refused.map((line) => html`<p class="said sm" data-line="refused">${line}</p>`)}
+      </div>
+    </section>`;
   }
+}
+
+/** One failure notice, `line` its summary, as a status a screen reader reads out. */
+function failure(line: string, part: string) {
+  return html`<div class="failure" role="status" data-line=${part}><moxi-ui-notice kind="failure"
+    summary=${line}></moxi-ui-notice></div>`;
+}
+
+/** A summary's words, each number in the text's colour and the rest dim. */
+function counts(text: string) {
+  return text.split(/(\d+)/).map((part, at) => (at % 2 === 1 ? html`<b>${part}</b>` : part));
 }
 
 /** One key per item: its repo, what it was made from and its title. */

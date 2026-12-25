@@ -1,0 +1,358 @@
+// <moxi-projects-home-projects>: Home's Projects section (`home_as: "projects"`).
+//
+// Shows as many project tiles as fit one row at the column's width, ordered by last
+// activity (running sessions first, then newest launch or project time), with
+// `All N projects` (opening the Projects page) and `Add project` (opening the add form in
+// a modal `<dialog>`). Each tile opens the project on the Projects page (`open/<key>`).
+// With no projects yet it shows the empty state with `Add project`.
+//
+// When launcher is installed it makes at most two optional reads for all projects
+// (`/api/running` and one page of `/api/launches?limit=200` on desktop), falling back to
+// projects' own time with no error when launcher is absent, older or fails.
+//
+// Reports `moxi-home-row` to Home for the count line's `couldn't read` notice: `unread:
+// true` while `/api/projects` fails, cleared once a good read arrives, and `null` if
+// projects goes away (404). Never reports `needs`.
+
+import { css, html, LitElement, nothing } from "lit";
+import { api, gateway, installed, navigate, times } from "/m/ui/client.js";
+
+import "./add.ts";
+import { CHANGED, Feed, parseListing } from "./feed.ts";
+import type { Listing } from "./feed.ts";
+import {
+  homeProjectsView, LAUNCHES_PATH, parseLauncherLaunches, parseLauncherRunning, RUNNING_PATH, tilesThatFit,
+  withLauncherActivity,
+} from "./home-projects-model.ts";
+import type { RunningActivity } from "./home-projects-model.ts";
+import { BASE } from "./styles.ts";
+
+const TAG = "moxi-projects-home-projects";
+const HOME_ROW = "moxi-home-row";
+
+const STYLES = [BASE, css`
+  :host { display: block; min-width: 0; font-size: 14px; line-height: 1.45; }
+  .sh { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 8px; min-height: 30px; }
+  .sh h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .sp { flex: 1 1 auto; }
+  a.lk { color: var(--moxi-accent); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  a.lk:hover { text-decoration: underline; }
+  button.bt { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px;
+              padding: 3px 12px; border: 1px solid var(--moxi-border-strong); border-radius: 6px;
+              background: var(--moxi-bg-raised); color: var(--moxi-text); font-size: 13px; font-weight: 600;
+              white-space: nowrap; flex: none; }
+  button.bt:hover:not(:disabled) { background: var(--moxi-bg-hover); }
+  .pjs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .pjs[data-cols="1"] { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+  .pjs[data-cols="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pjs[data-cols="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pjs[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pjs[data-cols="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .pjs[data-cols="6"] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  a.pj { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; min-height: 44px;
+         padding: 10px 12px; border: 1px solid var(--moxi-border); border-radius: 10px;
+         background: var(--moxi-bg-raised); color: var(--moxi-text); text-decoration: none; }
+  a.pj:hover { border-color: var(--moxi-border-strong); background: var(--moxi-bg-hover); }
+  a.pj moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
+  a.pj .name { font-size: 14.5px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  a.pj .meta { margin-left: auto; color: var(--moxi-text-dim); font-size: 13px; overflow-wrap: anywhere; }
+  .empty { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 14px; padding: 16px 18px;
+           border-radius: 10px; background: var(--moxi-bg-sunken); }
+  .empty .ri { display: grid; place-items: center; width: 40px; height: 40px; flex: none;
+               border: 1px solid var(--moxi-border); border-radius: 50%; color: var(--moxi-text-dim); }
+  .empty p { flex: 1 1 200px; min-width: 0; margin: 0; }
+  .empty p b { font-weight: 600; }
+  dialog.dlg { margin: 72px auto auto; padding: 0; border: 0; background: transparent;
+               width: 560px; max-width: calc(100vw - 24px); max-height: calc(100vh - 96px);
+               overflow: visible; color: var(--moxi-text); }
+  dialog.dlg::backdrop { background: rgb(0 0 0 / 0.42); /* colour-fixed: it darkens whatever lies beneath */ }
+  .dlg-box { background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong);
+             border-radius: 12px; max-height: calc(100vh - 96px); overflow: auto;
+             box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); /* colour-fixed: dialog elevation shadow */
+             padding: 20px 22px 18px; }
+`];
+
+function isFocusable(el: HTMLElement): boolean {
+  if (el.tabIndex < 0) return false;
+  if (el instanceof HTMLButtonElement || el instanceof HTMLInputElement
+      || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
+    return !el.disabled && (el instanceof HTMLInputElement ? el.type !== "hidden" : true);
+  }
+  if (el instanceof HTMLAnchorElement) return el.hasAttribute("href");
+  return el.hasAttribute("tabindex");
+}
+
+/** Collects every visible, enabled control in Tab order inside `root`, crossing open
+ * shadow roots and collapsing each radio group to its checked (or first) radio. */
+function focusablesIn(root: ParentNode): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const radios = new Map<string, HTMLInputElement[]>();
+  const walk = (node: ParentNode): void => {
+    for (const child of node.children) {
+      const el = child as HTMLElement;
+      if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") continue;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      if (el.shadowRoot !== null) walk(el.shadowRoot);
+      if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "") {
+        if (!el.disabled && el.tabIndex >= 0) {
+          const group = radios.get(el.name);
+          if (group === undefined) {
+            radios.set(el.name, [el]);
+            out.push(el);
+          } else {
+            group.push(el);
+          }
+        }
+        continue;
+      }
+      if (isFocusable(el)) out.push(el);
+      walk(el);
+    }
+  };
+  walk(root);
+  return out.map((el) => {
+    if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "") {
+      const group = radios.get(el.name);
+      return group?.find((item) => item.checked) ?? el;
+    }
+    return el;
+  });
+}
+
+function deepActiveElement(): Element | null {
+  let current: Element | null = document.activeElement;
+  while (current !== null && current.shadowRoot !== null && current.shadowRoot.activeElement !== null) {
+    current = current.shadowRoot.activeElement;
+  }
+  return current;
+}
+
+export class HomeProjects extends LitElement {
+  static styles = STYLES;
+
+  static properties = {
+    dialogOpen: { state: true },
+    widthPx: { state: true },
+  };
+
+  dialogOpen = false;
+  widthPx = 0;
+
+  #feed: Feed<Listing> | null = null;
+  #running: Map<string, RunningActivity> | null = null;
+  #launches: Map<string, string> | null = null;
+  #launcherOut = false;
+  #launcherAgain = false;
+  #observer: ResizeObserver | null = null;
+  #trigger: HTMLElement | null = null;
+  #again = (): void => {
+    void this.#feed?.refresh();
+    void this.#readLauncher();
+  };
+  #shown = (): void => {
+    if (document.visibilityState === "visible") {
+      void this.#feed?.refresh();
+      void this.#readLauncher();
+    }
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.#feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
+    void this.#feed.refresh();
+    void this.#readLauncher();
+    document.addEventListener(CHANGED, this.#again);
+    document.addEventListener("visibilitychange", this.#shown);
+    if (typeof ResizeObserver !== "undefined") {
+      this.#observer = new ResizeObserver((entries) => {
+        const next = entries[0]?.contentRect.width ?? 0;
+        if (next > 0 && tilesThatFit(next) !== tilesThatFit(this.widthPx)) {
+          this.widthPx = next;
+        } else if (this.widthPx === 0 && next > 0) {
+          this.widthPx = next;
+        }
+      });
+      this.#observer.observe(this);
+    }
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#feed?.close();
+    this.#feed = null;
+    this.#observer?.disconnect();
+    this.#observer = null;
+    document.removeEventListener(CHANGED, this.#again);
+    document.removeEventListener("visibilitychange", this.#shown);
+  }
+
+  /** Optionally reads launcher's `/api/running` and one page of `/api/launches` (at most
+   * two reads for all projects). One pass at a time; a read that fails or is absent leaves
+   * projects' own time in place with no error on Home. */
+  async #readLauncher(): Promise<void> {
+    if (!installed("launcher")) return;
+    if (this.#launcherOut) {
+      this.#launcherAgain = true;
+      return;
+    }
+    this.#launcherOut = true;
+    try {
+      do {
+        this.#launcherAgain = false;
+        const safeApi = (path: string) => api("launcher", path).catch(() => ({ status: 0, data: null }));
+        const [runningRes, launchesRes] = await Promise.all([
+          safeApi(RUNNING_PATH),
+          gateway() ? Promise.resolve(null) : safeApi(LAUNCHES_PATH),
+        ]);
+        if (!this.isConnected) return;
+        this.#running = runningRes.status === 200 ? parseLauncherRunning(runningRes.data) : null;
+        this.#launches = launchesRes !== null && launchesRes.status === 200
+          ? parseLauncherLaunches(launchesRes.data) : null;
+        this.requestUpdate();
+      } while (this.#launcherAgain);
+    } finally {
+      this.#launcherOut = false;
+    }
+  }
+
+  #onFeed(): void {
+    const feed = this.#feed;
+    if (feed === null) return;
+    if (feed.gone) this.#report(null);
+    else if (feed.failure !== null) this.#report({ parts: [], unread: true });
+    else if (feed.value !== null) this.#report({ parts: [] });
+    this.requestUpdate();
+  }
+
+  #report(detail: { parts: never[]; unread?: boolean } | null): void {
+    this.dispatchEvent(new CustomEvent(HOME_ROW, { bubbles: true, composed: true, detail }));
+  }
+
+  #openAll = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("projects", "");
+  };
+
+  #openProject(event: MouseEvent, route: string): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("projects", route);
+  }
+
+  #openAdd = (event: Event): void => {
+    this.#trigger = event.currentTarget as HTMLElement | null;
+    this.dialogOpen = true;
+    void this.updateComplete.then(() => {
+      const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
+      if (dialog !== null && !dialog.open) dialog.showModal();
+      this.renderRoot.querySelector<HTMLElement>("moxi-projects-add")?.focus();
+    });
+  };
+
+  #closeAdd = (): void => {
+    const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
+    if (dialog !== null && dialog.open) dialog.close();
+    this.dialogOpen = false;
+    const target = this.#trigger;
+    this.#trigger = null;
+    if (target !== null && target.isConnected) target.focus();
+  };
+
+  #onAdded = (event: Event): void => {
+    const detail = (event as CustomEvent<{ hasNotices?: boolean }>).detail;
+    if (detail?.hasNotices !== true) this.#closeAdd();
+  };
+
+  #dialogClick = (event: MouseEvent): void => {
+    if (event.target === event.currentTarget) this.#closeAdd();
+  };
+
+  #dialogCancel = (event: Event): void => {
+    event.preventDefault();
+    this.#closeAdd();
+  };
+
+  #dialogKeys = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#closeAdd();
+      return;
+    }
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    const dialog = event.currentTarget as HTMLElement;
+    const list = focusablesIn(dialog);
+    if (list.length === 0) return;
+    const active = deepActiveElement();
+    const index = active instanceof HTMLElement ? list.indexOf(active) : -1;
+    if (event.shiftKey) {
+      if (index <= 0) {
+        event.preventDefault();
+        list[list.length - 1].focus();
+      }
+    } else if (index === -1 || index >= list.length - 1) {
+      event.preventDefault();
+      list[0].focus();
+    }
+  };
+
+  render() {
+    const feed = this.#feed;
+    if (feed === null || feed.gone) return nothing;
+    if (feed.loading && feed.value === null) return nothing;
+    if (feed.value === null) {
+      return html`<div class="sh"><h2>Projects</h2></div>
+        <p class="dim" data-line="failed">Projects couldn't be read right now.</p>`;
+    }
+    const projects = withLauncherActivity(feed.value.projects, this.#running, this.#launches);
+    const width = this.widthPx > 0 ? this.widthPx : this.getBoundingClientRect().width;
+    const view = homeProjectsView(projects, width, { now: Date.now() / 1000, times });
+    return html`${projects.length === 0 ? this.#empty() : this.#row(view)}
+      ${this.dialogOpen ? this.#dialog() : nothing}`;
+  }
+
+  #empty() {
+    return html`<div class="sh"><h2>Projects</h2></div>
+      <div class="empty" data-part="empty">
+        <span class="ri"><moxi-ui-icon name="project"></moxi-ui-icon></span>
+        <p><b>No projects yet</b><br>
+          <span class="dim">Add a folder you work in, and you can start sessions in it from here.</span></p>
+        <button type="button" class="bt" data-action="add" @click=${this.#openAdd}>
+          <moxi-ui-icon name="add"></moxi-ui-icon>Add project
+        </button>
+      </div>`;
+  }
+
+  #row(view: ReturnType<typeof homeProjectsView>) {
+    return html`<div class="sh">
+        <h2>Projects</h2>
+        <a class="lk" data-action="all" href="/m/projects/" @click=${this.#openAll}>${view.allLabel}</a>
+        <span class="sp"></span>
+        <button type="button" class="bt" data-action="add" @click=${this.#openAdd}>
+          <moxi-ui-icon name="add"></moxi-ui-icon>Add project
+        </button>
+      </div>
+      <div class="pjs" data-part="tiles" data-cols=${String(view.columns)}>
+        ${view.tiles.map((tile) => html`<a class="pj" data-project=${tile.key} href=${tile.href}
+          @click=${(event: MouseEvent) => this.#openProject(event, tile.route)}>
+          <moxi-ui-icon name="project"></moxi-ui-icon>
+          <span class="name">${tile.key}</span>
+          ${tile.meta !== "" ? html`<span class="meta">${tile.meta}</span>` : nothing}
+        </a>`)}
+      </div>`;
+  }
+
+  #dialog() {
+    return html`<dialog class="dlg" data-part="add-dialog" aria-label="Add a project"
+      @click=${this.#dialogClick} @cancel=${this.#dialogCancel} @keydown=${this.#dialogKeys}>
+      <div class="dlg-box">
+        <moxi-projects-add bare cancelable @moxi-projects-add-cancel=${this.#closeAdd}
+          @moxi-projects-added=${this.#onAdded}></moxi-projects-add>
+      </div>
+    </dialog>`;
+  }
+}
+
+if (!customElements.get(TAG)) customElements.define(TAG, HomeProjects);

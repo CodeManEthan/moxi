@@ -318,6 +318,26 @@ def test_add_records_and_list_shows_it(enabled, capsys):
     assert doc["leftover"] is None
 
 
+def test_an_entrys_name_is_kept_by_a_hand_over_shown_by_json_and_not_by_list(enabled, capsys):
+    from datetime import UTC, datetime
+
+    entry = cloud.cloud_add(KEY, source="hand")
+    assert cloud.IDENTITY not in entry and cloud.identity_of(entry) is None
+    assert cloud.IDENTITY not in cloud.new_entry(KEY, "session", "hand", T0)
+    assert cli.main(["cloud", "list"]) == 0
+    plain = capsys.readouterr().out
+    at = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+    named, previous, is_renamed = cloud.record_handover(KEY, at=at, identity="alpha")
+    assert (named[cloud.IDENTITY], previous, is_renamed) == ("alpha", None, True)
+    assert cloud.identity_of(cloud.entry_for(KEY)) == "alpha"
+    assert cli.main(["cloud", "list"]) == 0
+    assert capsys.readouterr().out.replace("from hand,startup", "from hand") == plain
+    assert cli.main(["cloud", "list", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert [e.get(cloud.IDENTITY) for e in doc["sessions"]] == ["alpha"]
+    assert [e.get(cloud.IDENTITY) for e in cloud.cloud_sessions()] == ["alpha"]
+
+
 def test_an_empty_list_says_so(capsys):
     assert cli.main(["cloud", "list"]) == 0
     assert "no cloud sessions recorded" in capsys.readouterr().out

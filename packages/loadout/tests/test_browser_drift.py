@@ -108,13 +108,14 @@ def test_the_drift_block_keeps_the_contract(loadout_dir, ui_page, ui_component_c
     expect(check.locator.locator(".drift")).to_have_attribute("data-state", "up")
 
 
-def test_the_page_keeps_the_contract_and_draws_no_heading_of_its_own(loadout_dir, ui_page,
-                                                                         ui_component_check):
+def test_the_page_keeps_the_contract_and_draws_its_title_as_its_one_heading(loadout_dir, ui_page,
+                                                                            ui_component_check):
     # With usage installed the page reads usage's count of skill loads.
     check = ui_component_check(ui_page, "loadout", "page", allow=("usage",), keep=True)
     assert check.element == "moxi-loadout-page"
     expect(check.locator.locator('[data-group="placed"] [data-line="verdict"]')).to_be_visible()
-    expect(check.locator.locator("h1")).to_have_count(0)
+    expect(check.locator.locator("h1")).to_have_count(1)
+    expect(check.locator.get_by_role("heading", level=1)).to_have_text("Loadout")
     expect(check.locator.locator("moxi-loadout-drift")).to_have_count(0)
 
 

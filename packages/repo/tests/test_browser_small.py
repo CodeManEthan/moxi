@@ -51,9 +51,9 @@ def test_repos_take_the_home_form_with_no_project_line_or_link(repos, page, ui_t
     atlas = repos["atlas-api"]
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(2)
     expect(kit.row(panel, atlas)).to_have_attribute("name", "~/code/atlas-api")
-    expect(kit.row(panel, atlas)).to_have_attribute("where", "gate · commit-rules")
+    expect(kit.cell(kit.row(panel, atlas), "pieces")).to_have_text("gate · commit-rules")
     expect(panel.locator("[data-line=no-hooks]")).to_have_count(0)
-    expect(panel.locator("[data-line=verdict]")).to_have_text(re.compile(r"^Every repo runs its hooks\."))
+    expect(panel.locator("[data-line=summary]")).to_have_text(re.compile(r"^Every repo runs its hooks\."))
     opened = kit.opened(panel, atlas)
     foot = opened.locator("[data-part=foot]")
     expect(foot.locator("[data-action=add-piece]")).to_be_visible()
@@ -67,7 +67,7 @@ def test_a_listed_repo_with_no_hooks_has_add_which_opens_add_a_piece(repos, page
     quill = repos["quill-mobile"]
     bare = kit.row(panel, quill)
     expect(bare).to_have_attribute("name", "~/code/quill-mobile")
-    expect(bare).to_have_attribute("fact", "no hooks")
+    expect(kit.cell(bare, "state")).to_have_text("no hooks")
     expect(panel.locator("[data-part=add-piece]")).to_have_count(0)
     bare.locator("button[data-action=add]").click()
     expect(bare).to_have_attribute("open", "")
