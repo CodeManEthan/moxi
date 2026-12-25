@@ -167,8 +167,6 @@ def test_a_refusal_draws_after_the_lines_cloud_gave(page):
 def test_the_parts_a_cloud_session_takes_nothing_from_are_off_while_cloud_is_picked(page):
     Cloud(page)
     piece = kit.open_home(page)
-    # A window that holds Home's desk column and the Options panel side by side.
-    page.set_viewport_size({"width": 1600, "height": 900})
     options = piece.locator(".opt")
     options.click()
     expect(piece.locator("[data-panel]")).to_be_visible()

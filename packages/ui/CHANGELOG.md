@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Home's desk layout the column narrows to the room beside a main piece's side panel, so
+  the panel covers none of it, and on the phone a `log` section's component is a row.
 - Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
   counts and per-tool counts all reach the count line; a fact still keeps 6.
 - In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is

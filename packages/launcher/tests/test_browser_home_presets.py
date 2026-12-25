@@ -514,9 +514,6 @@ def test_a_preset_off_the_usual_permissions_says_so_under_the_box_and_launches_w
 
 
 def test_a_tool_denied_under_a_preset_launches_with_the_presets_scoped_rule_beside_it(page, harness):
-    if page.viewport_size["width"] > 720:
-        # A window that holds Home's desk column and the Options panel side by side.
-        page.set_viewport_size({"width": 1600, "height": 900})
     piece = kit.open_home(page)
     pick_preset(piece, "seat", "seat:reviewer")
     expect(piece.locator('[data-line="preset"]')).to_have_text(

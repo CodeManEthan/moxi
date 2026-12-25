@@ -1232,13 +1232,20 @@ const STYLES = css`
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
   textarea:focus-visible, .find:focus-visible, .panel[data-sheet]:focus-visible { outline: 0; }
   [hidden] { display: none; }
-  /* These two belong together: in a window wider than 720px the where line is drawn 20px
-     high, 10px above the box and outside the box's own height, so the box keeps a top
-     margin that leaves at least 12px between the line's top and whatever stands above it
-     (Home's count line, or its opened list). */
+  /* These two margins belong together: in a window wider than 720px the where line is one
+     row of 20px, 10px above the box, inside the top margin the box keeps before the line is
+     drawn, so the box does not move when it is. That margin leaves at least 12px between the
+     line's top and whatever stands above it (Home's count line, or its opened list). Beside
+     Home's side panel the piece can be narrow: there the line and the box's buttons go on to
+     a second row, which moves the box down, and neither runs out under the panel. */
   @media (min-width: 721px) {
     :host { margin-top: 44px; }
-    .where { height: 20px; }
+    .where { position: relative; bottom: auto; flex-wrap: wrap; row-gap: 4px; margin: -30px 0 10px; white-space: normal;
+             overflow-wrap: anywhere; }
+    .where > * { max-width: calc(100% - 18px); }
+    .where .k { white-space: nowrap; }
+    .boxrow { flex-wrap: wrap; row-gap: 8px; }
+    .split { margin-left: auto; }
   }
   @media (max-width: 720px) {
     .where { position: relative; margin-bottom: 10px; white-space: normal; overflow-wrap: anywhere; }

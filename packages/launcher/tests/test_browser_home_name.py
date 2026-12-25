@@ -102,8 +102,6 @@ def unsaved(shell):
 
 def name_row(piece):
     """Options opened, with Seat > Name & notes; returns the panel."""
-    # A window that holds Home's desk column and the Options panel side by side.
-    piece.page.set_viewport_size({"width": 1600, "height": 900})
     piece.get_by_role("button", name=re.compile(r"^Options")).click()
     panel = piece.get_by_role("complementary", name="Options")
     expect(panel).to_be_visible()

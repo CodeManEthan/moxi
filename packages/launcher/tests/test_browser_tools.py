@@ -506,7 +506,7 @@ _GAP = """home => {
   const above = count.getBoundingClientRect().bottom;
   const title = count.shadowRoot.querySelector('h1, .hd');
   return {gap: where.getBoundingClientRect().top - above, height: where.getBoundingClientRect().height,
-          box: prompt.getBoundingClientRect().top - where.getBoundingClientRect().bottom};
+          box: prompt.shadowRoot.querySelector('.box').getBoundingClientRect().top - where.getBoundingClientRect().bottom};
 }"""
 
 
@@ -530,6 +530,18 @@ def test_the_line_above_the_launch_box_clears_the_count_line_closed_and_open(
     expect(opener).to_have_attribute("aria-expanded", "true")
     measured = home.evaluate(_GAP)
     assert measured["gap"] >= 12, measured
+
+
+def test_the_box_stays_where_it_is_when_the_line_above_it_is_drawn(ui_shell, ui_contexts):
+    page = ui_contexts(ui_shell, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    line, box = piece.locator(".where"), piece.locator(".box")
+    expect(line).to_be_visible()
+    drawn = box.bounding_box()
+    # As before the first read of the places: the box with no line above it.
+    line.evaluate("el => { el.hidden = true; }")
+    expect(line).to_be_hidden()
+    assert box.bounding_box() == drawn
 
 
 def test_on_a_phone_wide_page_the_line_above_the_box_stays_in_the_flow_as_it_was(

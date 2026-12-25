@@ -5192,8 +5192,8 @@ follows the stream's topics `launches` and `sessions`; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
 `harness_name`, `model` and `effort` as `/api/running` gives them. A log that can't be
 read says so, and the report to Home says `unread: true`; else the report has no parts and
-no needs. The phone's gateway reaches none of those routes, and the phone's Home places no
-section, so it shows no Launches list.
+no needs. The phone's gateway reaches none of those routes: there the component reads
+nothing and reports nothing, so the phone's Home shows no Launches list.
 
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
 anyone started by name. Running agents come first, newest start first, then the rest by

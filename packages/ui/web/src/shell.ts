@@ -47,7 +47,7 @@ import { mergeFeed, readFeed } from "./feed-model.ts";
 import type { Feed } from "./feed-model.ts";
 import { NeedsList, readHanded, SENDERS_EVENT } from "./home-count-model.ts";
 import type { Count } from "./home-count-model.ts";
-import { columnMoves, optionsReserve, readSide } from "./home-model.ts";
+import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
   RIGHT_MIN, canOpen, clampWidth, intent, isFilter, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
@@ -354,6 +354,8 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   let needs = 0;
   let filter: FeedFilter = "needs";
   let optionsWidth = 0;
+  /** How much of the page area Home wants clear of the options panel before it moves. */
+  let optionsClear = CLEAR_PX;
   let current: PageFrame | null = null;
   let body: HTMLElement | null = null;
   let area: HTMLElement | null = null;
@@ -742,7 +744,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       return;
     }
     const reserve = optionsReserve(optionsWidth, laid.right.takes);
-    const extra = columnMoves(laid.pageArea, reserve) ? reserve : 0;
+    const extra = columnMoves(laid.pageArea, reserve, optionsClear) ? reserve : 0;
     panel.style.paddingRight = extra > 0 ? `${32 + extra}px` : "";
   }
 
@@ -823,9 +825,12 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   });
 
   root.addEventListener("moxi-panels-options", (event) => {
-    const next = readSide((event as CustomEvent).detail);
-    if (next === optionsWidth) return;
+    const { detail } = event as CustomEvent;
+    const next = readSide(detail);
+    const clear = typeof detail?.clear === "number" ? detail.clear : CLEAR_PX;
+    if (next === optionsWidth && clear === optionsClear) return;
     optionsWidth = next;
+    optionsClear = clear;
     if (current !== null) applyReserve(current, root.hasAttribute("data-panels"));
     const home = onHome();
     publish(current ?? layout(window.innerWidth, kept, intent(window.innerWidth, kept, session), {

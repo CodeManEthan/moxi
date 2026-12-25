@@ -268,8 +268,11 @@ export const CLEAR_PX = 700;
 /** Half of COLUMN_PX. */
 const HALF_COLUMN_PX = COLUMN_PX / 2;
 
-/** Half of the desk layout's widest column. */
-export const HALF_DESK_PX = 560;
+/** The desk layout's widest column. */
+export const DESK_COLUMN_PX = 1120;
+
+/** `CLEAR_PX` for the desk layout, whose column narrows to the room it gets. */
+export const DESK_CLEAR_PX = 600;
 
 /**
  * Reads the `detail` of a `moxi-home-side` event: the width in px of the side panel the
@@ -303,9 +306,9 @@ export function optionsReserve(optionsWidth: number, rightTaken: number): number
   return Math.max(0, options - taken);
 }
 
-/** Whether the column moves aside for `reserve`: at least `CLEAR_PX` of the page area stay. */
-export function columnMoves(pageArea: number, reserve: number): boolean {
-  return pageArea - reserve >= CLEAR_PX;
+/** Whether the column moves aside for `reserve`: at least `clear` px of the page area stay. */
+export function columnMoves(pageArea: number, reserve: number, clear: number = CLEAR_PX): boolean {
+  return pageArea - reserve >= clear;
 }
 
 /**
@@ -316,6 +319,18 @@ export function columnMoves(pageArea: number, reserve: number): boolean {
 export function columnBox(pageArea: number, reserve: number, named: number = COLUMN_PX): { room: number; width: number } {
   const room = pageArea - reserve - 64;
   return { room, width: Math.max(0, Math.min(named, room)) };
+}
+
+/**
+ * The desk layout's column beside a side panel `panel` px wide, in a page area `pageArea` px
+ * wide that holds the panel: its width, which narrows to the room the panel leaves, and its
+ * left margin. Null when there is no panel, or no room for both: the column then stays where
+ * it is and the panel lies over the page.
+ */
+export function deskBeside(pageArea: number, panel: number): { width: number; margin: string } | null {
+  if (panel <= 0 || !columnMoves(pageArea, panel, DESK_CLEAR_PX)) return null;
+  const { width } = columnBox(pageArea, panel, DESK_COLUMN_PX);
+  return { width, margin: sideMargin(panel, width / 2) };
 }
 
 /** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */

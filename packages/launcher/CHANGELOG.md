@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a narrow box on Home's desk, the line above it and its buttons go on to a second row
+  instead of running out at the right.
 - Home's desk is the new page: the launcher's new `tools` component (`home_as: "tools"`)
   turns ui's desk layout on. It draws a box per tool with its plan meters and notes, a line
   per running or starting session (time, name, context against the launch's own limit,
