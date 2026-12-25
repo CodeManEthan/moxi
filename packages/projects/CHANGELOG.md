@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's
+  words, so a label such as `Agents here` no longer touches them; a longer label wraps.
+  The foot and the remove step line up with the wider column. Under 720 px nothing
+  changes.
+
 ## 0.1.6 (2026-12-24)
 
 - The Projects page now uses the shared UI kit: a page header (`Projects`, counts and

@@ -162,7 +162,7 @@ _LOOK = """item => {
 }"""
 
 
-def test_the_opened_project_draws_each_lines_tail_dim_in_a_76_px_column(fixture_shell, fixture_page,
+def test_the_opened_project_draws_each_lines_tail_dim_in_a_96_px_column(fixture_shell, fixture_page,
                                                                          ui_times):
     fixture_page.set_viewport_size({"width": 1280, "height": 800})
     kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
@@ -172,7 +172,7 @@ def test_the_opened_project_draws_each_lines_tail_dim_in_a_76_px_column(fixture_
     by = {row["label"]: row for row in look["rows"]}
     for row in look["rows"]:
         assert row["size"] == "13px", row
-        assert row["wordsX"] - row["labelX"] == 76, row
+        assert row["wordsX"] - row["labelX"] == 96, row
         assert row["text"] != row["dim"], row
         assert all(colour == row["dim"] for _, colour in row["dims"]), row
     # The first phrase in the text's colour, the rest dim.

@@ -11,6 +11,9 @@
   `no running or saved agents here` with the `All agents` link when `more` is above 0).
   Home's All agents view takes `#agents?project=<key>` to filter to one project (showing
   an empty list for an unknown project).
+- A long name in All agents' rows wraps, breaking inside a word where it must, so it no
+  longer runs out of the view on a phone; a tile in the Agents row keeps its one line, cut
+  with an ellipsis.
 ## 0.1.6 (2026-12-24)
 
 - One job that faults no longer stops the run queue: the tick keeps the fault on that job,

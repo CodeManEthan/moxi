@@ -114,6 +114,8 @@ export class LauncherAgents extends LitElement {
     th { text-align: left; font-weight: 600; color: var(--moxi-text-dim); padding: 4px 8px 4px 0; }
     td { padding: 5px 8px 5px 0; border-top: 1px solid var(--moxi-border); vertical-align: top; }
     td .dim { white-space: normal; }
+    /* A long name wraps in its row, breaking inside a word where it must; a tile keeps one line. */
+    td .name { white-space: normal; overflow-wrap: anywhere; }
     td .acts { margin: 0; white-space: nowrap; }
     /* On a phone an agent is a block: its name and settings, then each fact with its column's name. */
     @media (max-width: 720px) {

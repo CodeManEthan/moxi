@@ -842,7 +842,7 @@ def test_agents_here_reads_once_when_opened_never_when_closed_and_drops_on_failu
     assert asked == []
 
     # Opening a project with no agents reads /api/agents once and shows no link.
-    row(page, "empty-proj").locator('button[data-action="open"]').click()
+    row(page, "empty-proj").get_by_role("button", name="Open empty-proj").click()
     item = row(page, "empty-proj")
     expect(item).to_have_attribute("open", "")
     expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch"])
@@ -919,3 +919,70 @@ def test_opened_project_with_long_agent_name_cuts_off_no_text_at_any_width(
     expect(item.locator('[data-part="opened"] [data-label="Agents here"]')).to_contain_text(LONG_AGENT)
     ui_clip_check(page)
     ui_render(page, module="projects", route="open/Beta_1.2")
+
+
+# Each labelled row of the opened project: how far its label's own words end before the
+# row's words begin, in CSS px, how many lines the label takes, and whether it sits above
+# the row's words.
+_LABEL_GAPS = """rows => rows.map((row) => {
+  const label = row.querySelector(".ok");
+  const words = row.querySelector(".ol");
+  const range = document.createRange();
+  range.selectNodeContents(label);
+  const ends = Math.max(...[...range.getClientRects()].map((rect) => rect.right));
+  const box = words.getBoundingClientRect();
+  const lines = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  return {label: row.dataset.label, gap: box.left - ends, lines,
+          above: label.getBoundingClientRect().bottom <= box.top + 0.5};
+})"""
+
+
+def test_every_label_of_an_opened_project_ends_clear_of_its_words(agents_desk_shell, ui_contexts):
+    page = ui_contexts(agents_desk_shell).pages[0]
+    page.set_viewport_size({"width": 1280, "height": 900})
+    item = opened(page, "Beta_1.2")
+    expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch", "Sessions"])
+    rows = item.locator('[data-part="opened"] .orow')
+    gaps = rows.evaluate_all(_LABEL_GAPS)
+    assert [one["label"] for one in gaps] == ["Folder", "Agents", "Agents here", "Launch", "Sessions"]
+    assert all(one["gap"] >= 8 and one["lines"] == 1 for one in gaps), gaps
+    # Under the page's phone width each label stays on a line of its own above its words.
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(item.locator('[data-part="opened"] [data-label="Agents here"] .ok')).to_be_visible()
+    phone = rows.evaluate_all(_LABEL_GAPS)
+    assert all(one["above"] for one in phone), phone
+
+
+# The long agent's name in All agents' row: the right edge of each of its lines, the
+# right edge of the view's content box, and how many lines it takes; then the tiles' names.
+_NAME_LINES = """(view, name) => {
+  const rects = [...name.getClientRects()];
+  const box = view.getBoundingClientRect();
+  const style = getComputedStyle(view);
+  return {ends: Math.max(...rects.map((rect) => rect.right)),
+          inner: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+          lines: new Set(rects.map((rect) => Math.round(rect.top))).size};
+}"""
+
+
+def test_a_long_name_wraps_inside_all_agents_on_a_phone_and_a_tile_keeps_one_line(
+        agents_desk_shell, ui_contexts):
+    page = ui_contexts(agents_desk_shell).pages[0]
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/m/ui/#agents?project=Beta_1.2")
+    view = _all_agents_region(page)
+    expect(view).to_be_visible()
+    name = view.locator(f'tbody tr[data-agent="{LONG_AGENT}"] .name')
+    expect(name).to_have_text(LONG_AGENT)
+    seen = view.evaluate(_NAME_LINES, name.element_handle())
+    assert seen["ends"] <= seen["inner"] + 0.5, seen
+    assert seen["lines"] > 1, seen
+    assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+    # A tile's name keeps its one line, cut with an ellipsis.
+    tiles = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home [data-section=agents] "
+                         "moxi-launcher-agents .tile .name")
+    expect(tiles.first).to_be_visible()
+    styles = tiles.evaluate_all(
+        "all => all.map((one) => [getComputedStyle(one).whiteSpace, getComputedStyle(one).textOverflow,"
+        " one.getClientRects().length])")
+    assert styles and all(one == ["nowrap", "ellipsis", 1] for one in styles), styles
