@@ -77,6 +77,17 @@
   for the other tools, where they showed when the session was launched. Without sessions
   nothing changes. An Antigravity row needs sessions' interface 15, which maps its
   prompts and answers; with an older sessions it still shows its launch time.
+- On Windows, a launch from the page no longer fails with `FileNotFoundError` where the
+  launcher's state folder is deep: its request file was written through two temp files
+  with long names beside it, which passed the 260-character path limit first. The temp
+  name is now `.<8 hex>.tmp`.
+- On Windows, a Claude or Codex launch whose `claude` or `codex` is npm's `.cmd` shim
+  runs what the shim runs: its `node` and script, or its `.exe`. Through `cmd.exe` a `codex exec` launch got
+  only the first line of its brief, and lost its model, folder and `--sandbox` with the
+  rest of the line, while it said exit 0; a window's opening prompt was cut the same
+  way. The launch's record and `moxi launcher preview` show that command. Another
+  `.cmd` or `.bat` Claude or Codex is refused (`batch-prompt`) when its command line
+  would carry the first turn or a line break.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
