@@ -295,6 +295,64 @@ def test_without_whole_a_drop_in_that_sets_no_program_is_left_alone(linux):
     assert _differs(linux).files[0].path == env
 
 
+def _conf(dropin_dir, name: str, text: str):
+    """A drop-in written as systemd reads it on every system: UTF-8, `\\n` line ends."""
+    dropin_dir.mkdir(parents=True, exist_ok=True)
+    path = dropin_dir / name
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+@pytest.mark.parametrize("unit", [SERVICE, SOCKET])
+@pytest.mark.parametrize("place", ["config", "control", "data"])
+def test_a_drop_in_folder_the_whole_put_back_leaves_empty_goes_with_it(linux, place, unit):
+    dropin_dir = getattr(linux, place) / f"{unit}.d"
+    section = "Service" if unit == SERVICE else "Socket"
+    dropin = _conf(dropin_dir, "override.conf", f"[{section}]\nNice=5\n")
+    linux.manager.reload()
+    result = _whole(linux)
+    assert result.ok and result.restored == (dropin,)
+    assert not dropin_dir.exists() and getattr(linux, place).is_dir()
+    assert not _differs(linux).changed
+
+
+def test_a_drop_in_folder_with_another_file_in_it_stays(linux):
+    dropin_dir = linux.config / f"{SERVICE}.d"
+    dropin = _conf(dropin_dir, "override.conf", "[Service]\nNice=5\n")
+    other = _conf(dropin_dir, "notes.txt", "kept\n")
+    linux.manager.reload()
+    result = _whole(linux)
+    assert result.ok and result.restored == (dropin,)
+    assert not dropin.exists() and other.read_text(encoding="utf-8") == "kept\n"
+
+
+def test_a_drop_in_folder_that_cannot_be_removed_is_left_and_no_failure(linux, monkeypatch):
+    import os
+
+    dropin_dir = linux.config / f"{SERVICE}.d"
+    dropin = _conf(dropin_dir, "override.conf", "[Service]\nNice=5\n")
+    linux.manager.reload()
+    tried = []
+
+    def refuse(path, *args, **kwargs):
+        tried.append(path)
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr(os, "rmdir", refuse)
+    result = _whole(linux)
+    assert result.ok and result.problem is None and result.restored == (dropin,)
+    assert tried == [dropin_dir] and dropin_dir.is_dir() and not dropin.exists()
+
+
+def test_without_whole_the_folder_of_a_program_drop_in_it_deletes_goes_when_empty(linux):
+    dropin_dir = linux.config / f"{SERVICE}.d"
+    dropin = _conf(dropin_dir, "override.conf", "[Service]\nExecStart=\nExecStart=/opt/b\n")
+    linux.manager.reload()
+    result = units.put_back("demo", "relay", keep=linux.keep, runner=linux.manager)
+    assert result.ok and result.restored == (dropin,)
+    assert not dropin_dir.exists()
+
+
 # -- reading back what the core wrote ---------------------------------------------------------
 
 VALUES = ["50% off", "a\nb", "a\tb", 'say "hi"', "back\\slash", "naïve – 日本"]

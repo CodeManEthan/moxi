@@ -526,6 +526,134 @@ def test_a_put_back_registers_the_task_with_the_switch_it_has_now(w, on, whole):
     assert not _differs(w).changed
 
 
+SNAPS = ("{'snap': {'command': 'moxi-demo-snap', 'doc': 'take a snapshot', "
+         "'at': ['09:00', '17:30'], 'switch': 'snap.enabled'}}")
+SNAP = "\\Moxi\\demo-snap"
+
+
+def _triggers(w, task=RELAY):
+    """Each trigger of the task as registered: its kind, and whether it is on."""
+    root = ET.fromstring(w.sup.xml[task].encode("utf-16"))
+    out = []
+    for trigger in root.find("t:Triggers", N):
+        flag = trigger.find("t:Enabled", N)
+        out.append((trigger.tag.rpartition("}")[2], flag is None or flag.text == "true"))
+    return out
+
+
+def _logon_off(text):
+    return text.replace("<LogonTrigger><Enabled>true</Enabled>",
+                        "<LogonTrigger><Enabled>false</Enabled>", 1)
+
+
+def _snaps_installed(w):
+    w.module(TIMERS=SNAPS)
+    [done] = w.apply(w.ready(list(w.plan().values())))
+    assert done.ok, done.lines
+    return units.written("demo", "snap").files[0][0]
+
+
+def _recorded_on_disk(path, name="relay"):
+    return path.read_bytes().decode("utf-16") == units.written("demo", name).files[0][1]
+
+
+def test_a_trigger_turned_off_stays_off_when_the_whole_put_back_takes_a_setting_back(w):
+    path = _installed(w)
+    w.sup.xml[RELAY] = _logon_off(w.sup.xml[RELAY])
+    assert not _differs(w).changed  # a trigger turned off alone is no difference
+    w.sup.xml[RELAY] = w.sup.xml[RELAY].replace("<ExecutionTimeLimit>PT0S<",
+                                                "<ExecutionTimeLimit>PT1H<")
+    assert _differs(w).changed
+    result = _put_back(w, whole=True)
+    assert result.ok and result.restored == (path,)
+    assert "PT0S" in w.sup.xml[RELAY] and "PT1H" not in w.sup.xml[RELAY]
+    assert _triggers(w) == [("LogonTrigger", False)]
+    assert _recorded_on_disk(path)
+    assert not _differs(w).changed
+
+
+def test_a_trigger_turned_off_and_changed_comes_back_as_recorded_and_still_off(w):
+    path = _installed(w)
+    w.sup.xml[RELAY] = _logon_off(w.sup.xml[RELAY]).replace(
+        "<UserId>PC\\ana</UserId></LogonTrigger>", "<UserId>PC\\bo</UserId></LogonTrigger>")
+    assert _differs(w).changed
+    assert _put_back(w, whole=True).ok
+    assert "PC\\bo" not in w.sup.xml[RELAY]
+    assert _triggers(w) == [("LogonTrigger", False)]
+    assert _recorded_on_disk(path) and not _differs(w).changed
+
+
+def test_a_trigger_the_person_added_goes_and_the_one_turned_off_stays_off(w):
+    _installed(w)
+    added = "<LogonTrigger><Enabled>true</Enabled><UserId>PC\\bo</UserId></LogonTrigger>\n"
+    w.sup.xml[RELAY] = _logon_off(w.sup.xml[RELAY]).replace(
+        "<Triggers>\n", f"<Triggers>\n    {added}", 1)
+    assert _triggers(w) == [("LogonTrigger", True), ("LogonTrigger", False)]
+    assert _differs(w).changed
+    assert _put_back(w, whole=True).ok
+    assert _triggers(w) == [("LogonTrigger", False)] and "PC\\bo" not in w.sup.xml[RELAY]
+
+
+def test_a_trigger_the_person_removed_comes_back_as_recorded(w):
+    path = _snaps_installed(w)
+    text = w.sup.xml[SNAP]
+    first, second = re.findall(r"    <CalendarTrigger>.*?</CalendarTrigger>\n", text, re.S)
+    w.sup.xml[SNAP] = text.replace(first, "").replace(
+        second, second.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"))
+    assert units.differs("demo", "snap", runner=w.sup).changed
+    result = units.put_back("demo", "snap", keep=w.tmp / "keep", whole=True, runner=w.sup)
+    assert result.ok and result.restored == (path,)
+    assert "T09:00:00" in w.sup.xml[SNAP] and "T17:30:00" in w.sup.xml[SNAP]
+    assert _triggers(w, SNAP) == [("CalendarTrigger", True), ("CalendarTrigger", False)]
+    assert _recorded_on_disk(path, "snap")
+
+
+def test_a_trigger_that_names_no_enabled_counts_as_on(w):
+    _snaps_installed(w)
+    text = w.sup.xml[SNAP]
+    first, second = re.findall(r"    <CalendarTrigger>.*?</CalendarTrigger>\n", text, re.S)
+    w.sup.xml[SNAP] = text.replace(
+        first, first.replace("      <Enabled>true</Enabled>\n", "")).replace(
+        second, second.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"))
+    w.sup.xml[SNAP] = w.sup.xml[SNAP].replace("<ExecutionTimeLimit>PT0S<",
+                                              "<ExecutionTimeLimit>PT1H<")
+    assert units.put_back("demo", "snap", keep=w.tmp / "keep", whole=True,
+                          runner=w.sup).ok
+    assert _triggers(w, SNAP) == [("CalendarTrigger", True), ("CalendarTrigger", False)]
+    assert "PT1H" not in w.sup.xml[SNAP]
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_put_back_of_a_changed_program_keeps_a_trigger_turned_off(w, kept):
+    path = _installed(w)
+    if not kept:
+        _written.keep_printed("demo", "relay", None)
+    w.sup.xml[RELAY] = _logon_off(w.sup.xml[RELAY])
+    _other_program(w)
+    result = _put_back(w)
+    assert result.ok and result.restored == (path,)
+    assert "C:\\other\\relay.exe" not in w.sup.xml[RELAY]
+    assert _triggers(w) == [("LogonTrigger", False)]
+    assert _recorded_on_disk(path) and not _differs(w).changed
+
+
+@pytest.mark.parametrize(("trigger", "want"), [
+    ("<LogonTrigger><Enabled>true</Enabled><UserId>u</UserId></LogonTrigger>",
+     "<LogonTrigger><Enabled>false</Enabled><UserId>u</UserId></LogonTrigger>"),
+    ("<TimeTrigger><StartBoundary>s</StartBoundary><Repetition /></TimeTrigger>",
+     "<TimeTrigger><StartBoundary>s</StartBoundary><Repetition /><Enabled>false</Enabled>"
+     "</TimeTrigger>"),
+    ("<LogonTrigger><UserId>u</UserId></LogonTrigger>",
+     "<LogonTrigger><Enabled>false</Enabled><UserId>u</UserId></LogonTrigger>"),
+    ("<BootTrigger />", "<BootTrigger><Enabled>false</Enabled></BootTrigger>"),
+])
+def test_a_trigger_is_turned_off_where_the_schema_puts_its_enabled(trigger, want):
+    from moxi.units._schtasks import _trigger_switched
+
+    assert _trigger_switched(trigger, enabled=False) == want
+    ET.fromstring(want)
+
+
 def test_a_task_with_no_kept_text_reads_by_its_program_alone(w):
     _installed(w)
     _written.keep_printed("demo", "relay", None)

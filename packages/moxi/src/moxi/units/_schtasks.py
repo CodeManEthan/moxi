@@ -31,7 +31,9 @@ kept in the unit's row of the write record (`moxi.units._written`, `printed`);
 `moxi.units.differs` reads a task as changed when it no longer prints so, apart from its
 on and off settings. A task with no such text is read by its program alone, and gets the
 text when it is next registered. A read that fails after a `/create` keeps no text, and
-is no failure of the registering.
+is no failure of the registering. A put-back registers the recorded task with the on and
+off of the task and of each of its triggers as the task has them now; that text also
+tells each recorded trigger's counterpart in the task now (`_with_trigger_switches`).
 
 Reading state: one `schtasks /query /fo csv /nh`, read by position (its status column is
 translated, so its text is never read), plus the gate's runtime file
@@ -176,6 +178,117 @@ def _switched(text: str, *, enabled: bool) -> str:
     else:
         inner = f"\n    <Enabled>{value}</Enabled>" + inner
     return text[:found.start(1)] + inner + text[found.end(1):]
+
+
+def _xml_triggers(text: str | None) -> list[ET.Element] | None:
+    """The triggers of printed task XML, in order; None when it doesn't parse."""
+    found = None if text is None else _printed(text)
+    if found is None:
+        return None
+    return [trigger for part in ET.fromstring(found) if _xml_name(part.tag) == "Triggers"
+            for trigger in part if _xml_name(trigger.tag)]
+
+
+def _trigger_on(trigger: ET.Element) -> bool:
+    """Whether a trigger is turned on: its own `Enabled`, on when it names none."""
+    flags = [(child.text or "").strip().lower() for child in trigger
+             if _xml_name(child.tag) == "Enabled"]
+    return not any(flag in ("false", "0") for flag in flags)
+
+
+def _trigger_key(trigger: ET.Element) -> str:
+    """A trigger as text without its own `Enabled` and without blank space between its
+    elements, so that two printings of one trigger compare equal."""
+    import copy
+
+    found = copy.deepcopy(trigger)
+    for child in [child for child in found if _xml_name(child.tag) == "Enabled"]:
+        found.remove(child)
+    for node in found.iter():
+        if node.text is not None and not node.text.strip():
+            node.text = None
+        if node.tail is not None and not node.tail.strip():
+            node.tail = None
+    found.tail = None
+    return ET.tostring(found, encoding="unicode")
+
+
+def _counterparts(kinds: Sequence[str], keys: Sequence[str] | None,
+                  now: Sequence[ET.Element]) -> list[int | None]:
+    """For each trigger then (its kind, and its `_trigger_key` or None for none), the
+    place of its counterpart among the triggers `now`, or None for none. Equal ones pair
+    first; the rest pair in order within the same kind."""
+    now_kinds = [_xml_name(trigger.tag) for trigger in now]
+    now_keys = [_trigger_key(trigger) for trigger in now]
+    pairs: list[int | None] = [None] * len(kinds)
+    used: set[int] = set()
+
+    def first(match: Callable[[int], bool]) -> int | None:
+        found = next((place for place in range(len(now)) if place not in used
+                      and match(place)), None)
+        if found is not None:
+            used.add(found)
+        return found
+
+    for place, key in enumerate(keys or ()):
+        pairs[place] = first(lambda other, key=key: now_keys[other] == key)
+    for place, kind in enumerate(kinds):
+        if pairs[place] is None:
+            pairs[place] = first(lambda other, kind=kind: now_kinds[other] == kind)
+    return pairs
+
+
+_TRIGGERS = re.compile(r"<Triggers>(.*?)</Triggers>", re.S)
+_TRIGGER = re.compile(r"<(\w*Trigger)\b[^>]*?(?:/>|>.*?</\1>)", re.S)
+_TRIGGER_ENABLED = re.compile(r"<Enabled>([^<]*)</Enabled>")
+#: The elements every trigger may hold before its own `Enabled`, in the schema's order.
+_TRIGGER_BASE = re.compile(
+    r"</(?:Repetition|StartBoundary|EndBoundary|ExecutionTimeLimit)>"
+    r"|<(?:Repetition|StartBoundary|EndBoundary|ExecutionTimeLimit)\b[^>]*/>")
+
+
+def _trigger_switched(text: str, *, enabled: bool) -> str:
+    """One trigger of Moxi's task XML with its own `Enabled` set to `enabled`."""
+    value = "true" if enabled else "false"
+    if _TRIGGER_ENABLED.search(text):
+        return _TRIGGER_ENABLED.sub(f"<Enabled>{value}</Enabled>", text, count=1)
+    if text.endswith("/>"):
+        kind = re.match(r"<(\w+)", text).group(1)
+        return f"{text[:-2].rstrip()}><Enabled>{value}</Enabled></{kind}>"
+    ends = [found.end() for found in _TRIGGER_BASE.finditer(text)]
+    at = max(ends) if ends else text.index(">") + 1
+    return f"{text[:at]}<Enabled>{value}</Enabled>{text[at:]}"
+
+
+def _with_trigger_switches(text: str, printed: str | None, current: str) -> str:
+    """Moxi's task XML `text` with each trigger turned on or off as its counterpart in
+    the task printed now (`current`). Counterparts are found between the text Task
+    Scheduler printed right after the task was registered (`printed`, whose triggers are
+    `text`'s in order) and `current` (`_counterparts`); with no such text, or one whose
+    triggers aren't `text`'s, `text`'s triggers pair with `current`'s in order within the
+    same kind. A trigger with no counterpart is left as it is."""
+    block = _TRIGGERS.search(text)
+    now = _xml_triggers(current)
+    if block is None or not now:
+        return text
+    spans = list(_TRIGGER.finditer(block.group(1)))
+    kinds = [span.group(1) for span in spans]
+    then = _xml_triggers(printed)
+    keys = None
+    if then is not None and [_xml_name(trigger.tag) for trigger in then] == kinds:
+        keys = [_trigger_key(trigger) for trigger in then]
+    inner, last = [], 0
+    for span, pair in zip(spans, _counterparts(kinds, keys, now), strict=True):
+        part = span.group(0)
+        if pair is not None:
+            found = _TRIGGER_ENABLED.search(part)
+            recorded = found is None or found.group(1).strip().lower() not in ("false", "0")
+            if _trigger_on(now[pair]) != recorded:
+                part = _trigger_switched(part, enabled=not recorded)
+        inner += [block.group(1)[last:span.start()], part]
+        last = span.end()
+    inner.append(block.group(1)[last:])
+    return text[:block.start(1)] + "".join(inner) + text[block.end(1):]
 
 
 def _create_from(task: str, text: str, fence: Fence) -> Ran:
@@ -972,11 +1085,14 @@ class SchtasksBackend:
         """Copy the exported task XML, then register the whole recorded task again, when
         its program changed; with ``whole``, when `differs` names it.
 
-        The task's on and off switch is inside its XML and is not part of what is put
-        back: the task is registered with the switch it has now, from a temporary copy of
-        the recorded XML with that switch when the recorded one has the other. The kept
-        XML is the recorded one either way. Right after, the task is read again and that
-        text kept (`_keep_printed`)."""
+        The on and off switches of the task and of each of its triggers are inside its
+        XML and are not part of what is put back: the task is registered with the switch
+        it has now, and each recorded trigger with the switch of its counterpart in the
+        task now (`_with_trigger_switches`), from a temporary copy of the recorded XML
+        when that differs from the recorded one. A recorded trigger with no counterpart
+        comes back as recorded. The kept XML is the recorded one either way. Right after,
+        the task is read again and that text kept (`_keep_printed`)."""
+        from . import _written
         from ._fence import FenceError
         from ._written import copy_before, past_gate, restore
 
@@ -990,6 +1106,12 @@ class SchtasksBackend:
         if saved is None:
             return back(problem="the write record has no task XML")
         saved_path, saved_text = saved
+        try:
+            printed = _written.row(written.module, written.name).get("printed")
+        except _written.WriteRecordError:
+            printed = None
+        if not isinstance(printed, str):
+            printed = None
         if whole:
             diff, current = self._differs(written, fence)
             if diff.problem is not None or current is None:
@@ -1015,12 +1137,16 @@ class SchtasksBackend:
                                          mode=0o600)
         if problem is not None:
             return back(copies, changed, left, problem, copied)
+        text = saved_text
         enabled = _switch(current)
+        if enabled is not None and enabled != self.enabled(saved_text):
+            text = _switched(text, enabled=enabled)
+        text = _with_trigger_switches(text, printed, current)
         try:
-            if enabled is None or enabled == self.enabled(saved_text):
+            if text == saved_text:
                 ran = fence.run("/create", task, str(saved_path))
             else:
-                ran = _create_from(task, _switched(saved_text, enabled=enabled), fence)
+                ran = _create_from(task, text, fence)
         except FenceError as exc:
             return back(copies, changed, problem=f"/create {task}: {exc}", copied=copied)
         except OSError as exc:

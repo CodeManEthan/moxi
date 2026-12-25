@@ -1618,7 +1618,10 @@ class SystemdBackend:
         names is copied first, then each recorded file is written as recorded and each
         drop-in it names is removed whole, then one `daemon-reload`, also when only
         `reload` was set. Nothing differing changes nothing; a reading with a problem
-        changes nothing either."""
+        changes nothing either.
+
+        Either way, a drop-in folder that a deleted drop-in leaves empty is removed with it
+        (`_remove_empty_dropin_dirs`)."""
         from ._fence import FenceError
         from ._written import copy_before, restore
 
@@ -1680,6 +1683,8 @@ class SystemdBackend:
         changed, unreached, problem = restore(
             [(path, None if text is None else text.encode("utf-8"))
              for path, text in restores], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [path for path, text in restores if text is None and path in changed], [service])
         left += unreached
         if problem is not None:
             problems.insert(0, problem)
@@ -1711,6 +1716,10 @@ class SystemdBackend:
             [(item.path, None if item.recorded is None
               else _recorded_text(written, item.path).encode("utf-8"))
              for item in diff.files], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [item.path for item in diff.files if item.recorded is None
+             and item.path in changed],
+            [path.name for path, _ in written.files if path.suffix in _SUFFIXES])
         left = [*diff.left, *unreached]
         problems = [problem] if problem is not None else []
         if changed or diff.reload:
@@ -1722,6 +1731,22 @@ class SystemdBackend:
                 if not ran.ok:
                     problems.insert(0, ran.failure())
         return back(copies, changed, left, "; ".join(problems) or None, copied)
+
+    def _remove_empty_dropin_dirs(self, deleted: Sequence[Path],
+                                  names: Sequence[str]) -> None:
+        """After a put-back deleted the drop-ins `deleted`: remove each one's folder when
+        it is empty and is the drop-in folder of one of the units `names`
+        (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of `person_dirs`. A
+        folder that isn't empty, or can't be removed, is left, and is no failure."""
+        own = self.person_dirs()
+        folders = {f"{name}.d" for name in names}
+        for dropin_dir in dict.fromkeys(path.parent for path in deleted):
+            if dropin_dir.name not in folders or dropin_dir.parent not in own:
+                continue
+            try:
+                os.rmdir(dropin_dir)
+            except OSError:
+                pass
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)
