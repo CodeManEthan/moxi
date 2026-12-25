@@ -9,6 +9,7 @@ import sqlite3
 import string
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -22,6 +23,16 @@ from moxi_sessions import descriptions, view
 #: Made up, and whole only where a test puts the two parts together.
 TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
 SENTENCE = "Moved the checkout form to the new layout; tests pass, copy is still open."
+
+
+@pytest.fixture(autouse=True)
+def reads_ended(fence, monkeypatch):
+    """No read a test left behind outlives the test's own homes."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name == descriptions.READ_THREAD:
+            thread.join(PROC_WAIT_S)
+            assert not thread.is_alive()
 
 
 @pytest.fixture
@@ -69,18 +80,22 @@ def broken_secrets(monkeypatch, how: str) -> None:
 @pytest.fixture
 def fallback_worker(monkeypatch):
     """The function it gives puts secrets on its fallback engine, with `code` as the
-    engine's worker."""
-    from moxi_secrets import engine, fallback
+    engine's worker and `scan_s` as the time a scan has."""
+    secrets = modules.load("secrets", interface=view.SECRETS_INTERFACE).api
 
-    def use(code: str) -> None:
+    def use(code: str, *, scan_s: float = 1.0) -> None:
         monkeypatch.setitem(sys.modules, "re2", None)
-        engine.reset()
-        fallback.shutdown()
-        monkeypatch.setattr(fallback, "command", lambda: [sys.executable, "-c", code])
+        secrets.engine.reset()
+        secrets.scan("any text", ("credentials",))     # secrets loads this engine at a scan
+        secrets.fallback.shutdown()
+        monkeypatch.setattr(secrets.fallback, "BASE_DEADLINE", scan_s)
+        monkeypatch.setattr(secrets.fallback, "command",
+                            lambda: [sys.executable, "-c", code])
 
     yield use
-    fallback.shutdown()
-    engine.reset()
+    if hasattr(secrets, "fallback"):
+        secrets.fallback.shutdown()
+    secrets.engine.reset()
 
 
 # --- the line -------------------------------------------------------------------------------
@@ -426,6 +441,89 @@ def test_an_answer_past_its_time_is_empty(monkeypatch):
 
     monkeypatch.setattr(view, "redactor", slow)
     assert lines(timeout_s=0.04) == {} == lines(timeout_s=0) == lines(timeout_s=-1)
+
+
+def test_a_read_ends_at_its_time_while_the_fallback_engine_is_slow(
+        fallback_worker, tmp_path):
+    for n in range(3):
+        descriptions.save_description("claude", f"s{n}", f"Line {n} of three.")
+    go = tmp_path / "go"
+    fallback_worker(f"import os, time\nwhile not os.path.exists({str(go)!r}):\n"
+                    "    time.sleep(0.02)", scan_s=PROC_WAIT_S)
+    started = time.monotonic()
+    assert lines(("claude", "s0"), ("claude", "s1"), ("claude", "s2"), timeout_s=0.25) == {}
+    took = time.monotonic() - started
+    late = [t for t in threading.enumerate() if t.name == descriptions.READ_THREAD]
+    go.write_text("", encoding="utf-8")
+    assert 0.2 <= took < 5
+    assert len(late) == 1 and late[0].daemon
+    late[0].join(PROC_WAIT_S)
+    assert late[0].lines == {}
+
+
+SLOW_LOAD = """\
+import sys, threading, time
+from moxi_sessions.api import descriptions
+
+loading = threading.Event()
+
+class Slow:
+    def find_spec(self, name, path=None, target=None):
+        if name == "moxi_secrets":
+            loading.set()
+            time.sleep(8)
+
+sys.meta_path.insert(0, Slow())
+started = time.monotonic()
+print(descriptions([("claude", sys.argv[1])], timeout_s=0.25))
+print(time.monotonic() - started)
+print(loading.wait(8))
+"""
+
+
+def test_a_read_ends_at_its_time_in_a_process_that_has_secrets_to_load():
+    descriptions.save_description(*KEY, SENTENCE)
+    reader = child(SLOW_LOAD, KEY[1])
+    answer, took, loading = reader.communicate(timeout=PROC_WAIT_S)[0].split()
+    assert reader.returncode == 0 and loading == "True"
+    assert answer == "{}" and 0.2 <= float(took) < 5
+
+
+ENDS = """\
+import sys, time
+from moxi_sessions import descriptions, view
+
+def redactor():
+    time.sleep(float(sys.argv[2]))
+    print("read ended", flush=True)
+    return view.Redactor(str)
+
+view.redactor = redactor
+descriptions.EXIT_WAIT_S = float(sys.argv[3])
+print(descriptions.descriptions([("claude", sys.argv[1])], timeout_s=0.25), flush=True)
+"""
+
+
+@pytest.mark.parametrize("read_s, exit_wait_s, ended", [(1, PROC_WAIT_S, True),
+                                                        (600, 0.2, False)])
+def test_a_process_waits_a_little_at_its_end_for_a_late_read(read_s, exit_wait_s, ended):
+    descriptions.save_description(*KEY, SENTENCE)
+    reader = child(ENDS, KEY[1], str(read_s), str(exit_wait_s))
+    out = reader.communicate(timeout=PROC_WAIT_S)[0].split()
+    assert reader.returncode == 0
+    assert out == ["{}", "read", "ended"] if ended else out == ["{}"]
+
+
+def test_a_read_that_can_start_no_thread_is_empty_and_wrong_keys_raise(monkeypatch):
+    descriptions.save_description(*KEY, SENTENCE)
+    with pytest.raises(ValueError):
+        lines(("claude",))
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    assert lines() == {}
 
 
 def test_two_processes_that_save_at_once_both_get_through():

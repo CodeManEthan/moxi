@@ -613,12 +613,16 @@ between two characters. A line never ends inside a word, since half a credential
 told from a word, so text whose first word alone is longer gives no line. A new line
 replaces the old one, and the same one again writes nothing. The answer is True when the
 store holds the line. It is False, and an earlier line stays, when the text gives none or
-the store can't be written within about a second; a failure leaves one line in the log,
-without the text.
+the store can't be written; a failure leaves one line in the log, without the text. The
+call waits about a second at the most for another process that holds the store. The
+redaction before that has no limit: it takes milliseconds with secrets' `re2` extra, and
+can take some seconds without it.
 
 `descriptions(keys, *, timeout_s)` gives the lines of the `(harness, session_id)` pairs
-asked for, by pair, and leaves out a session with none. It answers `{}` when there is no
-store, when another process holds it past `timeout_s`, when a newer sessions wrote it, when
+asked for, by pair, and leaves out a session with none. The call ends at `timeout_s`, and
+answers `{}` when the lines aren't there by then, whether the store, loading secrets or the
+redaction took the time; what is left of the work ends on a thread of its own and changes
+nothing. It also answers `{}` when there is no store, when a newer sessions wrote it, when
 it is broken, and while sessions' config names a [cut list](#the-cut-list), since a line
 may be newer than the moment the list was cut for. Neither call raises for any of these.
 

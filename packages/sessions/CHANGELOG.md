@@ -6,10 +6,10 @@
   text)` keeps it, made one line, without control or format characters, redacted when
   secrets is installed and cut at 120 characters between two words; `descriptions(keys, *,
   timeout_s)` gives the lines of the sessions asked for, redacted again, and `{}` when
-  the store is missing, held past the time, newer or broken, or while a cut list is
-  configured. A line that an installed secrets can't redact or scan is neither kept nor
-  given. The lines are in a new private store, `descriptions.db` in sessions' state
-  folder, made by the first one kept.
+  they aren't there within `timeout_s`, when the store is missing, newer or broken, or
+  while a cut list is configured. A line that an installed secrets can't redact or scan is
+  neither kept nor given. The lines are in a new private store, `descriptions.db` in
+  sessions' state folder, made by the first one kept.
 - A cloud session id a chat's `startup` gives is kept with the identifier the call named
   (the agent's name): the entry's `identity`, which the entries `cloud_sessions()` gives
   hold. The provider takes the id through `on_identified_session(identifier, session)` for

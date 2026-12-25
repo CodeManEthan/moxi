@@ -34,13 +34,23 @@ kept, so an earlier one stays, and is left out of a read. Neither call raises fo
 that is missing, held by another process, written by a newer sessions or broken: a save
 answers False with one log line, which never holds the text, and a read answers `{}`.
 
+**Time.** A read runs on a daemon thread, and its caller waits `timeout_s` for it at the
+most, whatever takes the time: the store, loading secrets or the redaction. A read that
+is late is left behind: it writes nothing, nobody gets its answer, and it stops at its
+next step. A process that ends meanwhile waits up to `EXIT_WAIT_S` for it. A save runs in
+its caller's thread. Its wait for the store ends at `SAVE_WAIT_S`; loading secrets and the
+redaction have no limit here, and on secrets' fallback engine, which scans in a child
+process, they can take some seconds.
+
 A read answers `{}` as well while sessions' config names a cut list, or can't be read: a
 session that reads the past up to a moment gets no line written after it.
 """
 
 from __future__ import annotations
 
+import atexit
 import logging
+import threading
 import time
 import unicodedata
 from collections.abc import Iterable, Mapping
@@ -70,6 +80,11 @@ CUT_MARK = "…"
 #: in a turn's end listener, which has little time, and another save holds the lock for
 #: one short write.
 SAVE_WAIT_S = 1.0
+#: The name of the thread a read runs on.
+READ_THREAD = "moxi-sessions-descriptions"
+#: How long the process's exit waits for reads left behind, in seconds. RE2 can abort a
+#: process that ends while a daemon thread is inside it, and one line takes it far less.
+EXIT_WAIT_S = 0.5
 
 #: The store's schema, one migration step per entry (`moxi.store.migrate`).
 STEPS = (
@@ -96,7 +111,11 @@ def save_description(harness: str, session_id: str, text: str) -> bool:
     """Keep the line `text` gives (`cleaned`) as the session's description, in place of the
     one it had, and say whether the store now holds it. False, with nothing written, when
     the text gives no line; and, with one log line, when secrets is installed and can't
-    redact or the store can't be written within about `SAVE_WAIT_S`."""
+    redact or the store can't be written.
+
+    The wait for another process that holds the store ends at about `SAVE_WAIT_S`. Nothing
+    here bounds the redaction before it (module doc), so a caller with less time than some
+    seconds makes the call where it can leave it behind."""
     import sqlite3
 
     try:
@@ -130,21 +149,66 @@ def descriptions(keys: Iterable[tuple[str, str]], *,
     """The lines kept for the sessions `keys` names as `(harness, session_id)` pairs, by
     pair; a session with none is left out. Opens the store read-only and never makes one.
 
-    `{}` when the answer isn't there within `timeout_s`, and for each reason the module doc
-    names. The wait for another process ends at `timeout_s`; loading secrets, which the
-    process's first read of a line does, isn't cut short, so that one can end later."""
+    `{}` when the answer isn't there within `timeout_s`, whatever it waits for, and for
+    each reason the module doc names."""
+    deadline = time.monotonic() + timeout_s
+    reader = _Reader(list(keys), deadline)
+    if timeout_s <= 0:
+        return {}
+    try:
+        reader.start()
+    except RuntimeError as exc:      # no more threads, or the interpreter is ending
+        _log.debug("no session descriptions: %s", exc)
+        return {}
+    reader.join(max(0.0, deadline - time.monotonic()))
+    if reader.is_alive():
+        return {}
+    if reader.failure is not None:
+        raise reader.failure
+    return reader.lines
+
+
+class _Reader(threading.Thread):
+    """One read, on a thread its caller can leave behind. Once it has ended, `lines` is
+    the answer, or `failure` what it raised."""
+
+    def __init__(self, keys: list[tuple[str, str]], deadline: float):
+        super().__init__(name=READ_THREAD, daemon=True)
+        self.keys = keys
+        self.deadline = deadline
+        self.lines: dict[tuple[str, str], str] = {}
+        self.failure: Exception | None = None
+
+    def run(self) -> None:
+        try:
+            self.lines = _read(self.keys, self.deadline)
+        except Exception as exc:  # noqa: BLE001 - the caller raises it, if it still waits
+            self.failure = exc
+
+
+@atexit.register
+def _wait_for_late_reads() -> None:
+    ends = time.monotonic() + EXIT_WAIT_S
+    for thread in threading.enumerate():
+        if thread.name == READ_THREAD:
+            thread.join(max(0.0, ends - time.monotonic()))
+
+
+def _read(keys: list[tuple[str, str]], deadline: float) -> dict[tuple[str, str], str]:
+    """The answer to `descriptions`, or `{}` at the first step that ends past `deadline`."""
     import sqlite3
 
-    deadline = time.monotonic() + timeout_s
     try:
         if settings.cut_list() is not None:
             return {}
-        held = _held(keys, timeout_s)
-        if not held:
+        held = _held(keys, deadline - time.monotonic())
+        if not held or time.monotonic() >= deadline:
             return {}
         redactor = view.redactor()
         lines = {}
         for key, line in held.items():
+            if time.monotonic() >= deadline:
+                return {}
             try:
                 shown = _cut(redacted(line, redactor))
             except Unredacted as exc:
@@ -152,8 +216,6 @@ def descriptions(keys: Iterable[tuple[str, str]], *,
                 shown = ""
             if shown:
                 lines[key] = shown
-            if time.monotonic() >= deadline:
-                return {}
         return lines
     except (ConfigError, store.StoreError, sqlite3.Error, OSError,
             UnicodeError) as exc:

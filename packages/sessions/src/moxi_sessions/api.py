@@ -138,10 +138,13 @@ made and kept):
 
 * `save_description(harness, session_id, text)`: keep one short line for a session, made
   from `text`: one line, redacted when secrets is installed, at most 120 characters. True
-  when the store holds it, False when there is no line or it can't be kept.
+  when the store holds it, False when there is no line or it can't be kept. The wait for
+  another process that holds the store ends after about a second; the redaction before it
+  has no limit, and can take some seconds on secrets' fallback engine.
 * `descriptions(keys, *, timeout_s)`: the kept lines of the sessions `keys` names as
-  `(harness, session_id)` pairs, by pair, redacted again; `{}` when the store is missing,
-  late or can't be read, and while a cut list is configured.
+  `(harness, session_id)` pairs, by pair, redacted again; `{}` when the store is missing
+  or can't be read, and while a cut list is configured. The call ends at `timeout_s`,
+  with `{}` when the answer isn't there, loading secrets and the redaction included.
 
 Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers):
 
