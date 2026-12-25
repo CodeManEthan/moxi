@@ -1,6 +1,6 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 21, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 22, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
@@ -29,8 +29,9 @@ plus a prompt typed while the agent worked read as the person's message, and
 `Message.sent`; interface 21 is 20 plus Grok Build's and Muse Code's helpers listed under
 their session, `ToolCall.context_tokens`, `last_context` and `first_context`, the
 newest and first size a source gives, and GitHub Copilot CLI as a harness, a helper's
-lines read as its own source and `helpers=True` on `records` and `records_since`), the
-verb
+lines read as its own source and `helpers=True` on `records` and `records_since`;
+interface 22 is 21 plus `save_description` and `descriptions`, one short line kept for a
+session), the verb
 `moxi sessions`, whose `upload` reads export files into
 sessions' own upload store, a setup that prints how long each harness keeps its
 transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
@@ -49,7 +50,8 @@ With the `comms` extra, comms' queue owner is told when a pull couldn't be shown
 used no model, which stops every pull.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                        22})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "

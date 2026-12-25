@@ -5,11 +5,17 @@ from __future__ import annotations
 
 import os
 import random
+import sqlite3
 import string
+import subprocess
 import sys
+import time
+from contextlib import contextmanager
 
 import pytest
+from conftest import write_config
 from moxi import modules, store
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_sessions import descriptions, view
 
@@ -139,3 +145,247 @@ def test_the_store_is_made_private_at_this_codes_schema():
         assert conn.execute("SELECT count(*) FROM descriptions").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+# --- the two calls --------------------------------------------------------------------------
+
+KEY = ("claude", "0190b000-0000-7000-8000-000000000001")
+OTHER = ("codex", KEY[1])
+#: Long enough that no loaded machine is late, for a read that isn't about the time.
+READ_S = 20.0
+
+
+def lines(*keys, timeout_s: float = READ_S) -> dict:
+    return descriptions.descriptions(keys or (KEY,), timeout_s=timeout_s)
+
+
+def raw(sql: str, *values) -> list:
+    """Run one statement on the store's file, past every rule of this package."""
+    conn = sqlite3.connect(descriptions.path(), isolation_level=None)
+    try:
+        return conn.execute(sql, values).fetchall()
+    finally:
+        conn.close()
+
+
+def test_a_line_is_kept_per_harness_and_session_and_given_for_the_keys_asked():
+    assert descriptions.save_description(*KEY, SENTENCE) is True
+    assert descriptions.save_description(*OTHER, "Another session.") is True
+    assert lines(KEY, OTHER, ("pi", "none")) == {KEY: SENTENCE, OTHER: "Another session."}
+    assert lines(OTHER) == {OTHER: "Another session."}
+    assert lines(("grok", KEY[1])) == {} == descriptions.descriptions([], timeout_s=READ_S)
+
+
+def test_a_new_line_replaces_the_old_one_and_the_same_text_again_writes_nothing():
+    assert descriptions.save_description(*KEY, "The first line.")
+    assert descriptions.save_description(*KEY, SENTENCE)
+    assert lines() == {KEY: SENTENCE}
+    raw("CREATE TRIGGER no_write BEFORE UPDATE ON descriptions "
+        "BEGIN SELECT RAISE(ABORT, 'written'); END")
+    raw("CREATE TRIGGER no_insert BEFORE INSERT ON descriptions "
+        "BEGIN SELECT RAISE(ABORT, 'written'); END")
+    assert descriptions.save_description(*KEY, f" {SENTENCE}\n") is True
+    assert descriptions.save_description(*KEY, "Another line.") is False
+
+
+@pytest.mark.parametrize("text", ["", " \n", "\u200b", "x" * 200])
+def test_a_text_that_gives_no_line_makes_no_store_and_leaves_the_line_there_was(text):
+    assert descriptions.save_description(*KEY, text) is False
+    assert not descriptions.path().exists()
+    descriptions.save_description(*KEY, SENTENCE)
+    assert descriptions.save_description(*KEY, text) is False
+    assert lines() == {KEY: SENTENCE}
+
+
+def test_what_is_kept_is_redacted_already():
+    assert descriptions.save_description(*KEY, f"used {TOKEN} here")
+    assert raw("SELECT line FROM descriptions") == [("used [REDACTED:github-pat] here",)]
+
+
+def test_a_line_kept_before_secrets_came_is_shown_redacted(no_secrets):
+    assert descriptions.save_description(*KEY, f"used {TOKEN} here")
+    assert lines() == {KEY: f"used {TOKEN} here"}
+    no_secrets()
+    assert lines() == {KEY: "used [REDACTED:github-pat] here"}
+
+
+def test_a_line_cut_before_secrets_came_shows_no_part_of_a_private_key(no_secrets):
+    pick = random.Random(5)
+    body = ["".join(pick.choices(string.ascii_letters + string.digits + "+/", k=64))
+            for _ in range(6)]
+    label = "RSA PRIVATE KEY"
+    key = "\n".join([f"-----BEGIN {label}-----", *body, f"-----END {label}-----"])
+    assert descriptions.save_description(*KEY, f"key: {key}")
+    assert body[0] in lines()[KEY]
+    no_secrets()
+    shown = lines()[KEY]
+    assert "[REDACTED:private-key-header]" in shown
+    assert not any(part[:8] in shown for part in body)
+
+
+def test_a_line_made_longer_by_its_redaction_is_cut_again(no_secrets):
+    short = "AKIA" + "Z7QXW3E5R2T4Y6UP"
+    text = "word " * 19 + short
+    assert len(text) < 120 and descriptions.save_description(*KEY, text)
+    no_secrets()
+    assert len(lines()[KEY]) <= 120 and short not in lines()[KEY]
+
+
+@pytest.mark.parametrize("how", ["broken", "sets", "call"])
+def test_with_secrets_that_cannot_redact_nothing_is_kept_or_shown(monkeypatch, logged, how):
+    assert descriptions.save_description(*KEY, SENTENCE)
+    broken_secrets(monkeypatch, how)
+    assert lines() == {}
+    logged.clear()
+    assert descriptions.save_description(*KEY, "Quite another checkout.") is False
+    assert len(logged) == 1 and "checkout" not in logged[0]
+    assert raw("SELECT line FROM descriptions") == [(SENTENCE,)]
+
+
+def test_while_a_cut_list_is_configured_no_line_is_given(own_config, tmp_path):
+    descriptions.save_description(*KEY, SENTENCE)
+    named = (tmp_path / "cut.jsonl").as_posix()
+    config = write_config(own_config, f'cut_list = "{named}"\n')
+    assert lines() == {}
+    config.write_text("cut_list = [", encoding="utf-8")   # unreadable: it may name one
+    assert lines() == {}
+    config.write_text("", encoding="utf-8")
+    assert lines() == {KEY: SENTENCE}
+
+
+# --- a store that can't be used -------------------------------------------------------------
+
+def test_a_read_makes_no_store():
+    assert lines() == {}
+    assert not descriptions.path().exists() and not descriptions.path().parent.exists()
+
+
+def test_a_store_a_newer_sessions_wrote_is_left_alone(logged):
+    descriptions.save_description(*KEY, SENTENCE)
+    raw(f"PRAGMA user_version = {len(descriptions.STEPS) + 1}")
+    assert lines() == {}
+    logged.clear()
+    assert descriptions.save_description(*KEY, "Quite another checkout.") is False
+    assert len(logged) == 1 and "newer" in logged[0] and "checkout" not in logged[0]
+    assert raw("SELECT line FROM descriptions") == [(SENTENCE,)]
+
+
+@pytest.mark.parametrize("broken", ["bytes", "folder", "empty", "table"])
+def test_a_broken_store_raises_at_no_caller(logged, broken):
+    made = descriptions.path()
+    made.parent.mkdir(parents=True)
+    if broken == "bytes":
+        made.write_bytes(b"not a store " * 400)
+    elif broken == "folder":
+        made.mkdir()
+    elif broken == "empty":
+        made.write_bytes(b"")
+    else:
+        descriptions.connect().close()
+        raw("DROP TABLE descriptions")
+    assert lines() == {}
+    logged.clear()
+    kept = descriptions.save_description(*KEY, SENTENCE)
+    if broken == "empty":            # one another process made a moment ago
+        assert kept is True and lines() == {KEY: SENTENCE}
+    else:
+        assert kept is False
+        assert len(logged) == 1 and "checkout" not in logged[0]
+
+
+def test_an_id_that_is_no_text_is_not_kept_and_raises_nothing():
+    descriptions.save_description(*KEY, SENTENCE)
+    assert descriptions.save_description("claude", "\udc80", SENTENCE) is False
+    assert lines(("claude", "\udc80")) == {}
+
+
+# --- other processes ------------------------------------------------------------------------
+
+HOLD = """\
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+if sys.argv[2] == "all":
+    conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+conn.execute("BEGIN IMMEDIATE")
+conn.execute("UPDATE descriptions SET line = line")
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+SAVE = """\
+import sys
+from moxi_sessions.api import save_description
+print("ready", flush=True)
+sys.stdin.readline()
+print(all([save_description("claude", f"{sys.argv[1]}-{n}", f"Line {n}.") for n in range(20)]))
+"""
+
+
+def child(code: str, *args: str) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", code, *args], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+
+
+@contextmanager
+def held_store(what: str):
+    """The store held by another process: its write lock, or `all` of it, reads too."""
+    holder = child(HOLD, str(descriptions.path()), what)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        yield
+    finally:
+        holder.communicate(timeout=PROC_WAIT_S)
+
+
+def test_a_read_goes_on_beside_a_writer_and_a_save_gives_up(logged, monkeypatch):
+    monkeypatch.setattr(descriptions, "SAVE_WAIT_S", 0.2)
+    descriptions.save_description(*KEY, SENTENCE)
+    with held_store("writes"):
+        assert lines() == {KEY: SENTENCE}
+        logged.clear()
+        started = time.monotonic()
+        assert descriptions.save_description(*KEY, "Quite another checkout.") is False
+        assert 0.15 <= time.monotonic() - started < 5
+        assert len(logged) == 1 and "checkout" not in logged[0]
+    assert descriptions.save_description(*KEY, "Quite another checkout.") is True
+
+
+def test_a_read_of_a_store_another_process_holds_is_empty_at_its_time():
+    descriptions.save_description(*KEY, SENTENCE)
+    view.redactor()                                        # loaded, so only the wait counts
+    with held_store("all"):
+        started = time.monotonic()
+        assert lines(timeout_s=0.25) == {}
+        assert 0.2 <= time.monotonic() - started < 5
+    assert lines() == {KEY: SENTENCE}
+
+
+def test_an_answer_past_its_time_is_empty(monkeypatch):
+    descriptions.save_description(*KEY, SENTENCE)
+    real = view.redactor
+
+    def slow():
+        time.sleep(0.05)
+        return real()
+
+    monkeypatch.setattr(view, "redactor", slow)
+    assert lines(timeout_s=0.04) == {} == lines(timeout_s=0) == lines(timeout_s=-1)
+
+
+def test_two_processes_that_save_at_once_both_get_through():
+    """Both find no store, so they make it at once too."""
+    savers = [child(SAVE, name) for name in ("a", "b")]
+    try:
+        for saver in savers:
+            assert saver.stdout.readline().strip() == "ready"
+        for saver in savers:
+            saver.stdin.write("go\n")
+            saver.stdin.flush()
+        said = [saver.communicate(timeout=PROC_WAIT_S)[0].strip() for saver in savers]
+    finally:
+        for saver in savers:
+            saver.kill()
+            saver.wait()
+    assert said == ["True", "True"]
+    asked = [("claude", f"{name}-{n}") for name in ("a", "b") for n in range(20)]
+    assert lines(*asked) == {key: f"Line {key[1][2:]}." for key in asked}

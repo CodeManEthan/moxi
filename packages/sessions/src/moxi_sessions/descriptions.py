@@ -20,23 +20,42 @@ word of other characters: half a credential no longer looks like one, so a redac
 that comes later would pass it over. Text whose first word alone is too long gives no
 line. A `…` at the end is kept out of the redaction, since some rules know a credential
 only by what follows it.
+
+**Two calls**, in sessions' API:
+
+    save_description(harness, session_id, text) -> bool    # whether the store holds it
+    descriptions(keys, *, timeout_s) -> {(harness, session_id): line}
+
+A save replaces the session's line, and the same line again writes nothing. Lines are
+redacted again as they are read, so one kept before secrets was installed, or before its
+sets knew a kind of credential, comes out redacted. Neither call raises for a store that
+is missing, held by another process, written by a newer sessions or broken: a save answers
+False with one log line, which never holds the text, and a read answers `{}`.
+
+A read answers `{}` as well while sessions' config names a cut list, or can't be read: a
+session that reads the past up to a moment gets no line written after it.
 """
 
 from __future__ import annotations
 
+import logging
+import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from moxi import store
+from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import view
+from . import settings, view
 from .shape import one_line
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import sqlite3
+
+_log = logging.getLogger("moxi.sessions")
 
 MODULE = "sessions"
 #: The store's file name in sessions' state directory.
@@ -69,6 +88,88 @@ _DROPPED = frozenset({"Cc", "Cf", "Cs"})
 class Unredacted(Exception):
     """The secrets module is here and can't redact, so the text is neither kept nor
     shown. It says nothing of the text."""
+
+
+def save_description(harness: str, session_id: str, text: str) -> bool:
+    """Keep the line `text` gives (`cleaned`) as the session's description, in place of the
+    one it had, and say whether the store now holds it. False, with nothing written, when
+    the text gives no line; and, with one log line, when secrets is installed and can't
+    redact or the store can't be written within about `SAVE_WAIT_S`."""
+    import sqlite3
+
+    try:
+        line = cleaned(text)
+        if not line:
+            return False
+        conn = connect()
+        try:
+            _keep(conn, harness, session_id, line)
+        finally:
+            conn.close()
+    except (Unredacted, store.StoreError, sqlite3.Error, OSError,
+            UnicodeError) as exc:
+        _log.warning("the description of %s session %r was not kept: %s", harness,
+                     session_id, exc)
+        return False
+    return True
+
+
+def _keep(conn: sqlite3.Connection, harness: str, session_id: str, line: str) -> None:
+    held = conn.execute("SELECT line FROM descriptions WHERE harness = ? AND session_id = ?",
+                        (harness, session_id)).fetchone()
+    if held is None or held[0] != line:
+        conn.execute("INSERT INTO descriptions (harness, session_id, line) VALUES (?, ?, ?) "
+                     "ON CONFLICT (harness, session_id) DO UPDATE SET line = excluded.line",
+                     (harness, session_id, line))
+
+
+def descriptions(keys: Iterable[tuple[str, str]], *,
+                 timeout_s: float) -> dict[tuple[str, str], str]:
+    """The lines kept for the sessions `keys` names as `(harness, session_id)` pairs, by
+    pair; a session with none is left out. Opens the store read-only and never makes one.
+
+    `{}` when the answer isn't there within `timeout_s`, and for each reason the module doc
+    names. The wait for another process ends at `timeout_s`; loading secrets, which the
+    process's first read of a line does, isn't cut short, so that one can end later."""
+    import sqlite3
+
+    deadline = time.monotonic() + timeout_s
+    try:
+        if settings.cut_list() is not None:
+            return {}
+        held = _held(keys, timeout_s)
+        if not held:
+            return {}
+        redactor = view.redactor()
+        lines = {}
+        for key, line in held.items():
+            lines[key] = _cut(redacted(line, redactor))
+            if time.monotonic() >= deadline:
+                return {}
+        return lines
+    except (Unredacted, ConfigError, store.StoreError, sqlite3.Error, OSError,
+            UnicodeError) as exc:
+        _log.debug("no session descriptions: %s", exc)
+        return {}
+
+
+def _held(keys: Iterable[tuple[str, str]], timeout_s: float) -> dict[tuple[str, str], str]:
+    """The lines as the store holds them, read in one transaction, so only its first
+    statement can wait for another process. Nothing from a store at another schema."""
+    conn = store.connect_read_only(path(), timeout_s=max(0.0, timeout_s))
+    try:
+        conn.execute("BEGIN")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != len(STEPS):
+            return {}
+        held = {}
+        for harness, session_id in keys:
+            row = conn.execute("SELECT line FROM descriptions WHERE harness = ? "
+                               "AND session_id = ?", (harness, session_id)).fetchone()
+            if row is not None and isinstance(row[0], str):
+                held[harness, session_id] = row[0]
+        return held
+    finally:
+        conn.close()
 
 
 def path(env: Mapping[str, str] | None = None) -> Path:
@@ -121,3 +222,6 @@ def _cut(line: str) -> str:
 
 def _is_wide(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+__all__ = ["save_description", "descriptions"]
