@@ -2,7 +2,9 @@
 session id, and its life: it ends on its own SIGTERM, an EPIPE on its stdout
 or a change of parent, never on anything the runner says, and a hangup or an interrupt
 from a terminal does not end it. With `--headless` it is the same endpoint, its guards
-run nobody watching, but in a host's run, where it serves the guards alone."""
+run nobody watching, but in a host's run, where it serves the guards alone. On Windows,
+which has neither signal, a test ends it by closing its stdout, and its blank lines are
+read past."""
 
 from __future__ import annotations
 
@@ -20,14 +22,13 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 import moxi_turns as turns
-from claude_runner import post
+from claude_runner import post, python
 from conftest import write_config
 from moxi_turns import claude_leg as leg
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 
-ENDPOINT = [sys.executable, "-m", "moxi_turns.claude_endpoint"]
+ENDPOINT = python("from moxi_turns.claude_endpoint import main\n"
+                  "raise SystemExit(main())\n")
 
 
 def _until(predicate, timeout=PROC_WAIT_S):
@@ -56,10 +57,35 @@ def spawn(turns_env):
         p.wait(timeout=PROC_WAIT_S)
 
 
+_NO_SIGNALS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows has no SIGTERM or SIGHUP; there the endpoint ends with its Claude "
+           "Code process or its reader, shown in test_claude_life.py")
+
+
+def _line(stream):
+    """The next line on `stream` that isn't blank, as JSON: on Windows the endpoint writes
+    a blank line each second, and the runner reads past them."""
+    while True:
+        line = stream.readline()
+        if not line or line.strip():
+            return json.loads(line) if line else None
+
+
 def _first(p) -> dict:
-    line = p.stdout.readline()
-    assert line, p.stderr.read().decode()
-    return json.loads(line)
+    first = _line(p.stdout)
+    assert first is not None, p.stderr.read().decode()
+    return first
+
+
+def _end(p) -> None:
+    """End endpoint `p` cleanly: by SIGTERM, or on Windows, which has none, by closing
+    the pipe it writes to."""
+    if sys.platform == "win32":
+        p.stdout.close()
+    else:
+        p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=PROC_WAIT_S) == 0
 
 
 def test_first_line_then_hello_once_the_runner_sends_the_id(spawn):
@@ -75,6 +101,7 @@ def test_first_line_then_hello_once_the_runner_sends_the_id(spawn):
     assert s.session_id == "s-p" and s.pid == os.getpid()
 
 
+@_NO_SIGNALS
 def test_sigterm_ends_it_with_lost_and_removes_its_dir(spawn):
     p = spawn()
     first = _first(p)
@@ -83,7 +110,7 @@ def test_sigterm_ends_it_with_lost_and_removes_its_dir(spawn):
     assert _until(lambda: turns.find(session_id="s-t") is not None)
     s = turns.find(session_id="s-t")
     d = s.deliver("x")
-    assert json.loads(p.stdout.readline())["op"] == "submit"
+    assert _line(p.stdout)["op"] == "submit"
     post(sock, leg.PATH_REPORT, {"seq": 2, "kind": "turn.start", "turn_id": "T"})
     result = []
     t = threading.Thread(target=lambda: result.append(d.wait_ended(5)))
@@ -96,6 +123,7 @@ def test_sigterm_ends_it_with_lost_and_removes_its_dir(spawn):
     assert not os.path.exists(os.path.dirname(sock))
 
 
+@_NO_SIGNALS
 def test_a_hangup_or_an_interrupt_does_not_end_it(spawn):
     p = spawn()
     _first(p)
@@ -126,9 +154,9 @@ def test_a_change_of_parent_ends_it(spawn):
               f"p = subprocess.Popen({ENDPOINT!r}, stdin=subprocess.DEVNULL)\n"
               "print(p.pid, flush=True)\n"
               "p.wait()\n")
-    parent = spawn([sys.executable, "-c", script])
+    parent = spawn(python(script))
     # The endpoint's first line and the parent's pid line share stdout, in either order.
-    lines = [json.loads(parent.stdout.readline()) for _ in range(2)]
+    lines = [_line(parent.stdout) for _ in range(2)]
     first = next(x for x in lines if isinstance(x, dict))
     endpoint_pid = next(x for x in lines if isinstance(x, int))
     assert first["pid"] == endpoint_pid
@@ -171,8 +199,7 @@ def test_headless_is_the_full_endpoint_with_its_guards_unwatched(spawn, turns_en
     assert answer["ok"] and answer["deny"]
     # A caller finds it as any session.
     assert _until(lambda: turns.find(session_id="s-g") is not None)
-    p.send_signal(signal.SIGTERM)
-    assert p.wait(timeout=PROC_WAIT_S) == 0
+    _end(p)
     assert not os.path.exists(os.path.dirname(first["mod_sock"]))
 
 
@@ -200,8 +227,7 @@ def test_in_a_hosts_run_headless_serves_the_guards_alone(spawn, turns_env, flag)
     # No caller finds it: the host's endpoint is the session's one endpoint.
     time.sleep(0.3)
     assert turns.find(session_id="s-hosted") is None
-    p.send_signal(signal.SIGTERM)
-    assert p.wait(timeout=PROC_WAIT_S) == 0
+    _end(p)
     assert not os.path.exists(os.path.dirname(first["mod_sock"]))
 
 
@@ -218,8 +244,7 @@ def test_a_host_stamp_whose_pid_is_not_the_runs_parent_gets_the_full_endpoint(
     post(first["mod_sock"], leg.PATH_REPORT, {"seq": 1, "kind": "session",
                                               "session_id": "s-nested"})
     assert _until(lambda: turns.find(session_id="s-nested") is not None)
-    p.send_signal(signal.SIGTERM)
-    assert p.wait(timeout=PROC_WAIT_S) == 0
+    _end(p)
 
 
 def test_headless_with_a_broken_config_sends_one_failed_line(spawn, turns_env):

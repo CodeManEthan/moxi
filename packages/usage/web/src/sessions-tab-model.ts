@@ -351,7 +351,7 @@ export interface TabRow {
     words: string; tokens: number; window: number | null; title: string | null;
     ticks: string | null; past: string | null; warn: boolean;
   } | null;
-  cost: { words: string; fraction: number; why: string | null };
+  cost: { words: string; fraction: number | null; why: string | null };
   cache: string | null;
   resume: ResumeCell | null;
 }
@@ -422,7 +422,7 @@ export function tabTable(facts: TableFacts): TabTable {
         words: fmtTokens(context.tokens), tokens: context.tokens, window, title: title === "" ? null : title,
         ticks: tickText(markTicks(marks, window)), past: pastWords(marks, context.tokens), warn: pastLast(marks, context.tokens),
       },
-      cost: { words: costWords(sum), fraction: most > 0 && row.cost !== null ? Math.min(1, row.cost / most) : 0, why: whyNotWhole(sum) },
+      cost: { words: costWords(sum), fraction: row.cost === null ? null : most > 0 ? Math.min(1, row.cost / most) : 0, why: whyNotWhole(sum) },
       cache: state === null ? null : cacheWords(state, facts.now),
       resume: resumeCell(state, resumeOf(context)),
     };

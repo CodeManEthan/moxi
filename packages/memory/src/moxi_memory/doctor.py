@@ -55,8 +55,8 @@
 - recall: the chat recall, off, or on with the reason none can start (`warn`). It is
   left out while memory's config can't be read.
 
-No row names a Grok, Muse or Antigravity that has no root on this machine and nothing in
-the index (`status.left_out`).
+No row names a Grok, Muse, Antigravity or Copilot that has no root on this machine and
+nothing in the index (`status.left_out`).
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.

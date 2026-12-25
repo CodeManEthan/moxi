@@ -12,6 +12,10 @@ whether a range holds a commit that is not a merge, the paths two commits differ
 with the lines added and removed in each,
 and how many files a commit tracks. It writes nothing.
 
+`remote` runs every git call of rounds that reaches a remote, and gives its answer
+whatever it was; `told`, `printed` and `entered` put that answer as its callers tell it.
+`make_commit` runs a merge or a commit.
+
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
 `branch` from that read and every other question as `Git` does. Branch heads move, so a
 snapshot is kept only for one read of many builds (`Snapshots`, one per repo).
@@ -35,10 +39,13 @@ A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitErro
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from moxi import git as core_git
@@ -84,6 +91,63 @@ def failure(answer: core_git.Answer) -> str:
         return f"could not run: {'no git is on PATH' if missing else answer.error}"
     said = " ".join(answer.err.decode("utf-8", "replace").split())[:200]
     return f"exited {answer.code}" + (f": {said}" if said else "")
+
+
+def remote(root: str | os.PathLike, *args: str, timeout_s: float,
+           extra_env: Mapping[str, str] | None = None) -> core_git.Answer:
+    """What came of git run with `args` in the repo at `root`, for a command that reaches
+    a remote: in `git_env` with `extra_env` set over it, for at most `timeout_s` seconds,
+    any question git or ssh has left to be asked."""
+    return core_git.run(root, *args, timeout_s=timeout_s, env=git_env(),
+                        extra_env=extra_env, asks=True)
+
+
+def entered(place: str | os.PathLike, answer: core_git.Answer) -> core_git.Answer:
+    """`answer`, or a `NOT_RUN` one with the system's error where git exited 128 and the
+    folder `place` it was to run in can't be entered: for a caller that tells a folder that
+    is gone from a git that refused. Entering a folder and listing it are two rights, and
+    git needs the first alone."""
+    if answer.code != 128:
+        return answer
+    try:
+        if not stat.S_ISDIR(os.stat(place).st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+        os.stat(os.path.join(place, os.curdir))
+    except OSError as exc:
+        exc.filename = os.fspath(place)
+        return replace(answer, state=core_git.NOT_RUN, code=None, error=exc)
+    return answer
+
+
+def printed(answer: core_git.Answer) -> str:
+    """What git printed, its output and then its errors, each stripped, with each line end
+    a line feed and bytes that are not UTF-8 replaced."""
+    parts = (part.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
+             for part in (answer.out, answer.err))
+    return "\n".join(part for part in parts if part)
+
+
+def told(answer: core_git.Answer, verb: str) -> str:
+    """What the git command `verb` printed (`printed`), or why it gave no answer."""
+    if answer.state == core_git.TIMED_OUT:
+        return f"git {verb} gave no answer in {answer.timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        return f"git could not run: {answer.error}"
+    return printed(answer)
+
+
+def make_commit(root: str | os.PathLike, what: str, *args: str,
+                timeout_s: float) -> tuple[int, str]:
+    """Run the git command `args`, one that makes a commit, in the repo or worktree at
+    `root`: git's own exit code and what it printed (`printed`). One that ran past
+    `timeout_s` gives 124 and says so of `what`, as in "the merge". Raises `GitError` when
+    git can't run."""
+    answer = Git(root).answer(*args, timeout_s=timeout_s)
+    if answer.state == core_git.TIMED_OUT:
+        return 124, f"{what} gave no answer in {timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        raise GitError(["git", "-C", str(root), *args], f"could not run: {answer.error}")
+    return answer.code, printed(answer)
 
 
 def is_id(value: object) -> bool:
@@ -514,5 +578,5 @@ class Snapshots:
         return self._made[key]
 
 
-__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "failure",
-           "git_env", "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "entered",
+           "failure", "git_env", "is_id", "make_commit", "printed", "remote", "told"]

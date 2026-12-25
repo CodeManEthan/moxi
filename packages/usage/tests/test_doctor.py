@@ -82,7 +82,7 @@ def test_the_points_row_says_what_evidence_there_is_without_a_bundle():
                  '{ id = "codex", name = "5h", minutes = 300 }] }\n')
     found = row("points")
     assert found.state == "ok"
-    assert found.detail.startswith("1 of 7 accounts have complete plans, 2 have no usage "
+    assert found.detail.startswith("1 of 8 accounts have complete plans, 3 have no usage "
                                    "reader; 0 attributed requests and 0 attributed window "
                                    "readings")
     assert "5 complete intervals and 3 percentage points of movement" in found.detail
@@ -500,7 +500,7 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     assert found.state == "ok"
     assert found.detail.startswith("last pass 2026-10-30 ")
     assert " (3h ago): " in found.detail and " UTC " not in found.detail
-    assert "1 request in 1 file over 7 lanes, 0 copies counted once" in found.detail
+    assert "1 request in 1 file over 8 lanes, 0 copies counted once" in found.detail
 
 
 def test_an_index_older_than_a_week_warns():

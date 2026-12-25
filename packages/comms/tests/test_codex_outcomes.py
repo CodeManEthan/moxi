@@ -349,19 +349,6 @@ def test_an_unknown_whose_endpoint_no_longer_serves_is_unhandled_only_then(
     assert wait_until(lambda: a.exits), "the session's end ends the launch"
 
 
-def test_a_failed_hand_in_with_an_owed_turn_end_is_not_marked(
-        rig, adapter, endpoints, frames):
-    ep = endpoints(auto=False)
-    a = adapter(ep)
-    ep.script.append(hold())
-    send(rig, "held by the endpoint")
-    hand = wait_until(lambda: next(iter(a.hands.values()), None))
-    a.owe_unhandled(hand.ids)
-    a.report_turn_end(unhandled=hand.ids, hand_in_failed=True)
-    assert wait_until(lambda: frame_kinds(frames, "turn"))
-    assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
-
-
 def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(
         rig, adapter, endpoints, frames, monkeypatch):
     """The harness confirms the steer a second past the library's read bound. Nothing

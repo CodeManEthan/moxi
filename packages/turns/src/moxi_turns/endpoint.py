@@ -89,6 +89,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from moxi import config as moxi_config
 from moxi import modules
 from moxi.paths import Layout
 
@@ -169,6 +170,10 @@ WAKE_FLOOR_ROW = "turns.wake"
 #: The after-tool floor row sent at 0 while the old-code line is owed (`old_code`), and
 #: left out once it is given. Not a listener row: an ask that names it asks no listener.
 OLD_CODE_FLOOR_ROW = "turns.old-code"
+#: The bound on the first start text of an endpoint's life on Windows, where that first
+#: ask loads the listeners' code: a first start after an install took over 4 s there.
+#: A `listen.wait_ms` the user set stands instead (`first_ready_wait_s`).
+FIRST_READY_WAIT_WINDOWS_S = 6.0
 #: How long past this endpoint's own bound a harness still waits for an after-tool
 #: or prompt answer. Past that the answer is not shown, so wake items are not taken
 #: for it.
@@ -182,6 +187,16 @@ LOST_ENDS = ("failed", "undeliverable", "child-gone", "capped", "no-word", "laun
 #: and not yet started; taken into a turn (or a fork started); settled.
 _QUEUED, _INFLIGHT, _STEERING, _FORKING = "queued", "in-flight", "steering", "forking"
 _STARTED, _DONE = "started", "done"
+
+
+def first_ready_wait_s(settings: moxi_config.Settings) -> float:
+    """The bound on the first start text of an endpoint's life, in seconds: on Windows
+    `FIRST_READY_WAIT_WINDOWS_S` while `listen.wait_ms` is its default, else
+    `listen.wait_ms`, whether the user set it longer or shorter."""
+    listen_s = max(0, int(settings["listen.wait_ms"])) / 1000
+    if sys.platform == "win32" and settings.source("listen.wait_ms") == moxi_config.DEFAULT:
+        return FIRST_READY_WAIT_WINDOWS_S
+    return listen_s
 
 
 def package_version() -> str:
@@ -435,6 +450,9 @@ class Endpoint:
         #: How long a Stop waits for the stop handler's answer.
         self.stop_wait_s = max(0, int(settings[turns_config.STOP_WAIT])) / 1000
         self.listen_wait_s = max(0, int(settings["listen.wait_ms"])) / 1000
+        #: The bound on the first start text of this endpoint's life, for a harness that
+        #: asks it apart (`ready(wait_s=...)`).
+        self.first_ready_wait_s = first_ready_wait_s(settings)
         #: The bound on one tool call's after-tool rows together, and on a floor read.
         self.after_tool_wait_s = max(0, int(settings["after_tool.wait_ms"])) / 1000
         #: The most an invocation stays in flight (`invocations`).
@@ -952,7 +970,8 @@ class Endpoint:
             self._pump()
 
     def ready(self, source: str | None, session_id: str | None, *,
-              announce: bool = True, late: bool = False) -> str | None:
+              announce: bool = True, late: bool = False,
+              wait_s: float | None = None) -> str | None:
         """A session started, resumed, was cleared or compacted. Returns the listeners'
         added context for the event. `announce=False` asks the listeners without raising
         ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
@@ -963,6 +982,9 @@ class Endpoint:
         A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
         context is one note (`fork_note`), which carries the duty line's text, and a
         candidate report is then answered with a one-word close.
+
+        `wait_s` bounds the listeners' asks in place of `listen_wait_s`: a harness gives
+        `first_ready_wait_s` for the first start text of the endpoint's life.
 
         The `ready` event carries the adapter's `record_path` as it stands when the event
         is asked (None for an adapter that has none)."""
@@ -987,7 +1009,7 @@ class Endpoint:
             refresh = threading.Thread(target=self.floors.refresh, args=(event,),
                                        name="turns-floors", daemon=True)
             refresh.start()
-        context = self._ask(event)
+        context = self._ask(event, wait_s=wait_s)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
         owes = self.reporter is not None and self.reporter.owes
@@ -1700,8 +1722,11 @@ class Endpoint:
                               else received_at))
 
     def _ask(self, event: SessionEvent, *, wait: bool = False,
-             reply_text_listeners: frozenset[int] | None = None) -> str | None:
-        return turns_listeners.ask(self.registry, event, self.listen_wait_s, wait=wait,
+             reply_text_listeners: frozenset[int] | None = None,
+             wait_s: float | None = None) -> str | None:
+        return turns_listeners.ask(self.registry, event,
+                                   self.listen_wait_s if wait_s is None else wait_s,
+                                   wait=wait,
                                    after=self.floors.after_call,
                                    reply_text_listeners=reply_text_listeners)
 

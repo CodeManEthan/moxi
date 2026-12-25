@@ -574,6 +574,21 @@ def extensions(group: str) -> list[Extension]:
         _debug(f"{group!r} is not an extension group name: moxi.<module> or "
                "moxi.<module>.<part>")
         return []
+    try:
+        from importlib.metadata import entry_points
+
+        # The one read that names no distribution but those with an entry in the group.
+        out = [Extension(module=ep.name.split(".")[0], name=ep.name, target=ep.value,
+                         distribution=_dist_name(getattr(ep, "dist", None)))
+               for ep in entry_points(group=group)]
+    except Exception:  # noqa: BLE001 - read one by one, up to the one that fails
+        out = _read_one_by_one(group)
+    return sorted(out, key=lambda e: (e.name, e.distribution))
+
+
+def _read_one_by_one(group: str) -> list[Extension]:
+    """`extensions`' entries, unsorted, read a distribution at a time: those before the
+    first whose metadata doesn't read."""
     out: list[Extension] = []
     try:
         from importlib.metadata import distributions
@@ -590,7 +605,7 @@ def extensions(group: str) -> list[Extension]:
                                      target=ep.value, distribution=dist_name))
     except Exception as exc:  # noqa: BLE001 - extensions never raises
         _debug(f"reading the extension group {group} failed: {_describe(exc)}")
-    return sorted(out, key=lambda e: (e.name, e.distribution))
+    return out
 
 
 #: The `CLAUDE*` names `scrub_claude` keeps: the user's own Claude Code configuration and

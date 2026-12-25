@@ -69,8 +69,8 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
 from ._types import (
-    Acted, ArmedTimers, Definition, PathSource, Program, PutBack, SearchPath, UnitChange,
-    UnitState, Wrapped, Written)
+    Acted, ArmedTimers, Definition, DiffFile, Difference, PathSource, Program, PutBack,
+    SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -125,6 +125,21 @@ def unit_dir(env: Mapping[str, str] | None = None) -> Path:
     effective_env = os.environ if env is None else env
     base = effective_env.get("XDG_CONFIG_HOME") or os.path.join(
         effective_env.get("HOME") or os.path.expanduser("~"), ".config")
+    return Path(base) / "systemd" / "user"
+
+
+def user_control_dir(env: Mapping[str, str] | None = None) -> Path:
+    """`systemd/user.control` beside the user unit directory, where
+    `systemctl --user set-property` keeps its drop-ins."""
+    return unit_dir(env).parent / "user.control"
+
+
+def user_data_unit_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The user unit directory of the data folder: `$XDG_DATA_HOME/systemd/user`, else
+    `~/.local/share/systemd/user`."""
+    effective_env = os.environ if env is None else env
+    base = effective_env.get("XDG_DATA_HOME") or os.path.join(
+        effective_env.get("HOME") or os.path.expanduser("~"), ".local", "share")
     return Path(base) / "systemd" / "user"
 
 
@@ -727,14 +742,34 @@ class SystemdBackend:
     #: The fence's runner when a call passes none: the real supervisor.
     runner = None
 
-    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None):
+    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None,
+                 control_dir: Path | None = None, data_dir: Path | None = None):
         self._root = None if root is None else Path(root)
         self._env_d_dir = None if env_d_dir is None else Path(env_d_dir)
+        self._control_dir = None if control_dir is None else Path(control_dir)
+        self._data_dir = None if data_dir is None else Path(data_dir)
 
     @property
     def root(self) -> Path:
         """The unit directory, read from the environment at each call unless fixed."""
         return self._root if self._root is not None else unit_dir()
+
+    def person_dirs(self) -> tuple[Path, ...]:
+        """The person's own folders whose `NAME.service.d` and `NAME.socket.d` drop-ins a
+        whole put-back removes: the unit directory, `systemd/user.control` beside it
+        (where `systemctl --user set-property` writes), and `systemd/user` in the data
+        folder (`$XDG_DATA_HOME`, else `~/.local/share`). A backend with a fixed root
+        has only the folders it was given."""
+        if self._root is not None:
+            dirs = [self._root, self._control_dir, self._data_dir]
+        else:
+            dirs = [unit_dir(), self._control_dir or user_control_dir(),
+                    self._data_dir or user_data_unit_dir()]
+        out: list[Path] = []
+        for found in dirs:
+            if found is not None and found not in out:
+                out.append(found)
+        return tuple(out)
 
     def path_source(self) -> PathSource | None:
         """The person's environment.d source for PATH, read at each call."""
@@ -1482,16 +1517,120 @@ class SystemdBackend:
                     break
         return Program(ref, self.name, past_gate(argv, recorded))
 
-    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+    def differs(self, written: Written, fence: Fence) -> Difference:
+        """What differs between the recorded unit and its files now; see `_differs`."""
+        return self._differs(written, fence)
+
+    def _differs(self, written: Written, fence: Fence) -> Difference:
+        """Each recorded file (the service, a timer's `.timer`, a daemon's sockets) whose
+        bytes are not the recorded text, and each `*.conf` drop-in in a folder named for
+        one of them exactly (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of
+        `person_dirs`, unless it carries one of Moxi's marks. One `show` of the units
+        gives `NeedDaemonReload` and the `DropInPaths` the manager has loaded: each one
+        outside those folders that sets `ExecStart=` is `left`, and each other one
+        `beside`. A file it can't read is the `problem`."""
+        def no(problem: str, left=()) -> Difference:
+            return Difference(written.module, written.name, self.name, left=tuple(left),
+                              problem=problem)
+
+        recorded = [(path, text) for path, text in written.files
+                    if path.suffix in _SUFFIXES]
+        if not any(path.suffix == ".service" for path, _ in recorded):
+            return no("the write record has no systemd service file")
+        names = [path.name for path, _ in recorded]
+        ran = fence.run("show", "--property=Id,LoadState,DropInPaths,NeedDaemonReload",
+                        *names)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, names)
+        files: list[DiffFile] = []
+        problems: list[str] = []
+        for path, text in recorded:
+            try:
+                now = path.read_bytes()
+            except FileNotFoundError:
+                files.append(DiffFile(path, None, _lines(text)))
+                continue
+            except OSError as exc:
+                problems.append(f"could not read {path}: {exc}")
+                continue
+            if now != text.encode("utf-8"):
+                files.append(DiffFile(path, _lines(now.decode("utf-8", "replace")),
+                                      _lines(text)))
+        own = self.person_dirs()
+        for place in own:
+            for unit in names:
+                dropin_dir = place / f"{unit}.d"
+                try:
+                    entries = sorted(os.listdir(dropin_dir))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    problems.append(f"could not list {dropin_dir}: {exc}")
+                    continue
+                for entry in entries:
+                    if not entry.endswith(".conf"):
+                        continue
+                    dropin = dropin_dir / entry
+                    try:
+                        data = dropin.read_bytes()
+                    except OSError as exc:
+                        problems.append(f"could not read the drop-in {dropin}: {exc}")
+                        continue
+                    text = data.decode("utf-8", "replace")
+                    if _moxi_marked(text):
+                        continue
+                    files.append(DiffFile(dropin, _lines(text), None))
+        left: list[Path] = []
+        beside: list[Path] = []
+        for unit in names:
+            for value in _one(shown.get(unit, {}), "DropInPaths").split():
+                dropin = Path(value)
+                if dropin.parent.name == f"{unit}.d" and dropin.parent.parent in own:
+                    continue
+                if dropin in left or dropin in beside:
+                    continue
+                try:
+                    text = dropin.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    left.append(dropin)
+                    problems.append(f"could not read the drop-in {dropin}, which may "
+                                    f"still set the program: {exc}")
+                    continue
+                if any(line.lstrip().startswith("ExecStart=")
+                       for line in text.splitlines()):
+                    left.append(dropin)
+                else:
+                    beside.append(dropin)
+        reload = any(_one(shown.get(unit, {}), "NeedDaemonReload") == "yes"
+                     for unit in names)
+        return Difference(written.module, written.name, self.name, tuple(files),
+                          tuple(left), tuple(beside), reload=reload,
+                          problem="; ".join(problems) or None)
+
+    def put_back(self, written: Written, keep: Path, fence: Fence, *,
+                 whole: bool = False) -> PutBack:
         """Restore the recorded service and sockets and remove effective ``ExecStart``
         overrides. A drop-in it can't read, or a service, socket or drop-in that is not
-        UTF-8 text, is left, named, and the result is not ok."""
+        UTF-8 text, is left, named, and the result is not ok.
+
+        With ``whole``, what `differs` names is put back and nothing else: each file it
+        names is copied first, then each recorded file is written as recorded and each
+        drop-in it names is removed whole, then one `daemon-reload`, also when only
+        `reload` was set. Nothing differing changes nothing; a reading with a problem
+        changes nothing either.
+
+        Either way, a drop-in folder that a deleted drop-in leaves empty is removed with it
+        (`_remove_empty_dropin_dirs`)."""
         from ._fence import FenceError
         from ._written import copy_before, restore
 
-        def back(copies=(), restored=(), left=(), problem=None) -> PutBack:
+        def back(copies=(), restored=(), left=(), problem=None, copied=()) -> PutBack:
             return PutBack(written.module, written.name, self.name, tuple(copies),
-                           tuple(restored), tuple(left), problem)
+                           tuple(restored), tuple(left), problem, tuple(copied))
+
+        if whole:
+            return self._put_back_whole(written, keep, fence, back)
 
         saved = next(((path, text) for path, text in written.files
                       if path.suffix == ".service"), None)
@@ -1538,11 +1677,14 @@ class SystemdBackend:
                           and not line.strip().startswith("[") for line in lines)
             restores.append((path, "\n".join(lines).rstrip() + "\n" if setting else None))
         copies, problem = copy_before(tuple((path, None) for path, _ in restores), keep)
+        copied = tuple(zip((path for path, _ in restores), copies))
         if problem is not None:
-            return back(copies, (), left, "; ".join([problem, *problems]))
+            return back(copies, (), left, "; ".join([problem, *problems]), copied)
         changed, unreached, problem = restore(
             [(path, None if text is None else text.encode("utf-8"))
              for path, text in restores], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [path for path, text in restores if text is None and path in changed], [service])
         left += unreached
         if problem is not None:
             problems.insert(0, problem)
@@ -1554,7 +1696,57 @@ class SystemdBackend:
             else:
                 if not ran.ok:
                     problems.insert(0, ran.failure())
-        return back(copies, changed, left, "; ".join(problems) or None)
+        return back(copies, changed, left, "; ".join(problems) or None, copied)
+
+    def _put_back_whole(self, written: Written, keep: Path, fence: Fence, back) -> PutBack:
+        from ._fence import FenceError
+        from ._written import copy_before, restore
+
+        diff = self._differs(written, fence)
+        if diff.problem is not None:
+            return back(left=diff.left, problem=diff.problem)
+        if not diff.changed:
+            return back(left=diff.left)
+        sources = [item.path for item in diff.files if item.now is not None]
+        copies, problem = copy_before(tuple((path, None) for path in sources), keep)
+        copied = tuple(zip(sources, copies))
+        if problem is not None:
+            return back(copies, (), diff.left, problem, copied)
+        changed, unreached, problem = restore(
+            [(item.path, None if item.recorded is None
+              else _recorded_text(written, item.path).encode("utf-8"))
+             for item in diff.files], mode=0o644)
+        self._remove_empty_dropin_dirs(
+            [item.path for item in diff.files if item.recorded is None
+             and item.path in changed],
+            [path.name for path, _ in written.files if path.suffix in _SUFFIXES])
+        left = [*diff.left, *unreached]
+        problems = [problem] if problem is not None else []
+        if changed or diff.reload:
+            try:
+                ran = fence.run("daemon-reload")
+            except FenceError as exc:
+                problems.insert(0, f"daemon-reload: {exc}")
+            else:
+                if not ran.ok:
+                    problems.insert(0, ran.failure())
+        return back(copies, changed, left, "; ".join(problems) or None, copied)
+
+    def _remove_empty_dropin_dirs(self, deleted: Sequence[Path],
+                                  names: Sequence[str]) -> None:
+        """After a put-back deleted the drop-ins `deleted`: remove each one's folder when
+        it is empty and is the drop-in folder of one of the units `names`
+        (`NAME.service.d`, `NAME.socket.d`, `NAME.timer.d`) in one of `person_dirs`. A
+        folder that isn't empty, or can't be removed, is left, and is no failure."""
+        own = self.person_dirs()
+        dropin_dir_names = {f"{name}.d" for name in names}
+        for dropin_dir in dict.fromkeys(path.parent for path in deleted):
+            if dropin_dir.name not in dropin_dir_names or dropin_dir.parent not in own:
+                continue
+            try:
+                os.rmdir(dropin_dir)
+            except OSError:
+                pass
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)
@@ -2268,6 +2460,19 @@ def _differs(path: Path, text: str) -> str:
     except FileNotFoundError:
         return "new"
     return "same" if old == text.encode("utf-8") else "changed"
+
+
+def _lines(text: str) -> tuple[str, ...]:
+    return tuple(text.splitlines())
+
+
+def _recorded_text(written: Written, path: Path) -> str:
+    return next(text for saved, text in written.files if saved == path)
+
+
+def _moxi_marked(text: str) -> bool:
+    """Whether a drop-in carries one of Moxi's marks: a unit's, a wrap's or a hold's."""
+    return any(line.startswith((MARK, WRAP_MARK, HOLD_MARK)) for line in text.splitlines())
 
 
 def _text(lines: list[str]) -> str:

@@ -22,11 +22,6 @@ default_agent_model = moxi_turns.opencode.default_agent_model
 #: Status lines the session file keeps, newest last.
 STATUS_KEEP = 20
 
-#: What one read of the session file found: no session, a session id, or a file that
-#: exists but could not be read as one. Only `NONE` is evidence that a session the
-#: launch then creates is new.
-NONE, RECORDED, UNREADABLE = "none", "recorded", "unreadable"
-
 
 def read_record(path: Path) -> dict:
     """The record at `path`, or an empty one when it is missing or unreadable."""
@@ -42,29 +37,6 @@ def write_record(path: Path, record: dict) -> None:
     path = Path(path)
     moxi_files.private_dir(path.parent)
     moxi_files.atomic_write(path, json.dumps(record), mode=0o600)
-
-
-def read_outcome(path: Path) -> tuple:
-    """(NONE | RECORDED | UNREADABLE, the session id or None). `read_record` folds an
-    unreadable file into an empty one; this read keeps them apart."""
-    try:
-        text = Path(path).read_text()
-    except FileNotFoundError:
-        return NONE, None
-    except OSError:
-        return UNREADABLE, None
-    try:
-        record = json.loads(text)
-    except ValueError:
-        return UNREADABLE, None
-    if not isinstance(record, dict):
-        return UNREADABLE, None
-    session_id = record.get("session_id")
-    if session_id is None or session_id == "":
-        return NONE, None
-    if not isinstance(session_id, str):
-        return UNREADABLE, None
-    return RECORDED, session_id
 
 
 def update_record(path: Path, **fields) -> dict:
@@ -91,13 +63,9 @@ def add_status(path: Path, text: str) -> None:
 
 
 __all__ = [
-    "NONE",
-    "RECORDED",
     "STATUS_KEEP",
-    "UNREADABLE",
     "add_status",
     "default_agent_model",
-    "read_outcome",
     "read_record",
     "status_lines",
     "update_record",

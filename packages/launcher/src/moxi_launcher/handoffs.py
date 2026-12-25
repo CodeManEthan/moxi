@@ -703,9 +703,9 @@ def write_stop_stub(conn, row: LaunchRow, stop_end: Mapping[str, object]
              f"The queue ended this run after its queue stop because it made no hand-in "
              f"progress{idle_words}{grace_words}. The run wrote no hand-off of its own.",
              f"Folder: {work_dir}"]
-    found = tick.git_at(work_dir) if work_dir else {}
-    if found:
-        lines.append(f"HEAD: {found['head']} on {found['branch']}")
+    found = tick.where(work_dir) if work_dir else tick.Where()
+    if found.record():
+        lines.append(f"HEAD: {found.head} on {found.branch}")
         left = tick.uncommitted(work_dir)
         if left is None:
             lines.append("Tree: unread (git could not list it)")
@@ -713,8 +713,10 @@ def write_stop_stub(conn, row: LaunchRow, stop_end: Mapping[str, object]
             lines.append("Tree: clean")
         else:
             lines.append(f"Tree: not clean, {left[0]} uncommitted paths")
+    elif not work_dir:
+        lines.append("HEAD: unread (the run names no folder)")
     else:
-        lines.append("HEAD: unread (the folder is outside git, or git could not read it)")
+        lines.append(f"HEAD: unread ({found.why()})")
     text = "\n".join(lines) + "\n"
     if held is not None and held.strip():
         kept = held if held.endswith("\n") else held + "\n"
