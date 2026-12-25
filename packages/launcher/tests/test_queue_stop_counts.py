@@ -397,7 +397,9 @@ def test_a_work_tree_read_that_fails_or_outlasts_is_no_progress_by_itself(
     settle()
     monkeypatch.setattr(proc, "run", real_run)
     settled = find("j").runs[0]
-    assert settled["progress"] is committed
+    # A tree git gave no answer for is not known, unless the HEAD tree shows progress.
+    assert settled["progress"] is (True if committed else
+                                   None if failure == "outlasts" else False)
     assert "end_work_tree" not in settled
     assert waits and all(0 < wait <= tick.TREE_WAIT_S for wait in waits)
 
@@ -454,7 +456,7 @@ def test_a_tree_read_that_fails_or_outlasts_its_bound_spends(
     monkeypatch.setattr(proc, "run", real_run)
     job = find("j")
     settled = job.runs[0]
-    assert settled["progress"] is False
+    assert settled["progress"] is (None if failure == "outlasts" else False)
     assert not set(settled) & {"start_tree", "end_tree"}
     assert tick._context_handoffs(job.runs) == 1
     assert waits and set(waits) == {tick.TREE_WAIT_S} and tick.TREE_WAIT_S == 2.0

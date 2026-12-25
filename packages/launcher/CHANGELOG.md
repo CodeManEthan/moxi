@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
+  paths; one second try, 40 seconds in all). What git gives no answer for is not known:
+  the run records it as `git_unread`, a job whose branch git didn't read settles by its
+  hand-off, no commit count is told from commits git didn't list, and a build job's
+  `progress` is null for a tree git didn't give. A branch git read as another one is
+  still off-branch, and a folder git can't read fails with git's own words.
 - The launcher's git calls (the trust root and the shared git folder, a fork base's
   folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
   tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
