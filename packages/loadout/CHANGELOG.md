@@ -2,13 +2,6 @@
 
 ## Unreleased
 
-## 0.1.7 (2026-12-24)
-
-- The push asks each push address of its remote which branches and tags it has, and scans
-  every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
-  question may ask you to sign in a second time. An address that doesn't answer within 90 s
-  fails the push, with git's reason and the command that shows what git says. It needs
-  repo's interface 4.
 - Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
   deny written before it. loadout now places its rules so that the stricter of two rules
   for one command holds, yours or another item's; your own entries keep their order. Rules
@@ -25,6 +18,14 @@
   item that lists it changes. Of two items that decide one command differently, the
   stricter rule is written and the other item reads `blocked`; before, the item listed
   first won.
+
+## 0.1.7 (2026-12-24)
+
+- The push asks each push address of its remote which branches and tags it has, and scans
+  every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
+  question may ask you to sign in a second time. An address that doesn't answer within 90 s
+  fails the push, with git's reason and the command that shows what git says. It needs
+  repo's interface 4.
 - The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
   and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
   a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
