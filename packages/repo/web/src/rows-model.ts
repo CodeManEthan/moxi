@@ -1,14 +1,24 @@
-// The `Repos` list from `/api/repos`: one `<moxi-ui-row>` per repo, with the words of its
-// lines and its acts, and the projects with no hooks after them. No DOM, so the Node tests
-// read it.
+// The `Repos` table from `/api/repos`: one `<moxi-ui-row layout="table">` per repo, with
+// the words of its cells, its problem line and its acts, the projects with no hooks after
+// them, and the page header's summary. No DOM, so the Node tests read it.
 
 import type { Times } from "/m/ui/client.js";
 
 import type { PieceRow, RepoRow, Repos, SpecRow, Unindexed } from "./feed.ts";
-import { type Item, itemOrder, leadOrder, repoItems, stopsEvery, type Weight } from "./items-model.ts";
+import { type Item, itemOrder, leadOrder, repoItems, stopsEvery, type Verdict, type Weight } from "./items-model.ts";
 import {
-  byGitOrder, canRefuse, eventWords, pieceName, recordSeconds, refuseWord, repoName, whenWord,
+  byGitOrder, canRefuse, counted, eventWords, pieceName, recordSeconds, refuseWord, repoName, whenWord,
 } from "./words.ts";
+
+/** A plain mark's state, as `<moxi-ui-mark plain>` draws it. */
+export type Mark = "done" | "failed" | "off" | "yours";
+
+/** A row's State cell: its mark and its words, which are heavy for a need. */
+export interface StateView {
+  mark: Mark;
+  words: string;
+  need: boolean;
+}
 
 /** One repo's row. */
 export interface RowView {
@@ -19,14 +29,16 @@ export interface RowView {
   /** The project with no hooks the row stands for, when it stands for one. */
   unindexed: Unindexed | null;
   name: string;
-  /** Line one's `where`: the pieces in run order. */
+  /** The Pieces cell: the pieces in run order. */
   where: string;
-  /** Line one's fact at the right, or null. */
+  /** The short words of the row's state, or null; heavy for a need. */
   fact: string | null;
   factHeavy: boolean;
-  /** Line two, the first piece of news, or null. */
-  lead: string | null;
-  /** Line three, the rest of the news joined ` · `, or null. */
+  /** The State cell. */
+  state: StateView;
+  /** The Latest cell: the news of no need, joined ` · `, or null. */
+  latest: string | null;
+  /** The problem line under the row: the news of a need, joined ` · `, or null. */
   note: string | null;
   /** The row has `Open`. */
   open: boolean;
@@ -43,10 +55,12 @@ export interface RowView {
   items: Item[];
 }
 
-/** The dim line after the rows: `No hooks: <keys>`, each project with its `Add`. */
+/** The `No hooks` group after the rows: a row per project with no hooks, each with its
+ * `Add`. */
 export interface NoHooks {
-  text: string;
-  projects: Unindexed[];
+  /** The group's heading row: `No hooks`. */
+  label: string;
+  rows: RowView[];
 }
 
 export interface ReposView {
@@ -54,6 +68,29 @@ export interface ReposView {
   /** Null without projects, with none to name, or when each is a row of its own. */
   noHooks: NoHooks | null;
 }
+
+/** The heading of the group of projects with no hooks. */
+export const NO_HOOKS = "No hooks";
+/** Past this many projects with no hooks, the rest fold behind `Show`. */
+export const NO_HOOKS_PAST = 5;
+
+/** One column of the `Repos` table: its label, and when it goes in a box narrower than
+ * 960 px (1 first, then 2; null never). The chevron's column is the row's own. */
+export interface Column {
+  key: "repo" | "pieces" | "state" | "latest" | "act";
+  label: string;
+  drops: number | null;
+}
+
+/** The `Repos` table's columns, in order: the repo's name, its pieces, its state, its news,
+ * and the closed row's one act. */
+export const COLUMNS: readonly Column[] = [
+  { key: "repo", label: "Repo", drops: null },
+  { key: "pieces", label: "Pieces", drops: 2 },
+  { key: "state", label: "State", drops: null },
+  { key: "latest", label: "Latest", drops: 1 },
+  { key: "act", label: "", drops: null },
+];
 
 /** A repo's pieces in run order: events in git's order (a piece with no event after them),
  * then `order`, then id. */
@@ -114,9 +151,9 @@ export function needWords(item: Item): string | null {
   }
 }
 
-/** Line one's fact: heavy, the short words of the need its row leads with; else, at normal weight, `the folder is
- * gone`, `can't be read`, `no hooks` (in the list with no piece) or `not in the list` (a
- * project's repo with pieces that isn't). */
+/** The row's fact: heavy, the short words of the need its row leads with; else, at normal
+ * weight, `the folder is gone`, `can't be read`, `no hooks` (in the list with no piece) or
+ * `not in the list` (a project's repo with pieces that isn't). */
 export function factOf(repo: RepoRow, items: readonly Item[]): { fact: string | null; heavy: boolean } {
   for (const item of [...items].sort(leadOrder)) {
     if (item.weight !== "need") continue;
@@ -128,6 +165,17 @@ export function factOf(repo: RepoRow, items: readonly Item[]): { fact: string | 
   if (repo.indexed && repo.pieces.length === 0) return { fact: "no hooks", heavy: false };
   if (!repo.indexed && repo.pieces.length > 0) return { fact: "not in the list", heavy: false };
   return { fact: null, heavy: false };
+}
+
+/** The State cell: a need's short words by the `yours` mark, heavy; `can't be read` by the
+ * failed mark; the folder gone, no hooks and not in the list by the off mark; with nothing
+ * to say, `in place` by the done mark while a piece is on, else `off` by the off mark. */
+export function stateOf(fact: string | null, heavy: boolean, pieces: readonly Pick<PieceRow, "enabled">[]): StateView {
+  if (fact !== null && heavy) return { mark: "yours", words: fact, need: true };
+  if (fact === "can't be read") return { mark: "failed", words: fact, need: false };
+  if (fact !== null) return { mark: "off", words: fact, need: false };
+  if (pieces.some((piece) => piece.enabled)) return { mark: "done", words: "in place", need: false };
+  return { mark: "off", words: "off", need: false };
 }
 
 /** When the committer last pushed one of the spec's branches; null when no push time is
@@ -156,11 +204,17 @@ export function specNews(spec: SpecRow, today: string | null, times: Times,
   return head + (upToDate ? `${commit}, pushed` : last);
 }
 
+/** One piece of a row's news: its words, and whether it is the news of a need. */
+export interface News {
+  text: string;
+  need: boolean;
+}
+
 /** The row's news, led by its heaviest: each open `piece` record's break, and each spec's
  * line, ordered as their items are (`leadOrder`, a break that stops every act first); a spec's line with no item comes after
- * them, newest commit first. */
-export function newsOf(repo: RepoRow, names: Map<string, string>, today: string | null, times: Times,
-                       items: readonly Item[] = []): string[] {
+ * them, newest commit first. A break no item weighs is the news of a need. */
+export function weighedNews(repo: RepoRow, names: Map<string, string>, today: string | null, times: Times,
+                            items: readonly Item[] = []): News[] {
   const news: { text: string; weight: Weight | null; time: number | null; stops: boolean }[] = [];
   const heaviest = (of: (item: Item) => boolean): Item | undefined => [...items].filter(of).sort(leadOrder)[0];
   for (const record of repo.records) {
@@ -182,19 +236,29 @@ export function newsOf(repo: RepoRow, names: Map<string, string>, today: string 
   return news
     .sort((a, b) => weighed(a) - weighed(b)
       || leadOrder({ weight: "need", time: a.time, stops: a.stops }, { weight: "need", time: b.time, stops: b.stops }))
-    .map((one) => one.text);
+    .map((one) => ({ text: one.text, need: one.weight === "need" }));
 }
+
+/** The row's news as `weighedNews` orders it, its words alone. */
+export function newsOf(repo: RepoRow, names: Map<string, string>, today: string | null, times: Times,
+                       items: readonly Item[] = []): string[] {
+  return weighedNews(repo, names, today, times, items).map((one) => one.text);
+}
+
+/** `parts` joined ` · `, or null for none. */
+const joined = (parts: readonly string[]): string | null => (parts.length === 0 ? null : parts.join(" · "));
 
 /** One repo's row. */
 export function repoRow(repo: RepoRow, { home = null, today = null, times }:
   { home?: string | null; today?: string | null; times: Times }): RowView {
   const items = repoItems(repo, { home, today, times }).sort(itemOrder);
   const { fact, heavy } = factOf(repo, items);
-  const news = newsOf(repo, shownNames(repo.pieces), today, times, items);
+  const news = weighedNews(repo, shownNames(repo.pieces), today, times, items);
   const gone = repo.problems.some((problem) => problem.code === "gone");
   return {
     key: repo.root, repo, unindexed: null, name: repoName(repo, home), where: whereLine(repo), fact, factHeavy: heavy,
-    lead: news[0] ?? null, note: news.length > 1 ? news.slice(1).join(" · ") : null, open: true,
+    state: stateOf(fact, heavy, repo.pieces), latest: joined(news.filter((one) => !one.need).map((one) => one.text)),
+    note: joined(news.filter((one) => one.need).map((one) => one.text)), open: true,
     refresh: items.some((item) => item.fix?.refresh === true), add: fact === "not in the list",
     addPiece: fact === "no hooks", gone, items,
   };
@@ -203,8 +267,8 @@ export function repoRow(repo: RepoRow, { home = null, today = null, times }:
 /** A project's repo with no hooks, drawn as a row of its own. */
 export function unindexedRow(project: Unindexed): RowView {
   return { key: project.root, repo: null, unindexed: project, name: project.project, where: "", fact: "no hooks",
-           factHeavy: false, lead: null, note: null, open: false, refresh: false, add: true, addPiece: false, gone: false,
-           items: [] };
+           factHeavy: false, state: stateOf("no hooks", false, []), latest: null, note: null, open: false,
+           refresh: false, add: true, addPiece: false, gone: false, items: [] };
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -222,9 +286,9 @@ export function rowOrder(a: RowView, b: RowView): number {
   return folder(a) - folder(b) || compare(a.name, b.name);
 }
 
-/** The `Repos` list: a row per listed repo in `rowOrder`, then the projects with no hooks.
- * With no repo in the list, each of those is a row reading `no hooks`; else one dim line
- * names them. Without projects there is neither. */
+/** The `Repos` table: a row per listed repo in `rowOrder`, then the projects with no hooks,
+ * A to Z, each a row reading `no hooks`: in the rows themselves with no repo in the list,
+ * else in the `No hooks` group after them. Without projects there is neither. */
 export function reposView(value: Pick<Repos, "repos" | "today" | "unindexed">,
                           { home = null, times }: { home?: string | null; times: Times }): ReposView {
   const rows = value.repos.map((repo) => repoRow(repo, { home, today: value.today, times }));
@@ -235,12 +299,31 @@ export function reposView(value: Pick<Repos, "repos" | "today" | "unindexed">,
   }
   rows.sort(rowOrder);
   if (projects.length === 0) return { rows, noHooks: null };
-  return { rows, noHooks: { text: `No hooks: ${projects.map((p) => p.project).join(", ")}`, projects } };
+  return { rows, noHooks: { label: NO_HOOKS, rows: projects.map(unindexedRow) } };
 }
 
-/** The `Add` buttons of the `No hooks:` line, each opening `Add a repo` with that project's
- * root filled: `Add` for one project, `Add <key>` for each of several. */
-export function noHooksActs(noHooks: NoHooks): { label: string; project: Unindexed }[] {
-  const one = noHooks.projects.length === 1;
-  return noHooks.projects.map((project) => ({ label: one ? "Add" : `Add ${project.project}`, project }));
+/** The `No hooks` group's rows as drawn: past `NO_HOOKS_PAST`, the first five while the rest
+ * are folded (`all` unset), and the last line, `<n> more` with `Show` or `Hide`; with five
+ * or fewer, every row and no line. */
+export function noHooksShown(noHooks: Pick<NoHooks, "rows">, { all }: { all: boolean }): { rows: RowView[]; more: string | null } {
+  const rows = noHooks.rows;
+  if (rows.length <= NO_HOOKS_PAST) return { rows: [...rows], more: null };
+  return { rows: all ? [...rows] : rows.slice(0, NO_HOOKS_PAST), more: `${rows.length - NO_HOOKS_PAST} more` };
 }
+
+/** The page header's summary line: with no item, the verdict's words, by the done mark when
+ * every repo runs its hooks; with something to say, how many repos are in the list and how
+ * many pieces they hold. The page puts the time of the read at its end. */
+export function headerOf(verdictOf: Pick<Verdict, "head" | "rest" | "needs" | "warnings">,
+                         repos: readonly Pick<RepoRow, "indexed" | "pieces">[]): { done: boolean; text: string } {
+  if (verdictOf.needs + verdictOf.warnings === 0) {
+    return { done: verdictOf.head === EVERY_REPO,
+             text: verdictOf.rest === null ? verdictOf.head : `${verdictOf.head} · ${verdictOf.rest}` };
+  }
+  const listed = repos.filter((repo) => repo.indexed);
+  const pieces = listed.reduce((sum, repo) => sum + repo.pieces.length, 0);
+  return { done: false, text: `${counted(listed.length, "repo")} · ${counted(pieces, "piece")}` };
+}
+
+/** The verdict's head when nothing needs the user and a repo is in place. */
+export const EVERY_REPO = "Every repo runs its hooks.";

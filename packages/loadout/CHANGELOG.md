@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
+  and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
+  a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
+  heading row per module and per project. A row's chevron or line opens the item in the
+  pane and stands open while the pane reads it; `j`, `k`, Enter and Escape move, open and
+  close as before, and the focus goes back to the row. A read that fails after one that
+  didn't is a failure notice over the last shelf, dim and with no act.
 - The push takes its commits from repo's `outgoing`, and says how far it is on a long
   one. It loads repo's interface 4.
 - Helper processes start with `-P`, so they run the same from every folder.
