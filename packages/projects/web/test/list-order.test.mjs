@@ -5,7 +5,7 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 
 import { readReport } from "../src/facts.ts";
 import {
-  byKey, EARLIER_DAYS, HOLD_MS, keepOpenPlace, listView, LONG_PAST, ordered, orderHeld, projectRow,
+  byKey, EARLIER_DAYS, headerOf, HOLD_MS, keepOpenPlace, listView, LONG_PAST, ordered, orderHeld, projectRow,
   projectsWord,
 } from "../src/list-model.ts";
 
@@ -168,6 +168,10 @@ test("past twelve: the find field, the kind filter and the fold", () => {
   assert.deepEqual(keys(got.earlier).slice(10, 13), ["p20", "p21", "p22"], "then the never-used by key");
   assert.equal(got.earlierLine, "30 projects not used since Oct 6");
   assert.equal(got.order.length, 40);
+  const summary = headerOf(FORTY, got, { home: HOME, reports: [forty()], open: null, now: NOW, times: UTC });
+  assert.deepEqual(summary, {
+    countN: 40, countWord: "projects", count: "40 projects", missing: 0, attention: 0, earlier: 30,
+  });
 });
 
 test("the fold at thirteen projects, and none at twelve", () => {

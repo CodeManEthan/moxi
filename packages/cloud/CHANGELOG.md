@@ -6,8 +6,7 @@
   it. The folder decides the repository, not a `GIT_DIR` in the environment; settings given
   in `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` still reach git.
 - The notes watcher holds a changed file as `credentials/unscanned` whenever git doesn't
-  give its text. Before, a file git failed on was scanned as an empty one and could be
-  pushed unscanned.
+  give its text.
 - A git that gives no answer, or that refuses a folder, no longer reads as "no". `moxi
   cloud start`, the script, setup and the doctor say what git said, or that it took too
   long, where they said that a folder is in no work tree or has no remote. `start` refuses

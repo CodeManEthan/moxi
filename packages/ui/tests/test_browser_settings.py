@@ -1,5 +1,8 @@
-"""The Settings page in a browser: the list of modules and one module's settings at a
-time, each type's control, a changed key's default and Reset, More, the foot, the
+"""The Settings page in a browser: its header (the title, the modules and the settings
+changed counted) and the find field; the list of modules in its two groups with their
+counts, and one module's settings at a time in one box, a changed row's edge, the Save
+line held at the window's foot over a long module, and no text cut at any width; each
+type's control, a changed key's default and Reset, More, the foot, the
 addresses the page writes for itself, a section that can't be read, a key the shell was
 started with locked, copying a key, the page kept across the shell's redraw; changes held
 until Save, each type's edit saved to the file, a refusal beside its row, ui's theme keys
@@ -11,8 +14,8 @@ More's words, a sentence for a key another page edits, a change that can hurt co
 gone back from; a value changed behind the page, and a change held while the shell sends the
 modules again; ui's Phone group on a gateway-mode shell, with its phones, Activity, a revoke,
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
-section on the Modules page; the small install; each width and theme, with no heading
-and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
+section on the Modules page; the small install; each width and theme, with the page's one
+title and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; a module's install choices, first in its pane, answered there (an
 answer that can hurt asked first, as Save asks), with the shell's line counting those left
 and never moving Home, or a page opened from the shell while it is counted, as it comes,
@@ -34,7 +37,7 @@ import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_ui.testing import LANDING_PATH, WAIT_MS
-from moxi_ui.testing.browser import copied, ready_copying
+from moxi_ui.testing.browser import check_clipped, copied, ready_copying
 from moxi_ui.testing.phone import ORIGIN, PhoneBridge, gateway_shell, pair_page
 from moxi_ui.testing.times import no_raw_times
 from playwright.sync_api import expect
@@ -77,6 +80,11 @@ def _field(form, name):
 
 def _list(view):
     return view.locator("[data-part=list] a[data-list]")
+
+
+def _all_changed(count: int) -> re.Pattern:
+    """The list's foot: All changed and its count."""
+    return re.compile(rf"^All changed\s*{count}$")
 
 
 def _save_line(view):
@@ -162,8 +170,9 @@ def test_each_type_is_drawn_with_its_own_control(ui_page):
         ["An int read when the page server starts.", "Applies at the next start."])
     expect(view.locator("[data-part=more]")).to_have_count(0)
     expect(view.locator("[data-line=default]")).to_have_count(0)
+    # The pane's head names the file; the foot links the module's own page.
+    expect(view.locator("[data-part=pane-head] [data-line=file]")).to_have_text(_kept_in("fixture", "config.toml"))
     foot = view.locator("[data-part=foot]")
-    expect(foot.locator("[data-line=file]")).to_have_text(_kept_in("fixture", "config.toml"))
     expect(foot.get_by_role("link", name="Fixture")).to_have_attribute("href", "/m/fixture/")
 
 
@@ -176,7 +185,7 @@ def test_a_changed_key_shows_its_default_and_the_list_counts_it(ui_shells, ui_co
     expect(view.locator("input[data-control=limit]")).to_have_value("12")
     expect(limit.locator("[data-line=default]")).to_have_text(re.compile(r"^default 10\s*·\s*Reset$"))
     expect(_list(view).and_(page.locator("[data-list=fixture]"))).to_have_text(re.compile(r"^fixture\s*1$"))
-    expect(view.locator("[data-part=list] [data-line=changed]")).to_have_text("1 changed")
+    expect(view.locator("[data-part=list] [data-line=changed]")).to_have_text(_all_changed(1))
 
 
 def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_shell, ui_page):
@@ -218,7 +227,7 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
     expect(_row(view, "skills.form")).to_have_count(0)
     expect(_row(view, "memory_cap.checks")).to_have_count(0)
-    expect(pane.locator("[data-part=foot] [data-line=file]")).to_have_text(
+    expect(pane.locator("[data-part=pane-head] [data-line=file]")).to_have_text(
         _kept_in("moxi", "config.toml"))
     expect(pane.locator("[data-part=foot] a")).to_have_count(0)
     # ui's foot names its Modules page.
@@ -264,7 +273,7 @@ def test_a_list_of_tables_is_drawn_as_a_table_wherever_it_is_drawn(ui_shells, ui
     # In the changed view.
     view = _settings(page, "settings")
     changed = view.locator("[data-part=list] [data-line=changed]")
-    expect(changed).to_have_text("1 changed", timeout=30_000)
+    expect(changed).to_have_text(_all_changed(1), timeout=30_000)
     changed.click()
     _side_by_side(_group(view, "moxi").locator(".set[data-key=harnesses]"))
     # Opened at More's address.
@@ -315,7 +324,7 @@ def test_a_section_whose_file_wont_parse_says_why_in_the_pane(ui_shell, ui_page)
         expect(said.locator("[data-line=fix]")).to_contain_text("Fix: correct the file's TOML syntax")
         expect(said.get_by_role("button", name="Copy")).to_be_visible()
         expect(view.locator("[data-part=list] [data-line=unreadable]")).to_have_text("can't be read")
-        expect(view.locator("[data-part=foot] [data-line=file]")).to_contain_text(os.path.join("fixture", "config.toml"))
+        expect(view.locator("[data-part=pane-head] [data-line=file]")).to_contain_text(os.path.join("fixture", "config.toml"))
         # No rows: nothing in it takes input.
         expect(view.locator(".set")).to_have_count(0)
     finally:
@@ -714,7 +723,7 @@ def test_the_changed_view_lists_each_changed_setting_by_module_and_resets_one_th
     _list(view).and_(page.locator("[data-list=fixture]")).click()
     changed = view.locator("[data-part=list] [data-line=changed]")
     # The core's zone and clock, set for the times on the page, count among them.
-    expect(changed).to_have_text("5 changed", timeout=30_000)
+    expect(changed).to_have_text(_all_changed(5), timeout=30_000)
     changed.click()
     expect(page).to_have_url(shell.url + "/m/ui/settings/changed")
     head = view.locator("[data-part=found-head]")
@@ -789,7 +798,7 @@ def test_the_settings_changed_from_the_defaults_are_counted_by_module_and_listed
     page = ui_contexts(shell).pages[0]
     view = _settings(page, "settings")
     changed = view.locator("[data-part=list] [data-line=changed]")
-    expect(changed).to_have_text("3 changed", timeout=30_000)
+    expect(changed).to_have_text(_all_changed(3), timeout=30_000)
     for module in ("moxi", "ui", "fixture"):
         expect(_list(view).and_(page.locator(f"[data-list={module}]"))).to_have_text(re.compile(rf"^{module}\s*1$"))
     changed.click()
@@ -1269,30 +1278,37 @@ def _right(locator) -> float:
     return box["x"] + box["width"]
 
 
+def _inner_right(locator) -> float:
+    """Where a box's content ends at the right: inside its padding and border."""
+    inset = locator.evaluate(
+        "el => parseFloat(getComputedStyle(el).paddingRight) + parseFloat(getComputedStyle(el).borderRightWidth)")
+    return _right(locator) - inset
+
+
 @pytest.mark.skipif(not _installed("launcher", "turns"), reason="the full install's panes")
 def test_a_control_sits_at_the_right_of_its_label_and_more_keeps_show_on_its_first_line(
         ui_shells, ui_contexts, fixture_site):
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
     page.set_viewport_size({"width": 1280, "height": 900})
-    # A text field sits on its label's line, out to the row's edge.
+    # A text field sits on its label's line, out to the edge of the row's content.
     view = _settings(page, "settings/launcher")
     fallback = _row(view, "relaunch.fallback")
     field = fallback.locator("input[data-control='relaunch.fallback']")
     assert _same_line(field, fallback.locator("[data-line=label]"))
-    assert _right(field) == pytest.approx(_right(fallback), abs=1)
+    assert _right(field) == pytest.approx(_inner_right(fallback), abs=1)
     # More's words wrap beside Show, which stays at the right of their first line.
     view = _settings(page, "settings/turns")
     more = view.locator("[data-part=more]")
     show = more.get_by_role("button", name="Show")
     assert _same_line(show, more.locator("b"))
-    assert _right(show) == pytest.approx(_right(more), abs=1)
+    assert _right(show) == pytest.approx(_inner_right(more), abs=1)
     # Look is its pick at the row's right with its caret inset inside the border.
     view = _settings(page, "settings/ui")
     look = _row(view, "theme.palette")
     pick = look.locator("select[data-control='theme.palette']")
     assert pick.evaluate("el => getComputedStyle(el).appearance") == "none"
-    assert _right(pick) == pytest.approx(_right(look), abs=1)
+    assert _right(pick) == pytest.approx(_inner_right(look), abs=1)
     expect(look.locator(".caret")).to_have_text("▾")
     assert _right(look.locator(".caret")) == pytest.approx(_right(pick) - 6, abs=2)
 
@@ -1344,15 +1360,16 @@ _COLOURS = """() => {
   const shown = (selector, what = "color") => root.querySelector(selector) ? colour(selector, what) : null;
   return {seen: [...seen], harm: colour(".set.dg [data-line=label]"), held: colour(".set.dg [data-line=held] .w"),
           switch: colour(".set.dg [role=switch][aria-checked=true]", "backgroundColor"),
-          save: shown("[data-part=save] .btn.acc", "backgroundColor"),
-          ask: shown("[data-part=save] [data-line=ask]"), act: shown("[data-part=save] .btn.wn"),
-          actBorder: shown("[data-part=save] .btn.wn", "borderColor"),
-          headings: root.querySelectorAll("h1, h2, h3, h4").length};
+          save: shown("[data-part=save] .moxi-primary", "backgroundColor"),
+          ask: shown("[data-part=save] [data-line=ask]"), act: shown("[data-part=save] .moxi-button.wn"),
+          actBorder: shown("[data-part=save] .moxi-button.wn", "borderColor"),
+          headings: [...root.querySelectorAll("h1, h2, h3, h4")].map((h) => h.tagName),
+          title: [...root.querySelectorAll("h1")].map((h) => h.textContent.trim())};
 }"""
 
 
 @pytest.mark.parametrize(("scheme", "palette"), [("light", "plain"), ("dark", "plain"), ("dark", "midnight-neon")])
-def test_at_each_width_and_theme_the_page_fits_has_no_heading_and_colours_only_save_and_harm(
+def test_at_each_width_and_theme_the_page_fits_has_its_one_title_and_colours_only_save_and_harm(
         scheme, palette, ui_shells, ui_contexts, ui_width_check, paged_site):
     shell = ui_shells(site=[paged_site])
     if palette != "plain":
@@ -1368,7 +1385,9 @@ def test_at_each_width_and_theme_the_page_fits_has_no_heading_and_colours_only_s
         page.set_viewport_size({"width": width, "height": 900})
         colours = page.evaluate(_COLOURS)
         tokens = page.evaluate(_TOKENS)
-        assert colours["headings"] == 0
+        # One h1, the page's name, before the pane's h2 and its sections' h3.
+        assert colours["headings"][0] == "H1" and colours["title"] == ["Settings"], colours["headings"]
+        assert set(colours["headings"][1:]) <= {"H2", "H3"}, colours["headings"]
         # Words only in the text tokens; the danger colour on the change that can hurt; the
         # accent behind Save alone.
         words = {tokens[name] for name in ("text", "text-dim", "text-faint", "danger", "on-accent")}
@@ -1530,8 +1549,9 @@ def test_a_modules_table_is_one_open_block_after_more_and_saves_its_rows(
     _hold_rows(shell, {"mode": "wild", "stray": 3})
     page = ui_times.context(shell).pages[0]
     view = _settings(page)
-    # After More, closed, and never behind it.
-    block = view.locator("[data-part=more] ~ [data-part=table]")
+    # A section of its own after the rows' box, whose foot is More: closed, and never behind it.
+    expect(view.locator("[data-part=rows] > [data-part=more]")).to_have_count(1)
+    block = view.locator("[data-part=rows] ~ [data-part=table]")
     expect(block).to_have_count(1)
     expect(view.locator("[data-part=more]")).not_to_have_attribute("data-open", "")
     expect(block.locator("[data-line=table-title]")).to_have_text(Table.TITLE)
@@ -2056,3 +2076,148 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
             phone_browser.close()
         bridge.stop()
         shell.stop()
+
+
+def _token(page, name: str) -> str:
+    """A --moxi-* colour token as the page computes it."""
+    return page.evaluate("""name => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(--moxi-${name})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }""", name)
+
+
+def test_the_header_names_the_page_and_counts_the_modules_and_the_settings_changed(
+        ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    assert shell.moxi("config", "set", "fixture", "limit", "12").returncode == 0
+    page = ui_contexts(shell).pages[0]
+    view = _settings(page)
+    header = view.locator(".moxi-header")
+    expect(header.get_by_role("heading", level=1)).to_have_text("Settings")
+    expect(view.get_by_role("heading", level=1)).to_have_count(1)
+    _all_read(view)
+    listed = _list(view).count()
+    summary = header.locator("[data-line=summary]")
+    expect(summary).to_have_text(
+        f"{listed} modules · 1 setting changed from their defaults · read and written through moxi config")
+    expect(summary.locator("b")).to_have_text([str(listed), "1"])
+    expect(summary.locator("code")).to_have_text("moxi config")
+    # The find field alone in the toolbar: 36 px tall, at most 560 px, with the find icon.
+    find = view.locator(".moxi-toolbar [data-part=find]")
+    expect(find.locator("moxi-ui-icon[name=find]")).to_have_count(1)
+    box = find.bounding_box()
+    assert box["height"] == pytest.approx(36, abs=0.5) and box["width"] <= 560.5, box
+    # 24 px between the header, the toolbar and the columns.
+    head, bar, cols = (view.locator(one).bounding_box() for one in (".moxi-header", ".moxi-toolbar", ".cols"))
+    assert bar["y"] - (head["y"] + head["height"]) == pytest.approx(24, abs=1), (head, bar)
+    assert cols["y"] - (bar["y"] + bar["height"]) == pytest.approx(24, abs=1), (bar, cols)
+
+
+def test_the_list_holds_core_and_shell_apart_from_the_modules_and_counts_the_changed(
+        ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    for args in (("fixture", "limit", "12"), ("fixture", "workers", "3")):
+        assert shell.moxi("config", "set", *args).returncode == 0
+    page = ui_contexts(shell).pages[0]
+    page.set_viewport_size({"width": 1280, "height": 900})
+    view = _settings(page)
+    listing = view.locator("[data-part=list]")
+    expect(listing.locator("[data-line=group]")).to_have_text(["Core and shell", "Modules"])
+    # The first group holds the core and ui, the second every other module.
+    first = listing.locator("[data-line=group]").first
+    assert first.evaluate("el => [el.nextElementSibling.dataset.list,"
+                          " el.nextElementSibling.nextElementSibling.dataset.list]") == ["moxi", "ui"]
+    fixture = _list(view).and_(page.locator("[data-list=fixture]"))
+    expect(fixture.locator(".moxi-chip.moxi-count")).to_have_text("2")
+    expect(listing.locator("[data-line=changed]")).to_have_text(_all_changed(2))
+    expect(listing.locator("[data-line=changed] .moxi-chip")).to_have_text("2")
+    # The list keeps 16 px from the top as the pane scrolls: 220 px wide, 32 px from the pane.
+    assert listing.evaluate("el => [getComputedStyle(el).position, getComputedStyle(el).top]") == ["sticky", "16px"]
+    pane = view.locator("[data-part=pane]").bounding_box()
+    mods = listing.bounding_box()
+    assert mods["width"] == pytest.approx(220, abs=0.5)
+    assert pane["x"] - (mods["x"] + mods["width"]) == pytest.approx(32, abs=0.5)
+    # The pane's head: the module's name, how many are changed, and its file as code.
+    head = view.locator("[data-part=pane-head]")
+    expect(head.locator("[data-line=name]")).to_have_text("fixture")
+    expect(head.locator("[data-line=changed-count]")).to_have_text("2 changed")
+    expect(head.locator("[data-line=file] code")).to_have_text(re.compile(r"fixture.config\.toml$"))
+
+
+def test_a_changed_row_has_an_edge_in_the_text_colour_and_its_default_with_reset(
+        ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    assert shell.moxi("config", "set", "fixture", "limit", "12").returncode == 0
+    page = ui_contexts(shell).pages[0]
+    page.set_viewport_size({"width": 1280, "height": 900})
+    view = _settings(page)
+    limit, workers = _row(view, "limit"), _row(view, "workers")
+    expect(limit).to_have_attribute("data-changed", "")
+    expect(workers).not_to_have_attribute("data-changed", "")
+    edge = limit.evaluate("""el => { const s = getComputedStyle(el, "::before");
+      return [s.width, s.top, s.bottom, s.left, s.backgroundColor]; }""")
+    assert edge == ["3px", "12px", "12px", "0px", _token(page, "text")], edge
+    assert workers.evaluate("el => getComputedStyle(el, '::before').content") == "none"
+    # Its default and Reset, with the reset icon; Reset holds the default as a change.
+    expect(limit.locator("[data-line=default]")).to_have_text(re.compile(r"^default 10\s*·\s*Reset$"))
+    reset = limit.get_by_role("button", name="Reset")
+    expect(reset.locator("moxi-ui-icon[name=reset]")).to_have_count(1)
+    reset.click()
+    expect(view.locator("input[data-control=limit]")).to_have_value("10")
+    expect(_save_line(view).locator("[data-line=save]")).to_have_text("1 not saved · limit")
+    # The rows are one box, each its text and 340 px for its control; Save the one primary button.
+    expect(view.locator("[data-part=pane] [data-part=rows]")).to_have_count(1)
+    assert limit.evaluate("el => getComputedStyle(el).gridTemplateColumns").endswith(" 340px")
+    expect(view.locator(".moxi-primary")).to_have_count(1)
+    expect(_save_line(view).locator(".moxi-primary")).to_have_text("Save")
+
+
+def test_a_held_change_keeps_the_save_line_at_the_windows_foot_and_the_last_row_above_it(
+        ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    page = ui_contexts(shell).pages[0]
+    page.set_viewport_size({"width": 1280, "height": 700})
+    view = _settings(page, "settings/moxi/more")
+    pane = view.locator("[data-part=pane][data-module=moxi]")
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    view.locator("input[data-control='time.zone']").fill("Europe/London")
+    line = _save_line(view)
+    expect(line.locator("[data-line=save]")).to_have_text("1 not saved · Time zone")
+    # Held at the window's foot over the long module, the rows scrolling under it.
+    box = line.bounding_box()
+    assert box["y"] + box["height"] <= 700 - 15, box
+    assert box["y"] + box["height"] >= 700 - 17, box
+    # Scrolled to the end, the last row stands whole above the Save line.
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    last = pane.locator("[data-part=rows] > .set").last
+    last_box, box = last.bounding_box(), line.bounding_box()
+    assert last_box["y"] + last_box["height"] <= box["y"], (last_box, box)
+    # The Save line is a box of its own: its edge and the raised ground.
+    assert line.evaluate("el => getComputedStyle(el).borderTopStyle") == "solid"
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_settings_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts, ui_render, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    # A changed setting with a long value: the core's harnesses table behind More.
+    long = "a-harness-named-at-some-length-" * 3
+    path = shell.config_file("moxi")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'harnesses = [{{name = "{long}", skills = "", agents = ""}}]\n')
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    view = _settings(page, "settings/moxi/more")
+    pane = view.locator("[data-part=pane][data-module=moxi]")
+    # Its sub-heads and More's rows are shown, the changed row edged.
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(_row(view, "harnesses")).to_have_attribute("data-changed", "")
+    ui_render(page, module="ui", route="settings/moxi/more")
+    # A held change, read where it is: opening the page again would ask to leave it.
+    view.locator("input[data-control='time.zone']").fill("Europe/London")
+    expect(_save_line(view).locator("[data-line=save]")).to_have_text("1 not saved · Time zone")
+    check_clipped(page)
+    expect(_save_line(view).locator("[data-line=save]")).to_have_text("1 not saved · Time zone")

@@ -67,6 +67,7 @@ from moxi import paths as moxi_paths
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
+from ..constants import ACP_READY_WAIT_S, ACP_WRAPPER_FLAGS
 from ..context import BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form, own_comms
 from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
@@ -88,23 +89,9 @@ TERMINAL_HOST = "moxi-turns-terminal-host"
 #: The turns interface the terminal host's calls (`Session.put_in`, `Session.shown`) need.
 TERMINAL_TURNS_INTERFACE = 12
 #: How long the wrapper waits for the adapter's word, in seconds.
-READY_WAIT_S = 15.0
+READY_WAIT_S = ACP_READY_WAIT_S
 #: Layer one's file, in the session's runtime directory.
 INSTRUCTIONS_NAME = "instructions.md"
-#: The options `moxi comms acp` hands to turns' ACP host as given (`_host_flags`). Not
-#: in it: comms' own options, and `--harness`, `--cwd` and `--instructions-file`, which
-#: the wrapper reads itself.
-ACP_WRAPPER_FLAGS = frozenset({
-    "--add-dir",
-    "--agent-arg",
-    "--effort",
-    "--keep-stricter",
-    "--mode",
-    "--model",
-    "--needs-guards",
-    "--off-posture",
-    "--resume",
-})
 #: The harness and the mode whose shell can't be shown to reach comms: a launch of
 #: them that carries comms' tools is taught the tools only.
 SANDBOXED_SHELL = ("antigravity", "auto")

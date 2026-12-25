@@ -26,3 +26,12 @@ doc = "Per project key, a list of the folders blocked in every project that the 
 read = "use"
 label = "Blocked folders the chat may read, per project"
 line = "Project key to folder names, such as dist or node_modules."
+
+[browse.roots]
+type = "list"
+items = "str"
+default = []
+doc = "Folders the Add form's Browse may list, besides your home folder, which it always lists: each an absolute path, or one starting with ~/ for a folder under your home. Browse lists folders under these alone, and never a file. Read at each Browse."
+read = "use"
+label = "Folders Browse may list"
+line = "Absolute folders, such as D:\\code or /srv/work, listed after your home folder."

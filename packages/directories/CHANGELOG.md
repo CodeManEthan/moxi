@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-24)
+
 - A backup pass after a turn or on the timer now runs the command only on the root the
   last backup that worked was taken of, while it holds that backup's marker file. With no
   such backup on this machine (a first backup, a new machine), a changed root or a state
@@ -18,11 +20,16 @@
   writes nothing, and `--request ID` after a yes makes that change once. The kinds table's
   hook gains `preview` and `person_only`, and its `change` takes `base`, refusing a file
   that changed since the preview.
-- A directory kind can name archive folders, read after its root in order. New items still
-  go to the root. Moxi does not move items, and it does not back up or size-cap an
-  archive. `moxi directories find KIND ITEM` reports where one item is. Interface 2 adds
-  `find_item`. A kind whose settings clash is held: list prints it, and show, backup and
-  find refuse it.
+- A directory kind can name archive folders (`kinds.<kind>.archives`), read after its root
+  in order. New items still go to the root. Moxi does not move items, and it does not back
+  up or size-cap an archive. `moxi directories find KIND ITEM` reports where one item is.
+  `archives.answer_wait_s` (5) and `archives.start_wait_ms` (500) set how long a command and
+  the start row wait for archives to answer. Interface 2 adds `find_item`. A kind whose
+  settings clash is held: list prints it, and show, backup and find refuse it.
+- With projects installed, a project's row can name its own folder for a kind (`moxi
+  projects set KEY --dir KIND=PATH`), and a session in that project gets that folder.
+  `--no-dir KIND` clears it. A folder outside the kind's root is not backed up or counted
+  in the size cap; doctor and `moxi directories show KIND` name it with that fix.
 - Contributes to projects through the `moxi.projects` entry-point group (interface 4):
   `prepare` fills each enabled directory kind's computed relative path for a new
   project's root so moving the code keeps its folder and moving the kind's root takes

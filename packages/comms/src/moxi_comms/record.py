@@ -113,17 +113,6 @@ class RecordError(Exception):
     pass
 
 
-class RateLimited(RecordError):
-    """429. `retry_after` is seconds, surfaced, never swallowed here --
-    the send verb owns the retry policy."""
-
-    def __init__(self, retry_after: float, *, scope: str = "unknown", global_: bool = False):
-        super().__init__(f"429 rate limited, retry after {retry_after}s")
-        self.retry_after = retry_after
-        self.scope = scope
-        self.global_ = global_
-
-
 class Forbidden(RecordError):
     """403 -- e.g. a principal whose Send was channel-denied."""
 
@@ -312,7 +301,7 @@ def open_record(explicit: str | None = None, *, role: str = "reader", env=None,
 
 
 __all__ = ["AUTHOR_IDENTITY", "AUTHOR_OPERATOR", "AUTHOR_RESERVED", "AUTHOR_OPERATOR_OLD",
-           "MAX_CONTENT_LENGTH", "RecordError", "RateLimited", "Forbidden", "Fatal",
+           "MAX_CONTENT_LENGTH", "RecordError", "Forbidden", "Fatal",
            "Message", "Subscription", "MOCK", "LOCAL", "BACKENDS",
            "BackendChoice", "SOURCE_FLAG", "SOURCE_ENV", "SOURCE_CONFIG", "SOURCE_DEFAULT",
            "backend_choice", "backend_name", "default_backend", "open_record"]
