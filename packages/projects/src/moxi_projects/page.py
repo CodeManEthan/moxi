@@ -4,6 +4,9 @@
                              now; only those of `kind` when it is given; this server's
                              home folder, and whether notes is installed
     GET  /api/project        one project, by `key` (matched ignoring case)
+    GET  /api/github         the GitHub repo (`owner/name`) one project's root names, by
+                             `key`, or null; the opened project asks it apart from the
+                             list, so no read waits on git
     GET  /api/folder         what is at `path` as typed (`~` taken as this server's
                              home): whether it is a directory and a git repository, the
                              project it is in and how, and the key its last segment
@@ -110,6 +113,10 @@ BROKEN = lb.Out("table", items={"module": _TEXT, "reason": _SAYS})
 PROJECTS = {"projects": lb.Out("list", items=LISTED), "home": _MAYBE_PATH,
             "notes_installed": lb.Out("bool")}
 ONE = {"project": PROJECT}
+#: The GitHub repo the project's root names: `owner/name`, from the `origin` remote of
+#: the root's own git repository, or null when it names none or git didn't answer within
+#: the read's bound (`moxi_projects.pagestat.github`).
+GITHUB = {"github": _MAYBE}
 KINDS = {"found": lb.Out("list", items=KIND), "broken": lb.Out("list", items=BROKEN)}
 #: What the Add panel says under its folder field, for the `path` typed. `path` is that
 #: path with a leading `~` taken as this server's home, made normal; null, with every
@@ -215,6 +222,8 @@ PAGE = lb.Page(
                  query={"kind": _MAYBE_NAME}, returns=PROJECTS),
         lb.Route("/api/project", "read", _target("project"), query={"key": _KEY},
                  returns=ONE),
+        lb.Route("/api/github", "read", _target("github"), query={"key": _KEY},
+                 returns=GITHUB),
         lb.Route("/api/folder", "read", _target("at_path"),
                  query={"path": lb.Field("string", max=PATH_MAX)}, returns=AT_PATH),
         lb.Route("/api/kinds", "read", _target("kinds"), returns=KINDS),
@@ -239,6 +248,6 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BUDGET",
-           "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
+           "GITHUB", "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",
            "SET_BODY", "STATUS", "STATUS_ROUTE", "WHERE", "WRITTEN"]
