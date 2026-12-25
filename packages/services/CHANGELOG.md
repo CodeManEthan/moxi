@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The Services page moves onto the shared UI kit: the 1200 px frame with a `Services`
+  header, summary line and `Add a service` button; four summary tiles (`Running`,
+  `On schedule`, `Off`, `Down`) with marks and no state colour on the tiles themselves; a
+  toolbar with a find field (`/` shortcut) and an `All` / `Daemons` / `Timers` segmented
+  control alongside the project filter; one boxed table with aligned columns, plain status
+  marks, heading rows per group, problem lines on rows in trouble, and a chevron button
+  opening each row in place (dropping lower-priority columns under 960 px and stacking
+  into labelled cards at 720 px and under); and the kit's empty state and failure notices.
 - Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
   `told.about_json`, which nothing used, are gone, and so are two steps for a core older
   than the 0.1.14 services needs. What services does is unchanged.
