@@ -286,26 +286,26 @@ def browse(call: Any) -> dict[str, Any]:
     and the route's shape says each field). A read: it makes nothing. 422 for a path it
     refuses."""
     found, note = _browse.roots(_home())
-    seen = pagestat.look(found)
+    seen = _browse.states(found)
     rows = [{"path": root, "state": _ROOT_STATE[seen[root]]} for root in found]
     answer: dict[str, Any] = {"roots": rows, "note": note, "path": None, "root": None,
                               "crumbs": [], "folders": [], "more": 0, "problem": None}
     typed = call.query.get("path") or ""
     if typed == "":
-        folder = next((row["path"] for row in rows if row["state"] == "up"), None)
-        if folder is None:
+        asked_dir = next((row["path"] for row in rows if row["state"] == "up"), None)
+        if asked_dir is None:
             return {**answer, "problem": BROWSE_PROBLEMS["none"]}
     else:
         if "\0" in typed or not os.path.isabs(typed) or _browse.has_up(typed):
             raise lb.Refused(BROWSE_BAD)
-        folder = os.path.normpath(typed)
-    root = _browse.inside_any(folder, found)
+        asked_dir = os.path.normpath(typed)
+    root = _browse.inside_any(asked_dir, found)
     if root is None:
         raise lb.Refused(BROWSE_OUTSIDE)
-    parts = _browse.parts_below(folder, root) or ()
-    answer.update(path=folder, root=root, crumbs=[
+    parts = _browse.parts_below(asked_dir, root) or ()
+    answer.update(path=asked_dir, root=root, crumbs=[
         {"name": name, "path": path} for name, path in _browse.crumbs(root, parts)])
-    read = _browse.look(folder, found)
+    read = _browse.look(asked_dir, found)
     if read is None:
         return {**answer, "problem": BROWSE_PROBLEMS["slow"]}
     if read.state == _browse.OUTSIDE:
@@ -313,7 +313,7 @@ def browse(call: Any) -> dict[str, Any]:
     if read.state != _browse.LISTED:
         return {**answer, "problem": BROWSE_PROBLEMS[read.state]}
     shown = read.names[:_browse.LIST_MAX]
-    return {**answer, "folders": [{"name": name, "path": os.path.join(folder, name)}
+    return {**answer, "folders": [{"name": name, "path": os.path.join(asked_dir, name)}
                                   for name in shown],
             "more": len(read.names) - len(shown)}
 

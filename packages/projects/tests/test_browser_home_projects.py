@@ -642,22 +642,27 @@ def _open_browse(page):
     return dialog, add, panel
 
 
-def _shown_folders(panel) -> list[str]:
+def _shown_dirs(panel) -> list[str]:
     return panel.locator('[data-part="folders"] button').all_text_contents()
 
 
-def test_browse_lists_folders_and_use_fills_the_folder_and_name(desk_shell, desk_page):
+def test_browse_lists_dirs_and_use_fills_the_dir_and_name(desk_shell, desk_page):
     code = kit.home(desk_shell) / "code"
-    for name in ("Wren", "wren", ".wren-hidden"):
+    for name in ("wren", ".wren-hidden"):
         (code / name).mkdir(parents=True, exist_ok=True)
+    # Wren beside wren only where the disk keeps names that differ by case alone apart.
+    apart = not (code / "Wren").exists()
+    if apart:
+        (code / "Wren").mkdir()
     (code / "wren.txt").write_text("not a folder", encoding="utf-8")
     dialog, add, panel = _open_browse(desk_page)
     crumbs = panel.locator('[data-part="crumbs"]')
     expect(crumbs).to_have_text(str(kit.home(desk_shell)))
     panel.locator(f'[data-folder="{code}"]').click()
     expect(crumbs).to_contain_text("code")
-    shown = _shown_folders(panel)
-    assert shown.index("Wren") + 1 == shown.index("wren"), shown
+    shown = _shown_dirs(panel)
+    if apart:
+        assert shown.index("Wren") + 1 == shown.index("wren"), shown
     assert ".wren-hidden" not in shown and "wren.txt" not in shown
     assert shown == sorted(shown, key=lambda name: (name.casefold(), name))
 
@@ -720,10 +725,10 @@ LONG = "a-folder-name-long-enough-to-wrap-at-the-narrowest-width-there-is-" * 2
 
 
 def _long_answer(home: str) -> dict:
-    folders = [{"name": f"{i:03d}-{LONG}", "path": f"{home}/{i:03d}-{LONG}"} for i in range(200)]
+    rows = [{"name": f"{i:03d}-{LONG}", "path": f"{home}/{i:03d}-{LONG}"} for i in range(200)]
     return {"roots": [{"path": home, "state": "up"}, {"path": f"/srv/{LONG}", "state": "gone"}],
             "note": None, "path": home, "root": home, "crumbs": [{"name": home, "path": home}],
-            "folders": folders, "more": 41, "problem": None}
+            "folders": rows, "more": 41, "problem": None}
 
 
 def test_browse_with_two_roots_and_a_long_list_clips_no_text(desk_shell, desk_page, ui_clip_check):

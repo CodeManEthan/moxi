@@ -220,9 +220,10 @@ would run in a terminal, and refuses where that command refuses, before it makes
   ```
 
   A path with a `..` part, and one outside every root, is refused, links resolved first,
-  so a link out of the roots is refused, and left out of a list. A root that isn't there
-  or can't be read shows with its path and says so, and a folder that doesn't answer in
-  time, on a mount that hangs, says so rather than hold the page. Browse only reads: it
+  so a link or a Windows junction out of the roots is refused, and left out of a list. A
+  root that isn't there or can't be read shows with its path and says so, and a root or a
+  folder that doesn't answer in time, on a mount that hangs, says so rather than hold the
+  page, while every other root still lists. Browse only reads: it
   makes no folder. The phone, which has no add form, can't reach it.
 - **Edit.** `Edit`, or `Change folder`, opens the same panel over the project: its folder,
   kind, lead, the agents who also work there (each with `Take off`, and a field to add

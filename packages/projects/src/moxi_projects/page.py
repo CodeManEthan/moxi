@@ -136,7 +136,7 @@ AT_PATH = {"path": _MAYBE_PATH, "exists": _MAYBE_BOOL, "has_git": _MAYBE_BOOL,
           "project": _MAYBE, "how": _MAYBE, "key": _MAYBE, "taken": _MAYBE_BOOL}
 #: One folder Browse lists or passes through: its name, and its path as the system
 #: writes it.
-_FOLDER = lb.Out("table", items={"name": _SAYS, "path": _PATH})
+_DIR_ROW = lb.Out("table", items={"name": _SAYS, "path": _PATH})
 #: Browse's answer (`moxi_projects.browse`). `roots`: each root with its `state`, `up`
 #: (a directory now), `gone` (nothing there, or not a directory) or `unknown` (its `stat`
 #: failed another way or didn't answer in time). `note`: why only the home is offered (the
@@ -147,7 +147,7 @@ _FOLDER = lb.Out("table", items={"name": _SAYS, "path": _PATH})
 #: answer in time, or no root can be read), else null, with `folders` empty.
 BROWSE = {"roots": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "state": _TEXT})),
           "note": _MAYBE_SAYS, "path": _MAYBE_PATH, "root": _MAYBE_PATH,
-          "crumbs": lb.Out("list", items=_FOLDER), "folders": lb.Out("list", items=_FOLDER),
+          "crumbs": lb.Out("list", items=_DIR_ROW), "folders": lb.Out("list", items=_DIR_ROW),
           "more": lb.Out("int"), "problem": _MAYBE_SAYS}
 #: What a remove of `key` would meet now, without removing: `key` as stored, and one row
 #: per refusal. `module` is `projects` for the associated agents (its `sentence` names
