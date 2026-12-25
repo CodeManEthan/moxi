@@ -190,7 +190,8 @@ def fake(monkeypatch):
     lock is held by services' act."""
     from fake_units import FakeUnits
 
-    from moxi_services import acts, approvals, doctor, lifecycle, state, verdict, watch
+    from moxi_services import (acts, approvals, daemons, doctor, lifecycle, state, verdict,
+                               watch)
 
     units = FakeUnits()
     depth = [0]
@@ -210,6 +211,6 @@ def fake(monkeypatch):
     units.probe = lambda: depth[0] > 0
     monkeypatch.setattr(acts, "_locked", watched)
     monkeypatch.setattr(acts, "units", units)
-    for module in (approvals, doctor, state, verdict, lifecycle, watch):
+    for module in (approvals, daemons, doctor, state, verdict, lifecycle, watch):
         monkeypatch.setattr(module, "units", units)
     return units
