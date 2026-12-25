@@ -2,8 +2,10 @@
 // tests can drive it. `/api/agents` gives one row per name; this file reads that answer,
 // orders it (running first, newest start first, then the rest by last start), works out
 // how many tiles fit the row, filters and searches All agents, and words each agent's
-// place, state and where its settings come from. Every string here goes into the page as
-// text.
+// place, state and where its settings come from, and works out New agent's choices of
+// where it works (its own folder, made through `/api/new-agent`, no set place, or one of
+// the projects), the lines under them and what a save came to. Every string here goes
+// into the page as text.
 
 import { boxRoute } from "./address-model.ts";
 import { addressOf } from "./launch-address.ts";
@@ -312,6 +314,102 @@ export function nameProblem(name: string, agents: readonly Agent[]): string | nu
     && [agent.name, agent.seat, ...agent.seats].some((one) => one.toLowerCase() === folded));
   if (taken !== undefined) return `${taken.name} already has a seat preset.`;
   return null;
+}
+
+/** Where New agent's agent works: its own folder, no set place, or one of the projects. */
+export type Where = "own" | "none" | "project";
+
+/** What `/api/agents-dir` says of an agent's own folder. `ownFolder` is whether projects
+ * can make one; `path` is the agents folder; `problem` and `hint` why it can't be used now. */
+export interface AgentsDir {
+  ownFolder: boolean;
+  path: string | null;
+  exists: boolean;
+  problem: string | null;
+  hint: string | null;
+}
+
+/** `/api/agents-dir`'s answer; one that failed or is no answer counts as no own folder. */
+export function parseAgentsDir(data: unknown): AgentsDir {
+  if (!isTable(data) || data.state !== "up" || data.own_folder !== true) {
+    return { ownFolder: false, path: null, exists: false, problem: null, hint: null };
+  }
+  return { ownFolder: true, path: text(data.path), exists: data.exists === true, problem: text(data.problem),
+           hint: text(data.hint) };
+}
+
+/** Whether New agent offers `Its own folder`: projects can make one and the agents folder
+ * can be used now. */
+export function ownUsable(dir: AgentsDir | null): boolean {
+  return dir !== null && dir.ownFolder && dir.problem === null && dir.path !== null;
+}
+
+/** The choices of where a new agent works, in order: `Its own folder`, then `In one of my
+ * projects` when there is a project to pick, while its own folder can be used; else `No
+ * set place` and `In one of my projects` while there is a project to pick, else none. */
+export function whereChoices(dir: AgentsDir | null, choices: readonly ProjectChoice[] | null): Where[] {
+  const projects = choices !== null && choices.length > 0;
+  if (ownUsable(dir)) return projects ? ["own", "project"] : ["own"];
+  return projects ? ["none", "project"] : [];
+}
+
+/** The choice picked when the form has read both answers. */
+export function firstWhere(dir: AgentsDir | null): Where {
+  return ownUsable(dir) ? "own" : "none";
+}
+
+/** Each choice's label. */
+export const WHERE_LABELS: Readonly<Record<Where, string>> = {
+  own: "Its own folder", none: "No set place", project: "In one of my projects",
+};
+
+/** The plain words for where a new agent works, by the choice picked. */
+export function whereLine(where: Where, project: string | null, dir: AgentsDir | null): string {
+  if (where === "own" && dir !== null && dir.path !== null) {
+    return dir.exists
+      ? `Moxi makes a folder with its name in ${dir.path}, and each launch starts there.`
+      : `Moxi makes ${dir.path} and in it a folder with its name, and each launch starts there.`;
+  }
+  return whereWords(where === "project" ? project : null);
+}
+
+/** The line under the choices while projects can make an agent's own folder and the agents
+ * folder can't be used now: the problem, then the hint; null otherwise. */
+export function folderProblem(dir: AgentsDir | null): string | null {
+  if (dir === null || !dir.ownFolder || dir.problem === null) return null;
+  return [dir.problem, dir.hint].filter((part) => part).join(" ");
+}
+
+/** Where New agent posts, and what: its own folder to `api/new-agent`, every other choice a
+ * seat preset to `api/preset`. */
+export function newAgentPost(name: string, where: Where, project: string | null): { route: string; body: Record<string, unknown> } {
+  if (where === "own") return { route: "api/new-agent", body: { name } };
+  return { route: "api/preset", body: newAgentBody(name, where === "project" ? project : null) };
+}
+
+/** What a press on Save with `Its own folder` came to, from `/api/new-agent`'s status and
+ * answer: saved, with the status's words; refused, with the alert's; or no answer, when it
+ * isn't known whether the agent was saved. */
+export type NewAgentOutcome =
+  | { kind: "saved"; words: string }
+  | { kind: "refused"; words: string }
+  | { kind: "unknown"; words: string };
+
+function texts(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((one): one is string => text(one) !== null) : [];
+}
+
+/** What `/api/new-agent` answered `status` and `data` for the agent `name`. */
+export function newAgentOutcome(name: string, status: number, data: unknown): NewAgentOutcome {
+  if (status !== 200 || !isTable(data)) {
+    return { kind: "unknown", words: `Moxi didn't answer, so it isn't known whether ${name} was saved. Look in All agents before you try again.` };
+  }
+  if (isTable(data.refused)) {
+    const words = [text(data.refused.problem), text(data.refused.hint), ...texts(data.left)].filter((part) => part !== null);
+    return { kind: "refused", words: words.join(" ") || "The agent was not saved." };
+  }
+  const path = text(data.path) ?? "";
+  return { kind: "saved", words: [`Saved ${name}. Its folder is ${path}. Start it from its tile.`, ...texts(data.warnings)].join(" ") };
 }
 
 /** A helper, a child preset, at All agents' foot. */
