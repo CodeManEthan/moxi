@@ -64,6 +64,22 @@ test("a tile's state is its session's word while it runs, folder missing over ev
   assert.equal(markOf(agent("a", { session: "claude/s1" }), facts), null);
 });
 
+test("a tile takes the words under its name first while it runs, with the waiting-on-you mark", () => {
+  const facts = { "claude/s1": { mark: "working", words: "working" }, "@lead": { words: "waiting on you" } };
+  assert.equal(stateWord(agent("lead", { running: 1, session: "claude/s1" }), facts), "waiting on you");
+  assert.equal(markOf(agent("lead", { running: 1, session: "claude/s1" }), facts), "yours");
+  assert.equal(stateWord(agent("lead", { running: 2, session: "claude/s1" }), facts), "2 running, newest waiting on you");
+  // With no session of its own read, the words under its name still say it.
+  assert.equal(stateWord(agent("lead", { running: 1, session: null }), facts), "waiting on you");
+  // Not running, or its folder gone: those words say nothing.
+  assert.equal(stateWord(agent("lead"), facts), "not running");
+  assert.equal(markOf(agent("lead"), facts), null);
+  assert.equal(stateWord(agent("lead", { running: 1, folder_missing: true }), facts), "folder missing");
+  // Another name's words are not this one's.
+  assert.equal(stateWord(agent("other", { running: 1, session: "claude/s1" }), facts), "working");
+  assert.equal(markOf(agent("other", { running: 1, session: "claude/s1" }), facts), "working");
+});
+
 test("where it works reads as its own folder, its project, its folder's name or no set place", () => {
   assert.equal(placeWords(agent("a", { works: "own", project_key: "a" })), "own folder");
   assert.equal(placeWords(agent("a", { works: "project", project_key: "billing" })), "billing");

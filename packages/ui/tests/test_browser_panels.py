@@ -20,6 +20,13 @@ from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
+
+@pytest.fixture(scope="module")
+def ui_shell_options(fixture_site):
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    look at the column of Home's rows; `desk_shell` has the desk."""
+    return {"site": [fixture_site], "leave_out": ["launcher"]}
+
 _COLUMN = 680
 _DESK = 1120
 _GUTTER = 64

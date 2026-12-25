@@ -600,7 +600,7 @@ def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_tim
 
 def test_a_failing_check_of_a_real_run_shows_on_health_and_check_again_runs_the_doctor(
         ui_shells, ui_contexts, fixture_site):
-    shell = ui_shells(site=[fixture_site], checks=True)
+    shell = ui_shells(site=[fixture_site], checks=True, leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     page = ui_contexts(shell).pages[0]
     home = _home(page)
@@ -678,7 +678,8 @@ _SHOW = """(hidden) => {
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
         ui_shells, ui_contexts, ui_times, fixture_site):
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True)
+    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True,
+                      leave_out=["launcher"])
     fixture_kit.fail_check(shell)
     ui_times.apply(shell)
     context = ui_contexts(shell, sign_in=False, **ui_times.context_args)

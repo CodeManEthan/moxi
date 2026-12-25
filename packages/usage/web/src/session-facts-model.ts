@@ -4,12 +4,14 @@
 //
 // Each fact is one session's context, keyed by its claim, `<harness>/<session id>`, the
 // harness as usage names it and the id the harness wrote, which is how launcher and turns
-// spell the same session. It carries one figure, `{label: "context", value, max, tick}`:
-// the newest request's whole prompt in tokens over its window, and the session's own 1x
-// restart-point mark, in tokens, as its tick. All three come from one `/api/sessions` read.
-// A session whose context or window is not known gets no fact, never a 0; with no 1x mark
-// the figure has no tick. usage names no limit: where a session's limit sits is the
-// launcher's to say.
+// spell the same session. Its first figure is `{label: "context", value, max, tick}`: the
+// newest request's whole prompt in tokens over its window, and the session's own 1x
+// restart-point mark, in tokens, as its tick. After it come `{label: "context 1.5x", value}`
+// and `{label: "context 2x", value}`, the session's 1.5x and 2x marks in tokens, each only
+// when that mark is above 0 tokens; the marks are the session's own, never multiples of the
+// 1x one. All of it comes from one `/api/sessions` read. A session whose context or window is
+// not known gets no fact, never a 0; with no 1x mark the figure has no tick. usage names no
+// limit: where a session's limit sits is the launcher's to say.
 //
 // The read asks for the sessions with a request in the last `RECENT_HOURS` hours, the
 // newest started first, at most `TOP` of them: those are the sessions that can be running.
@@ -29,6 +31,9 @@ export const RECENT_HOURS = 24;
 export const TOP = 500;
 /** The figure's label. */
 export const LABEL = "context";
+/** The later marks a fact carries after its context, each as a figure labelled `context`
+ * and the mark. */
+export const LATER_MARKS = ["1.5x", "2x"] as const;
 
 /** One session's context, as a row figure. */
 export interface ContextFigure {
@@ -39,10 +44,16 @@ export interface ContextFigure {
   tick?: number;
 }
 
-/** One fact Home reads: by claim, the session's context. */
+/** One of the session's later marks, in tokens, as a count figure. */
+export interface MarkFigure {
+  label: string;
+  value: number;
+}
+
+/** One fact Home reads: by claim, the session's context and its later marks. */
 export interface HomeFact {
   key: string;
-  figures: ContextFigure[];
+  figures: Array<ContextFigure | MarkFigure>;
 }
 
 export interface HomeReport {
@@ -86,6 +97,20 @@ export function contextFigure(row: Pick<SessionRow, "context" | "marks">): Conte
   return figure;
 }
 
+/** The row's 1.5x and 2x marks as figures, in that order, each only when it is above 0
+ * tokens. */
+export function markFigures(row: Pick<SessionRow, "marks">): MarkFigure[] {
+  const marks = Array.isArray(row.marks) ? row.marks : [];
+  const figures: MarkFigure[] = [];
+  for (const name of LATER_MARKS) {
+    const found = marks.find((mark) => mark?.mark === name);
+    if (found !== undefined && isCount(found.tokens) && found.tokens > 0) {
+      figures.push({ label: `${LABEL} ${name}`, value: found.tokens });
+    }
+  }
+  return figures;
+}
+
 /** What the component reports to Home for a read: null for none, else a fact for each
  * session with a known context, in the read's order. A claim already given is left out. */
 export function homeFacts(rows: Rows | null): HomeReport | null {
@@ -97,7 +122,7 @@ export function homeFacts(rows: Rows | null): HomeReport | null {
     if (key === null || seen.has(key)) continue;
     seen.add(key);
     const figure = contextFigure(row);
-    if (figure !== null) facts.push({ key, figures: [figure] });
+    if (figure !== null) facts.push({ key, figures: [figure, ...markFigures(row)] });
   }
   return { facts };
 }

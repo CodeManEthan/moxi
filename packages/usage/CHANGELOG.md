@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `session-facts` adds, after a session's `context` figure, `context 1.5x` and `context 2x`
+  with the tokens at those marks, each only when the mark has a number above 0. The marks
+  are not multiples of each other.
 - usage's new `session-facts` component tells Home how full each recent session's context
   is: by session claim, one `context` figure, tokens over the window with the 1x mark as
   its tick, and no fact where the context or window is not known. It needs the moxi-ui

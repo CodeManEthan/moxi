@@ -174,7 +174,7 @@ detail: {
 | field | what it means |
 |---|---|
 | `items` | One per thing that needs the user. Read only while the report's `needs` is above 0, and then every one: there is no cap. |
-| `figures` | The row's numbers. Home reads the first 6 good ones and no more. |
+| `figures` | The row's numbers. Home reads the first 12 good ones and no more. |
 
 An item:
 
@@ -260,7 +260,7 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 
 | field | what it means |
 |---|---|
-| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. |
+| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. A session's key may also be `@<name>`, the name it was started by; whoever draws the session looks up its claim first. |
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |

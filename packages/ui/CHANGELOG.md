@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
+  counts and per-tool counts all reach the count line; a fact still keeps 6.
 - In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
   written to that day's file. After midnight it went to the new day's file before.
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills

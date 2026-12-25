@@ -2707,7 +2707,10 @@ class Running:
     written, and `live` whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
     launch set none. `seat` is the name of the seat preset the launch was made from, None
-    for one made from a project preset or none."""
+    for one made from a project preset or none. `round_step` is the round's step the
+    launch was made for, `{round, stage, step}` as its row records them (`stage` None for a
+    round's own step), None for a launch made for none; `warn_at` is its row's warning
+    mark as text (`1x`, `1.5x`, `2x`, `30%`, `off`), None where it records none."""
 
     request_id: str
     harness: str
@@ -2723,6 +2726,20 @@ class Running:
     model: str | None = None
     effort: str | None = None
     seat: str | None = None
+    round_step: dict[str, str | None] | None = None
+    warn_at: str | None = None
+
+
+def _round_step(value: object) -> dict[str, str | None] | None:
+    """A recorded `round_step` as `{round, stage, step}`, each text, `stage` None where it
+    is not text; None for a value that is not a table with a text `round` and `step`. Its
+    `role` is left out."""
+    if not isinstance(value, dict):
+        return None
+    round_name, stage, step = value.get("round"), value.get("stage"), value.get("step")
+    if not isinstance(round_name, str) or not isinstance(step, str):
+        return None
+    return {"round": round_name, "stage": stage if isinstance(stage, str) else None, "step": step}
 
 
 def _spelled(value: object) -> str | None:
@@ -2736,9 +2753,10 @@ def running(*, live_only: bool = True, limit: int = 200,
     most `limit` of them, each process looked at once. With `live_only` (the default) only
     those whose process runs now; without it the others too, with `live` false.
 
-    Reads the launch log and the process table and nothing else. `()` when there is no
-    launch log. Raises `Busy` when the log is held past `timeout_s` seconds, and
-    `moxi.store.StoreTooNew` when a newer launcher wrote it."""
+    Reads the launch log and the process table and nothing else; each launch's
+    `round_step` and `warn_at` come from the values its row recorded, read once per row.
+    `()` when there is no launch log. Raises `Busy` when the log is held past `timeout_s`
+    seconds, and `moxi.store.StoreTooNew` when a newer launcher wrote it."""
     found: list[Running] = []
     with store.reading(timeout=timeout_s) as conn:
         if conn is None:
@@ -2750,14 +2768,17 @@ def running(*, live_only: bool = True, limit: int = 200,
             if live_only and not is_live:
                 continue
             known = store.session_ids(conn, row.request_id)
+            values = row.values
             found.append(Running(
                 request_id=row.request_id, harness=row.harness,
                 session_id=known[-1][0] if known else row.session_id, target=row.target,
                 slot=row.slot, project_key=row.project_key, cwd=row.cwd,
                 name=names.shown(row), identity=row.identity, created_at=row.created_at,
-                live=is_live, model=_spelled(row.values.get("model")),
-                effort=_spelled(row.values.get("effort")),
-                seat=row.preset_name if row.preset_kind == "seat" else None))
+                live=is_live, model=_spelled(values.get("model")),
+                effort=_spelled(values.get("effort")),
+                seat=row.preset_name if row.preset_kind == "seat" else None,
+                round_step=_round_step(values.get("round_step")),
+                warn_at=_spelled(values.get("warn_at"))))
     return tuple(found)
 
 
