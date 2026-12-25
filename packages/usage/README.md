@@ -319,8 +319,8 @@ is checked at its last known rate, worked out again from the readings kept
 (`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
 A window with no rate ever known takes no part in the floor, whatever its reading or the
 profile says, and the answer says so; with no other window and no marks the reason is
-`no-rate`, with room. That is every Antigravity window, every OpenCode and Pi entry (no
-usage reader), any account whose plan is incomplete (for Muse and Grok, until a
+`no-rate`, with room. That is every Antigravity window, every OpenCode, Pi and Copilot
+entry (no usage reader), any account whose plan is incomplete (for Muse and Grok, until a
 `[[usage_account]]` row gives the plan), and every window after a plan change until the
 new plan's first rate. Its percentage marks still hold the entry.
 
@@ -551,7 +551,8 @@ such a job, an interval (left out and counted) and an account's burn are unknown
 text names the model once, with the fix: its published price goes into the model table
 (`moxi usage prices update`, or a `[[model]]` row in usage's config).
 
-An account whose harness has no usage reader (OpenCode and Pi) has no used or left points,
+An account whose harness has no usage reader (OpenCode, Pi and Copilot) has no used or
+left points,
 burn, fill or cost: each is unknown, with the reason `no usage reader`. A window its plan
 lacks has no share and decides nothing; its table names the account with `no such window`.
 A window that counts only some of its account's models gets a rate only when its source
@@ -620,6 +621,11 @@ The lanes, in the order a copy of the same request is claimed when two files hol
   same step and line both count, and two copies of one conversation's record count once.
   An Antigravity conversation another one names is filed as that one's subagent, under
   its parent, from the listing's parent where its own header names none;
+- `copilot`: GitHub Copilot CLI's session files, one a session, which hold the lines of
+  every agent of the session, a helper's with its own `agentId`. Each file is read once
+  for all its agents, so a helper's tokens are in its session's sums once and the
+  reports show them as the helper's. A helper whose parent can't be told from the file
+  is counted by usage all the same; memory doesn't index it;
 - `cloud`: the stored copies of cloud Claude Code sessions, in the store sessions pulls
   them into (see sessions' README, Cloud sessions). The lane is there while the store's
   folder exists and sessions offers its folder (interface 18); with an older sessions there
@@ -683,7 +689,8 @@ other lane keeps its recorded key.
 ## Reports
 
     moxi usage daily|monthly|sessions|models|projects [--since DATE] [--until DATE]
-        [--harness claude|codex|opencode] [--project KEY] [--model MODEL]
+        [--harness claude|codex|opencode|muse|grok|antigravity|pi|copilot]
+        [--project KEY] [--model MODEL]
         [--utc] [--no-pass] [--json]
 
 Each report runs the token index's pass first, so it counts what the harnesses have
@@ -746,8 +753,8 @@ request only when a turn ends, as a sum over the turn, which is no context). The
 the one the harness wrote on the newest request (Codex does), else the model table's for
 the model that request names (on Grok the last finished turn's), and when neither is
 known the line says `window unknown`. `--agent ID` reads one of the session's
-agents from its own file, `--harness` names the harness (else Claude Code, Codex and
-OpenCode are all asked, and a session more than one holds is refused, naming each
+agents from its own file (a Copilot helper's lines in its session's file), `--harness`
+names the harness (else every harness whose sessions usage reads is asked, and a session more than one holds is refused, naming each
 harness and where it holds the session). It exits 0 whenever it names the context's
 state, `context unknown: <why>` included. A session or agent it cannot find, or a session
 in more than one harness, is an error: one line on stderr, nothing on stdout (with
@@ -1206,8 +1213,16 @@ crossed the mark, since Grok drops text added before one. On OpenCode, Antigravi
 harness's own spelled as one of the allowlist's (`Bash`, `Write`, `Edit`, `Read`,
 `apply_patch`) is refused as `<harness>'s <name>`.
 
-The ceiling doesn't cover Copilot or Pi, where it can't read a subagent's own size while
-the subagent runs: turns' launch line and `moxi doctor turns` say it covers no call there.
+The ceiling doesn't cover Pi, where it can't read a subagent's own size while the
+subagent runs, or GitHub Copilot CLI. A Copilot helper's size can be read while it runs,
+from the usage lines its session's file holds with its `agentId`, but that has been seen
+only with a stand-in model, so the ceiling doesn't cover Copilot until a run on a
+signed-in account has shown the size too. On both, turns' launch line and `moxi doctor
+turns` say it covers no call there. Once Copilot is covered, a Copilot helper is stopped
+up to one model call later than on the other harnesses, since the line with a call's
+size reaches the disk shortly after the call's check, and the guard doesn't wait for
+it; a latched helper's `Bash` is the shell tool, by its `command`, and `Write`, `Edit`
+and `Read` are the hand-off writes and read, by their `path`.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -1306,7 +1321,7 @@ trailing `/`, and lower-cased when it starts with a drive letter. It is null for
 with no files, such as one an MCP server serves.
 
 **Which harnesses are counted.** `harnesses` names the harnesses whose skill loads the count
-reads. A harness the index holds requests of and this list leaves out (Pi) has no loads
+reads. A harness the index holds requests of and this list leaves out (Pi, Copilot) has no loads
 counted, and neither `complete` nor `missing` speaks of it, so a page draws no zero for a
 skill placed there.
 
@@ -1755,8 +1770,8 @@ be; while a tab's new reads are out, what it showed stays, faded, until they ans
 only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
 `moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
 it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
-lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity
-and Pi keep on this machine.`), when it
+lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity,
+Pi and Copilot CLI keep on this machine.`), when it
 last looked if it has, and `Read sessions now`; once a pass counts a request, the other
 tabs come in. When the index fails (a harness not read, files held back, a pass that
 failed or was refused), the band says so with `Read again`, and the plan limits stay

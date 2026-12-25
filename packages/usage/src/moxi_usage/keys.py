@@ -12,6 +12,11 @@ no id. The same such id turns up in unrelated files, so it is qualified by the f
 lane and path before digesting, and two files can never claim each other's requests
 through it. `path` is the text the index stores in `files.path`.
 
+A Copilot usage line with no `usageId` gets the id `line:<n>` from sessions, or
+`<agent>:line:<n>` for a helper's line. Both name a place in one file, so a Copilot id
+that ends in `:line:<digits>` is qualified by lane and path as a `line:` id is
+(`COPILOT_LINE`); every other harness's ids are read as above.
+
 An Antigravity request id names a place in one conversation, `planner:<step>:<line>`.
 The same step and line turn up in other conversations, so that id is qualified by the
 conversation's id before digesting: two conversations never share a key, and two copies
@@ -29,16 +34,22 @@ its id and where it sits, qualified by lane and path.
 from __future__ import annotations
 
 import hashlib
+import re
 
 #: The prefixes of the request ids that only mean something inside one file.
 FILE_LOCAL = ("line:", "tc:")
+#: A Copilot helper's file-local id: `<agent>:line:<n>`.
+COPILOT_LINE = re.compile(r".+:line:[0-9]+", re.DOTALL)
 #: The prefixes of the request ids that only mean something inside one conversation.
 SESSION_LOCAL = ("planner:",)
 
 
-def is_file_local(request_id: str) -> bool:
-    """Whether `request_id` names a place in one file rather than the request itself."""
-    return request_id.startswith(FILE_LOCAL)
+def is_file_local(request_id: str, *, harness: str | None = None) -> bool:
+    """Whether `request_id` names a place in one file rather than the request itself:
+    one of `FILE_LOCAL`'s prefixes, or for `harness` `copilot` also a `COPILOT_LINE`."""
+    if request_id.startswith(FILE_LOCAL):
+        return True
+    return harness == "copilot" and COPILOT_LINE.fullmatch(request_id) is not None
 
 
 def namespaced(harness: str, request_id: str, *, lane: str, path: str,
@@ -55,7 +66,7 @@ def namespaced(harness: str, request_id: str, *, lane: str, path: str,
         if session:
             return f"{harness}:{request_id}\0{session}"
         return f"{harness}:{request_id}\0{lane}\0{path}"
-    if is_file_local(request_id):
+    if is_file_local(request_id, harness=harness):
         return f"{harness}:{request_id}\0{lane}\0{path}"
     return f"{harness}:{request_id}"
 
@@ -87,6 +98,7 @@ def unsure_key(harness: str, load_id: str, place: str, *, lane: str, path: str) 
 
 
 __all__ = [
+    "COPILOT_LINE",
     "FILE_LOCAL",
     "SESSION_LOCAL",
     "digest",

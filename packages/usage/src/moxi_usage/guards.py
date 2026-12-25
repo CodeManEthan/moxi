@@ -15,7 +15,11 @@ the call run. Both are named in `LOG_ONLY_BREAKS`, so the agent reads nothing of
 fault, which it can do nothing about: the reason goes to turns' log and `moxi doctor
 turns`, and to usage's own log. A check that turns' plugin in Claude Code can't send, or
 gets no answer to in time, is only in Claude Code's debug log. The ceiling names no
-Copilot or Pi call. On Grok its `*` reaches the hook in Grok's own folder only once
+Pi call, since on Pi it can't read a subagent's own size while the subagent runs, and no
+Copilot call: a Copilot helper's size can be read while it runs, from its usage lines in
+its session's file, but that has been seen only with a stand-in model, so the ceiling
+doesn't cover Copilot until a run on a signed-in account has shown the size too. On Grok
+its `*` reaches the hook in Grok's own folder only once
 `moxi install turns` writes the hook with the ceiling on (`moxi_turns.grok_user`). The
 ceiling's bound is `CEILING_DEADLINE_MS`, since with `ceiling.scopes` a check made by a
 new process reads the agent's record from its start; the stop keeps turns' default.
