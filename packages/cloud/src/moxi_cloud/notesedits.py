@@ -1262,9 +1262,12 @@ class _Judge:
                 self.given_back[note] = {"entries": entries, "text": text, "given_up": up}
         elif back and state != was and state == back["given_up"]["put"] and (
                 texts.get(back["given_up"]["copy"]) == back["text"]
-                and set(back["entries"]) & set(self.was.stash)
+                and any(entry in self.was.stash
+                        and self.clone.stashed(entry)[1].get(note) == was
+                        for entry in back["entries"])
                 and self.look.has_log and self._only_commits()):
-            # The stash brings the hand's change back.
+            # The stash brings the hand's change back, which git does as it is only over the
+            # text the entry was made on.
             self.given_up[note], copy = back["given_up"], back["given_up"]["copy"]
             del self.given_back[note], texts[copy]
             if state is not None:
