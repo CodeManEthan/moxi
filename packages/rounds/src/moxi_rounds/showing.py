@@ -1131,9 +1131,9 @@ def _build_lines(listed: list) -> list[str]:
                   if one[key] is not None]
         if level_shown(one):
             lines += [f"    {line}" for line in level_lines(one)]
-            merged = merge_queue_line(one)
-            if merged is not None:
-                lines.append(f"    {merged}")
+        merged = merge_queue_line(one)
+        if merged is not None and (level_shown(one) or one["merge_queue"]["said"]):
+            lines.append(f"    {merged}")
         lines += [f"    {job_line(one, job)}" for job in one.get("jobs") or ()]
         for run in [one.get("check"), *one.get("step_runs", ())]:
             if run is not None:

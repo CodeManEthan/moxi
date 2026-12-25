@@ -5903,7 +5903,8 @@ kind and its rank in brackets, each left out where it has none or is 0, as `crit
 urgent with no level on record is `urgent (marked before levels)`. What the level does
 is read from the `as_set` its line recorded, never from its name. A plain build, one
 with no level on record and no urgent mark, or one whose `as_set` stands at the plain
-level with rank 0, adds nothing to any view, whatever its kind.
+level with rank 0, adds nothing to any view, whatever its kind, but the `merge queue:`
+line of `show` where the merge queue holds it at another level.
 
 - `show` gives an open build that is not plain a `level:` line, with `agreed: C<n>`
   where a ruling agreed to it, `asked the user as Q<n>` while the level question it was

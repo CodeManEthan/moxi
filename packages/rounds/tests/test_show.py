@@ -900,6 +900,21 @@ def test_the_merge_queue_line_says_the_reading_the_queue_acts_on_where_it_differ
         "B5": [], "B6": []}
 
 
+def test_a_plain_build_says_the_merge_queue_line_where_the_queue_holds_it_otherwise(
+        leveled, capsys, monkeypatch):
+    no_launcher(monkeypatch)
+    leveled()
+    queued(member("B1", urgent=True), member("B2", "priority"), member("B3"))
+    text = printed(capsys, A)
+    said = {one: [line for line in block_of(text, one)
+                  if line.startswith(("    level:", "    merge queue"))]
+            for one in ("B1", "B2", "B3", "B4")}
+    assert said == {
+        "B1": ["    merge queue: takes it as urgent, marked before levels"],
+        "B2": ["    merge queue: takes it at priority"],
+        "B3": [], "B4": []}
+
+
 def test_a_queue_file_that_cant_be_read_is_said_on_its_builds_and_the_rest_shows(
         leveled, capsys, monkeypatch):
     from moxi_rounds import queue_file
