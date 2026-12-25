@@ -1,0 +1,26 @@
+{
+  "tip": "1b2ddafa9e9baa84dc38f5d15b7aebb48cade058",
+  "base": "35ba6820b0b52898bc7cf7a491041f44d66c35af",
+  "command": "uv run --locked moxi-dev check --base 35ba6820b0b52898bc7cf7a491041f44d66c35af",
+  "exit": 1,
+  "packages": {
+    "ui": "passed",
+    "browsers": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/browsers/tests/test_network_live.py::test_this_systems_routes_read_cleanly",
+      "kind": "no-ipv6",
+      "why": "sandbox can't read the IPv6 route ([Errno 95] Operation not supported)",
+      "rerun": "failed"
+    }
+  ],
+  "skipped": {
+    "ui": 24,
+    "browsers": 30
+  },
+  "duration_s": 1340,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy), older than 2.54. Only failure is the sandbox's missing IPv6 route; Chromium 1243 symlinked as 1248."
+}
