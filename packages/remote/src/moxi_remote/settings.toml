@@ -9,6 +9,15 @@ read = "use"
 label = "Remote work directories"
 line = "Per-machine [machines.<name>] tables may set work_dir; the default is ~/moxi-work."
 
+[run.min_free_gib]
+type = "float"
+default = 1.0
+doc = "How much free space, in GiB, a run leaves on the disk of the far work directory beyond what its shipped tree needs; a run that would leave less stops before its tree is unpacked. 0 turns the look off."
+read = "use"
+label = "Free space a run leaves"
+line = "A run reads the far disk's free space first and stops when its shipped tree would leave less than this; 0 turns the look off."
+unit = "GiB"
+
 [sweep.age_hours]
 type = "int"
 default = 24
@@ -24,6 +33,15 @@ doc = "Run the hourly sweep timer here, reaching each recorded machine that hold
 read = "use"
 label = "Sweep stale remote work hourly"
 line = "Runs one sweep here each hour and records what each far machine removed or could not reach."
+group = "Sweep"
+
+[sweep.prune_uv_cache]
+type = "bool"
+default = false
+doc = "Have each moxi remote sweep, and the hourly one, clear what runs leave in uv's cache on the far machine: the editable builds under sdists-v*/editable of the folder uv cache dir names, then uv cache prune. It waits while a run's folder there is live or another uv uses the cache. The sweep at a run's start never does."
+read = "use"
+label = "Clear what runs leave in uv's cache"
+line = "Each sweep by hand or by the hour deletes uv's editable builds and runs uv cache prune on the far machine, while no run there is live."
 group = "Sweep"
 
 [sweep.roles]

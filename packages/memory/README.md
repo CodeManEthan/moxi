@@ -304,9 +304,16 @@ the project's own repo. The https form and the ssh form of one address are the s
 and so are a trailing slash, a trailing `.git` and another case of its letters. A public
 repo is refused too: an
 address that reads with no credentials. The refusal names the address without its
-credentials. A local path is pushed as before. A remote host that could not be asked
-is written and not pushed, and the next export asks again. `--no-push` writes the
-files and asks nothing.
+credentials. A local path is pushed as before.
+
+With the push on, the export also pushes nothing while one of these isn't known: whether
+a remote host's address reads with no credentials, whether the export folder is in a work
+tree of the project's repo, where its `origin` pushes to, or which addresses the project's
+remotes have. That is so when the host could not be asked, or when git gives no answer or
+refuses to read a folder. The files are written, nothing is committed, the line says why
+in git's words, the exit code is 1, and the next export asks again. `--no-push` writes the
+files and asks nothing about `origin`. With it, or without repo, the export goes on and a
+line says what git couldn't say.
 
 Which sessions:
 
@@ -315,7 +322,9 @@ Which sessions:
   memory records each session's folder when it reads the session; a session read before
   memory recorded it has none, is left out and counted, and `moxi memory reindex` records
   it. A session that ran in a linked worktree of the root's repo counts as inside, also
-  after the worktree is removed.
+  after the worktree is removed. A pulled cloud copy's folder is the checkout of its
+  repository on this machine that sessions placed it in, so a copy placed inside the root
+  is taken as the project's local sessions are; one with no folder is left out.
 - A session in a nested project goes to the nearest root: one inside another root of
   `export.dirs`, or inside a git work tree nested in this root, is left out and counted.
 - A session launched as scratch or child (a child preset's launch) is left out, as
@@ -814,9 +823,14 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
 
 Cloud sessions whose transcripts sessions pulls (`moxi sessions cloud`) are indexed with
-the rest, redacted the same way, from sessions' store of copies. A copy has no working
-folder, so it has no project label: a search without `--project` finds it, and no start
-list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
+the rest, redacted the same way, from sessions' store of copies. A copy's lines carry the
+folder sessions found its repository checked out in on this machine, so its project
+label, `--project`, the project's start list and the export follow from that folder as a
+local session's do. A local session keeps the label it first got; a copy's folder can
+move, so while the folder exists its label is made from it at each read, on its row and on
+its lines, and a line a teleport by hand owns keeps its own. A copy with no folder (no
+repository, none checked out here, a host other than GitHub) has no project label: a
+search without `--project` finds it, and no start list or export takes it. Its hits carry `cloud` beside the harness, and `is_cloud` true
 in `--json` and `search_memory`; `moxi sessions read <id> --around <time>` opens one as
 it opens any session. When a copy is removed, its rows stay searchable until `moxi
 memory reindex`.
@@ -1361,7 +1375,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
-| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a folder that isn't there or, with repo, isn't the top of a git clone with an `origin`, and when repo isn't installed; `fail` when an export set can't run |
+| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a project folder or an export folder that isn't there, for an export folder the export would refuse or push nothing from (it isn't the top of a git clone with an `origin`, it or its `origin` is the project's own repo, the `origin` is public, or git or the host can't say), and when repo isn't installed; `fail` when an export set can't run |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `recall` | the chat recall: off, or on, as the launcher's `chat-recall` child preset; left out while memory's config can't be read | `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
 

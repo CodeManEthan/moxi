@@ -193,6 +193,12 @@ const HEADER = `// The types of the UI module's shared script, /m/ui/client.js, 
 
 `;
 
+/** Whether a declaration file takes types from another file, by an import or by an export
+ * from one: a page's tsc has only client.d.ts, and reads what it can't find as `any`. */
+export function namesAnotherFile(text) {
+  return /^(?:import\b|export\s+(?:type\s+)?(?:\*|\{[^}]*\})[^;]*?\bfrom\b)/m.test(text);
+}
+
 /** client.d.ts's text: tsc's declaration output for src/client.ts, under a header. */
 export function declarations(root, web) {
   const require = createRequire(path.join(root, "package.json"));
@@ -210,8 +216,8 @@ export function declarations(root, web) {
       throw new Error(`tsc could not write client.d.ts:\n${proc.stdout}${proc.stderr}`);
     }
     const text = fs.readFileSync(path.join(out, "client.d.ts"), "utf8");
-    if (/^import\b/m.test(text)) {
-      throw new Error("client.d.ts would import another file; declare every public type in client.ts");
+    if (namesAnotherFile(text)) {
+      throw new Error("client.d.ts would name another file; declare every public type in client.ts");
     }
     return HEADER + text;
   } finally {

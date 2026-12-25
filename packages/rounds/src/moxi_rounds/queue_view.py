@@ -22,7 +22,9 @@ repo not completed, started or not, with their rounds; the started ones by step;
 those new, landed and dropped since a time, with whose the builds started since are
 (`build_count`).
 
-Everything said is read from the queue file (`queue_file.read`); nothing is written.
+Everything said is read from the queue file (`queue_file.read`), and the lander's count
+of failed passes from its record (`pass_record`), named after a pause; nothing is
+written.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from typing import TYPE_CHECKING
 
 from moxi import times
 
-from . import critical_hold, queue_file, queue_log, retesting, telling, write
+from . import critical_hold, pass_record, queue_file, queue_log, retesting, telling, write
 
 if TYPE_CHECKING:
     from . import build_count
@@ -47,10 +49,13 @@ UNREAD_SHOWN = 3
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
           started: str | None = None, batches_at_once: int = 1,
           now_s: float | None = None,
-          still_urgent: Callable[[str, str], bool] | None = None) -> list[str]:
+          still_urgent: Callable[[str, str], bool] | None = None,
+          passes: pass_record.Record | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
     `started` how one was started by this command, None when none was, and `now_s` the
-    clock used for the seven-day flake list. None reads the clock now.
+    clock used for the seven-day flake list. None reads the clock now. `passes` is the
+    lander's record of failed passes (`pass_record`), named after a pause while its
+    count is above 0.
     `still_urgent(name, stage)` says whether a build out of the queue is still marked
     urgent; with none, an ejected or left member that joined urgent is."""
     if now_s is None:
@@ -67,6 +72,11 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(f"paused: {queue.paused}")
         said.append(f"  fix: moxi rounds queue --repo {queue.repo} --resume, once that is "
                     "dealt with; urgent members still land meanwhile")
+    if passes is not None and passes.failing:
+        said.append(f"failing: the lander's {passes.line()}")
+        if passes.nobody:
+            said.append("  nobody is named to hear of it: set comms' policy.queue_owner "
+                        f"or rounds' projects.{queue.repo}.director")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
     said.extend(move_lines(queue))
@@ -81,15 +91,20 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             reading = pending
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
-        stacked = f", on {running.on}" if running.on is not None else ""
+        stacked = _stacked(queue, running)
         local = _local_check(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
                     f"member(s), CI {reading}{stacked}{carrying}{local}{url}")
     running = queue.running_batches()
-    if (queue.waiting() and len(running) >= batches_at_once
+    checking = batches_at_once > 1 and any(_carry_checked(one) for one in running)
+    counted = ([one for one in running if queue_file.deciding_jobs_run(one)] if checking
+               else running)
+    if (queue.waiting() and len(counted) >= batches_at_once
             and not any(one.source for one in running) and not queue.regrouped()):
-        said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
+        counts = ("batches whose deciding jobs run while a carry's check runs" if checking
+                  else "batches running")
+        said.append(f"stack: {len(counted)}/{batches_at_once} {counts}; members "
                     "wait at batches_at_once")
     beside = beside_line(queue, batches_at_once=batches_at_once)
     if beside is not None:
@@ -118,9 +133,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     if holds:
         said.append("held aside:")
     for member in holds:
-        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
-                    "comparison did not prove the failure new; other builds keep "
-                    "landing")
+        why = member.reason or "comparison did not prove the failure new"
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: {why}; "
+                    "other builds keep landing")
         said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
         said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:
@@ -314,6 +329,32 @@ def landing_line(queue: queue_file.Queue) -> str | None:
             + (f" ({named})" if named else ""))
 
 
+def _stacked(queue: queue_file.Queue, running: queue_file.Batch) -> str:
+    """What a stacked batch's line says of the batch below: `on` its id, or `on` its
+    id's merge when the batch was built on that batch's merge onto the target or onto
+    the place before it, not on its candidate."""
+    if running.on is None:
+        return ""
+    below = queue.batch(running.on)
+    if below is not None and below.candidate is not None and running.main != below.candidate:
+        return f", on {running.on}'s merge"
+    return f", on {running.on}"
+
+
+def _newest_carry(running: queue_file.Batch) -> dict | None:
+    """`running`'s newest record of its carry: a `carry`, a check's start or end, or a
+    `carry wait`; None with none."""
+    return next((one for one in reversed(running.runs)
+                 if one.get("kind") in ("carry", "carry check", "carry check ended",
+                                        "carry wait")), None)
+
+
+def _carry_checked(running: queue_file.Batch) -> bool:
+    """Whether `running`'s newest carry record is the start of its carry's check."""
+    newest = _newest_carry(running)
+    return newest is not None and newest.get("kind") == "carry check"
+
+
 def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
               lander_runs: bool) -> str:
     """What a running batch's line says of its carry: a check started with no end after
@@ -321,9 +362,7 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
     running was started by a lander that has ended; a check whose end left a process
     that could not be ended (`carry check ended` with `left`) holds the carry; else a
     carry that passed is `carrying onto` its head."""
-    newest = next((one for one in reversed(running.runs)
-                   if one.get("kind") in ("carry", "carry check", "carry check ended",
-                                          "carry wait")), None)
+    newest = _newest_carry(running)
     kind = None if newest is None else newest.get("kind")
     if newest is not None and kind == "carry check":
         log = queue_file.queue_dir(repo) / "carry.log"

@@ -60,7 +60,9 @@ there the host opens the session and looks for the plugin's mark until the start
 deadline, and sends no prompt and announces no session before the mark is there. OpenCode 2 may begin work by itself after a prompt has ended, when a
 background subagent ends, and sends no frame that marks that work's end: work past a grace
 of `GRACE_MS` opens a turn the agent began, which stays open until the person releases it.
-It tells of a subagent only during the prompt that started it, so the host lists a subagent
+Cancel doesn't stop that work: `session/cancel` ends only a prompt in flight, and OpenCode
+goes on (seen on 2.4.5), so the chat says at the turn's first Cancel that the work may go on
+and that Release ends the turn (`Profile.cancel_spares_own_work`). It tells of a subagent only during the prompt that started it, so the host lists a subagent
 from the main agent's `subagent` call (`child_started`), settles a subagent's calls still
 open with it, and places a question that names no call by the subagent's title before
 its message.
@@ -754,12 +756,14 @@ def child_started(call: Mapping[str, object]) -> tuple[str, str | None] | None:
 def agent_fields(info: Mapping[str, object]) -> Mapping[str, object]:
     """The profile's fields that differ for the OpenCode `initialize` reports: OpenCode 2's
     ways for a 2.x version (its first number 2, a pre-release included), none for any other
-    version, a missing one or one of another shape."""
+    version, a missing one or one of another shape. On 2.x a turn the agent began opens, and
+    Cancel can't stop it (seen on 2.4.5)."""
     version = info.get("version")
     if not isinstance(version, str) or _V2.fullmatch(version) is None:
         return {}
-    return {"self_start": True, "late_grace_ms": GRACE_MS, "child_started": child_started,
-            "children_told_in_prompt": True, "plugin_mark_late": True}
+    return {"self_start": True, "cancel_spares_own_work": True, "late_grace_ms": GRACE_MS,
+            "child_started": child_started, "children_told_in_prompt": True,
+            "plugin_mark_late": True}
 
 
 def tool_kind(tool: str) -> str:

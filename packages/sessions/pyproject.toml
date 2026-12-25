@@ -30,7 +30,8 @@ secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # turns enforces the transcript-read guard sessions declares.
 turns = ["moxi-turns>=0.2.11,<0.3"]
 # projects' read API at interface 2: which project holds each folder, for the facts
-# sessions gives the Projects page. sessions reaches it only through
+# sessions gives the Projects page, and the projects' roots a cloud copy's checkout is
+# looked for in first. sessions reaches it only through
 # moxi.modules.load("projects", interface=2).
 projects = ["moxi-projects>=0.1.5,<0.2"]
 # The session list and transcript reads in the Claude apps, through the public MCP host:

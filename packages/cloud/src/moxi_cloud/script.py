@@ -246,13 +246,6 @@ def loadout_source() -> str:
     return os.fspath(value) if value else ""
 
 
-def loadout_path(source: str) -> str | None:
-    """The loadout folder's path inside its repo, `/`-separated and empty at the top;
-    None when `source` is in no git work tree."""
-    found = git.run(["rev-parse", "--show-prefix"], cwd=source)
-    return found.out.strip("/") if found.ok else None
-
-
 def _row_value(row: repos.Row) -> str:
     parts = [f"{key} = {json.dumps(getattr(row, key))}" for key in repos.KEYS
              if getattr(row, key)]
@@ -605,7 +598,11 @@ def _rest(cloud: Cloud, carried) -> tuple[str | None, str]:
     if not source:
         return None, ("loadout's source is not set, so the session can't find the loadout "
                       "folder in its repo: moxi config set loadout source <folder>")
-    inside = loadout_path(source)
+    prefix = git.ask_prefix(source) if os.path.isdir(source) else git.Told(None)
+    if prefix.unread:
+        return None, (f"git gives no work tree for loadout's source {source}: "
+                      f"{prefix.unread}")
+    inside = prefix.value
     if inside is None:
         return None, (f"loadout's source {source} is in no git work tree, so the session "
                       f"can't find it in {cloud.loadout_repo}; make it a clone of that repo")
@@ -615,5 +612,5 @@ def _rest(cloud: Cloud, carried) -> tuple[str | None, str]:
 __all__ = ["BOX_MAX_BYTES", "BY", "CONFIG_SET", "ENV_HEAD", "GUARD_SET", "HEAD",
            "PACKAGES_DIR", "PYTHON", "READABLE", "SELF_HOSTED", "SET_ALREADY",
            "SHELL_STARTER", "TURNS_INTERFACE", "Install", "Script", "build", "carry",
-           "distributions", "env_lines", "guard_count", "loadout_path", "loadout_source",
-           "made_now", "make", "told", "unreleased", "word"]
+           "distributions", "env_lines", "guard_count", "loadout_source", "made_now", "make",
+           "told", "unreleased", "word"]

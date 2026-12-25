@@ -4052,6 +4052,7 @@ rounds	packages/rounds/src/moxi_rounds/batching.py	found.append({"round": event.
 rounds	packages/rounds/src/moxi_rounds/batching.py	queue_file.append(self.repo, {"event": kind, "round": member.name,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	return lead, [one["round"], one["stage"]]	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/batching.py	values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/batching.py	ROUND_STEP = "round"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	"closed": one.state.status != states.OPEN,	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/board.py	ROUND_LINE, BUILD_LINE, STAGE_LINE = "round", "build", "stage"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/board.py	ROUND_PART, STAGE_PART, END_PART = "round", "stage", "end"	keep	round	round
@@ -4095,6 +4096,13 @@ rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, hom
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/checking.py	fields = {**check_line.me(), "round": held.name,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cloud_send.py	fields = {**check_line.me(), "round": self.name, "stage": self.stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	lock_path = request_lock(self.repo, str(named["round"]), str(named["stage"]),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	project, slug = folders.split(str(named["round"]))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	request={"round": self.name, "stage": self.stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	return {"round": round_name, "stage": stage, "n": n, "mark": mark}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	return {"round": round_name, "stage": stage, "n": n, "mark": secrets.token_hex(8)}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	round_name, stage = request.get("round"), request.get("stage")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	round_name, stage = value.get("round"), value.get("stage")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir
@@ -4346,6 +4354,8 @@ rounds	packages/rounds/src/moxi_rounds/index.py	refresh	name	folder	rounds_dir
 rounds	packages/rounds/src/moxi_rounds/index.py	rounds	name	folder	rounds_dir
 rounds	packages/rounds/src/moxi_rounds/joining.py	add({"event": queue_file.JOIN, "round": name, "stage": stage, "tip": tip,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/joining.py	add({"event": queue_file.LEFT, "round": name, "stage": stage,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/lander.py	land --repo KEY`, in the repo's root, with the starter's `PATH`, `HOME`, git's and gh's	keep	HOME	HOME
+rounds	packages/rounds/src/moxi_rounds/lander.py	ENV_KEPT = ("PATH", "HOME", "USER", "LANG", "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN",	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/listing.py	"""An open waiting item of an open round, as the index keeps it: the `round` that	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/listing.py	"no_folder": list(self.unplaced)}	keep	no_folder	no_folder
 rounds	packages/rounds/src/moxi_rounds/listing.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -4924,6 +4934,15 @@ rounds	packages/rounds/tests/test_check.py	own = _ticket({**check_line.me(), "ro
 rounds	packages/rounds/tests/test_check.py	_ticket({**check_line.me(), "round": "proj-a/other"})	keep	round	round
 rounds	packages/rounds/tests/test_check.py	assert record["pid"] == os.getpid() and record["round"] == ROUND	keep	round	round
 rounds	packages/rounds/tests/test_check_in_cloud.py	assert (listed["round"], listed["stage"], listed["tip"], listed["branch"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	assert (named["round"], named["stage"], named["n"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	assert (named["round"], named["stage"], named["n"]) == (ROUND, "B1", killed["n"])	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	assert counted.add("c", wait_s=100, at_once=2, request={"round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	one = {"round": ROUND, "stage": "B1", "n": 1}	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	request = {"round": ROUND, "stage": "B1", "n": 4}	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": 1})	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": old["n"]})	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	request={"round": ROUND, "stage": "B1", "n": one["n"]})	keep	round	round
+rounds	packages/rounds/tests/test_check_in_cloud_send.py	two = {"round": ROUND, "stage": "B1", "n": 2}	keep	round	round
 rounds	packages/rounds/tests/test_check_parked.py	assert [one.fields["round"] for one in check_line.tickets(lock())] == [	keep	round	round
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").unlink(missing_ok=True)	use	self.folder	self.stub_dir
 rounds	packages/rounds/tests/test_ci.py	(self.folder / f"{kind}.exit").write_text(str(code))	use	self.folder	self.stub_dir
@@ -5596,6 +5615,16 @@ rounds	packages/rounds/tests/test_queue_main.py	{"event": queue_file.LANDED, "ro
 rounds	packages/rounds/tests/test_queue_main.py	return {"event": queue_file.LANDED, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in green["covers"]] == [OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in queue().main_at(third)["covers"]] == [THIRD]	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	queue_file.append("proj-a", {"event": queue_file.MERGE_FAILED, "round": ROUND,	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	events_ = [{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": "t1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.MERGE_FAILED, "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t1"}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	older = [{"event": "a kind from a newer lander", "round": ROUND, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	assert failed[-1]["head"] == head and failed[-1]["round"] == OTHER	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	queue_file.append("proj-a", {"event": queue_file.MERGE_FAILED, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.HOLD, "round": ROUND, "stage": "B1", "tip": "t1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.JOIN, "round": OTHER, "stage": "B1", "tip": "t2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_merge_faults.py	{"event": queue_file.HOLD, "round": OTHER, "stage": "B1", "tip": "t2"}]	keep	round	round
 rounds	packages/rounds/tests/test_queue_read.py	return {"job_id": job_id, "state": state, "work_dir": work_dir, "round": name,	keep	round	round
 rounds	packages/rounds/tests/test_ratify_step.py	"after": []}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	"build": "0123456789abcdef"}, actor="planner")	use	actor=	by=

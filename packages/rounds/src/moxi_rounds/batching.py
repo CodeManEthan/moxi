@@ -24,14 +24,42 @@ base `B`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
 the finish's message, so each merge runs the repo's commit hooks. A member whose round
 or build has ended, or whose branch moved off `T`, is recorded `left`. A member that
 conflicts is ejected with the member before it whose change it conflicts with (or the
-target, when none is), and one a hook refuses is ejected with the hook's output; either
-merge is aborted and the rest go on. `B` is the target's head for an ordinary batch,
+target, when none is); its merge is aborted and the rest go on.
+
+**A merge that fails** with no conflict is aborted and the worktree cleaned (`reset
+--hard`, `clean -fd`), every member tried first. A member is blamed only once another
+build's merge went through at the same head in the same pass: one that failed on top of
+another member is tried once more at the base `B` (not one past its time limit), and one
+that goes through there waits for the next batch, uncounted. With members failed and none
+merged, the merges of up to `MERGE_TRIALS_MAX` other waiting members are tried at `B`,
+those not tried in this streak of failed passes first, each dropped, until one goes
+through; a trial counts against nobody. A merge past its time limit, with none through,
+makes no trials: each one would wait up to an hour before the stop is told. Then, with
+a merge through: exit 1 with
+`MERGE_HEAD` there is a hook's refusal, ejected with its output; past the time limit, the
+member is held at once (`hold`, `cause: merge`, written before the cleanup the killed
+git's `index.lock` may stop); any other failure is a `merge failed` event, held at the
+`MERGE_FAILS_MAX`th in a row. With none through, the pass fails at `MERGE_STEP` with
+git's words and nobody leaves; its stop goes to the leads of those builds too, at once
+for a merge past its time limit. The candidate is the same commit after the trials as
+before them. `B` is the target's head for an ordinary batch,
 or the newest running batch's candidate when the project has an open
 `batches_at_once` slot (beside a hunt, the newest running batch of the beside tree, for
 urgent members). A stacked batch records that lower batch as `on`. Members are
 batched only with members of the same target. No batch stacks on a split half or on a
 batch with a red, cancelled or absent read. The batch is recorded `batch` (state
 `built`) with its candidate, and each member's round log gets `queue.batch`.
+
+**A round that can't be read** (no log, a log that can't be read, or git failing to
+read the build's branch) keeps its member where it is: it isn't merged into a new batch,
+its hold stays, and a batch that holds it doesn't move on or land in that pass, as with a
+busy round lock (`_MemberUnread`). At the pass's end (`judge_reads`), where another
+member's round was read in the pass, each such member gets a `merge failed` event of its
+own (`unread`), held at the `MERGE_FAILS_MAX`th in a row (`hold`, `cause: merge`), and a
+batch it was in ends at the next pass with the others as a survivors group; else the pass
+fails at `ROUND_STEP` and nobody is blamed. A held member's round that can't be read is
+only said. A round that is closed or dropped, an ended build and a moved branch leave as
+before.
 
 In a repo with `generated_files`, a merge whose every unmerged path is generated is
 rebuilt (`rebuilding.rebuild`): the commands remake the generated files on the merged
@@ -137,8 +165,24 @@ and the check of the merge tests that package.
 The members are then merged, in order, onto `H` on the local branch `<branch>-carry`,
 by git's own merge and the finish's message. In a repo with `generated_files`, a merge
 whose every unmerged path is generated is rebuilt (`rebuilding.rebuild`), as the
-candidate's build rebuilds it. Any other conflict, a rebuild that fails (the worktree is
-cleaned after it with `git clean -fdq`), or a hook that refuses a merge ends the carry.
+candidate's build rebuilds it. Any other conflict, or a rebuild that fails short of its
+commit, ends the carry; the worktree is cleaned after every merge that fails. A merge that
+fails with no conflict obeys the build's table: it is judged only once another merge went
+through at `H` in the pass, the batch's other members first, then trials of other waiting
+members. A hook's refusal then ends the carry; a merge past its time limit is held and
+ends it; any other failure is a `carry merge failed` run of the batch, with the head, and
+at the third at that head the member is held and the carry ends. A failure only on top
+of the others, which then merges alone, is the same event with `only_on_top` set, counted
+for itself: the batch and its green run stay until the third, and then the carry ends
+without holding the member. With none through, the
+pass fails at `merge` and the batch, its green run and the batches beside it stay as they
+are. A trial is never kept as the carry's merge. A merge past its time limit with none
+through makes no trials. The merge is made once and recorded
+(`carry merge`, before its check starts), and every later attempt onto the same `H` uses
+that commit while git has it (`kept_merge`): after a `carry wait`, a lander that ended, a
+check line that wasn't clear or a carry worktree that wasn't ready, `K` is the same
+commit. The path rule is asked again at each attempt, with the settings of that pass, and
+which check runs (`check_plan`) is decided anew.
 
 The check of the merge (`check_plan`) starts at the carry's own step (`start_carry`), and
 the rest of that pass is short, as below, so nothing that pass builds stands on the `H`
@@ -174,7 +218,7 @@ filled for the batch at `K` and `{base}` filled with `M`, for at most the check'
 read green by CI (a candidate whose newest read is green, or a target head with a green
 full run) and no rebuild ran at the merge, `ci.local` runs in its place, under the same
 wait limit, and nothing runs where `ci.local` is not declared. Exit 0 carries the batch.
-A machine's end leaves the batch for the next pass, which merges again: no place in the
+A machine's end leaves the batch for the next pass, which carries it again: no place in the
 line within the wait or a stalled line, a run ended for memory, at its time limit, by a
 signal or unable to start, or exit `MACHINE_EXIT`. Each is recorded as a `carry wait`
 run; once a batch has `CARRY_WAITS_MAX` of them, the next machine's end refuses the
@@ -200,8 +244,8 @@ check` with no end: under a systemd unit the unit's end ends the check, and star
 detached the check runs on, holding its place in the line. The next lander's first pass,
 with no check of its own, finds that start (`sweep_carry`), ends every process carrying
 its tag and the tag file it left, says so once, records the killed run's end (`carry check
-ended`, `LANDER_ENDED_WHY`) and counts nothing; the batch's step starts over (a new merge,
-the carry worktree reset, a new check). A process it can't end holds the batch's carry,
+ended`, `LANDER_ENDED_WHY`) and counts nothing; the batch's step starts over (its kept
+merge, the carry worktree reset, a new check). A process it can't end holds the batch's carry,
 said once and named in that record (`left`): the batch waits, no check starts, and the
 pass is not short.
 
@@ -418,8 +462,8 @@ from pathlib import Path
 from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
-               critical_hold, drift, finish_gates, finish_lock, finishing, folders, landed,
-               leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
+               critical_hold, drift, finish_gates, finish_lock, finishing, folders,
+               index_lock, landed, leads, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
                step_workers, telling, workers, write)
 from . import failures as failing
@@ -430,6 +474,16 @@ from .gitreads import GitError
 
 #: Who the lander's records name.
 LANDER = "rounds"
+#: The steps of a pass its record of failed passes (`pass_record`) names: reading
+#: rounds' config, a build's merges with no merge of any build through (`MERGE_STEP`),
+#: the pass as a whole, the queue's rounds with none of them read (`ROUND_STEP`), and the
+#: work that starts in one of the lander's own worktrees (git's leftover `index.lock`,
+#: the install, a check's start).
+CONFIG_STEP = "config"
+MERGE_STEP = "merge"
+PASS_STEP = "pass"
+ROUND_STEP = "round"
+WORKTREE_STEP = "worktree"
 #: The lander's worktree's folder name in `<worktree_dir>/<repo>`.
 QUEUE_PLACE = ".queue"
 #: The folder name, in `<worktree_dir>/<repo>`, of the worktree a carry's check runs in.
@@ -499,6 +553,14 @@ CARRY, CARRY_WAIT = "carry", "carry wait"
 #: A carry's check started in the background, and one ended with no result: by the
 #: lander that runs it, or by the next lander when the one that started it ended.
 CARRY_CHECK, CARRY_CHECK_ENDED = "carry check", "carry check ended"
+#: A batch's merge onto a commit, made once and kept while that commit is where the
+#: batch goes (`_Pass.kept_merge`).
+CARRY_MERGE = "carry merge"
+#: A carry's merge of a member that failed with no conflict while another merge went
+#: through at the same head, counted per batch, head and member. One of the member's
+#: own is held at the third; one only on top of the others is counted apart and held
+#: by nobody.
+CARRY_MERGE_FAILED = "carry merge failed"
 #: Why a `carry check ended` the next lander records ended.
 LANDER_ENDED_WHY = "the lander that started it ended"
 #: How long a carry's check waits for its place in the check line, in seconds, and how
@@ -569,16 +631,31 @@ def server_wait_s(served: int) -> float:
 
 def _failed_reads(runs: list[dict]) -> list[dict]:
     """The `read failed` events at the end of a batch's `runs`, oldest first; a local
-    record between them (`LOCAL_KINDS`), written as a local check ends, and the critical
-    hold's decision (`DECIDED`) are passed over."""
+    record between them (`LOCAL_KINDS`), written as a local check ends, a carry's merge
+    that failed (`CARRY_MERGE_FAILED`), a merge made ahead (`CARRY_MERGE`) and the
+    critical hold's decision (`DECIDED`) are passed over."""
     found: list[dict] = []
     for one in reversed(runs):
-        if one.get("kind") in LOCAL_KINDS or one.get("kind") == DECIDED:
+        if one.get("kind") in LOCAL_KINDS or one.get("kind") in (
+                CARRY_MERGE, CARRY_MERGE_FAILED, DECIDED):
             continue
         if one.get("kind") != READ_FAILED:
             break
         found.append(one)
     return found[::-1]
+
+
+def _stands_on(queue: queue_file.Queue, batch: queue_file.Batch, carried: str) -> bool:
+    """Whether `batch`'s chain of batches below (`on`) reaches batch `carried`."""
+    seen: set[str] = set()
+    below = batch.on
+    while below is not None and below not in seen:
+        if below == carried:
+            return True
+        seen.add(below)
+        found = queue.batch(below)
+        below = None if found is None else found.on
+    return False
 
 
 def place_of(settings, repo: str) -> Path:
@@ -894,23 +971,185 @@ def _takes_now(queue: queue_file.Queue, member: queue_file.Member, *,
             or member.lands_while_paused)
 
 
+@dataclasses.dataclass(frozen=True)
+class Outcome:
+    """How one pass went, for the lander's record of failed passes (`pass_record.end`):
+    `failed` is the step it failed at and the words, None when it failed at none;
+    `through` the steps it got through; `counts` False when it only met a busy round
+    lock, which changes nothing; `also` the names its stop is told to beside the
+    lander's (the leads of the builds whose merge failed), `at_once` that its stop is
+    told now, not at the third failed pass, and `tried` the waiting builds it tried a
+    merge of (`<round> <stage> <tip>`)."""
+
+    failed: tuple[str, str] | None = None
+    through: frozenset[str] = frozenset()
+    counts: bool = True
+    also: tuple[str, ...] = ()
+    at_once: bool = False
+    tried: tuple[str, ...] = ()
+
+
 def step(repo: str, *, settings=None, candidate_ci=None, env=None,
          comms=telling.LOAD, say: Callable[[str], None] = print,
          clock: Callable[[], float] = time.time,
-         lock_wait_s: float = write.WAIT_S) -> None:
-    """One pass of the lander over `repo`'s queue. `candidate_ci` stands in for the
-    candidate's CI (`queue_ci.QueueCi` from the repo's `ci` setting when left out),
-    `comms` for comms' API (None for none installed; loaded when left out), `clock`
-    for the time now, and `lock_wait_s` for each member round-lock attempt. A failure
-    of rounds or git is said, and the next pass tries again."""
-    settings = own.load() if settings is None else settings
+         lock_wait_s: float = write.WAIT_S) -> Outcome:
+    """One pass of the lander over `repo`'s queue, and how it went. `candidate_ci`
+    stands in for the candidate's CI (`queue_ci.QueueCi` from the repo's `ci` setting
+    when left out), `comms` for comms' API (None for none installed; loaded when left
+    out), `clock` for the time now, and `lock_wait_s` for each member round-lock
+    attempt. Rounds' config that can't be read fails the pass at `CONFIG_STEP`, a
+    failure of rounds or git at `PASS_STEP`; each is said, and the next pass tries
+    again. A pass that only met a busy round lock doesn't count."""
+    if settings is None:
+        try:
+            settings = own.load()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- counted as a failed pass
+            words = f"rounds' config can't be read: {exc}"
+            say(f"lander of {repo}: {words}")
+            return Outcome(failed=(CONFIG_STEP, words))
+    work: _Pass | None = None
     try:
-        _Pass(repo, settings=settings, candidate_ci=candidate_ci, env=env, comms=comms,
-              say=say, clock=clock, lock_wait_s=lock_wait_s).run()
+        work = _Pass(repo, settings=settings, candidate_ci=candidate_ci, env=env,
+                     comms=comms, say=say, clock=clock, lock_wait_s=lock_wait_s)
+        work.run()
     except _MemberWait as exc:
         say(f"lander of {repo}: {exc}; the next pass reads it again")
+        return _outcome(work, waited=True)
     except RoundsError as exc:
         say(f"lander of {repo}: {exc}")
+        return _outcome(work, failed=(PASS_STEP, str(exc)))
+    return _outcome(work, through={PASS_STEP})
+
+
+def _outcome(work: _Pass | None, *, failed: tuple[str, str] | None = None,
+             through: set[str] = frozenset(), waited: bool = False) -> Outcome:
+    """The pass's outcome: the first step it failed at, and the steps it got through."""
+    failed = (work.failed if work is not None else None) or failed
+    done = {CONFIG_STEP, *through, *(work.through if work is not None else ())}
+    merge_failed = (work is not None and failed is not None
+                    and failed[0] == MERGE_STEP)
+    return Outcome(failed=failed, through=frozenset(done),
+                   counts=failed is not None or not waited,
+                   also=tuple(work.also) if merge_failed else (),
+                   at_once=merge_failed and work.at_once,
+                   tried=tuple(work.tried) if work is not None else ())
+
+
+def pass_telling(repo: str, *, comms=telling.LOAD, env=None,
+                 say: Callable[[str], None] = print,
+                 lock_wait_s: float = write.WAIT_S):
+    """How the lander of `repo` tells that its passes fail (`pass_record.Telling`): to
+    comms' queue owner and the project's director, or, with neither set, to the lead of
+    each round with a member waiting. Rounds' config is read when a name is asked
+    for, so a config that can't be read at the start is no fault here."""
+    from . import pass_record
+
+    if comms is telling.LOAD:
+        try:
+            comms = telling.comms_api()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the count still shows in the doctor
+            say(f"lander of {repo}: comms can't be loaded, so its failed passes are "
+                f"told to nobody: {exc}")
+            comms = None
+
+    def named() -> list[str]:
+        director = own.build_setting(own.load(), repo, "director")
+        return [director] if director else []
+
+    def waiting_leads() -> list[str]:
+        settings = own.load()
+        found: list[str] = []
+        for member in queue_file.read(repo, env).live():
+            lead = _round_lead(member.name, settings, wait_s=lock_wait_s, env=env)
+            if lead:
+                found.append(lead)
+        return found
+
+    return pass_record.Telling(
+        f"the lander of {repo}", comms, named=named, leads=waiting_leads,
+        fix=f"moxi doctor's row queue {repo} shows the count, and {repo}'s lander.log "
+            "the words of each pass.",
+        say=lambda line: say(f"lander of {repo}: {line}"))
+
+
+#: The failed merges in a row, each while another went through, at which a member is
+#: held; the trial merges a pass makes at most; the exit code a merge past its time
+#: limit gives (`finishing.MergeGit.merge`, a rebuild's commit); and how much of git's
+#: words a line says.
+MERGE_FAILS_MAX = 3
+MERGE_TRIALS_MAX = 5
+TIMED_OUT_CODE = 124
+GIT_WORDS_MAX = 600
+
+
+@dataclasses.dataclass(frozen=True)
+class _Merge:
+    """One merge of a build at a head: `merged`, with the paths a rebuild staged
+    (`staged`); a conflict (`conflicts`), with the rebuild of generated files that failed
+    short of its commit (`rebuild_failed`); else a failed merge, with git's `code` and
+    `output` and whether `MERGE_HEAD` was there after it (`merging`)."""
+
+    merged: bool = False
+    staged: tuple[str, ...] = ()
+    conflicts: frozenset[str] = frozenset()
+    rebuild_failed: rebuilding.Rebuilt | None = None
+    code: int = 0
+    output: str = ""
+    merging: bool = False
+
+    @property
+    def failed(self) -> bool:
+        """Whether it failed with no conflict."""
+        return not self.merged and not self.conflicts
+
+    @property
+    def timed_out(self) -> bool:
+        return self.failed and self.code == TIMED_OUT_CODE
+
+    @property
+    def refused(self) -> bool:
+        """Whether a hook refused it: exit 1 with the merge still under way."""
+        return self.failed and self.code == 1 and self.merging
+
+
+def _trial_key(member: queue_file.Member) -> str:
+    return f"{member.name} {member.stage} {member.tip}"
+
+
+def _git_words(output: str) -> str:
+    """git's words on one line, cut at `GIT_WORDS_MAX` characters."""
+    words = " ".join((output or "").split()) or "(git said nothing)"
+    return words if len(words) <= GIT_WORDS_MAX else words[:GIT_WORDS_MAX] + "..."
+
+
+def _branch_message(branch: str) -> str:
+    """The finish's merge message for a build's `branch`."""
+    return f"Merge branch '{branch}'"
+
+
+def _rebuild_said(failed: rebuilding.Rebuilt | None) -> str:
+    """What a conflict's notice says of the rebuild of its generated files that failed
+    short of its commit: the step and why, and that the merge is settled by hand."""
+    if failed is None:
+        return ""
+    return (f"; the rebuild of the generated files failed at its {failed.step} step: "
+            f"{failed.failure}, so settle the generated files of that merge by hand")
+
+
+def _round_lead(name: str, settings, *, wait_s: float, env=None) -> str | None:
+    """The lead of the round `name`, None when none is recorded or it can't be read."""
+    try:
+        project, _slug = folders.split(name)
+        home = folders.home(project, settings)
+        view = write.look(_where(name, settings), wait_s=wait_s, env=env)
+    except RoundsError:
+        return None
+    lead = leads.of(view.state, home.lead)
+    return None if lead is None else lead["name"]
 
 
 def _not_landed(member) -> str:
@@ -932,9 +1171,20 @@ class _MemberGone(Exception):
 class _MemberWait(Exception):
     """A member's round lock was busy, so this batch's step waits for another pass."""
 
-    def __init__(self, member: queue_file.Member):
+    def __init__(self, member: queue_file.Member, words: str | None = None):
         self.member = member
-        super().__init__(f"{member.name} {member.stage} waits for its round lock")
+        super().__init__(words or f"{member.name} {member.stage} waits for its round lock")
+
+
+class _MemberUnread(_MemberWait):
+    """A member's round couldn't be read (`why`): it stays where it is, and its batch's
+    step waits for another pass as for a busy lock. The pass judges it at its end
+    (`_Pass.judge_reads`)."""
+
+    def __init__(self, member: queue_file.Member, why: str):
+        self.why = why
+        super().__init__(member, f"{member.name} {member.stage}'s round can't be read: "
+                                 f"{why}")
 
 
 class _Pass:
@@ -948,6 +1198,21 @@ class _Pass:
                  lock_wait_s: float = write.WAIT_S):
         self.repo, self.settings, self.env, self.say, self.clock, self.lock_wait_s = (
             repo, settings, env, say, clock, lock_wait_s)
+        #: The first step this pass failed at and its words, None while none; and the
+        #: steps it got through (`Outcome`).
+        self.failed: tuple[str, str] | None = None
+        self.through: set[str] = set()
+        #: The leads its stop at `MERGE_STEP` is told to beside the lander's names,
+        #: whether it is told now, and the waiting builds it tried a merge of.
+        self.also: list[str] = []
+        self.at_once = False
+        self.tried: list[str] = []
+        #: The lander's worktrees git may not write in this pass (`free_place`).
+        self.not_free: set[str] = set()
+        #: The members whose round this pass read, and those whose round it couldn't
+        #: read, with why (`read_member`, judged by `judge_reads`).
+        self.rounds_read: set[tuple[str, str]] = set()
+        self.unread: dict[tuple[str, str], tuple[queue_file.Member, str]] = {}
         self.teller = telling.Teller(repo, env=env, comms=comms, clock=clock, say=say)
         _key, self.root = folders.root(repo)
         self.place = place_of(settings, repo)
@@ -957,6 +1222,9 @@ class _Pass:
         #: which then takes only its short-bounded steps; and the batches whose carry
         #: ended for the machine in this pass.
         self.short = False
+        #: Whether `stack` builds and pushes a batch in a short pass, during a carry's
+        #: check.
+        self.building = False
         self.waited: set[str] = set()
         #: The batches whose carry a process of a check an ended lander left holds.
         self.carry_held: set[str] = set()
@@ -982,7 +1250,46 @@ class _Pass:
 
     # -- the pass ------------------------------------------------------------------------
 
+    def fail_at(self, at: str, words: str) -> None:
+        """Record that the pass failed at the step `at`, with `words`, unless it failed
+        at an earlier step already: the first failure is the pass's."""
+        if self.failed is None:
+            self.failed = (at, words)
+
+    def free_place(self, place: Path) -> bool:
+        """Whether git may write in the lander's worktree at `place`: git's
+        `index.lock` left there is removed by `index_lock`'s rule and said; one that
+        stays fails the pass at `WORKTREE_STEP`, is said once a pass, and nothing is
+        done in that worktree. Asked before anything else there."""
+        from . import lander
+
+        key = str(place)
+        if key in self.not_free:
+            return False
+        done = index_lock.free(place, places.worktree_git_dir(place),
+                               holding=lander.holds(self.repo, self.env))
+        if done.removed is not None:
+            self.say(f"lander of {self.repo}: removed git's {done.removed}, which a git "
+                     "that ended before it was done left there")
+        if done.ok:
+            return True
+        self.not_free.add(key)
+        words = f"nothing is done in {place} this pass: {done.why}"
+        self.fail_at(WORKTREE_STEP, words)
+        self.say(f"lander of {self.repo}: {words}")
+        return False
+
     def run(self) -> None:
+        """The pass's steps, then the judgement of the rounds it couldn't read, also
+        when a busy round lock ended its steps early."""
+        try:
+            self.steps()
+        except _MemberWait:
+            self.judge_reads()
+            raise
+        self.judge_reads()
+
+    def steps(self) -> None:
         # A file that takes no event is refused here, before the pass pushes or lands
         # what it then couldn't record.
         with queue_file.appending(self.repo, self.env):
@@ -1523,6 +1830,7 @@ class _Pass:
                 except _MemberWait:
                     continue
         if self.short:
+            self.build_during_carry()
             return
         if self.critical is not None:
             self.build_alone(running)
@@ -1559,6 +1867,24 @@ class _Pass:
         members = take(now)
         if members:
             self.build(now, members, alone=members[0].band == queue_file.ALONE_BAND)
+
+    def build_during_carry(self) -> None:
+        """The last step of a short pass while a carry's check this process started runs:
+        with no critical hold and no group waiting, `stack` builds the next batch on the
+        newest batch's place and pushes it. Nothing is built beside a hunt (`build_beside`,
+        `stack_beside`), and the carry's check is not touched: builds use the lander's
+        worktree, the check runs in the carry's."""
+        held = carrying(self.carry_place)
+        if held is None or held.handle is None or self.critical is not None:
+            return
+        now = queue_file.read(self.repo, self.env)
+        if now.regrouped():
+            return
+        self.building = True
+        try:
+            self.stack(now, now.trees().landing_order())
+        finally:
+            self.building = False
 
     def build_beside(self, queue: queue_file.Queue) -> bool:
         """Build one batch beside a hunt, on the target's head, when exactly one hunt
@@ -1599,7 +1925,8 @@ class _Pass:
         return True
 
     def holds(self) -> None:
-        """Apply member and later-comparison exits to every presence hold. Each
+        """Apply member exits to every hold, and later-comparison exits to every presence
+        hold (not to one with `cause: merge`, which only its finish or leave ends). Each
         comparison head is read once, and every hold at it is judged on that read: a
         run the pass records is new to all of them, not only the first."""
         queue = queue_file.read(self.repo, self.env)
@@ -1614,11 +1941,18 @@ class _Pass:
                 continue
             try:
                 self.read_member(member)
+            except _MemberUnread as exc:
+                # Held already: it holds up nobody, so it is only said.
+                self.unread.pop(member.key, None)
+                self.say(f"lander of {self.repo}: {exc}; its hold stays")
+                continue
             except _MemberWait:
                 continue
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why,
                                 batch=hold.get("batch"))
+                continue
+            if hold.get("cause") == queue_file.MERGE_CAUSE:
                 continue
             head = str(hold.get("comparison") or "")
             if not head:
@@ -1680,10 +2014,15 @@ class _Pass:
         return self.main_read(queue_file.RED, head, read, failures)
 
     def cascade(self, queue: queue_file.Queue, batch: queue_file.Batch) -> bool:
-        """End stacked `batch` when its batch below ended without landing."""
+        """End stacked `batch` when its batch below ended without landing, or when its
+        base can no longer reach the target: it is neither on the target nor the
+        candidate of its batch below, and no longer that batch's place (`places`)."""
         if batch.on is None:
             return False
         below = queue.batch(batch.on)
+        if below is not None and not below.ended and self.given_up(queue, batch, below):
+            self.end_batch(batch, f"the merge it stood on, {batch.main[:12]}, was given up")
+            return True
         if below is None or not below.ended or below.why == LANDED_WHY:
             return False
         if below.why == CRITICAL_WHY:
@@ -1693,24 +2032,151 @@ class _Pass:
         self.end_batch(batch, why)
         return True
 
+    def given_up(self, queue: queue_file.Queue, batch: queue_file.Batch,
+                 below: queue_file.Batch) -> bool:
+        """Whether stacked `batch`'s base can no longer reach the target: it is not the
+        candidate of `below`, the batch it is on, nor on the target's head, nor `below`'s
+        place."""
+        if batch.main == below.candidate:
+            return False
+        git = QueueGit(self.root)
+        head = None if batch.target is None else git.branch(batch.target)
+        if (head is not None and git.present([batch.main])
+                and git.is_ancestor(batch.main, head)):
+            return False
+        return self.places(queue).get(below.id) != batch.main
+
+    def places(self, queue: queue_file.Queue) -> dict[str, str | None]:
+        """Each running batch's place, by id: where the target will be once it has
+        landed, in the landing order. The first batch's is its merge onto the target's
+        head when one is recorded and in git (`kept_merge`), else its candidate; a later
+        one's is its candidate when it was built on the place before it, else its merge
+        onto that place, else None, and so is every place after one that is None. A batch
+        whose landing commit is on the target already (`on_target`) has the target's head
+        as its place."""
+        git = QueueGit(self.root)
+        found: dict[str, str | None] = {}
+        prior: str | None = None
+        for index, batch in enumerate(queue.trees().landing_order()):
+            head = None if batch.target is None else git.branch(batch.target)
+            if head is not None and self.on_target(batch, head) is not None:
+                place: str | None = head
+            elif index == 0:
+                kept = None if head is None else self.kept_merge(batch, head)
+                place = batch.candidate if kept is None else str(kept["commit"])
+            elif prior is None:
+                place = None
+            elif batch.main == prior:
+                place = batch.candidate
+            else:
+                kept = self.kept_merge(batch, prior)
+                place = None if kept is None else str(kept["commit"])
+            found[batch.id] = place
+            prior = place
+        return found
+
+    def place_after(self, queue: queue_file.Queue, *, merge: bool = True
+                    ) -> tuple[queue_file.Batch, str] | None:
+        """While a carry's check runs, the newest running batch and its place, once each
+        missing merge onto a place has been made, oldest first: the carry's path rule
+        (`carry_rule`) is asked for the batch onto the place before it, then the batch is
+        merged there (`merge_onto`) and the merge recorded (`carry merge`). A batch on the
+        carried batch's stack that has no place and is sure to end (listed failures, a
+        refused rule, or a merge `merge_onto` ends: a conflict, a hook's refusal, a
+        member put aside, or a third failure only on top) is ended now as `the target
+        moved`, and its members wait for the next batch. A failure still being counted
+        leaves the batch. Without `merge` (no member waits) only those
+        with listed failures are ended. None when nothing may be built on: a batch off
+        that stack has no place, or the lander's worktree is left for the next pass."""
+        held = carrying(self.carry_place)
+        if held is None:
+            return None
+        for _ in range(len(queue.batches) + 1):
+            now = queue_file.read(self.repo, self.env)
+            running = now.trees().landing_order()
+            if not running:
+                return None
+            if any(self.cascade(now, one) for one in running):
+                continue
+            places = self.places(now)
+            missing = next((one for one in running if places[one.id] is None), None)
+            if missing is None:
+                newest = running[-1]
+                return newest, str(places[newest.id])
+            index = running.index(missing)
+            if index == 0 or not _stands_on(now, missing, held.batch):
+                return None
+            prior = str(places[running[index - 1].id])
+            if _newest(missing.runs, FAILURES) is not None:
+                self.end_moved(missing)
+                continue
+            if not merge or not self.merge_ahead(missing, prior):
+                return None
+        return None
+
+    def merge_ahead(self, batch: queue_file.Batch, onto: str) -> bool:
+        """Merge `batch` onto `onto`, the place of the batch before it, by the same
+        table as `merge_onto`, and record it (`carry merge`). End it as `the target
+        moved` when the carry's path rule refuses it or `merge_onto` says the carry
+        ends, recording why. False when the rule can't be read, the worktree is left
+        for the next pass, or a failure is still being counted, so the batch stays."""
+        try:
+            common, why = self.carry_rule(batch, onto)
+        except GitError:
+            return False
+        if common is None:
+            return False
+        if why is not None:
+            self.run_event(batch, CARRY_MERGE, why=why, **common)
+            self.end_moved(batch)
+            return True
+        commit, why, rebuilt = self.merge_onto(batch, onto)
+        if commit is None and why is None:
+            return False
+        if why is not None:
+            self.run_event(batch, CARRY_MERGE, why=why, **common)
+            self.end_moved(batch)
+            return True
+        self.run_event(batch, CARRY_MERGE, commit=commit,
+                       **({"rebuilt": rebuilt} if rebuilt else {}), **common)
+        self.say(f"lander of {self.repo}: batch {batch.id}: merged onto {onto[:12]} "
+                 f"ahead, at {commit[:12]}")
+        return True
+
     def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
         """Build one batch on the newest running candidate when fewer than
         `batches_at_once` batches run, a survivors group among them counting, no other
         source group runs, and that candidate may take a stack (`stackable`). A
-        survivors group of a hunt's tree runs alone like the hunt's other groups."""
-        if len(running) >= self.batches_at_once:
+        survivors group of a hunt's tree runs alone like the hunt's other groups. While a
+        carry's check runs, the count leaves out a batch whose deciding jobs are over
+        (`queue_file.deciding_jobs_run`), and the batch is built on the newest batch's
+        place (`place_after`); otherwise on its recorded place when it has one. At a
+        `batches_at_once` of 1 nothing stacks."""
+        counted = [one for one in running
+                   if not self.building or queue_file.deciding_jobs_run(one)]
+        if self.batches_at_once < 2 or len(counted) >= self.batches_at_once:
             return
         trees = queue.trees()
         if any(one.source is not None
                and (one.role != SURVIVORS or trees.hunting(one)) for one in running):
             return
-        below = running[-1]
+        waiting = bool(take_batched(queue))
+        if not waiting and not self.building:
+            return
+        if self.building:
+            found = self.place_after(queue, merge=waiting)
+            if found is None:
+                return
+            below, base = found
+            queue = queue_file.read(self.repo, self.env)
+        else:
+            below = running[-1]
+            base = self.places(queue).get(below.id) or str(below.candidate)
         if not self.stackable(below):
             return
         members = take_batched(queue)
         if members:
-            self.build(queue, members, base=str(below.candidate), target=below.target,
-                       on=below.id)
+            self.build(queue, members, base=base, target=below.target, on=below.id)
 
     def stackable(self, batch: queue_file.Batch) -> bool:
         """Whether a new batch may be built on `batch` now: never on one built alone,
@@ -2010,24 +2476,92 @@ class _Pass:
 
     def read_member(self, member: queue_file.Member) -> tuple[write.Where, builds.Build]:
         """The member's round's place and its build; raises `_MemberGone` when the
-        round or the build has ended or its branch is no longer at the joined tip."""
-        where = _where(member.name, self.settings)
+        round or the build has ended or its branch is no longer at the joined tip,
+        `_MemberWait` when its round lock is busy, and `_MemberUnread`, kept for
+        `judge_reads`, when its round or its branch can't be read."""
         try:
+            where = _where(member.name, self.settings)
             view = write.look(where, wait_s=self.lock_wait_s, env=self.env)
         except Locked as exc:
             self.wait_for_member(member, "read", exc)
             raise _MemberWait(member) from None
         except RoundsError as exc:
-            raise _MemberGone(f"its round can't be read: {exc.reason}") from None
+            raise self.not_read(member, exc.reason) from None
         self.clear_member_wait(member, "read")
         if view.state.status != states.OPEN:
             raise _MemberGone(f"its round is {view.state.status}{_not_landed(member)}")
         build = builds.current(view.state, member.stage)
         if build is None or build.ended is not None:
             raise _MemberGone(f"its build has ended{_not_landed(member)}")
-        if QueueGit(self.root).branch(build.branch) != member.tip:
+        try:
+            at = QueueGit(self.root).branch(build.branch)
+        except GitError as exc:
+            raise self.not_read(member, exc.reason) from None
+        self.rounds_read.add(member.key)
+        if at != member.tip:
             raise _MemberGone(queue_file.MOVED)
         return where, build
+
+    def not_read(self, member: queue_file.Member, why: str) -> _MemberUnread:
+        """Keep that the member's round couldn't be read in this pass, for
+        `judge_reads`; the exception to raise."""
+        self.unread[member.key] = (member, why)
+        return _MemberUnread(member, why)
+
+    def judge_reads(self) -> None:
+        """Judge the members whose round this pass couldn't read. Where it read
+        another member's round, each that still waits at its tip, in line or in a
+        running batch, gets a `merge failed` event of its own (`unread`) and is held at
+        the `MERGE_FAILS_MAX`th in a row; else the pass fails at `ROUND_STEP` and no
+        build is blamed. A pass that read a round and failed at none got through
+        `ROUND_STEP`."""
+        unread, self.unread = list(self.unread.values()), {}
+        proved = bool(self.rounds_read - {member.key for member, _why in unread})
+        if proved:
+            self.through.add(ROUND_STEP)
+        if not unread:
+            return
+        if not proved:
+            said = "; ".join(f"{member.name} {member.stage}: {why}"
+                             for member, why in unread)
+            words = (f"no round of the builds in the queue could be read: {said}. No "
+                     "build is blamed yet: mend the round's log, or git here; each "
+                     "build stays where it is")
+            self.fail_at(ROUND_STEP, words)
+            self.say(f"lander of {self.repo}: {words}")
+            return
+        queue = queue_file.read(self.repo, self.env)
+        for member, why in unread:
+            now = queue.member(member.name, member.stage)
+            if (now is None or now.tip != member.tip
+                    or now.state not in (queue_file.QUEUED, queue_file.IN_BATCH)):
+                continue
+            count = now.merge_failures + 1
+            queue_file.append(self.repo, {
+                "event": queue_file.MERGE_FAILED, write.ROUND: now.name,
+                "stage": now.stage, "tip": now.tip, "unread": why}, self.env)
+            self.say(f"lander of {self.repo}: {now.name} {now.stage}'s round can't be "
+                     f"read while others' were ({count} in a row): {why}")
+            if count >= MERGE_FAILS_MAX:
+                self.read_held(now, why, count)
+
+    def read_held(self, member: queue_file.Member, why: str, count: int) -> None:
+        """Hold `member` with `cause: merge`: its round couldn't be read in `count`
+        passes in a row while other rounds were. Told with why and the ways back."""
+        reason = (f"its round couldn't be read {count} times in a row while other "
+                  f"builds' rounds were: {why}")
+        queue_file.append(self.repo, {
+            "event": queue_file.HOLD, write.ROUND: member.name, "stage": member.stage,
+            "tip": member.tip, "cause": queue_file.MERGE_CAUSE, "unread": why,
+            "reason": reason}, self.env)
+        self.mirror(member.name, member.stage, queue_log.HELD,
+                    {"tip": member.tip, "batch": None, "reason": reason})
+        self.say(f"lander of {self.repo}: {member.name} {member.stage} held: {reason}")
+        text = (f"{member.name} {member.stage} is held aside in {self.repo}'s queue: "
+                f"{reason}. Other builds keep landing. Once its round reads again, retry "
+                f"it with moxi rounds finish {member.name} {member.stage}, or leave with "
+                f"moxi rounds finish {member.name} {member.stage} --leave.")
+        self.tell_member(member, "held", f"held:unread:{member.line}", text)
 
     @staticmethod
     def wait_key(member: queue_file.Member, action: str) -> tuple[str, str, str, str]:
@@ -2285,8 +2819,9 @@ class _Pass:
               beside: bool = False, alone: bool = False) -> None:
         """Build a batch of `members` on the target's head, or on `base` when stacked
         on batch `on`; `source` names an ended batch's group, `beside` marks a batch
-        built beside a hunt, and `alone` one built of a member that runs alone."""
-        if self.short:
+        built beside a hunt, and `alone` one built of a member that runs alone. A short
+        pass builds only while `stack` builds during a carry's check (`building`)."""
+        if self.short and not self.building:
             return
         git = QueueGit(self.root)
         wanted_target = target
@@ -2294,6 +2829,8 @@ class _Pass:
         for member in members:
             try:
                 _place, build = self.read_member(member)
+            except _MemberUnread:
+                continue
             except _MemberWait:
                 return
             except _MemberGone as exc:
@@ -2317,40 +2854,57 @@ class _Pass:
         generated_files = own.generated_files(self.settings, self.repo)
         merged: list[tuple[queue_file.Member, builds.Build]] = []
         rebuilt: dict[str, tuple[str, ...]] = {}
+        failed: list[tuple[queue_file.Member, builds.Build, _Merge, bool]] = []
         for member, build in ready:
-            message = f"Merge branch '{build.branch}'"
-            code, output = there.merge(member.tip, message)
-            if code == 0:
+            at_base = not merged
+            tried = self.merge_at(there, member.tip, _branch_message(build.branch),
+                                  generated_files)
+            if tried.merged:
                 merged.append((member, build))
+                if tried.staged:
+                    rebuilt[member.line] = tried.staged
                 continue
-            conflicts = there.conflict_paths()
-            failed = None
-            if conflicts and generated_files is not None and there.merging():
-                done = rebuilding.rebuild(self.place, generated_files, message)
-                if done.ok:
-                    merged.append((member, build))
-                    if done.staged:
-                        rebuilt[member.line] = done.staged
-                    continue
-                if done.state == rebuilding.FAILED:
-                    failed = done
-            if there.merging():
-                there.abort()
-            if failed is not None:
-                # Nothing the failed commands wrote may be staged into the next merge.
-                there.run_git("clean", "-fdq")
-            if conflicts:
-                blocker = self.blocker(conflicts, merged, main, str(wanted_target), on=on)
+            held = tried.timed_out and not at_base
+            if held:
+                # Written down before the cleanup, which the killed git's index.lock
+                # may stop.
+                self.merge_held(member, tried, main)
+            if not self.clean_merge(there):
+                if tried.timed_out and not merged:
+                    self.merge_stop(main, [(member, tried)], first=True)
+                return
+            if tried.conflicts:
+                failed_rebuild = tried.rebuild_failed
+                blocker = self.blocker(tried.conflicts, merged, main, str(wanted_target),
+                                       on=on)
                 self.end_member(member, queue_file.EJECTED, reason=(
                     f"conflict with {blocker}: once that has landed or left, "
                     f"{self.merge_line(str(wanted_target))}, run moxi rounds check, make any "
-                    "drift re-check owed, and finish again"
-                    + ("" if failed is None else
-                       f"; the rebuild of the generated files failed: {failed.failure}")),
-                    blocker=blocker, output=None if failed is None else failed.output)
-            else:
-                self.end_member(member, queue_file.EJECTED,
-                                reason="a commit hook refused its merge", output=output)
+                    "drift re-check owed, and finish again" + _rebuild_said(failed_rebuild)),
+                    blocker=blocker,
+                    output=None if failed_rebuild is None else failed_rebuild.output)
+            elif not held:
+                failed.append((member, _branch_message(build.branch), tried, at_base))
+        if failed:
+            candidate_before = there.head()
+            done = self.merges_at_base(there, main, branch, failed, generated_files,
+                                       proved=bool(merged),
+                                       skip={one.key for one, _build in ready})
+            if done is None:
+                return
+            if there.head() != candidate_before:
+                self.say(f"lander of {self.repo}: the batch's candidate moved in its trial "
+                         "merges; it is built at the next pass")
+                self.fail_at(MERGE_STEP, "the batch's candidate moved in its trial merges")
+                return
+            proved, kept, _alone, _conflicted = done
+            if proved:
+                for member, tried in kept:
+                    self.judge_merge(member, tried, main)
+            elif kept:
+                self.merge_stop(main, kept)
+        if merged:
+            self.through.add(MERGE_STEP)
         if not merged:
             self.drop_branch(branch, None)
             return
@@ -2384,6 +2938,218 @@ class _Pass:
                     and (self.declared is None or self.declared.retest is None)):
                 self.read_said(str(wanted_target), batch.comparison, push=True)
 
+    def merge_at(self, there: QueueGit, tip: str, message: str, generated_files, *,
+                 rebuild: bool = True) -> _Merge:
+        """Merge `tip` at the worktree's head with `message`, as the finish does, with the
+        rebuild of generated files when `rebuild`; what came of it, the worktree left as
+        git left it (`clean_merge` cleans it)."""
+        code, output = there.merge(tip, message)
+        if code == 0:
+            return _Merge(merged=True)
+        conflicts = there.conflict_paths()
+        failed = None
+        if conflicts and rebuild and generated_files is not None and there.merging():
+            done = rebuilding.rebuild(self.place, generated_files, message)
+            if done.ok:
+                return _Merge(merged=True, staged=done.staged)
+            if done.state == rebuilding.FAILED:
+                failed = done
+        if conflicts and not (failed is not None and failed.refused):
+            return _Merge(conflicts=conflicts, rebuild_failed=failed)
+        if failed is not None:
+            return _Merge(code=failed.code if failed.code is not None else 1,
+                          output=failed.output, merging=True)
+        return _Merge(code=code, output=output, merging=there.merging())
+
+    def clean_merge(self, there: QueueGit) -> bool:
+        """Abort a merge left in the lander's worktree and clean it (`reset --hard`,
+        `clean -fd`, since a hook may have written files); False, with the pass failed,
+        when git's leftover `index.lock` stays (`free_place`) or git can't do it."""
+        if not self.free_place(self.place):
+            return False
+        try:
+            if there.merging():
+                there.abort()
+            there.run_git("reset", "--quiet", "--hard")
+            there.run_git("clean", "-fdq")
+        except GitError as exc:
+            words = f"the worktree {self.place} can't be cleaned after a merge: {exc}"
+            self.say(f"lander of {self.repo}: {words}")
+            self.fail_at(WORKTREE_STEP, words)
+            return False
+        return True
+
+    def merges_at_base(self, there: QueueGit, main: str, branch: str,
+                       failed: list[tuple[queue_file.Member, str, _Merge, bool]],
+                       generated_files, *, proved: bool, skip: set
+                       ) -> tuple[
+                           bool,
+                           list[tuple[queue_file.Member, _Merge]],
+                           list[tuple[queue_file.Member, _Merge]],
+                           list[tuple[queue_file.Member, _Merge]]] | None:
+        """Whether a merge went through at the batch's base `main`, the failed merges
+        to judge, those that failed on top and then merged alone, and those whose retry
+        conflicted. `failed` holds each member, its merge message, its merge and whether
+        it was tried at that base. One that failed on top of another member is tried
+        once more there (not one past its time limit). One that goes through or conflicts
+        there is not judged: a build leaves it for the next batch, and a carry counts a
+        merge that goes through (`alone`) or ends on a conflict (`conflicted`). With no
+        merge through, other waiting members are tried there (`trial_merges`), except
+        after a merge past its time limit, which makes no trials. Every result is
+        dropped and the worktree is back on `branch`. None when the worktree can't be
+        used."""
+        kept: list[tuple[queue_file.Member, _Merge]] = []
+        alone: list[tuple[queue_file.Member, _Merge]] = []
+        conflicted: list[tuple[queue_file.Member, _Merge]] = []
+        moved = False
+        for member, message, tried, at_base in failed:
+            if at_base or tried.timed_out:
+                kept.append((member, tried))
+                continue
+            if not moved:
+                there.run_git("checkout", "--quiet", "--force", "--detach", main)
+                moved = True
+            again = self.merge_at(there, member.tip, message, generated_files)
+            if not self.clean_merge(there):
+                return None
+            if again.merged:
+                proved = True
+                alone.append((member, tried))
+                self.say(f"lander of {self.repo}: {member.name} {member.stage} merges at "
+                         f"the base {main[:12]}; it waits for the next batch")
+            elif again.failed:
+                kept.append((member, again))
+            else:
+                conflicted.append((member, again))
+                self.say(f"lander of {self.repo}: {member.name} {member.stage} conflicts "
+                         f"at the base {main[:12]}; it waits for the next batch")
+        if (not proved and kept
+                and not any(one.timed_out for _member, one in kept)):
+            if not moved:
+                there.run_git("checkout", "--quiet", "--force", "--detach", main)
+                moved = True
+            proved_now = self.trial_merges(there, skip)
+            if proved_now is None:
+                return None
+            proved = proved_now
+        if moved:
+            there.run_git("checkout", "--quiet", "--force", branch)
+            there.run_git("clean", "-fdq")
+        return proved, kept, alone, conflicted
+
+    def trial_merges(self, there: QueueGit, skip: set) -> bool | None:
+        """Try the merges of other waiting members at the worktree's head, one by one,
+        dropping each, until one goes through: at most `MERGE_TRIALS_MAX`, those not
+        tried in this streak of failed passes first. A trial that fails or conflicts
+        counts against nobody and is told to nobody. Whether one went through; None when
+        the worktree can't be used."""
+        from . import pass_record
+
+        before = set(pass_record.read(pass_record.lander_loop(self.repo), self.env).tried)
+        waiting = [one for one in queue_file.read(self.repo, self.env).waiting()
+                   if one.key not in skip]
+        waiting.sort(key=lambda one: _trial_key(one) in before)
+        count = 0
+        for member in waiting:
+            if count >= MERGE_TRIALS_MAX:
+                break
+            branch = self.trial_branch(member)
+            if branch is None:
+                continue
+            count += 1
+            self.tried.append(_trial_key(member))
+            tried = self.merge_at(there, member.tip, _branch_message(branch), None,
+                                  rebuild=False)
+            if not self.clean_merge(there):
+                return None
+            if tried.merged:
+                self.say(f"lander of {self.repo}: a trial merge of {member.name} "
+                         f"{member.stage} went through, so merging works here")
+                self.through.add(MERGE_STEP)
+                return True
+        return False
+
+    def trial_branch(self, member: queue_file.Member) -> str | None:
+        """The branch of a waiting member's open build at its joined tip, for a trial
+        merge's message; None when its round can't be read now or its build is no
+        longer there. Nothing is recorded."""
+        try:
+            view = write.look(_where(member.name, self.settings), wait_s=self.lock_wait_s,
+                              env=self.env)
+        except RoundsError:
+            return None
+        build = builds.current(view.state, member.stage)
+        if view.state.status != states.OPEN or build is None or build.ended is not None:
+            return None
+        return build.branch
+
+    def judge_merge(self, member: queue_file.Member, tried: _Merge, head: str) -> None:
+        """Judge a member's failed merge at `head` once another merge went through
+        there: a hook's refusal ejects it, a merge past its time limit holds it, and any
+        other failure is a `merge failed` event, held at the `MERGE_FAILS_MAX`th in a
+        row."""
+        if tried.refused:
+            self.end_member(member, queue_file.EJECTED,
+                            reason="a commit hook refused its merge", output=tried.output)
+            return
+        if tried.timed_out:
+            self.merge_held(member, tried, head)
+            return
+        now = queue_file.read(self.repo, self.env).member(member.name, member.stage)
+        count = (now.merge_failures if now is not None else 0) + 1
+        queue_file.append(self.repo, {
+            "event": queue_file.MERGE_FAILED, write.ROUND: member.name,
+            "stage": member.stage, "tip": member.tip, "head": head, "code": tried.code,
+            "output": tried.output}, self.env)
+        self.say(f"lander of {self.repo}: {member.name} {member.stage}'s merge failed at "
+                 f"{head[:12]} while another went through ({count} in a row): "
+                 f"{_git_words(tried.output)}")
+        if count >= MERGE_FAILS_MAX:
+            self.merge_held(member, tried, head, count=count)
+
+    def merge_held(self, member: queue_file.Member, tried: _Merge, head: str, *,
+                   count: int = 0) -> None:
+        """Hold `member` with `cause: merge` for its merge at `head`, and tell it with
+        git's words and the ways back."""
+        reason = (f"its merge gave no answer in {finishing.MERGE_TIMEOUT_S:g} seconds "
+                  "while another build's merge went through" if tried.timed_out
+                  else f"its merge failed {count} times in a row while other builds' "
+                  "merges went through")
+        queue_file.append(self.repo, {
+            "event": queue_file.HOLD, write.ROUND: member.name, "stage": member.stage,
+            "tip": member.tip, "cause": queue_file.MERGE_CAUSE, "head": head,
+            "code": tried.code, "output": tried.output, "reason": reason}, self.env)
+        self.mirror(member.name, member.stage, queue_log.HELD,
+                    {"tip": member.tip, "batch": None, "reason": reason})
+        self.say(f"lander of {self.repo}: {member.name} {member.stage} held: {reason}")
+        text = (f"{member.name} {member.stage} is held aside in {self.repo}'s queue: "
+                f"{reason}. git said: {_git_words(tried.output)}. Other builds keep "
+                f"landing. Retry it with moxi rounds finish {member.name} {member.stage}, "
+                f"or leave with moxi rounds finish {member.name} {member.stage} --leave.")
+        self.tell_member(member, "held", f"held:merge:{head[:12]}:{member.line}", text)
+
+    def merge_stop(self, head: str, kept: list[tuple[queue_file.Member, _Merge]], *,
+                   first: bool = False) -> None:
+        """Fail the pass at `MERGE_STEP`: no build's merge went through at `head`, so no
+        build is blamed. Its stop goes to the leads of the builds whose merge failed
+        too, and at once for a merge past its time limit. `first` puts this failure
+        before one this pass already met (the cleanup after that merge)."""
+        said = "; ".join(f"{member.name} {member.stage}: {_git_words(tried.output)}"
+                         for member, tried in kept)
+        words = (f"no build's merge went through at {head[:12]}: {said}. No build is "
+                 "blamed yet: mend the merge setup here (its hooks, signing or git "
+                 "config), or fix the build and finish it again; moxi rounds finish "
+                 "ROUND STAGE --leave takes a build out")
+        if first and self.failed is not None and self.failed[0] == WORKTREE_STEP:
+            self.failed = None
+        self.fail_at(MERGE_STEP, words)
+        self.at_once = self.at_once or any(tried.timed_out for _member, tried in kept)
+        for member, _tried in kept:
+            _builder, lead = self.people(member.name, member.stage)
+            if lead and lead not in self.also:
+                self.also.append(lead)
+        self.say(f"lander of {self.repo}: {words}")
+
     def ready_place(self, branch: str, main: str, *, action: str = "built") -> bool:
         """The lander's worktree, made when missing, on a new branch `branch` at
         `main`, holding nothing else; False, with nothing done there, while a process of
@@ -2397,11 +3163,14 @@ class _Pass:
         if left:
             self.say_leftovers(left, action)
             return False
+        if not self.free_place(self.place):
+            return False
         there = QueueGit(self.place)
         if there.merging():
             there.abort()
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
+        self.through.add(WORKTREE_STEP)
         return True
 
     def say_leftovers(self, left: list[int], action: str) -> None:
@@ -2445,7 +3214,7 @@ class _Pass:
     # -- check ---------------------------------------------------------------------------
 
     def check(self, batch: queue_file.Batch) -> None:
-        if self.short:
+        if self.short and not self.building:
             return
         ref = (batch.branch if self.ref_template is None
                else ci.ref_for(self.ref_template, batch.branch))
@@ -2495,8 +3264,10 @@ class _Pass:
             if not self.ready_check_place(self.local_place, commit, "an earlier local check"):
                 return
         except (GitError, OSError) as exc:
-            self.say(f"lander of {self.repo}: batch {batch.id}: the local check's worktree "
-                     f"could not be reset at {commit[:12]}: {exc}; it starts at a later pass")
+            words = (f"batch {batch.id}: the local check's worktree could not be reset at "
+                     f"{commit[:12]}: {exc}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; it starts at a later pass")
             return
         ticket = quiet.write_ticket("local check", repo=self.repo, kind="local",
                                     env=self.env)
@@ -2507,9 +3278,11 @@ class _Pass:
                 on_done=held_ticket.on_done)
         except (OSError, GitError, ValueError) as exc:
             quiet.remove(ticket.path)
-            self.say(f"lander of {self.repo}: batch {batch.id}: the local check at "
-                     f"{commit[:12]} could not start: {exc}; it starts at a later pass")
+            words = f"batch {batch.id}: the local check at {commit[:12]} could not start: {exc}"
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; it starts at a later pass")
             return
+        self.through.add(WORKTREE_STEP)
         place = str(self.local_place)
         _LOCAL_CHECKS[place] = _LocalCheck(self.repo, batch.id, commit, head, handle,
                                            held_ticket)
@@ -2548,7 +3321,8 @@ class _Pass:
         and its quiet ticket go: its `local` on its batch, or, at `M`, on the target's
         head with a `local check ended` on the batch; a stalled line (`check_line.NotFree`)
         as a `local wait`; an error that kept it from starting, said and as a `local check
-        ended`, so the batch still owes it. Anything else that ended its thread is recorded
+        ended`, so the batch still owes it, and but for a stop asked by `Background.end`
+        a pass failed at `WORKTREE_STEP`. Anything else that ended its thread is recorded
         so too and raised. A record that can't be written keeps the handle for the next
         pass."""
         batch = queue_file.read(self.repo, self.env).batch(held.batch)
@@ -2568,6 +3342,8 @@ class _Pass:
                                why=f"it could not run: {exc}", **head)
             self.say(f"lander of {self.repo}: {what} could not run: {exc}; it starts "
                      "again")
+            if not isinstance(exc, queue_ci.Ended):
+                self.fail_at(WORKTREE_STEP, f"{what} could not run: {exc}")
         except UnfencedTest:
             raise
         except BaseException as exc:
@@ -3070,10 +3846,16 @@ class _Pass:
             if below is not None and not below.ended:
                 self.wait(f"the batch below, {below.id}, to land", batch, on=below.id)
                 return
-        moved = QueueGit(self.root).branch(target) not in (None, batch.main)
+        git = QueueGit(self.root)
+        head = git.branch(target)
+        moved = head not in (None, batch.main)
+        # A batch standing on the merge its lower batch was carried at compares at that
+        # merge, a real head of the target, after a later move too.
         below_carried = (batch.on is not None and below is not None
                          and any(one.get("kind") == CARRY
-                                 and one.get("carried") is True for one in below.runs))
+                                 and one.get("carried") is True for one in below.runs)
+                         and not (head is not None and git.present([batch.main])
+                                  and git.is_ancestor(batch.main, head)))
         if below_carried and moved:
             self.end_batch(batch, MOVED_WHY)
             return
@@ -4511,9 +5293,17 @@ class _Pass:
             self.record_carry(batch, carried=False, why=why, **common)
             self.end_moved(batch)
             return None
-        commit, merge_why, rebuilt = self.merge_onto(batch, head)
-        if commit is None and merge_why is None:
-            return None
+        kept = self.kept_merge(batch, head)
+        if kept is not None:
+            commit, merge_why = str(kept["commit"]), None
+            rebuilt = dict(kept.get("rebuilt") or {})
+        else:
+            commit, merge_why, rebuilt = self.merge_onto(batch, head)
+            if commit is None and merge_why is None:
+                return None
+            if merge_why is None:
+                self.run_event(batch, CARRY_MERGE, commit=commit,
+                               **({"rebuilt": rebuilt} if rebuilt else {}), **common)
         if rebuilt:
             common["rebuilt"] = rebuilt
         if merge_why is not None:
@@ -4525,6 +5315,18 @@ class _Pass:
             return self.settle_carry(batch, head, commit, common, *done)
         self.start_carry(batch, _Carrying(batch.id, head, commit, common, plan))
         return None
+
+    def kept_merge(self, batch: queue_file.Batch, onto: str) -> dict | None:
+        """The newest `carry merge` of `batch` onto `onto` whose commit git still has:
+        its merge, made once and used again while `onto` is where the batch goes, so the
+        merge is the same commit after a `carry wait`, a lander that ended, a check line
+        that wasn't clear or a carry worktree that wasn't ready. Only its commit and
+        `rebuilt` are used again; the path rule is asked anew. None when there is none."""
+        kept = _newest(batch.runs, CARRY_MERGE, onto=onto)
+        commit = None if kept is None else kept.get("commit")
+        if not isinstance(commit, str) or not QueueGit(self.root).present([commit]):
+            return None
+        return kept
 
     def carry_rule(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
         """The carry's path rule for `batch` onto `head`: the fields each `carry` record
@@ -4799,9 +5601,12 @@ class _Pass:
                     wait_s=CARRY_WAIT_S, command_env=command_env, on_done=held_ticket.on_done)
         except (OSError, GitError) as exc:
             quiet.remove(ticket.path)
-            self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
-                     f"{pending.commit[:12]} could not start: {exc}")
+            words = (f"batch {batch.id}: the check at {pending.commit[:12]} could not "
+                     f"start: {exc}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}")
             return
+        self.through.add(WORKTREE_STEP)
         started = dataclasses.replace(pending, handle=handle, ticket=held_ticket)
         _CARRYING[str(self.carry_place)] = started
         _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id, carry=started)
@@ -4835,6 +5640,8 @@ class _Pass:
                      f"and could not be ended (pid {', '.join(map(str, left))}); the check "
                      "starts at a later pass")
             return False
+        if not self.free_place(place):
+            return False
         there = QueueGit(place)
         there.run_git("checkout", "--quiet", "--force", "--detach", commit)
         there.run_git("clean", "-fdq")
@@ -4843,9 +5650,10 @@ class _Pass:
             return True
         why, _output = rebuilding.install(place, generated_files)
         if why is not None:
-            self.say(f"lander of {self.repo}: the first command of generated_files could "
-                     f"not install in {place} at {commit[:12]}: {why}; the check starts at "
-                     "a later pass")
+            words = (f"the first command of generated_files could not install in {place} "
+                     f"at {commit[:12]}: {why}")
+            self.fail_at(WORKTREE_STEP, words)
+            self.say(f"lander of {self.repo}: {words}; the check starts at a later pass")
             return False
         return True
 
@@ -4887,8 +5695,9 @@ class _Pass:
         return {"paths": paths, "ignored": [one for one in paths if one not in counted]}, None
 
     def carried_below(self, base: str, head: str) -> dict | None:
-        """The newest carry whose batch's candidate is `base` and whose merge is an
-        ancestor of `head`."""
+        """The newest carry, or merge made ahead (`carry merge`), whose batch's candidate
+        is `base` and whose merge is an ancestor of `head`. A merge given up is neither
+        on the target nor under a place, so it is never found."""
         git = QueueGit(self.root)
         found = None
         for batch in queue_file.read(self.repo, self.env).batches:
@@ -4896,7 +5705,8 @@ class _Pass:
                 continue
             for run in batch.runs:
                 commit = run.get("commit")
-                if (run.get("kind") != CARRY or not run.get("carried")
+                kind = run.get("kind")
+                if (not (kind == CARRY and run.get("carried") or kind == CARRY_MERGE)
                         or not isinstance(commit, str) or not git.present([commit])):
                     continue
                 if git.is_ancestor(commit, head):
@@ -4921,48 +5731,139 @@ class _Pass:
 
     def merge_onto(self, batch: queue_file.Batch, head: str
                    ) -> tuple[str | None, str | None, dict[str, list[str]]]:
-        """Merge each member's joined tip onto `head` on `<branch>-carry`. A merge that
-        stops with every unmerged path generated is rebuilt (`rebuilding.rebuild`), as the
-        candidate's build does. The merge, or None and why git, a rebuild or a hook
-        refused one; two Nones when the worktree is left for the next pass; and the paths
-        each rebuild staged, by member (`<round> <stage>`)."""
+        """Merge each member's joined tip onto `head` on `<branch>-carry`, by the table
+        `build` keeps. A merge that stops with every unmerged path generated is rebuilt
+        (`rebuilding.rebuild`), as the candidate's build does, and any other conflict
+        ends the carry. A merge that fails with no conflict is judged only once another
+        merge went through at `head` in this pass: the batch's other members first, then
+        trials of other waiting members (`merges_at_base`), whose results are dropped.
+        Then a hook's refusal ends the carry, a merge past its time limit is held and
+        ends it, and any other failure is a `carry merge failed` run of the batch, held
+        and ending the carry at the `MERGE_FAILS_MAX`th at that head. One that fails
+        only on top of the others and then merges alone is counted apart (`only_on_top`):
+        the batch stays until the third, which ends the carry and holds nobody. A
+        conflict on the retry at the head ends the carry. With none through,
+        the pass fails at `merge` and the batch stays as it is. The merge, or None and
+        why the carry ends; two Nones when the batch stays for the next pass; and the
+        paths each rebuild staged, by member (`<round> <stage>`)."""
         rebuilt: dict[str, list[str]] = {}
-        if not self.ready_place(f"{batch.branch}-carry", head, action="carried"):
+        try:
+            messages = [self.merge_message(name, stage)
+                        for name, stage, _tip in batch.members]
+        except _MemberUnread as exc:
+            self.say(f"lander of {self.repo}: {exc}; batch {batch.id} is carried at "
+                     "a later pass")
+            return None, None, rebuilt
+        branch = f"{batch.branch}-carry"
+        if not self.ready_place(branch, head, action="carried"):
             return None, None, rebuilt
         there = QueueGit(self.place)
         generated_files = own.generated_files(self.settings, self.repo)
-        for name, stage, tip in batch.members:
-            message = self.merge_message(name, stage)
-            code, output = there.merge(tip, message)
-            if code == 0:
+        queue = queue_file.read(self.repo, self.env)
+        merged = False
+        failed: list[tuple[queue_file.Member, str, _Merge, bool]] = []
+        for (name, stage, tip), message in zip(batch.members, messages, strict=True):
+            tried = self.merge_at(there, tip, message, generated_files)
+            if tried.merged:
+                merged = True
+                if tried.staged:
+                    rebuilt[f"{name} {stage}"] = list(tried.staged)
                 continue
-            conflicts = sorted(there.conflict_paths())
-            failed = None
-            if conflicts and generated_files is not None and there.merging():
-                done = rebuilding.rebuild(self.place, generated_files, message)
-                if done.ok:
-                    if done.staged:
-                        rebuilt[f"{name} {stage}"] = list(done.staged)
-                    continue
-                if done.state == rebuilding.FAILED:
-                    failed = done
-            if there.merging():
-                there.abort()
-            if failed is not None:
-                # Nothing the failed commands wrote may be left for the next merge.
-                there.run_git("clean", "-fdq")
-            if conflicts:
+            member = queue.member(name, stage)
+            if member is None:
+                self.clean_merge(there)
+                return None, None, rebuilt
+            held = tried.timed_out and merged
+            if held:
+                # Written down before the cleanup, which the killed git's index.lock
+                # may stop.
+                self.merge_held(member, tried, head)
+            if not self.clean_merge(there):
+                if tried.timed_out and not merged:
+                    self.merge_stop(head, [(member, tried)], first=True)
+                return None, None, rebuilt
+            if held:
+                return None, self.carry_held_why(member), rebuilt
+            if tried.conflicts:
+                failed_rebuild = tried.rebuild_failed
                 return None, (f"merging {name} {stage} conflicted on "
-                              + ", ".join(conflicts)
-                              + ("" if failed is None else
-                                 f"; the rebuild of the generated files failed: "
-                                 f"{failed.failure}")), rebuilt
-            first = (output.splitlines() or ["no output"])[0]
-            return None, f"a commit hook refused the merge of {name} {stage}: {first}", rebuilt
-        commit = there.head()
-        if commit is None:
-            return None, "the merge of the batch left no commit", rebuilt
-        return commit, None, rebuilt
+                              + ", ".join(sorted(tried.conflicts))
+                              + _rebuild_said(failed_rebuild)), rebuilt
+            failed.append((member, message, tried, not merged))
+        if merged:
+            self.through.add(MERGE_STEP)
+        if not failed:
+            commit = there.head()
+            if commit is None:
+                return None, "the merge of the batch left no commit", rebuilt
+            return commit, None, rebuilt
+        done = self.merges_at_base(there, head, branch, failed, generated_files,
+                                   proved=merged,
+                                   skip={(name, stage)
+                                         for name, stage, _tip in batch.members})
+        if done is None:
+            return None, None, rebuilt
+        proved, kept, alone, conflicted = done
+        if conflicted:
+            member, tried = conflicted[0]
+            return None, (f"merging {member.name} {member.stage} conflicted on "
+                          + ", ".join(sorted(tried.conflicts))
+                          + _rebuild_said(tried.rebuild_failed)), rebuilt
+        why = None
+        for member, tried in alone:
+            why = self.judge_carry_merge(
+                batch, member, tried, head, only_on_top=True) or why
+        if why is not None:
+            return None, why, rebuilt
+        if not proved:
+            self.merge_stop(head, kept)
+            return None, None, rebuilt
+        for member, tried in kept:
+            why = self.judge_carry_merge(batch, member, tried, head) or why
+        return None, why, rebuilt
+
+    def judge_carry_merge(self, batch: queue_file.Batch, member: queue_file.Member,
+                          tried: _Merge, head: str, *, only_on_top: bool = False
+                          ) -> str | None:
+        """Judge a member's failed merge onto `head` in a carry of `batch` once another
+        merge went through there: why the carry ends, else None while the failure is
+        counted. A hook's refusal, a merge past its time limit, or the
+        `MERGE_FAILS_MAX`th own failure holds the member and ends the carry. A failure
+        only on top (`only_on_top`: it then merged alone) is counted for itself and
+        never holds the member; at the third the carry ends."""
+        if not only_on_top and tried.refused:
+            first = (tried.output.splitlines() or ["no output"])[0]
+            return f"a commit hook refused the merge of {member.name} {member.stage}: {first}"
+        if not only_on_top and tried.timed_out:
+            self.merge_held(member, tried, head)
+            return self.carry_held_why(member)
+        count = 1 + sum(1 for one in batch.runs
+                        if one.get("kind") == CARRY_MERGE_FAILED and one.get("head") == head
+                        and one.get(write.ROUND) == member.name
+                        and one.get("stage") == member.stage
+                        and (one.get("only_on_top") is True) == only_on_top)
+        self.run_event(batch, CARRY_MERGE_FAILED, head=head,
+                       **{write.ROUND: member.name}, stage=member.stage, tip=member.tip,
+                       code=tried.code, output=tried.output, only_on_top=only_on_top)
+        if only_on_top:
+            self.say(f"lander of {self.repo}: batch {batch.id}: {member.name} "
+                     f"{member.stage}'s merge fails only on top of the others at "
+                     f"{head[:12]} ({count} in a row): {_git_words(tried.output)}")
+            if count < MERGE_FAILS_MAX:
+                return None
+            return (f"the merge of {member.name} {member.stage} fails only on top "
+                    f"of the batch's other members at {head[:12]}")
+        self.say(f"lander of {self.repo}: batch {batch.id}: {member.name} {member.stage}'s "
+                 f"merge onto {head[:12]} failed while another went through ({count} in "
+                 f"a row): {_git_words(tried.output)}")
+        if count < MERGE_FAILS_MAX:
+            return None
+        self.merge_held(member, tried, head, count=count)
+        return self.carry_held_why(member)
+
+    @staticmethod
+    def carry_held_why(member: queue_file.Member) -> str:
+        return f"{member.name} {member.stage} was held aside for its merge"
 
     def merge_message(self, name: str, stage: str) -> str:
         """The finish's merge message for the member, or a plain one when its branch
@@ -4972,6 +5873,8 @@ class _Pass:
             return f"Merge {name} {stage}"
         try:
             _place, build = self.read_member(member)
+        except _MemberUnread:
+            raise
         except (_MemberGone, _MemberWait):
             return f"Merge {name} {stage}"
         return f"Merge branch '{build.branch}'"
@@ -5053,7 +5956,11 @@ class _Pass:
         return next((one for one in green if trees.get(one) == tree), None)
 
     def at_commit(self, commit: str) -> None:
-        """The lander's worktree, detached at `commit`, with no merge in progress."""
+        """The lander's worktree, detached at `commit`, with no merge in progress; a
+        `GitError` while git may not write there (`free_place`)."""
+        if not self.free_place(self.place):
+            raise GitError(["git", "-C", str(self.place)],
+                           "git's index.lock stays in the lander's worktree")
         git = QueueGit(self.place)
         if git.merging():
             git.abort()
@@ -5730,7 +6637,8 @@ class _Pass:
         if ref is not None and self.ci is not None:
             self.ci.remove(self.place, ref, timeout_s=self.remote_bound())
         try:
-            if places.worktree_git_dir(self.place) is not None:
+            if (places.worktree_git_dir(self.place) is not None
+                    and self.free_place(self.place)):
                 there = QueueGit(self.place)
                 if there.merging():
                     there.abort()
@@ -5998,9 +6906,17 @@ class QueueGit(finishing.MergeGit):
         return tuple(one for one in out.split("\0") if one)
 
 
-__all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
+__all__ = ["CARRY_MERGE_FAILED",
+           "CONFIG_STEP",
+           "LANDER",
+           "Outcome",
+           "PASS_STEP",
+           "ROUND_STEP",
+           "WORKTREE_STEP",
+           "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
            "CARRY", "CARRY_WAIT", "CARRY_WAIT_S", "CARRY_WAITS_MAX", "MACHINE_EXIT",
            "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",
            "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
            "take_batched",
+           "pass_telling",
            "step", "owed_heads", "main_owed", "QueueGit"]

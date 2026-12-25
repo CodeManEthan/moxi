@@ -1,7 +1,7 @@
 # moxi-sessions
 
 Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Muse Code, Grok
-Build and Pi keep of their own sessions, and turns each into one set of record kinds with
+Build, Antigravity, Pi and GitHub Copilot CLI keep of their own sessions, and turns each into one set of record kinds with
 one set of field names. It never changes a harness record: it writes nothing in any
 harness's folder, Claude Desktop's folders or an archive folder, and keeps only stores of
 its own: one bounded state file holding an ended Claude Code shell's output tail, copied
@@ -31,7 +31,12 @@ It starts from one root per harness:
   `<grok home>/daemon/run/<profile>` are not read;
 - Pi's sessions root, by default `~/.pi/agent/sessions`, where each session is one JSONL
   file (see Pi under [The records](#the-records) for how the root is chosen and the two
-  layouts under it).
+  layouts under it);
+- GitHub Copilot CLI's sessions root, `${COPILOT_HOME:-~/.copilot}/session-state` (under
+  `%USERPROFILE%` on Windows), or sessions' `copilot.sessions` setting, where each
+  session is a folder `<session>/` holding `events.jsonl`, every agent's lines in the
+  one file, and `workspace.yaml` beside it. A folder whose `events.jsonl` Copilot hasn't
+  written yet holds no session. Copilot's other files in its home are not read.
 
 For every harness it reads an ordered list of roots (`roots()`), each with its kind
 (`held_in`). The reading process's root comes first, then the roots of every configured
@@ -53,8 +58,8 @@ Claude Code's subagent files, the Codex threads a thread spawned (named in the p
 rollout, each found by its thread id), OpenCode's child sessions, and the conversations an
 Antigravity conversation's tracking files name (each file's name, never its content; each
 child found beside its parent). Claude Code's listing of a session holds every agent of
-the session, nested ones included. A Codex listing, like OpenCode's and Antigravity's,
-holds the direct children only: a nested spawn is listed by calling `subagents()` on the
+the session, nested ones included. A Codex listing, like OpenCode's, Antigravity's and
+Copilot's, holds the direct children only: a nested spawn is listed by calling `subagents()` on the
 child's entry. An Antigravity child whose transcript isn't there, and an entry in the
 tracking folder that names no child, is named among the parts that could not be read. A
 spawned Codex thread's header names its parent thread, its depth and its task. A Grok
@@ -64,7 +69,14 @@ a top session's listing holds its whole tree, as Claude Code's does. A Muse Code
 session's listing holds the helpers its file binds (`child_session_bound`), each with the
 bound `subagent_id` as its agent id; Muse's own reminder observers are not helpers and
 are not listed, and a `subagent/` folder no line binds is named among the parts that
-could not be read. Pi's subagents are reported as unsupported.
+could not be read. A Copilot session's listing holds the helpers its file's
+`subagent.started` lines start, each whose `toolCallId` is a call of the agent listed
+(the agent whose `tool.execution_start` has that id): the main agent's, or a helper's on
+that helper's entry. A helper has no file of its own, so its entry's source is the
+session's file and its agent id, its `tool_use_id` the parent's call. A helper whose
+parent can't be told, and a `subagent.started` line that can't be read or names no
+agent, is named among the parts that could not be read, in each listing of the file.
+Pi's subagents are reported as unsupported.
 A Claude Code entry's `plugin_steered` is True when its sidecar says a plugin started the
 subagent (`"pluginSteered": true`) and False when it says `false`. It is None where the
 sidecar says nothing, and on every other harness's entry: an entry without it is one the
@@ -263,6 +275,33 @@ byte-order mark is read past it, as Pi reads it.
   found only through `pi.root` or by path. Pi itself lists only the one folder too.
 - `pi.root`, when set, is the root the listing reads.
 
+A GitHub Copilot CLI session (checked on 1.0.129) is `<session>/events.jsonl` under
+Copilot's root, one JSON event a line, every agent's lines in the one file and a
+helper's carrying its `agentId`. So a Copilot source names its agent as well as its
+file: the session's source (`agent_id` None) reads the main agent's lines alone, and a
+helper's source (the session's file and the helper's `agent_id`, as its listing entry
+gives it) reads that helper's alone. No read of a session gives a helper's text unless
+it asks: `records(source, helpers=True)` and `records_since(source, cursor,
+helpers=True)` read every agent's lines, each record naming its agent, and for every
+other harness `helpers` changes nothing. A user message maps to a user `message`, an
+assistant message to an assistant one, a tool's start and end to `tool_call` and
+`tool_result`, each `session.usage_record` to one `request` keyed by its `usageId` (its
+input count holding the cached tokens), a turn's start, end and abort, a compaction and a
+model change to their markers, and any other type to `other` or `unmapped`; the sums in
+`session.shutdown` and `subagent.completed` are never requests. A record's turn is the
+`interactionId` of the prompt it answers, carried to the lines that name none, and
+`records_since` carries each agent's newest one in its cursor, so a read of what a file
+gained keeps the turn; a cursor made for another agent, or with the other `helpers`, starts
+the read over. A source's header (`source.copilot_header`) reads `session.start` for the
+working directory and the start, and the title from `workspace.yaml`'s `name` when it is
+one plain line. `find`, `list`, `read`, `root` and `subagents` take Copilot, and so do the
+doctor, the page (a helper opens under its parent's session, at
+`copilot/<session>/<agent>`) and the connector; the resume line is `copilot --resume
+<session>`, run in any folder. A cut list holds no Copilot session, and archive folders,
+cloud pulls and subagent ends don't take Copilot. Copilot's root (`source.copilot_root`)
+is sessions' `copilot.sessions` setting, else `$COPILOT_HOME/session-state`, else
+`~/.copilot/session-state` (`%USERPROFILE%` on Windows).
+
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
 is left out because the persisted user message gives the same Stop-hook record. Every
@@ -295,8 +334,9 @@ it does not know as `other` and skips fields it does not know.
 
 ## Reading a session
 
-Five reads take a source (a file, a Grok Build session folder's `updates.jsonl`, or a
-session in OpenCode's database) and return its records with the session's header, all
+Five reads take a source (a file, a Grok Build session folder's `updates.jsonl`, a
+Copilot session's file with the agent it names, or a session in OpenCode's database) and
+return its records with the session's header, all
 from one snapshot of the source:
 
 - `records` reads every record, oldest first, holding one line at a time.
@@ -480,7 +520,8 @@ prints), `session_dirs` the folders with how many sessions each holds, and
 `session_opened` one session's row with its last reply, the eight subagents that changed last and the
 harness's command for picking it up again. Claude Code's, OpenCode's and Grok Build's
 commands work only in the session's folder, so they come with that folder, and no command
-is given when the folder was not read; Codex's runs anywhere and comes with no folder.
+is given when the folder was not read; Codex's and Copilot's run anywhere and come with no
+folder.
 
 A list opens no transcript to find the sessions: it lists each root. To tell the sessions
 a program started from the others, it then reads the first lines of every session that
@@ -883,6 +924,29 @@ folder of sessions' own, `<sessions state dir>/cloud-pull`, made an empty git re
 for every run, with `origin` naming the session's repository once Claude Code asks for it,
 and with git kept from fetching anything. So a pull brings the conversation and no code.
 
+**The copy's folder.** A stored copy is placed in the folder its repository is checked
+out in on this machine: every stored line's `cwd` names it, so the copy lists in the recent
+group and under its project, `moxi memory search --project` finds it, and the project's
+start list and `moxi memory export` take it, as they do a local session. `cwd` is that
+folder here, not the folder the cloud session ran in, which no copy holds. The repository
+is the one Claude Code asked a checkout of, when it is a GitHub `owner/name`; nothing is
+guessed from the conversation. sessions asks git, never the folder itself, in this order:
+the folder the copy already has, the roots in projects' list (with the `projects` extra),
+then the working folders of this machine's own sessions, newest first, those with a part
+named as the repository first. A folder whose `origin` names the repository (an https, an
+SSH or an SSH alias's remote) is its checkout; a subfolder or a linked worktree stands
+for its main work tree, and sessions' own pull folder never does. A projects root wins
+over everything, then a checkout named as the repository, then the newest. Each git call
+gets 3 seconds and one repository's look 20 in all; a folder that doesn't answer is
+passed over. The look runs after the pulls, without their locks, at each run for a copy
+that was never placed, and once a day for each repository; within the day a new copy of
+a repository only asks for the folder the others have. A copy whose folder is gone keeps
+it until another checkout is found. A copy has no folder when it has no repository,
+when none is checked out here, or when its repository is on a host other than GitHub;
+it then lists with the folders of no project, and memory gives it no label. A pull is a
+program's run, so the line's `entrypoint`, which would say so, is never stored: a copy
+reads as a person's session, also one of a cloud session a program started.
+
 **When a pull might have used a model, everything stops.** After every run sessions reads
 Claude Code's own count of turns, cost and model use. All three must be zero, or Claude Code
 must have refused before a session began, with no answer and no transcript. Anything else,
@@ -900,7 +964,10 @@ terminal of their own:
 **Privacy.** Every pull downloads the session's transcript to this machine, up to a few MB,
 and sends nothing of it anywhere. The store, the list and the stop file are private to your account (mode
 0700 and 0600 where the system has modes), outside any repository. Logs and the list hold
-ids, times, counts and Claude Code's first error line, never a transcript's text.
+ids, times, counts and Claude Code's first error line, never a transcript's text; the list
+also holds the folder each copy is placed in. `moxi memory export` takes a copy whose
+folder is in the project, redacted, as it takes the project's local sessions, so its turns
+go to the project's export repo.
 
 **The store.** Every pull of a session merges into one stored copy, matched by each
 line's id. No merge drops a stored line or puts a shorter version in its place, so what the
@@ -920,7 +987,8 @@ page shows `cloud` after the row's name and offers `Open in Claude` instead of `
 Its `gaps` are the turns no pull brought. Above a copy, `moxi sessions read`, `read_session`
 and the page say what it lacks: the turns missing before a compaction, with the session's
 link, and that a subagent's own turns are never in a cloud copy (`lacks` in `read --json`).
-`claude --resume` can't open a stored copy. A session you also teleported by hand lists
+`claude --resume` can't open a stored copy, and its row's `folder` is its checkout's
+folder here, or none. A session you also teleported by hand lists
 twice: once as the local copy Claude Code left, once as `cloud`. When memory is installed
 it indexes each stored copy on its next walk, which a pull that stored lines starts.
 
@@ -981,8 +1049,8 @@ transcripts.
 writes one for `at` (an aware datetime or epoch seconds) to `dest`. It lists Claude Code,
 Codex and Pi, whose sessions are append-only line files with a time on each record, across
 every root and archive folder `corpus` lists, sessions' own stores among them, and each
-Claude Code session's `tool-results` files. OpenCode, Muse Code, Grok Build and
-Antigravity are left out, and the list's head names them.
+Claude Code session's `tool-results` files. OpenCode, Muse Code, Grok Build,
+Antigravity and GitHub Copilot CLI are left out, and the list's head names them.
 
 - A file last modified 2 seconds or more before the moment is read whole. The 2 seconds
   cover a filesystem that keeps coarse times (FAT keeps 2 s, HFS+ 1 s), where a write just
@@ -1191,7 +1259,10 @@ session folder's `.claude/projects` and `audit.jsonl` (letting metadata files, `
 `uploads`, and `skills-plugin` pass), while `Grep`, `Glob`, and shell words also refuse
 folders that may hold one (the root, folders above a session folder within five segments, a
 session folder, and its `.claude`) while letting `outputs`, `uploads`, and `.claude`'s other
-folders pass.
+folders pass. Copilot's `session-state` root is narrowed by that same check: `Read` refuses
+only a session folder's `events.jsonl` and `workspace.yaml`, and a search (`Grep`, `Glob`,
+or a shell word) of that session folder or of `session-state` is refused too. `plan.md`,
+`files/`, `research/`, `checkpoints/` and the rest of the session folder pass.
 
 A simple command that runs this environment's own `moxi sessions` passes whatever paths it
 names. The command after it on the same line is judged on its own, so `moxi sessions root;
@@ -1249,6 +1320,10 @@ The guard is a nudge, not a boundary. Its known gaps:
   compares an archive folder by its written path and never resolves it.
 - OpenCode's root is its database file, so the `opencode.db-wal` and `opencode.db-shm`
   files beside it are not under it.
+- Copilot's root is its `session-state` folder. A session folder's `events.jsonl` and
+  `workspace.yaml` are refused for every harness's calls, and so is a search of that
+  session folder or of `session-state`. The rest of the session folder passes, and so do
+  Copilot's other files in its home, such as its config and logs.
 - The doctor's `ok` means the switch is on, turns is installed and it offers the shell
   interface. It doesn't check that turns' guard loader has the guard on, so a loader that
   misses it without reporting a problem still reads `ok`.
@@ -1487,7 +1562,7 @@ reason, and says how many Codex sessions are left out because their files are co
 On a machine with no session the page says so in place of the list.
 
 **One session.** A session's address is `<harness>/<session id>`, or
-`<harness>/<session id>/<agent id>` for a Claude Code or Muse Code subagent, which opens its
+`<harness>/<session id>/<agent id>` for a Claude Code, Muse Code or Copilot subagent, which opens its
 parent session's page with the subagent in the reading pane. An OpenCode or Grok Build child
 session and a Codex subagent thread each open at their own id; on its page the head names its
 parent session as a link to the parent's page, and the header's `Parent session` is a link
@@ -1648,7 +1723,7 @@ stands alone. Without turns (today every Windows and macOS system) no shell read
 
 The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
 beside it, and the whole screen at 720 px and under, with a back link named for the session.
-A Claude Code or Muse Code subagent opens there: from its chip in the dock, from `Open its
+A Claude Code, Muse Code or Copilot subagent opens there: from its chip in the dock, from `Open its
 transcript` on its Background card and from the subagents under the thread. Opening it writes
 the subagent's address, so a reload or a link opens it again; closing it, with `Close`, the
 back link or Escape, writes the session's address back. The Back button of the browser
@@ -1871,7 +1946,7 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity` or `pi`), `since` (an age
+(`claude`, `codex`, `opencode`, `muse`, `grok`, `antigravity`, `pi` or `copilot`), `since` (an age
 such as `7d` or `12h`, a time as the tools show one, such as `2026-11-06 2:03 PM`, or an
 ISO 8601 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
 (`main`, or `program` for one a program started), `started` and `changed` as ISO 8601 with the time settings' zone's offset,
@@ -2062,12 +2137,14 @@ Interface 18 is interface 17 plus the cloud sessions' list: `cloud_add(session, 
 records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can't pull;
 for the sources `startup` and `cloud-cli` it records nothing and returns None while
 `cloud.enabled` is off),
-`cloud_sessions()` gives every entry of the list, and `cloud_pull(session=None)` pulls one
+`cloud_sessions()` gives every entry of the list (one whose copy was placed also holds
+`folder` and `folder_looked_at`, see [Cloud sessions](#cloud-sessions)), and
+`cloud_pull(session=None)` pulls one
 session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
 is stopped; a module that calls them loads sessions with
-`interface=18`. After a pull that stored lines, sessions calls each entry point of
-`moxi.sessions.stored` as after an upload, with `claude` and the store ids that changed;
-memory's starts its walk.
+`interface=18`. After a run whose pulls or looks wrote a copy, sessions calls each entry
+point of `moxi.sessions.stored` once, as after an upload, with `claude` and the store ids
+that changed, each once; memory's starts its walk.
 
 Interface 19 is interface 18 plus two reads of a
 Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the
@@ -2099,8 +2176,12 @@ subagent. A Grok helper was a main session of its own before.
 plus that call's output; it is never a request, so no
 token count or cost moves. `last_context(source)` and `first_context(source)` give the
 newest and the first size a source's own chain gives (`ContextSize`): a Grok tool
-call's `context_tokens`, else a request's input count. A module that reads any of these
-loads sessions with `interface=21`.
+call's `context_tokens`, else a request's input count. Interface 21 also has GitHub
+Copilot CLI as a harness (`copilot`): its sessions found, listed and read, a helper's
+lines read as the helper's source (the session's file and its `agent_id`), its helpers
+in `subagents()`, and `helpers=True` on `records` and `records_since`, which reads every
+agent's lines of a Copilot file, each record naming its agent, and changes nothing for
+another harness. A module that reads any of these loads sessions with `interface=21`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

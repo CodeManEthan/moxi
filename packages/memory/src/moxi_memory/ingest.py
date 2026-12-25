@@ -35,9 +35,11 @@ a killed rebuild is recorded for the doctor by the next child's tidy.
 **Cursors.** Each source's cursor lives in the index's `sources` table beside the rows it
 produced, written in the same transaction. A cursor sessions can't trust restarts the
 read, and the key's replace rule makes that harmless: a row whose key is stored is
-replaced only when its text, kind or writer differs, or when the same session is read
-from another kind of root. So a line two sessions share (a cloud session teleported by
-hand and its pulled copy hold the same uuids) is one row, under the session read first.
+replaced only when its text, kind or writer differs, when the same session is read
+from another kind of root, or when a cloud copy's row is read again from the cloud store,
+under the same session, with another label (its folder changed). So a line two sessions
+share (a cloud session teleported by hand and its pulled copy hold the same uuids) is one
+row, under the session read first, and keeps its label whichever is read later.
 
 **Files read whole.** Nothing says a Grok, Muse or Antigravity file only grows, so a source
 of a harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads
@@ -128,9 +130,14 @@ until a rebuild, or a walk reading a waiting source again, reads its source.
 row has none, the newest record's time, the launch kind, and the working folder the
 transcript's header gives (the folder the label is made from) with its place in the main
 work tree when it is a linked worktree, which memory's export selects sessions by, and
-whether it read the session from the cloud store (`is_cloud`). A Cowork session and a
-cloud copy get no label. A cloud copy's lines carry no working folder, so it gets no
-folder either: no start list shows it and no export takes it. It asks the launcher for the
+whether it read the session from the cloud store (`is_cloud`). A Cowork session gets no
+label. A cloud copy's lines carry the folder its repository is checked out in on this
+machine, where sessions found one: its label, its place in `--project` and the project's
+start list, and the export follow from that folder as a local session's do. A local
+session keeps the label it first got, since it ran there; a copy's folder can change, so
+while its folder exists its label is made from it at each read, and a stored one that
+differs is replaced (`table.relabel`, only then). A copy with no folder has no label. It
+asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
 with no launcher interface, at that read with no kind. A launcher that can't be asked
@@ -279,9 +286,8 @@ class Role:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
-#: The `held_in` kinds whose sessions get no project label: a Cowork session, and a
-#: cloud copy, whose lines carry no working folder.
-UNLABELLED = (roots.COWORK, roots.CLOUD)
+#: The `held_in` kinds whose sessions get no project label: a Cowork session.
+UNLABELLED = (roots.COWORK,)
 #: The harnesses whose files are read whole (the module's "Files read whole"), each with
 #: the sessions interface from which its reader is right.
 WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15}
@@ -485,7 +491,14 @@ class Ingest:
             return None
         cwd = _text(cwd)
         label = None
-        if self.relabel and labels.cwd_exists(cwd):
+        if held_in == roots.CLOUD and labels.cwd_exists(cwd):
+            # A copy's folder can change: its label follows the folder it has now.
+            label = labels.project_label(cwd)
+            if label:
+                row = table.row(self.sc, harness, main)
+                if row is not None and row.label != label:
+                    table.relabel(self.sc, harness, main, label)
+        elif self.relabel and labels.cwd_exists(cwd):
             label = labels.project_label(cwd)
             if label:
                 table.relabel(self.sc, harness, main, label)
@@ -865,7 +878,10 @@ class Ingest:
                 "held_in = excluded.held_in "
                 "WHERE rows.text IS NOT excluded.text OR rows.kind IS NOT excluded.kind "
                 "OR rows.writer IS NOT excluded.writer OR (rows.held_in IS NOT "
-                "excluded.held_in AND rows.session_id IS excluded.session_id)",
+                "excluded.held_in AND rows.session_id IS excluded.session_id) "
+                "OR (rows.label IS NOT excluded.label AND rows.held_in IS 'cloud' "
+                "AND excluded.held_in IS 'cloud' "
+                "AND rows.session_id IS excluded.session_id)",
                 [(r.key, r.harness, r.session_id, r.agent_id, r.label, r.time, r.turn_id,
                   r.kind, r.text, r.writer, held_in) for r in got.rows])
             self.report.rows += max(cur.rowcount, 0)
@@ -880,6 +896,9 @@ class Ingest:
                 "held_in = excluded.held_in "
                 "WHERE tails.text IS NOT excluded.text OR tails.failed IS NOT excluded.failed "
                 "OR (tails.held_in IS NOT excluded.held_in "
+                "AND tails.session_id IS excluded.session_id) "
+                "OR (tails.label IS NOT excluded.label AND tails.held_in IS 'cloud' "
+                "AND excluded.held_in IS 'cloud' "
                 "AND tails.session_id IS excluded.session_id)",
                 [(t.key, t.harness, t.session_id, t.label, t.time, t.turn_id,
                   1 if t.failed else 0, t.text, held_in) for t in got.tails])

@@ -13,6 +13,11 @@ Exit codes: 0 when every piece passed; 3 when a piece refused; 1 when a closed p
 or when the registrations could not be read on an event that can refuse. Events that
 can't refuse (post-*) always exit 0, since git ignores their status.
 
+On Windows the runner looks up a program named without a folder on `PATH` alone, as
+Moxi's own processes do (`moxi._mark`), by itself and with no import of the core
+(`path_alone()`, before `main`). A piece's git gets a copy of the environment
+(`HookContext.git`).
+
 This module imports the standard library only. A run that writes or clears a doctor
 record imports more (`moxi.doctor` and repo's ledger); a run that calls a piece imports
 `moxi_repo.pieces`, which is standard library only too.
@@ -46,6 +51,12 @@ DEFAULT_ORDER = 50
 
 #: Set by the committer on its own commits: the spec's name, read into `ctx.committer`.
 COMMITTER_ENV = "MOXI_REPO_COMMITTER"
+
+#: The Windows variable under which a program named without a folder is looked up on PATH
+#: alone, and the value Moxi's processes give it (the core's `moxi._mark`, written out so
+#: the runner imports nothing of it).
+PATH_ALONE_ENV = "NoDefaultCurrentDirectoryInExePath"
+PATH_ALONE_VALUE = "moxi"
 
 #: Exit codes (the core's `moxi.exit`, written out so the runner imports nothing of it).
 OK, ERROR, REFUSED = 0, 1, 3
@@ -186,6 +197,22 @@ class Where:
         if len(lines) >= 3 and proc.returncode == 0:
             self.root = lines[2]
         return self
+
+
+def path_alone() -> None:
+    """Has this process look up a program named without a folder on PATH alone, as on
+    Linux and macOS: a `PATH_ALONE_ENV` of `PATH_ALONE_VALUE` that came from above leaves
+    `os.environ`; with none there now, it goes into this process alone (`os.putenv`), so a
+    child given a copy of `os.environ` never holds it, while one the person set stays;
+    and PATH loses its empty entries. The runner calls it on Windows, before `main`."""
+    if os.environ.get(PATH_ALONE_ENV) == PATH_ALONE_VALUE:
+        del os.environ[PATH_ALONE_ENV]
+    if PATH_ALONE_ENV not in os.environ:
+        os.putenv(PATH_ALONE_ENV, PATH_ALONE_VALUE)
+    path = os.environ.get("PATH")
+    if path is not None and "" in path.split(os.pathsep):
+        os.environ["PATH"] = os.pathsep.join(entry for entry in path.split(os.pathsep)
+                                             if entry)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -367,4 +394,6 @@ if __name__ == "__main__":
     me = sys.modules.get(__name__)
     if me is not None and getattr(me, "__dict__", None) is globals():
         sys.modules.setdefault("moxi_repo.run", me)
+    if sys.platform == "win32":
+        path_alone()
     sys.exit(main())

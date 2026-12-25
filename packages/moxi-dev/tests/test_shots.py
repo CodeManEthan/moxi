@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_dev import check, shots
+from moxi_dev import check, gitcalls, shots
 
 #: Each package: its module's band place, and the pages its render tests shoot (None for
 #: a package with no render test).
@@ -261,6 +261,21 @@ def test_a_since_git_cannot_read_stops_the_verb(repo, monkeypatch, capsys):
     assert shots.main(["--root", str(repo), "--since", "nosuch", "--out",
                        str(repo.parent / "set")]) == 2
     assert "git diff nosuch HEAD" in capsys.readouterr().err
+
+
+def test_a_git_that_gives_no_answer_or_is_not_there_is_said(repo, monkeypatch, tmp_path):
+    with monkeypatch.context() as patch:
+        patch.setattr(gitcalls, "TIMEOUT_S", 0)
+        with pytest.raises(shots.ShotsError,
+                           match="^git diff main HEAD: git gave no answer in 0 seconds$"):
+            shots.changed_since(repo, "main")
+        with pytest.raises(shots.ShotsError, match="^git rev-parse HEAD in .*: git gave no"):
+            shots.head_of(repo)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    for read in (shots.head_of, lambda root: shots.changed_since(root, "main")):
+        with pytest.raises(shots.ShotsError, match=r"^could not run git \(.*'git'\)$"):
+            read(repo)
 
 
 def test_a_shared_kit_sample_drops_pages_of_undeclared_modules(repo):
