@@ -1,11 +1,14 @@
 """The Overview tab of usage's page in a browser, through a real shell that starts usage's
-real page server: its order (the limits, the warning, the cost figure, what needs a look,
-what the rest of the window buys, then the history) with no tokens headline; the leading
-window's head and each other window's line, a fill time on each exactly when its row has
-one; the cost figure; the unpriced model under `Needs a look`; the working of what the
-rest buys; the daily chart's switches; Token kinds' line, its count at the line's end
-however long its figures; the calendar of the last windows, drawn as the Windows tab
-draws it; and the window's dearest sessions, each opening its own tab.
+real page server: the page's title and summary over the band; its order (the limits, the
+warning, the cost figure, what needs a look, what the rest of the window buys, then the
+history) with no tokens headline; the leading window's tile and each other window's, a
+fill time on each exactly when its row has one and no state's tone on any; the cost
+figure; the unpriced model under `Needs a look`; the working of what the rest buys; the
+daily chart's switches; Token kinds' line, its count at the line's end however long its
+figures; the calendar of the last windows, drawn as the Windows tab draws it, its month
+names clear of each other; the pace chart's end labels clear of its lines; the window's
+dearest sessions, each opening its own tab; and the render test of Overview and the
+Windows tab.
 
 The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
 so the tests hold under pytest-xdist in any order.
@@ -25,6 +28,7 @@ from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 fetch_read = _browser.fetch_read
 press = _browser.press
+read_clipped = _browser.read_clipped
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -114,6 +118,37 @@ def test_overview_runs_limits_warning_cost_looks_buys_then_history(page):
     # Nothing comes between the limits and the cost figure.
     assert view.locator("[data-part=head]").evaluate(
         "el => el.nextElementSibling && el.nextElementSibling.dataset.part") == "cost-figure"
+
+
+def test_the_page_opens_with_its_title_and_summary_over_the_band_and_the_strip(page):
+    panel = overview(page)
+    header = panel.locator("[data-part=header]")
+    expect(header.get_by_role("heading", level=1)).to_have_text("Usage")
+    summary = header.locator("[data-part=summary]")
+    expect(summary.locator("[data-piece=lead]")).to_have_text("Claude's week leads")
+    expect(summary.locator("[data-piece=cost]")).to_have_text(re.compile(rf"^{MONEY} this window$"))
+    expect(summary.locator("[data-piece=read]")).to_have_text(re.compile(rf"^read {WHEN}$"))
+    band = panel.locator("[data-part=band]")
+    expect(band).to_be_visible()
+    top = header.bounding_box()
+    assert top["y"] + top["height"] <= band.bounding_box()["y"], (top, band.bounding_box())
+
+
+def test_overviews_tiles_carry_no_state_colour(page):
+    """A tile a window, the lead's first, and no meter on them in a state's tone, though
+    Codex's week fills before it resets."""
+    view = view_of(overview(page))
+    tiles = view.locator("[data-part=tiles]")
+    expect(tiles.locator("[data-part=lead]")).to_be_visible()
+    expect(tiles.locator("[data-tile]")).to_have_count(3)
+    expect(tiles.locator("moxi-ui-meter")).to_have_count(4)
+    expect(tiles.locator("moxi-ui-meter[tone]")).to_have_count(0)
+    # Each meter's bar runs the width of its tile's content.
+    bars = tiles.locator("moxi-ui-meter").evaluate_all("""nodes => nodes.map((node) => [
+        node.shadowRoot.querySelector(".bar").getBoundingClientRect().width,
+        node.parentElement.clientWidth - parseFloat(getComputedStyle(node.parentElement).paddingLeft)
+            - parseFloat(getComputedStyle(node.parentElement).paddingRight)])""")
+    assert all(bar > 0 and abs(bar - room) <= 1 for bar, room in bars), bars
 
 
 def test_no_headline_counts_tokens_and_tokens_wait_on_the_charts_switch(page):
@@ -317,6 +352,35 @@ def test_the_calendar_has_a_column_a_window_and_its_table_a_row_a_day(page):
     expect(cells.first).to_be_visible()
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear(shell, ui_contexts, width):
+    """No month's name over the calendar touches the one before it, and the pace chart's
+    end labels are drawn after its every line and dot, in a halo of the box's colour."""
+    page = ui_contexts(shell, viewport={"width": width, "height": 900}).pages[0]
+    view = view_of(overview(page))
+    heads = view.locator("[data-group=calendar] svg text.head")
+    expect(heads.first).to_be_visible()
+    boxes = sorted((heads.nth(at).bounding_box() for at in range(heads.count())), key=lambda box: box["x"])
+    for before, after in zip(boxes, boxes[1:]):
+        assert before["x"] + before["width"] < after["x"], (before, after)
+    ends = view.locator("svg.ov-curve text.end")
+    expect(ends.first).to_be_attached()
+    drawn = view.locator("svg.ov-curve").evaluate("""svg => {
+        const nodes = [...svg.querySelectorAll("*")];
+        const first = nodes.findIndex((node) => node.matches("text.end"));
+        const box = getComputedStyle(svg.closest("[data-part=run]")).backgroundColor;
+        return {
+          after: nodes.slice(first).filter((node) => node.matches("line, path, circle, polyline, rect")).length,
+          halos: [...svg.querySelectorAll("text.end")].map((node) => {
+            const style = getComputedStyle(node);
+            return [style.paintOrder.split(" ")[0], style.stroke === box, parseFloat(style.strokeWidth) >= 3];
+          }),
+        };
+    }""")
+    assert drawn["after"] == 0, drawn
+    assert drawn["halos"] and all(halo == ["stroke", True, True] for halo in drawn["halos"]), drawn
+
+
 def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
     """One calendar, drawn on both tabs: each day sits in the same window's column."""
     def columns_of(calendar) -> dict[str, int]:
@@ -370,3 +434,33 @@ def test_the_line_on_a_total_not_whole_is_not_on_overview(page):
     expect(view_of(panel).locator("[data-group=dearest]")).to_be_visible()
     # With no dim line to draw the page draws no lines part at all, so count the line.
     expect(panel.locator("[data-part=lines] p", has_text="total is not whole")).to_have_count(0)
+
+
+# --- the render test -------------------------------------------------------------------------
+
+#: The boxes on these tabs that scroll sideways by design when what they hold is wider than
+#: they are, as at 390 px: the tab strip (ui's tabs) and the Windows tab's bars. What lies
+#: past their shown edge is scrolled to, not cut.
+SCROLL_BOXES = ("the scroll box moxi-usage-page > moxi-ui-tabs > div.list",
+                "the scroll box moxi-usage-page > div.scroll")
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.parametrize("route", ["", "windows"])
+def test_overview_and_windows_cut_off_no_text_at_any_width(shell, ui_contexts, ui_render, pytestconfig,
+                                                           route):
+    """Overview and the Windows tab, seeded: with `--ui-shots` their shots; else the
+    clipped-text check at each width with the band of pages shown and hidden, which finds
+    nothing cut but what lies past the shown edge of a box that scrolls by design."""
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_tab(page, route)
+    expect(view_of(panel)).to_have_attribute("data-tab", route or "overview")
+    if pytestconfig.getoption("--ui-shots"):
+        ui_render(page, module="usage", route=route)
+        return
+    read = read_clipped(page, module="usage", route=route)
+    assert len(read) == 16
+    cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]
+           if not any(box in found for box in SCROLL_BOXES)]
+    assert cut == []

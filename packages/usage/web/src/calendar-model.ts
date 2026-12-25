@@ -66,12 +66,28 @@ export interface CalendarCell {
   today: boolean;
 }
 
+/** The fewest columns between two month names drawn over the grid: a name is about two
+ * columns wide at the grid's size, so one a column after the last would print into it. */
+export const HEAD_COLUMNS = 2;
+
+/** The heads with each one left out that comes closer than `HEAD_COLUMNS` columns after
+ * the last one kept. */
+export function spacedHeads(heads: (string | null)[]): (string | null)[] {
+  let last = -Infinity;
+  return heads.map((head, k) => {
+    if (head === null || k - last < HEAD_COLUMNS) return null;
+    last = k;
+    return head;
+  });
+}
+
 /** One period's column. */
 export interface CalendarColumn {
   /** The period's `opened`, which names it to a pick. */
   opened: string;
   /** The month over the column where it changes (the first column's always); else null.
-   * A month is at least four columns long, so two names never touch. */
+   * A month's name that would touch the one before it, closer than `HEAD_COLUMNS`
+   * columns, is left out. */
   head: string | null;
   /** The open period's column, which has `now` under it. */
   open: boolean;
@@ -112,9 +128,10 @@ export function calendarModel(periods: Periods | null, daily: Report<DayRow> | n
   const longest = Math.max(...ordered.map((one) => one.days.length));
   const sample = ordered.find((one) => one.days.length === longest)?.days ?? [];
   const months = ordered.map((one) => dateWord(one.days[0], clock).split(" ")[0]);
+  const heads = spacedHeads(months.map((month, k) => k > 0 && month === months[k - 1] ? null : month));
   const columns = ordered.map((one, k): CalendarColumn => ({
     opened: one.period.opened,
-    head: k > 0 && months[k] === months[k - 1] ? null : months[k],
+    head: heads[k],
     open: one.period.open,
     picked: false,
     cells: Array.from({ length: longest }, (_, i) => {

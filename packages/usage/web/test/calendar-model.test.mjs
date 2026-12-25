@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CALENDAR_LABEL, calendarModel, calendarPath, dayClock, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
+  CALENDAR_LABEL, calendarModel, calendarPath, dayClock, HEAD_COLUMNS, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
+  spacedHeads,
 } from "../src/calendar-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
@@ -108,6 +109,22 @@ test("a month is named over the column where it changes, and the open column is 
   const heads = calendarModel(shifted, report([]), "2026-12-02", UTC).columns.map((column) => column.head);
   assert.deepEqual(heads.slice(-2), [null, "Dec"]);
   for (let k = 1; k < heads.length; k++) assert.ok(heads[k] === null || heads[k - 1] === null, `columns ${k - 1} and ${k}`);
+});
+
+test("a month's name that would touch the one before it is left out", () => {
+  // The first column is the last week of Sep, the next opens Oct: Oct would print into Sep.
+  assert.deepEqual(spacedHeads(["Sep", "Oct", null, null, null, "Nov", null]),
+                   ["Sep", null, null, null, null, "Nov", null]);
+  assert.deepEqual(spacedHeads(["Sep", null, "Oct"]), ["Sep", null, "Oct"]);
+  assert.equal(HEAD_COLUMNS, 2);
+  const later = Date.parse("2026-10-01T23:00:00Z") / 1000;
+  const shifted = periods({ periods: periods().periods.map((one, k) => ({
+    ...one, opened: iso(later - (k + 1) * WEEK_S), resets_at: iso(later - k * WEEK_S) })) });
+  const heads = calendarModel(shifted, report([]), "2026-10-03", UTC).columns.map((column) => column.head);
+  heads.forEach((head, k) => {
+    if (head === null) return;
+    for (let j = Math.max(0, k - HEAD_COLUMNS + 1); j < k; j++) assert.equal(heads[j], null, `columns ${j} and ${k}`);
+  });
 });
 
 test("the table lists every day to today, oldest first, with its window and cost", () => {

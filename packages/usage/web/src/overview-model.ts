@@ -415,8 +415,8 @@ export function paceWords(readings: Readings, basis: Basis, today: string | null
 /** A plan window other than the leading one, as a line under the head. */
 export interface OtherLine {
   key: string;
-  /** The harness's name, on the first of its lines: `Codex`; null on the others. */
-  name: string | null;
+  /** The harness's name, `Codex`, over each window's tile. */
+  name: string;
   /** A fresh window: `42% left`; null on a window whose period has ended. */
   left: string | null;
   /** `of the week`, `of the weekly Opus`. */
@@ -444,11 +444,9 @@ export function otherRows(rows: Window[], lead: Window, others: Window[]): Windo
 
 export function otherLines(rows: Window[], readings: Map<string, Readings | null>, now: number, today: string | null,
                            clock: Clock ): OtherLine[] {
-  let last: string | null = null;
   return rows.map((row) => {
     const key = `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`;
-    const name = row.harness === last ? null : harnessName(row.harness);
-    last = row.harness;
+    const name = harnessName(row.harness);
     const of = `of the ${windowWord(row)}`;
     const resets = seconds(row.resets_at);
     if (row.state !== "fresh" || row.used_percent === null) {

@@ -181,7 +181,7 @@ test("other windows: the harness named once, left, reset and fill times, flat si
   assert.deepEqual(lines.map((line) => [line.name, line.left, line.of, line.when, line.flat]), [
     ["Codex", "42% left", "of the week", "resets 22:50, fills at 21:10", "flat since Sat"],
     ["Claude", "100% left", "of the 5-hour", "resets 11:05", null],
-    [null, null, "of the weekly Opus", "reset yesterday 21:00", null],
+    ["Claude", null, "of the weekly Opus", "reset yesterday 21:00", null],
   ]);
   assert.equal(lines[0].meter.warn, true);
   assert.equal(lines[2].meter, null);
