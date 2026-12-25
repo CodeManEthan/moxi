@@ -928,21 +928,23 @@ A Grok helper is a session of its own in Grok's folders that its parent's folder
 it: every read, the walk's, a reindex's and one of the parent's or of the helper's own
 id, files it under its topmost parent's id with its own id as the agent. While the tie
 can't be read (the parent's folder is gone), a helper the index already files under its
-parent stays there and doesn't come back as a session of its own. Each walk puts right a
-Grok helper the index holds under another session, as a session of its own or under its
-own id: with `index.include_subagents` on its file is read again, so its rows move under
-the parent and its tails go; with it off its rows, tails and source leave the index.
-Either way it leaves the session table. A Grok session that no folder ties is a main
-session, and the turns a Grok fork copied from its parent are found under both. A Muse
-helper's file, in its session's `subagent` folder, is that session's. A Copilot session's
-helpers, a helper's own helpers included, write into the session's one `events.jsonl`:
-each is read on its own and filed under the session's id with its own agent id, and a
-helper whose parent can't be told is not indexed. An Antigravity subagent is filed under
-its own id, with that id as the agent, by the walk, and under its parent by a read of the
-parent's session. A subagent that ran as an earlier memory's recall fork is
-never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
-conversation. memory knows it by the fork id in the old recall log, and takes out any
-rows of it read before that id was written.
+parent stays there and doesn't come back as a session of its own. A helper the index
+doesn't hold, since `index.include_subagents` was off when memory last read or rebuilt,
+is taken for a main session once that tie is gone. Each walk puts right a Grok helper
+the index holds under another session, as a session of its own or under its own id: with
+`index.include_subagents` on its file is read again, so its rows move under the parent
+and its tails go; with it off its rows, tails and source leave the index. Either way it
+leaves the session table. A Grok session that no folder ties is a main session, and the
+turns a Grok fork copied from its parent are found under both. A Muse helper's file, in
+its session's `subagent` folder, is that session's. A Copilot session's helpers, a
+helper's own helpers included, write into the session's one `events.jsonl`: each is read
+on its own and filed under the session's id with its own agent id, and a helper whose
+parent can't be told is not indexed. An Antigravity subagent is filed under its own id,
+with that id as the agent, by the walk, and under its parent by a read of the parent's
+session. A subagent that ran as an earlier memory's recall fork is never indexed, even
+with `index.include_subagents` on: it holds a copy of its parent's conversation. memory
+knows it by the fork id in the old recall log, and takes out any rows of it read before
+that id was written.
 
 A terminal recall's answers are not indexed either. On Claude Code each answer reaches
 the main session as a background task's notice (`<task-notification>`) whose

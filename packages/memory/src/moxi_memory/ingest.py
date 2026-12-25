@@ -85,10 +85,12 @@ alone. Every read of the file, the walk's, `read_session`'s and a waiting source
 through `Ingest.read_copilot`, one read per agent, each giving that agent's lines alone:
 with `index.include_subagents` on, every helper first, to any depth, then the main agent,
 each its own transaction, all storing the file's reuse value taken before the first. A
-helper that couldn't be read, or a listing that names a part it couldn't read (a helper
-whose parent can't be told is never read), leaves the main agent's source with no reuse
-value, so the next walk reads the file again; a child killed between two agents leaves
-the main source's old value, with the same effect. Once every listing was read whole, the
+helper that couldn't be read leaves the main agent's source with no reuse value, so the
+next walk reads the file again; a child killed between two agents leaves the main
+source's old value, with the same effect. A listing that names a part it couldn't read (a
+helper whose parent can't be told is never read) leaves no reuse value either, so the next
+walk that lists the file reads it again; a walk lists only the files that changed, so an
+unchanged file is not read again. Once every listing was read whole, the
 helpers' sources of the session that no listing names leave the index. With the setting
 off no helper is read, and the rows read before stay. A helper gives no row in the session
 table and no tails, as every subagent.
@@ -1225,7 +1227,9 @@ class Ingest:
         with `index.include_subagents` on every helper is read first, to any depth
         (`read_subagents`), each storing that value; then the main agent. Its source
         stores the value too, unless a helper couldn't be read or a listing named a part
-        it couldn't read: then it stores none, so the next walk reads the file again.
+        it couldn't read: then it stores none. After a helper that couldn't be read the
+        next walk reads the file again; after a part a listing couldn't read, the next
+        walk that lists the file reads it again, and a walk lists only files that changed.
         Once every listing was read whole and the main agent was read, each helper's
         source of this session (`<path>#<agent>`) that no listing names leaves the index:
         its rows, tails, secret-path calls and `sources` row. With the setting off no
