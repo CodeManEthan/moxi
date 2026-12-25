@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `telling.undelivered` and `telling.stale` are gone: nothing called them. The queue's
+  display, the page and `--drop-undelivered` read `telling.unresolved`, as before, which
+  reads old queue records too.
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that
