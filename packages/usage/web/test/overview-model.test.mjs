@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   basesOffered, basisLabel, basisShown, buysModel, chartKey, chartProjects, costFigure,
   curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
-  PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedLooks,
+  PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedNotice,
 } from "../src/overview-model.ts";
 import { modelSeries, OTHER_KEY, OTHER_MODELS } from "../src/chart-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
@@ -124,6 +124,14 @@ test("the curve runs from the window's start to its reset, with a gap named and 
   assert.ok(early.end.y < early.to.y, "the earlier keeps its place over the line");
   assert.ok(late.end.y - 11 > early.to.y, "the later goes under the line");
   assert.ok(late.end.y - 11 >= early.end.y + 3, "and clear of the earlier's words");
+  // One that fills just before the reset ends its words left of the reset line.
+  const last = curveDraw(readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-20T22:30:00Z" })] }),
+                         "recent", 780, TODAY, UTC);
+  assert.equal(last.fan[0].end.anchor, "end");
+  assert.equal(last.fan[0].end.x, last.reset.x - 4);
+  const roomy = curveDraw(readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-19T12:00:00Z" })] }),
+                          "recent", 780, TODAY, UTC).fan[0];
+  assert.deepEqual([roomy.end.anchor, roomy.end.x], ["middle", roomy.to.x], "one with room keeps its words over its end");
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);
@@ -181,7 +189,7 @@ test("other windows: the harness named once, left, reset and fill times, flat si
   assert.deepEqual(lines.map((line) => [line.name, line.left, line.of, line.when, line.flat]), [
     ["Codex", "42% left", "of the week", "resets 22:50, fills at 21:10", "flat since Sat"],
     ["Claude", "100% left", "of the 5-hour", "resets 11:05", null],
-    [null, null, "of the weekly Opus", "reset yesterday 21:00", null],
+    ["Claude", null, "of the weekly Opus", "reset yesterday 21:00", null],
   ]);
   assert.equal(lines[0].meter.warn, true);
   assert.equal(lines[2].meter, null);
@@ -225,22 +233,44 @@ const sumsOf = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_r
 const report = (rows, extra = {}) => ({ since: null, until: null, tz: "UTC", filters: [], rows, total: sumsOf(),
   unpriced_models: [], rules: [], index: { passed: true, last_pass: null, note: null }, ...extra });
 
-test("a needs-a-look row for each model with tokens and no price", () => {
-  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 1_200_000, provenance: [] }),
-                         sumsOf({ model: "priced", provenance: [] })], { unpriced_models: ["local-7b", "gone"] });
-  const looks = unpricedLooks(models);
-  assert.deepEqual(looks.map((look) => look.lead), ["local-7b", "gone"]);
-  assert.equal(looks[0].key, "unpriced:local-7b");
-  assert.match(looks[0].rest, /^ has no price: 1\.20M tokens in the last 30 days count as \$0/);
-  assert.match(looks[1].rest, /^ has no price: Its tokens in the last 30 days/);
-  assert.deepEqual(unpricedLooks(null), []);
+test("no unpriced notice with no model lacking a price, or before the answer", () => {
+  assert.equal(unpricedNotice(null), null);
+  assert.equal(unpricedNotice(report([sumsOf({ model: "priced", provenance: [] })])), null);
 });
 
-test("each needs-a-look row offers `Price it` for its model, but the one of requests that named none", () => {
+test("one model with no price is one notice: its name, its tokens in the cause, and its Price it", () => {
+  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 535_000, provenance: [] }),
+                         sumsOf({ model: "priced", provenance: [] })], { unpriced_models: ["local-7b"] });
+  assert.deepEqual(unpricedNotice(models), {
+    summary: "local-7b has no price",
+    cause: '535k tokens in the last 30 days count as $0, so 30-day totals read "at least".',
+    models: [{ model: "local-7b", tokens: "535k tokens", price: "local-7b" }],
+  });
+  const uncounted = unpricedNotice(report([], { unpriced_models: ["gone"] }));
+  assert.equal(uncounted.cause, 'Its tokens in the last 30 days count as $0, so 30-day totals read "at least".');
+});
+
+test("several models with no price are one notice that says once what their tokens do, a line each", () => {
+  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 1_200_000, provenance: [] }),
+                         sumsOf({ model: "local-3b", unpriced_tokens: 900, provenance: [] })],
+                        { unpriced_models: ["local-7b", "local-3b", "gone"] });
+  const notice = unpricedNotice(models);
+  assert.equal(notice.summary, "3 models have no price");
+  assert.equal(notice.cause, 'Their tokens in the last 30 days count as $0, so 30-day totals read "at least".');
+  assert.deepEqual(notice.models, [{ model: "local-7b", tokens: "1.20M tokens", price: "local-7b" },
+                                   { model: "local-3b", tokens: "900 tokens", price: "local-3b" },
+                                   { model: "gone", tokens: null, price: "gone" }]);
+});
+
+test("the model of requests that named none keeps its words and has no Price it", () => {
+  const alone = unpricedNotice(report([sumsOf({ model: null, unpriced_tokens: 40, provenance: [] })],
+                                      { unpriced_models: ["unknown model"] }));
+  assert.equal(alone.summary, "unknown model has no price");
+  assert.deepEqual(alone.models, [{ model: "unknown model", tokens: null, price: null }]);
   const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 900, provenance: [] }),
                          sumsOf({ model: null, unpriced_tokens: 40, provenance: [] })],
                         { unpriced_models: ["local-7b", "unknown model"] });
-  assert.deepEqual(unpricedLooks(models).map((look) => [look.lead, look.price]),
+  assert.deepEqual(unpricedNotice(models).models.map((one) => [one.model, one.price]),
                    [["local-7b", "local-7b"], ["unknown model", null]]);
 });
 

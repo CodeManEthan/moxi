@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  costPath, filesByHarness, fillLine, finderItems, finderPath, frameModel, INDEX_COMMAND, leading, leftOf, newestDay,
+  costPath, failedReads, filesByHarness, fillLine, finderItems, finderPath, frameModel, headerSummary, INDEX_COMMAND, leading,
+  leftOf, newestDay,
   meterBeside, METER_BESIDE_MIN_PX, passLine, readsWords, shouldPass, stripMeter, stripModel, unpricedPath,
 } from "../src/frame-model.ts";
 import { spanShort } from "../src/days.ts";
@@ -42,10 +43,11 @@ const facts = (extra = {}) => ({ limits: read(limits()), status: read(status()),
   event: null, pass: null, most: null, listed: null, others: [], unknownAddress: false, now: NOW, tab: "overview",
   folders: false, unpriced: null, recentMinutes: null, sessionTabs: [], ...extra });
 const frame = (extra = {}) => frameModel(facts(extra), UTC);
-/** The index's troubles and the dim lines, in order: the first trouble rises into the
- * band, the rest stay lines. */
+/** The index's troubles, the dim lines and the failed reads' lines, in order: the first
+ * trouble rises into the band, the rest stay lines. */
 const texts = (found) => [...(found.band?.kind === "index" ? [found.band.source] : []),
-                          ...found.lines.map((line) => line.text)];
+                          ...found.lines.map((line) => line.text),
+                          ...found.failures.flatMap((one) => one.reads.map((read) => read.text))];
 
 test("Reading… shows until the first read answers, and nothing else does", () => {
   const first = frame({ limits: OUT, status: OUT, daily: OUT });
@@ -295,8 +297,31 @@ test("the lines come in one order: the pass, lanes, held files, the listed total
   });
   assert.equal(found.band.key, "pass");
   assert.deepEqual(found.lines.map((line) => line.key),
-                   ["lane:codex", "held", "listed", "note:0", "window:0", "read:0", "address"]);
+                   ["lane:codex", "held", "listed", "note:0", "window:0", "address"]);
   assert.equal(new Set(found.lines.map((line) => line.key)).size, found.lines.length);
+  assert.deepEqual(found.failures.map((one) => one.reads.map((read) => read.key)), [["read:0"]]);
+});
+
+test("reads that fail for one cause are told once, each cause in the order of its first read", () => {
+  const down = { failure: { why: "usage's page server answered 500." } };
+  const found = frame({
+    limits: read(null, down), daily: read(null, { refused: "no index yet" }),
+    others: [{ what: "The models", read: read(null, down), report: false },
+             { what: "The Sessions table", read: read(null, down), report: false },
+             { what: "The projects", read: read({}), report: false }],
+  });
+  assert.deepEqual(found.failures, [
+    { key: "failed:0", summary: "3 reads failed", cause: "usage's page server answered 500.", more: "Show the 3 reads",
+      reads: [{ key: "read:0", what: "The limits", text: "The limits can't be read: usage's page server answered 500." },
+              { key: "read:3", what: "The models", text: "The models can't be read: usage's page server answered 500." },
+              { key: "read:4", what: "The Sessions table",
+                text: "The Sessions table can't be read: usage's page server answered 500." }] },
+    { key: "failed:1", summary: "Cost can't be read", cause: "no index yet.", more: null,
+      reads: [{ key: "read:2", what: "Cost", text: "Cost can't be read: no index yet." }] },
+  ]);
+  assert.deepEqual(found.lines, [], "no failed read is a dim line as well");
+  assert.deepEqual(frame().failures, []);
+  assert.deepEqual(failedReads([]), []);
 });
 
 test("the page asks for a pass as it opens only over an index whose last pass is over ten minutes old", () => {
@@ -435,4 +460,16 @@ test("the meter sits beside the tabs only on a page wide enough for both", () =>
   assert.equal(meterBeside(METER_BESIDE_MIN_PX - 1), false);
   // A phone: the meter takes a line under the strip.
   assert.equal(meterBeside(358), false);
+});
+
+test("the header says which window leads, this window's cost and when the sessions were read", () => {
+  const pieces = headerSummary({ lead: claude(), cost: "$412.80", lastPass: at("2026-11-08T15:50:00Z"), today: TODAY }, UTC);
+  assert.deepEqual(pieces, [
+    { key: "lead", strong: null, text: "Claude's week leads" },
+    { key: "cost", strong: "$412.80", text: " this window" },
+    { key: "read", strong: null, text: "read 15:50" },
+  ]);
+  assert.deepEqual(headerSummary({ lead: window(), cost: null, lastPass: null, today: TODAY }, UTC).map((one) => one.text),
+                   ["Codex's 5-hour leads"]);
+  assert.deepEqual(headerSummary({ lead: null, cost: null, lastPass: null, today: TODAY }, UTC), []);
 });
