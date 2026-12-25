@@ -52,10 +52,10 @@ sessions = ["moxi-sessions>=0.2.12,<0.3"]
 # The Cloud choice on Home's launch box: a session started on claude.ai from a link.
 cloud = ["moxi-cloud>=0.1,<0.2"]
 # The `work` section of the connector's `startup` tool in the Claude apps: the host's
-# provider interface 2, and python-stdnum for the chat redaction. The redaction itself is
+# provider interface 8, and python-stdnum for the chat redaction. The redaction itself is
 # secrets', which this extra brings through the launcher's own `secrets` extra, so
 # `--with connector` alone gives a working section. The launcher reaches the host only
-# through moxi.modules.load("connector", interface=2).
+# through moxi.modules.load("connector", interface=8).
 connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2", "moxi-launcher[secrets]"]
 # secrets' chat redaction with its personal-data set, which the work section's lines pass
 # through.
