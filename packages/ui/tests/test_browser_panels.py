@@ -775,6 +775,11 @@ def test_a_right_section_shows_its_tile_and_its_feed_in_time_order(feed_shell, u
     press(page.locator('#moxi-side-right [role="tab"][data-filter="all"]'))
     items = page.locator("#moxi-side-right .moxi-feed-list > li")
     expect(items).to_have_count(3)
+    # The titles start in one column, a line that opens something included.
+    linked, plain = (page.locator(f'#moxi-side-right li[data-item="fixture:{key}"]') for key in ("new", "mid"))
+    room = [line.locator(".moxi-feed-title").bounding_box()["x"] - time["x"] - time["width"]
+            for line in (linked, plain) for time in [line.locator(".moxi-feed-time").bounding_box()]]
+    _near(room[0], room[1], "the room before a linked line's title")
     assert [item.get_attribute("data-item") for item in items.all()] == [
         "fixture:new", "fixture:mid", "fixture:old"]
     # Live holds builds, landings, jobs and launches; a click on its tile shows it.
@@ -805,6 +810,16 @@ def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed
     scroller = page.locator("#moxi-side-right .moxi-open")
     page.keyboard.press("PageDown")
     page.wait_for_function("() => document.querySelector('#moxi-side-right .moxi-open').scrollTop > 0")
+    # The key's smooth scroll has to end first, or it moves on after the click below.
+    scroller.evaluate("""(node) => new Promise((done) => {
+      let last = -1;
+      const look = () => {
+        if (node.scrollTop === last) return done();
+        last = node.scrollTop;
+        setTimeout(look, 150);
+      };
+      look();
+    })""")
     # Scrolled away from the top, a new item waits behind `N new`.
     page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
       {key: "fresh", at: new Date().toISOString(), kind: "launch", title: "fresh", words: "launched"}]}}))""")
@@ -813,11 +828,16 @@ def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed
     press(page.locator("#moxi-side-right .moxi-feed-new"))
     expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(1)
     assert scroller.evaluate("(node) => node.scrollTop") == 0
-    # Scrolled back to the top by hand, what waited comes in without a click.
-    scroller.evaluate("(node) => { node.scrollTop = 200; }")
+    # Far down the list the button is in sight, and the line being read stays where it is.
+    scroller.evaluate("(node) => { node.scrollTop = 700; }")
+    read = page.locator('#moxi-side-right li[data-item="fixture:job5"]')
+    before = read.bounding_box()["y"]
     page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
       {key: "later", at: new Date().toISOString(), kind: "launch", title: "later", words: "launched"}]}}))""")
     expect(page.locator("#moxi-side-right .moxi-feed-new")).to_have_text("1 new")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_be_in_viewport(ratio=1)
+    _near(read.bounding_box()["y"], before, "the line being read")
+    # Scrolled back to the top by hand, what waited comes in without a click.
     scroller.evaluate("(node) => { node.scrollTop = 0; }")
     expect(page.locator('#moxi-side-right li[data-item="fixture:later"]')).to_have_count(1)
     expect(page.locator("#moxi-side-right .moxi-feed-new")).to_be_hidden()

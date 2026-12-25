@@ -370,9 +370,16 @@ div.moxi-tile { cursor: default; }
   cursor: pointer;
 }
 .moxi-feed-filters button[aria-selected="true"] { border-bottom-color: var(--moxi-accent); color: var(--moxi-text); }
+/* It stays in sight over the list and takes no room in it, so no line moves when it comes. */
 .moxi-feed-new {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  box-sizing: border-box;
   align-self: center;
-  padding: 4px 12px;
+  height: 26px;
+  margin-bottom: -38px;
+  padding: 0 12px;
   border: 1px solid var(--moxi-border-strong);
   border-radius: 12px;
   background: var(--moxi-bg-raised);
@@ -397,7 +404,7 @@ div.moxi-tile { cursor: default; }
   display: flex;
   flex: 1;
   flex-wrap: wrap;
-  gap: 0 6px;
+  gap: 0 8px;
   align-items: baseline;
   min-width: 0;
   padding: 0;
