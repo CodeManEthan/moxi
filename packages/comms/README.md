@@ -845,8 +845,9 @@ held mail, at most `64 or more`. The lines hold no message text and no id, and m
 nothing read, so `check_messages` still returns the mail. Each line goes through
 secrets' chat redaction; while that can't run
 (secrets removed, say) the section is off and the `comms mail section` row of
-`moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
-section.
+`moxi connector status` says why. A connector without provider interface 8, which 0.1.2 is
+the first release to offer, gets none of comms' tools, and its status shows a failed
+`comms` row.
 
 With the connector 0.1.2, comms takes the session id a chat passes to `startup` and keeps
 it as that name's chat address, in `chat-address.json` in comms' state folder. The newest
