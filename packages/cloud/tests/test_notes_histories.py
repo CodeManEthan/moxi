@@ -736,7 +736,9 @@ class History:
         for p, t in after.items():
             step = (p, before.get(p), t)
             if t and op in ("oldtext", "again", "undo", "restore", "revert"):
-                self.back.add(step)
+                # A text that holds the one it replaced is the newer one: home must keep it.
+                if not before.get(p) or not self.le(before[p], t):
+                    self.back.add(step)
             elif op in ("hard", "stash", "stashpath") and (p, t, before.get(p)) in self.back:
                 self.takes.append(step)  # git takes that back, and home has the other again
             if t and t[0] != "?" and t != before.get(p):
