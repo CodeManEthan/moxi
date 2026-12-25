@@ -2,14 +2,21 @@
 // model (`projects-model.ts`) words everything; this file reads, holds the tab's own state
 // and places what the model returns:
 //
-//   div[data-part=projects]
+//   div[data-part=projects]       two sections side by side, one under the other on a
+//                                 phone, each its heading over one box (`.moxi-box`):
 //     section[data-part=charts]   the range's dearest places, one small chart each on one
 //                                 scale, by day or by month, the leading window's periods
-//                                 shaded; `Table` puts the charts' figures in their place.
-//                                 A chart opens Sessions filtered to its place.
-//     section[data-part=places]   the places of the tab's range, dearest first, with the
-//                                 range menu; a row opens Sessions filtered to it;
-//                                 `Table` opens every figure of those places under them
+//                                 shaded, a long name wrapping whole; `Table` at the head's
+//                                 right puts the charts' figures in their place, in the
+//                                 kit's table look. A chart opens Sessions filtered to its
+//                                 place.
+//     section[data-part=places]   the places of the tab's range, dearest first, the range
+//                                 select at the head's right and the two days under it
+//                                 while they are picked; the table in the kit's look, a
+//                                 long name wrapping whole, its count under it, or with no
+//                                 place an empty state with the project icon; a row opens
+//                                 Sessions filtered to it; `Table` opens every figure of
+//                                 those places in a box of their own under them
 //
 // The tab's range and what it has open are held for the document's life. Its reads are
 // made once the tab is first shown, and follow the day, the leading window's opening and
@@ -156,32 +163,36 @@ export class ProjectsTab {
       data-part=${part} aria-expanded=${String(held[key])}
       @click=${() => { held[key] = !held[key]; this.#onChange(); }}>${held[key] ? HIDE_TABLE : TABLE}</button>`;
     return html`<div class="prj" data-part="projects">
-      <section class="pcharts" data-part="charts">
-        <p class="ph"><span class="b">${model.chartsHeading}</span> <span class="dim">${model.chartsNote}</span>
-          ${model.charts.length ? toggle("chartsTable", "charts-table") : nothing}</p>
+      <section class="moxi-section pcharts" data-part="charts">
+        <div class="moxi-section-head"><h2>${model.chartsHeading}</h2><span class="moxi-note">${model.chartsNote}</span>
+          ${model.charts.length ? html`<span class="moxi-section-acts">${toggle("chartsTable", "charts-table")}</span>` : nothing}</div>
         ${model.charts.length === 0 ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
-          : held.chartsTable ? acts.table(model.chartsTable)
-          : html`<div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div>`}
+          : held.chartsTable ? html`<div class="moxi-box">${acts.table(model.chartsTable)}</div>`
+          : html`<div class="moxi-box"><div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div></div>`}
       </section>
-      <section class="ptable" data-part="places">
-        <p class="ph"><span class="b">${model.tableHeading}</span>${this.#range(opened, today)}</p>
+      <section class="moxi-section ptable" data-part="places">
+        <div class="moxi-section-head"><h2>${model.tableHeading}</h2><span class="moxi-section-acts">${
+          this.#range(opened, today)}</span></div>
         ${held.custom || held.range.kind === "custom" ? this.#custom(opened, today) : nothing}
-        ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>` : html`
-          ${model.rows.length === 0 ? nothing : html`<div class="scroll" data-part="place-scroll"><table
-            class=${table?.stale ? "tbl stale" : "tbl"} data-part="place-rows">
-            <thead><tr><th>${model.column}</th><th class="n">Cost</th><th class="n">Output</th></tr></thead>
+        ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
+          : model.rows.length === 0 ? html`<moxi-ui-empty data-part="count" icon="project" line=${model.count ?? nothing}></moxi-ui-empty>`
+          : html`<div class="moxi-box"><div class="scroll" data-part="place-scroll"><table
+            class=${table?.stale ? "moxi-table stale" : "moxi-table"} data-part="place-rows">
+            <thead><tr><th data-col="name">${model.column}</th><th class="moxi-num" data-col="cost">Cost</th><th
+              class="moxi-num" data-col="output">Output</th></tr></thead>
             <tbody>${model.rows.map((row) => {
               const patch = row.patch;
               const name = patch === null ? html`<span title=${row.title ?? nothing}>${row.name}</span>`
                 : html`<a class="go" href=${acts.sessionsHref} title=${row.title ?? nothing}
                     @click=${(event: MouseEvent) => acts.open(event, patch)}>${row.name}</a>`;
-              return html`<tr data-row=${row.key}><td class="pn">${name}</td>
-                <td class="n" title=${row.why ?? nothing}>${row.cost}</td><td class="n">${row.output}</td></tr>`;
+              return html`<tr data-row=${row.key}><td class="pn" data-col="name">${name}</td>
+                <td class="moxi-num" data-col="cost" title=${row.why ?? nothing}>${row.cost}</td><td class="moxi-num"
+                  data-col="output">${row.output}</td></tr>`;
             })}</tbody>
-          </table></div>`}
+          </table></div></div>
           <p class="dim pcount" data-part="count">${model.count}</p>
           ${model.figures === null ? nothing : html`<p class="acts">${toggle("figures", "figures-toggle")}</p>
-            ${held.figures ? acts.table(model.figures) : nothing}`}`}
+            ${held.figures ? html`<div class="moxi-box">${acts.table(model.figures)}</div>` : nothing}`}`}
       </section>
     </div>`;
   }
@@ -195,8 +206,8 @@ export class ProjectsTab {
       ${chart.values === null ? nothing : html`<moxi-ui-spark values=${chart.values.join(" ")} min="0"
         max=${String(model.top > 0 ? model.top : 1)} label=${chart.label}></moxi-ui-spark>`}
     </span>`;
-    const body = html`<span class="nm">${chart.name}</span>
-      <span class="vv" title=${chart.why ?? nothing}>${chart.figure}</span>${plot}`;
+    const body = html`<span class="nm" data-part="place-name">${chart.name}</span>
+      <span class="vv" data-part="place-figure" title=${chart.why ?? nothing}>${chart.figure}</span>${plot}`;
     return patch === null ? html`<div class="pc" data-chart=${chart.key}>${body}</div>`
       : html`<a class="pc" data-chart=${chart.key} href=${acts.sessionsHref}
           @click=${(event: MouseEvent) => acts.open(event, patch)}>${body}</a>`;
@@ -214,7 +225,7 @@ export class ProjectsTab {
       }
       this.#onChange();
     };
-    return html`<select class="prange" aria-label="Range" data-part="range" @change=${pick}>
+    return html`<select aria-label="Range" data-part="range" @change=${pick}>
       ${rangeChoices(opened).map((choice) => html`<option value=${choice.key} ?selected=${choice.key === shown}>${choice.label}</option>`)}
     </select>`;
   }
@@ -235,22 +246,26 @@ export class ProjectsTab {
     return html`<form class="pcustom" data-part="custom" @submit=${set}>
       <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
       <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
-      <button type="submit" class="act">Set</button>
+      <button type="submit" class="moxi-button moxi-small">Set</button>
     </form>`;
   }
 }
 
-/** The tab's styles, beside the page's own. */
+/** The tab's styles, beside the page's own. What the kit does not draw is drawn here, in
+ * the theme's tokens: the fields' height, a table that goes to its box's edges inside its
+ * round corners, the charts' grid, and the names that wrap whole. */
 export const PROJECTS_STYLES = css`
   .prj { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 32px; align-items: start; }
-  .prj .ph { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 8px; font-size: 14px;
-             line-height: 20px; }
-  .prj .ph .b { font-weight: 600; }
-  .prj .ph .act { margin-left: auto; color: var(--moxi-text-dim); }
-  .mult { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px 24px; }
+  .prj .moxi-section { margin: 0; }
+  .prj .moxi-section-head { min-height: 36px; }
+  .prj .moxi-section-head .act { color: var(--moxi-text-dim); }
+  .prj :is(select, input[type=date]) { box-sizing: border-box; height: 36px; max-width: 100%; padding: 0 8px;
+                                       border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                                       background-color: var(--moxi-bg-raised); color: var(--moxi-text); font: inherit;
+                                       font-size: var(--moxi-font-size-sm); }
+  .mult { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px 24px; padding: 16px; }
   .pc { display: block; min-width: 0; color: var(--moxi-text); text-decoration: none; }
-  .pc .nm { display: block; font-size: 14px; line-height: 20px; font-weight: 600; overflow: hidden; text-overflow: ellipsis;
-            white-space: nowrap; }
+  .pc .nm { display: block; font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
   .pc .vv { display: block; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim);
             font-variant-numeric: tabular-nums; }
   a.pc:hover .nm, a.pc:focus-visible .nm { text-decoration: underline; }
@@ -258,6 +273,8 @@ export const PROJECTS_STYLES = css`
   .plot .shade { position: absolute; inset: 0; width: 100%; height: 100%; }
   .plot .shade rect { fill: var(--moxi-bg-sunken); }
   .plot moxi-ui-spark { position: absolute; inset: 0; display: block; --moxi-spark-width: 100%; --moxi-spark-height: 100%; }
+  /* The range select and custom days as Prices draws them, which reads these rules; the
+     Projects tab draws its own as fields, below. */
   .prange { margin-left: auto; font: inherit; font-size: var(--moxi-font-size-sm); color: var(--moxi-text);
             background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 8px;
@@ -265,11 +282,21 @@ export const PROJECTS_STYLES = css`
   .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
                    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom .act { color: var(--moxi-accent); }
-  /* The figures take the width they need; the name takes what is left and alone is cut. */
+  .prj .pcustom { margin: 0 0 12px; }
+  /* A table that is all its box holds goes to the box's edges, and scrolls inside its round
+     corners. */
+  .prj .moxi-box > .scroll { padding: 0; border-radius: calc(var(--moxi-radius-lg) - 1px); }
+  /* A header that is a place's own name keeps its letters as written. */
+  .pcharts .moxi-table th:not(:first-child) { text-transform: none; letter-spacing: normal; }
+  .prj .moxi-table td a.go { color: var(--moxi-text); text-decoration: none; }
+  .prj .moxi-table td a.go:focus-visible { text-decoration: underline; }
+  /* The figures take the width they need and keep one line; the name takes what is left
+     and wraps, whole. */
   .ptable { min-width: 0; }
-  .ptable .tbl td.pn { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .tbl.stale { opacity: 0.6; }
+  .ptable .moxi-table td.pn { width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .prj .moxi-table.stale { opacity: 0.6; }
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
+  .ptable .acts { padding: 4px 0 8px; }
   @media (max-width: 720px) {
     .prj { grid-template-columns: minmax(0, 1fr); }
   }

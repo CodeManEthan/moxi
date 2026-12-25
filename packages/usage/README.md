@@ -1484,8 +1484,8 @@ carries a mark, `Prices ●`, while a model with tokens in the last 30 days has 
 and its name then says so (`Prices, one model has no price`). At the strip's right end,
 on every tab but Overview, a meter shows the leading window: `Claude 38% left`, a bar with
 a tick at how much of the window's time has gone, and `resets 11:00 PM`, with the time to
-the reset on hover. While that window fills before it resets, the bar takes the theme's
-warning colour and the reset is left off.
+the reset on hover. While that window fills before it resets, the reset is left off; the
+bar takes no state's colour.
 
 The leading window belongs to the harness whose readings are the newest: its weekly
 window while that one is fresh, else its 5-hour window. No harness is put first by name,
@@ -1629,21 +1629,27 @@ Then a harness switch (`All`, then each harness), a project select
 (`Every project`, or `Every folder`) and a model select (`Every model`), each drawn only
 when there is more than one to choose or one is set, and `Find a session`, which keeps the
 sessions whose name, folder or project holds what you type (2 to 200 characters), over
-every session of the range. A sentence says what is listed (`54 sessions since Claude's
-week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
+every session of the range. These sit in two rows over the list, the chips and the range
+menu first, and wrap rather than cut a control. A sentence says what is listed (`54
+sessions since Claude's week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running
+now.`).
 
-Its columns: Session (its name, with a `codex` badge on a Codex session, set in from the
+Its columns: Session (its name, with a `codex` chip on a Codex session, set in from the
 box's edge so its check box and the row cursor sit inside it), Project or Folder, Started,
 Active, Requests, Output, Context (a bar with a tick at each of the
 session's own 1×, 1.5× and 2× restart marks that falls within its window, how full it is
 and the marks on hover, and `past 2×` beside it naming the highest mark it is at or over,
-in the warning colour past 2×) and Cost (a bar); Running now leaves out Active and Output.
+in heavy words past 2×, with no warning colour) and Cost (a bar); Running now leaves out
+Active and Output.
 Where the cache module is
 installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
 it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
-a box of their own that draws only those in view. They are read 500 at a time: the next
-500 are read as you scroll near the end of those read, or on `Load more`. A row opens its
+a box of their own, in the kit's table look, that draws only those in view; from 1280 px a
+row is one line, and on a phone the columns it has no room for are left out. With no
+session to list the box gives way to `No session here.` They are read 500 at a time: the
+next 500 are read as you scroll near the end of those read, or on `Load more` under the
+box. A row opens its
 session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
 arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
@@ -1654,9 +1660,12 @@ scale, by day, or by month past 92 days and for All time. The heading names the 
 (`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
 this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
 on This window a chart shows the window alone. Then `This window, dearest first`, named
-for the range, a table of each project (or folder), its cost and output; a name too long
-for its column is cut, never a figure. A chart or a row opens Sessions filtered to it. A
-folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
+for the range, a table of each project (or folder), its cost and output, and how many
+there are under it, or `Nothing was used in this range.` in its place; a long name wraps
+in its column and over its chart, whole, and the figures keep one line. Each is a section,
+its heading over a box, the charts beside the places and on a phone above them; their
+tables are in the kit's look. A chart or a row opens Sessions filtered to it. A folder is
+written under your home folder, as `~/…`, as the answer's `home` gives it.
 
 **Prices** covers a range of its own, the last 30 days until you pick another from its
 range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). It has a
@@ -1773,10 +1782,10 @@ its newest end.
 **Themes.** The page draws only in the shell theme's colours, in both palettes (`plain` and
 `midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
 accent marks only what a click or key acts on: buttons and links, the selected tab and
-switch segment, and focus. Bad news (the strip's meter while its window fills early, a model
-with no price, a cold cache) takes the theme's warning colours, which in `plain` are the
-text colour and a grey, so there it is told by its place and its words; the band and
-Overview's tiles take none. Cost classes and
+switch segment, and focus. Bad news (a model with no price, a cold cache) takes the theme's
+warning colours, which in `plain` are the text colour and a grey, so there it is told by
+its place and its words; the band, the strip's meter, Overview's tiles, Sessions and
+Projects take none, and tell it by their words alone. Cost classes and
 models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
 Fields, selects and check boxes take the theme's colours too.
 
