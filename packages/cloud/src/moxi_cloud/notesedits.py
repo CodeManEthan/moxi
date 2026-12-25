@@ -437,7 +437,8 @@ class Memory:
     rebase: dict | None = None
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
-    #: home had given up before the first change since.
+    #: home had given up before the first change since; `apart`, the notes whose change at
+    #: the last look was in the file alone, none in a rebase.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
     #: `texts` it had, in order, what the hand `put` there last, and per text how many
@@ -597,6 +598,8 @@ class Look:
     merging: dict[str, str]
     #: Notes whose file isn't what the index has. One git left there in a clash isn't among them.
     unstaged: frozenset[str]
+    #: Notes with a change in the file alone, or untracked: git's index has HEAD's text, or none.
+    apart: frozenset[str]
     #: The commands git stands open in, and whether one can be aborted.
     opens: frozenset[str]
     in_command: bool
@@ -768,7 +771,8 @@ def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozens
         "marked": frozenset(marked),
         "merging": {path: text for path, text in merging.items() if path in unmerged},
         "unstaged": frozenset(path for path, code in codes.items()
-                              if code[1] in "MD?" and code not in _UNMERGED)}
+                              if code[1] in "MD?" and code not in _UNMERGED),
+        "apart": frozenset(path for path, code in codes.items() if code[0] in " ?")}
 
 
 def _below_link(top: Path, path: str, seen: dict[str, bool]) -> bool:
@@ -1116,6 +1120,8 @@ class _Judge:
         texts = [self._last(note) if self._went_on() else None, put_there]
         if note not in self.was.hidden:
             texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
+            if self.look.brings or self._popped_into(note):
+                texts += self._by_sides(note, [self.look.head, *self.look.brings])
         texts += self._popped_into(note)
         # A change that was popped and stashed again in this look isn't in the file.
         for entry in [] if self._is_added(note) else self.popped:
@@ -1138,6 +1144,18 @@ class _Judge:
             if not line.made_commit:
                 return []
         return [self.was.popping[note]] if note in self.was.popping else []
+
+    def _by_sides(self, note: str, commits: Iterable[str | None]) -> list[str]:
+        """For a text made of several lines: for each line whose own text of the note home
+        hasn't, the text of home's that stands in that line's history."""
+        texts = []
+        for commit in commits:
+            text = self.clone.texts(commit).get(note)
+            if commit and text and not self.home.holder(note, text):
+                past = self.clone.history(commit, note)
+                texts += [held for copy in self.home.family(note)
+                          if (held := self.home.texts[copy]) in past][:1]
+        return texts
 
     def _had_before(self, note: str) -> tuple[list[str | None], str | None]:
         """The texts a note had before it was deleted, the newest first, and the last commit
@@ -1195,6 +1213,8 @@ class _Judge:
                         stood = {there}
                     if commit == self.went_on_to:
                         made_from.append(self._last(note))
+                    if len(parents) > 1 or old_tip or self._popped_into(note, line):
+                        made_from += self._by_sides(note, [*parents, old_tip])
                     if old_tip:
                         # From both: a text the rebase had stopped at may stand beside.
                         made_from.append(self.clone.texts(old_tip).get(note))
@@ -1394,16 +1414,26 @@ class _Judge:
         look, was = self.look, self.was
         if not look.in_command:
             return None
+        # The abort of a merge or a pick leaves these files alone, a rebase's doesn't.
+        apart = [] if look.in_rebase else sorted(look.apart)
         if was.command is None:
             return {"head": look.stood_on or look.head, "last": was.head,
-                    "differs": dict(was.differs), "had": {}}
-        return {**was.command, "had": dict(was.command["had"])}
+                    "differs": dict(was.differs), "had": {}, "apart": apart}
+        return {**was.command, "had": dict(was.command["had"]), "apart": apart}
 
     def _is_aborted(self, note: str, state: str | None, was: str | None) -> bool:
         """Whether a command was closed and took back its change of `note`'s file just now."""
         command = self.was.command
         return (command is not None and self.command is None and note in command["had"]
-                and state != was and self._only_aborted() and state == self._stood_before(note))
+                and state != was and self._only_aborted()
+                and state == self._stood_before(note) and not self._is_left(note, state))
+
+    def _is_left(self, note: str, state: str | None) -> bool:
+        """Whether the abort left `note`'s file alone, so that the change in it was undone
+        by what came after: by a reset, unless the file has a text from before that isn't
+        HEAD's. That one only the hand can have put back."""
+        return note in self.was.command["apart"] and (
+            state != self._stood_before(note) or state == self.head.get(note))
 
     def _only_aborted(self) -> bool:
         """Whether this look shows nothing after the end of a command that was aborted."""
@@ -1434,7 +1464,8 @@ class _Judge:
             state, was, stood = self.now.get(note), self.before.get(note), self._stood_before(note)
             had = command["had"].get(note)
             # A plain reset leaves the command's text in the file.
-            if state == was or was == stood or state == stood and self._only_aborted():
+            if (state == was or was == stood or self._is_left(note, state)
+                    or state == stood and self._only_aborted()):
                 continue
             brought = {self.home.texts[path] for path in self.home.family(note)
                        } - {*had["texts"].values()} if had else set()
