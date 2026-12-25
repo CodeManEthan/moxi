@@ -24,6 +24,8 @@ read-only.
 #: harness said, and `Session.guards`, the ids of the guards the session runs now.
 #: Interface 14 adds `PutIn.sessions`, how many sessions a terminal host's terminal holds
 #: open, said by `Session.put_in` with no text.
+#: Interface 15 adds `START_TEXT_OFF_ENV`, the per-launch list of start-list entries whose
+#: text a session goes without, and its reader `start_text_off`.
 INTERFACES = frozenset({
     2,
     3,
@@ -38,6 +40,7 @@ INTERFACES = frozenset({
     12,
     13,
     14,
+    15,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -62,6 +65,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_OLD_CODE_LINE": "a launcher's line for one launch, which turns gives the "
                                 "session's main agent once its process holds old Moxi "
                                 "code",
+    "MOXI_TURNS_START_TEXT_OFF": "a launcher's list of the start-list entries whose text "
+                                 "one launch goes without, which turns drops at each "
+                                 "start of that session",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
     "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
@@ -108,6 +114,8 @@ SESSION_ENV = {
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
     "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
                          "launch",
+    "MOXI_TURNS_START_TEXT_OFF": "the start-list entries whose text one launch goes "
+                                 "without, stamped per launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
     "MOXI_TURNS_RUN_LIMIT": "the seconds and tool calls each turn is limited to, stamped "
                             "per launch",

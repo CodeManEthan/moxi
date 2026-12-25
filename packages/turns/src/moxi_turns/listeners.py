@@ -121,6 +121,11 @@ together pass the total. `start_plan` reads the list and its shares as a session
 harness would get them, running nothing: no listener and no run entry; the kept lengths
 it accounts are its caller's.
 
+An entry whose text the session's launch switched off (`START_TEXT_OFF_ENV`, read at each
+start by `start_text_off`) is asked, run and waited for like the others, so what it does
+at a start still happens. Its answer, kept text included, is dropped before the total is
+shared.
+
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
 bound. An exception or a late answer is logged
@@ -564,6 +569,32 @@ def prompt_wait_ms(registry: Registry, env: Mapping[str, str], listen_wait_ms: i
 #: What a run entry on the start list starts with.
 RUN = "run:"
 
+#: The variable a launcher stamps with the start-list entries whose text one launch goes
+#: without: a JSON list of names, each written as the start list writes it.
+START_TEXT_OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
+#: The stamps already logged as unreadable, so each is logged once per process.
+_unreadable_stamps: set[str] = set()
+
+
+def start_text_off(env: Mapping[str, str]) -> frozenset[str]:
+    """The names whose start text the session of `env` goes without, as its launch stamped
+    them (`START_TEXT_OFF_ENV`). Empty with no stamp, and with one that is not a JSON list
+    of strings, which is logged once: such a session gets every text."""
+    stamp = (env.get(START_TEXT_OFF_ENV) or "").strip()
+    if not stamp:
+        return frozenset()
+    try:
+        found = json.loads(stamp)
+    except (ValueError, RecursionError):
+        found = None
+    if isinstance(found, list) and all(isinstance(name, str) for name in found):
+        return frozenset(found)
+    if stamp not in _unreadable_stamps:
+        _unreadable_stamps.add(stamp)
+        log.warning("%s is not a JSON list of names, so every start text stays",
+                    START_TEXT_OFF_ENV)
+    return frozenset()
+
 
 def is_run_entry(entry: str) -> bool:
     """A start-list entry naming a program to run: it starts with `run:`."""
@@ -969,7 +1000,11 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             for i, ls in enumerate(rows)}
     per_entry: list[tuple[str, str | None]] = []
     kept: dict[str, str] = {}
+    # An entry that is off was asked and waited for like the rest; only its text is dropped.
+    text_off = start_text_off(event.env)
     for e in the_plan.entries:
+        if e.entry in text_off:
+            continue
         if e.path is not None:
             per_entry.append((e.entry, files.get(e.entry)))
         elif e.program is not None:
@@ -1480,6 +1515,7 @@ class Floors:
 
 __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "SMALLEST_START_CHARS",
+           "START_TEXT_OFF_ENV", "start_text_off",
            "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
