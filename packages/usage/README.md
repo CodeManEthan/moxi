@@ -1642,7 +1642,7 @@ and the marks on hover, and `past 2×` beside it naming the highest mark it is a
 in heavy words past 2×, with no warning colour) and Cost (a bar); Running now leaves out
 Active and Output.
 Where the cache module is
-installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
+installed, two more: Cache (`warm 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
 it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
 a box of their own, in the kit's table look, that draws only those in view; from 1280 px a

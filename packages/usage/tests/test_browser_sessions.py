@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -113,13 +113,28 @@ def times_page(times_shell, ui_contexts, ui_times):
     return ui_times.context(times_shell).pages[0]
 
 
+def _zone_for_hour(hour: int) -> str:
+    """An IANA fixed-offset zone where the current local hour is `hour` (0..23), so a
+    clock-sensitive layout test reads the same hour width at any time of day."""
+    offset = (hour - datetime.now(timezone.utc).hour) % 24
+    if offset > 12:
+        offset -= 24
+    return "Etc/GMT" if offset == 0 else f"Etc/GMT{-offset:+d}"
+
+
 @pytest.fixture(scope="module")
 def cached(ui_shells, ui_shell_options):
     """`tab_shells`' sessions and Codex's session, with cache's clock records for the two of
-    today, so Sessions draws Cache and To resume where cache is installed."""
-    shell = seed_shell(ui_shells, SESSIONS, **ui_shell_options)
-    run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX)
+    today, so Sessions draws Cache and To resume where cache is installed. Fixed to a zone
+    where the local hour is 12 and the 12-hour clock is in force, so today's rows always
+    read two-digit hours (`today 11:xx AM` or `12:xx PM`)."""
+    zone = _zone_for_hour(12)
+    shell = seed_shell(ui_shells, SESSIONS, zone=zone, **ui_shell_options)
+    run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX, zone)
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
+    for key, value in (("time.clock", "12-hour"), ("time.zone", zone)):
+        done = shell.moxi("config", "set", "moxi", key, value)
+        assert done.returncode == 0, done.stdout + done.stderr
     put_clock(shell, DEAREST, cold=False)
     put_clock(shell, SECOND, cold=True)
     return shell
@@ -508,18 +523,29 @@ def test_a_sort_button_reads_as_its_columns_label_and_the_sorted_one_in_the_text
 def test_from_1280_px_a_row_is_one_line_and_the_table_does_not_scroll_sideways(cached, ui_contexts, width):
     """At 1280 px and up the kit's table in the kit's box shows every column, Cache and To
     resume too where cache is installed, each row's cells hold one line, and the table
-    needs no sideways scroll."""
+    needs no sideways scroll. `cached` fixes the clock to 12-hour with two-digit hours on
+    today's rows; an unpriced row draws no cost meter, and warm cache reads `warm N m more`."""
     page = ui_contexts(cached, viewport={"width": width, "height": 900}).pages[0]
     _panel, tab = sessions(page)
     expect(tab.locator(".moxi-box table.moxi-table[data-table=sessions-tab]")).to_have_count(1)
     columns = ["session", "project", "started", "active", "requests", "output", "context", "cost"]
     if has_cache():
-        expect(rows_of(tab).first.locator("td[data-col=cache]")).not_to_be_empty()
+        expect(rows_of(tab).first.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm \d+ m more$"))
+        expect(rows_of(tab).nth(1).locator("td[data-col=cache]")).to_have_text("cold 1 h")
         columns += ["cache", "resume"]
     heads = table_of(tab).locator("thead th")
     expect(heads).to_have_count(len(columns))
     assert heads.evaluate_all("(cells) => cells.map((cell) => cell.dataset.col)") == columns
     assert all(head.is_visible() for head in heads.all())
+    # Today's unnamed Codex row carries a two-digit 12-hour time in both Session and Started.
+    codex_row = table_of(tab).locator(f'tbody tr[data-row="codex/{CODEX}"]')
+    expect(codex_row.locator("td[data-col=session]")).to_contain_text(re.compile(r"today 1[0-2]:\d\d [AP]M"))
+    expect(codex_row.locator("td[data-col=started]")).to_have_text(re.compile(r"^today 1[0-2]:\d\d [AP]M$"))
+    # A priced row draws a cost meter; an unpriced row draws none.
+    expect(rows_of(tab).first.locator("td[data-col=cost] moxi-ui-meter")).to_have_count(1)
+    unpriced = rows_of(tab).filter(has_text="no price")
+    expect(unpriced).to_have_count(1)
+    expect(unpriced.locator("td[data-col=cost] moxi-ui-meter")).to_have_count(0)
     tall = table_of(tab).locator("tbody tr[data-row] td").evaluate_all("""(cells) => cells.filter((cell) => {
         const range = document.createRange();
         range.selectNodeContents(cell);
@@ -530,6 +556,25 @@ def test_from_1280_px_a_row_is_one_line_and_the_table_does_not_scroll_sideways(c
     assert tall == []
     seen = sideways(kit_box_of(tab))
     assert seen["scroll"] <= seen["client"], seen
+
+
+def test_on_a_phone_sessions_drops_to_resume_and_the_session_tab_still_shows_it(cached, ui_contexts):
+    """At 390 px with cache installed, the Sessions table drops To resume alongside the
+    four other hidden columns; opening a cold session's own tab still shows what a resume
+    costs."""
+    if not has_cache():
+        pytest.skip("cache is not installed")
+    page = ui_contexts(cached, viewport={"width": 390, "height": 900}).pages[0]
+    panel, tab = sessions(page)
+    expect(rows_of(tab).first.locator("td[data-col=cache]")).to_have_text(re.compile(r"^warm \d+ m more$"))
+    expect(table_of(tab).locator("thead th[data-col=cache]")).to_be_visible()
+    expect(table_of(tab).locator("thead th[data-col=resume]")).to_be_hidden()
+    expect(rows_of(tab).first.locator("td[data-col=resume]")).to_be_hidden()
+    cold_row = table_of(tab).locator(f'tbody tr[data-row="claude/{SECOND}"]')
+    cold_row.locator("td[data-col=session] a").click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{SECOND}$"))
+    expect(view_of(panel).locator("[data-part=session-tab] [data-part=cache]")).to_have_text(
+        re.compile(r"^Cold since .+\. Resuming writes .+ tokens back to the cache, about "))
 
 
 @pytest.mark.render

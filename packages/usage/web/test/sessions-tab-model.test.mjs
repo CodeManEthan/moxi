@@ -146,12 +146,13 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
                   now: at("2026-11-08 12:00"), checked: [{ harness: "claude", session: "s-1" }], clock: UTC };
   const rows = [row({ cost: 4, context: { tokens: 404000, window: 1000000,
                                           resume: { dollars: 3.25, write: "1h", model: "opus", reason: null } } }),
-                row({ session_id: "s-2", harness: "codex", cost: 2, output: 12300 })];
+                row({ session_id: "s-2", harness: "codex", cost: 2, output: 12300 }),
+                row({ session_id: "s-3", cost: null, complete: false, unpriced_tokens: 500 })];
   const table = tabTable({ ...facts, rows });
   assert.deepEqual(table.columns.map((one) => one.label),
                    ["Session", "Project", "Started", "Active", "Requests", "Output", "Context", "Cost"]);
   assert.equal(table.columns.find((one) => one.key === "cost").arrow, "↓");
-  const [first, second] = table.rows;
+  const [first, second, third] = table.rows;
   assert.equal(first.checked, true);
   assert.equal(first.name, "proj-a · started today 08:52");
   assert.equal(first.started, "today 08:52");
@@ -160,6 +161,8 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
                                     ticks: null, past: null, warn: false });
   assert.deepEqual(first.cost, { words: "$4.00", fraction: 1, why: null });
   assert.equal(second.cost.fraction, 0.5);
+  assert.equal(third.cost.words, "no price");
+  assert.equal(third.cost.fraction, null, "an unpriced session draws no cost meter");
   assert.equal(second.badge.text, "codex");
   assert.equal(second.output, "12.3k");
   assert.equal(first.cache, null);
@@ -177,7 +180,7 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
   assert.deepEqual(run.columns.map((one) => one.label),
                    ["Session", "Project", "Started", "Requests", "Context", "Cost", "Cache", "To resume"]);
   assert.equal(run.rows[0].name, "builder");
-  assert.equal(run.rows[0].cache, "warm for 56 m more");
+  assert.equal(run.rows[0].cache, "warm 56 m more");
   assert.equal(run.rows[0].resume.text, "warm, no cost");
 });
 

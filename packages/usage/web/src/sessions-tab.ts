@@ -16,7 +16,8 @@
 //                                 output, context (with a tick at each of the session's own
 //                                 restart marks and `past 2×` naming the highest passed, in
 //                                 the words of a row that needs the person) and cost with
-//                                 bars, and with cache's records Cache and To resume; in a
+//                                 bars on priced rows, and with cache's records Cache and To
+//                                 resume; in a
 //                                 box of their own (a `.moxi-box`) that scrolls, only those
 //                                 in view drawn; with none, an empty state with the session
 //                                 icon
@@ -563,8 +564,8 @@ export class SessionsTab {
           row.context.past === null ? nothing : html`<span class=${row.context.warn ? "past moxi-need" : "past"}
             data-part="past">${row.context.past}</span>`}</span>`;
       case "cost":
-        return html`<span class="bar"><moxi-ui-meter value=${row.cost.fraction} max="1" tone="faint"
-          label="Cost against the dearest row"></moxi-ui-meter><span>${row.cost.words}</span>${row.cost.why === null ? nothing
+        return html`<span class="bar">${row.cost.fraction === null ? nothing : html`<moxi-ui-meter value=${row.cost.fraction} max="1" tone="faint"
+          label="Cost against the dearest row"></moxi-ui-meter>`}<span>${row.cost.words}</span>${row.cost.why === null ? nothing
           : html`<span class="nw" title=${row.cost.why} aria-label=${row.cost.why}>*</span>`}</span>`;
       case "cache": return row.cache ?? nothing;
       case "resume":
@@ -615,14 +616,15 @@ export const SESSIONS_TAB_STYLES = css`
   .stab tbody tr.on:focus-visible { outline: 1px solid var(--moxi-border-strong); outline-offset: -1px; }
   .stab .chk { margin: 0 8px 0 0; vertical-align: middle; }
   .stab .moxi-chip { vertical-align: middle; }
-  .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 40px; }
+  .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 32px; }
   .stab .past:not(.moxi-need) { color: var(--moxi-text-dim); }
   .stab .more { margin-top: 0; padding: 0; border-top: 0; }
-  /* On a phone the table drops Started, Active, Requests and Output, and the session's
-     name and its project wrap, so a row shows the session and its cost without scrolling. */
+  /* On a phone the table drops Started, Active, Requests, Output and To resume, and the
+     session's name and its project wrap, so a row shows the session and its cost without
+     scrolling. */
   @media (max-width: 720px) {
-    .stab [data-col=started], .stab [data-col=active], .stab [data-col=requests], .stab [data-col=output] { display: none; }
+    .stab [data-col=started], .stab [data-col=active], .stab [data-col=requests], .stab [data-col=output],
+      .stab [data-col=resume] { display: none; }
     .stab tbody td[data-col=session], .stab tbody td[data-col=project] { white-space: normal; overflow-wrap: anywhere; }
-    .stab .bar { --moxi-meter-width: 32px; }
   }
 `;

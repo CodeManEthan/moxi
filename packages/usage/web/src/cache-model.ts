@@ -3,7 +3,7 @@
 // installed, at the desk, the page reads cache's `/api/clocks` and follows its topic
 // `clocks`; a session takes the record of its own harness and session id.
 //
-// A row with a timed record has a Cache cell, `warm for 56 m more` or `cold 9 h`, and a To
+// A row with a timed record has a Cache cell, `warm 56 m more` or `cold 9 h`, and a To
 // resume cell: what a cold resume would pay to write the context again (usage's own figure
 // on the row's context), or `warm, no cost` while the cache is warm. A row with no record
 // has neither. Without cache, or while its read fails, the two columns are not drawn.
@@ -115,13 +115,13 @@ export function lengthWords(seconds: number, up: boolean): string {
   return `${Math.floor(hours / 24)} d`;
 }
 
-/** The Cache cell: `warm for 56 m more`, `cold 9 h`, with `, est.` where launcher marks
+/** The Cache cell: `warm 56 m more`, `cold 9 h`, with `, est.` where launcher marks
  * its time estimated; `warm` or `cold` alone with no time. */
 export function cacheWords(state: CacheState, now: number): string {
   const est = state.estimated ? ", est." : "";
   if (state.at === null) return `${state.cold ? "cold" : "warm"}${est}`;
   return state.cold ? `cold ${lengthWords(now - state.at, false)}${est}`
-    : `warm for ${lengthWords(state.at - now, true)} more${est}`;
+    : `warm ${lengthWords(state.at - now, true)} more${est}`;
 }
 
 /** The resume on a row's context; null where the context or its resume was not sent. */
