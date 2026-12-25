@@ -1591,6 +1591,14 @@ def test_a_deletion_cut_off_before_it_was_remembered_can_be_taken_back(session):
     assert session.at_home() == START
 
 
+def test_a_deletion_of_a_text_home_never_had_is_named(session):
+    session.look()
+    session.run([TO_OLDER, "look", MIXED, "look", "delete a.md", "look"])
+    assert session.at_home() == START and session.memory.refused["notes/a.md"] is None
+    session.run([HARD, "look"])
+    assert session.at_home() == START and "notes/a.md" not in session.memory.refused
+
+
 def test_a_log_that_lost_the_last_line_read_is_another_clone(session):
     session.run([MINE, COMMIT, "look"])
     log = session.clone.log

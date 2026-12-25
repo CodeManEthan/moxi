@@ -1165,10 +1165,15 @@ class _Judge:
             self.unborn.add(note)
         elif self.home.holder(note, state):
             pass
-        elif self._has_proof(note, state):
-            self._put(note, state, [texts], made_on, by_proof=True)
-        elif state is not None or note in self.home.texts:
-            self.refused[note] = state
+        else:
+            count = len(self.home.texts)
+            if self._has_proof(note, state):
+                self._put(note, state, [texts], made_on, by_proof=True)
+                if state is not None or len(self.home.texts) < count:
+                    return
+            if state is not None or note in self.home.texts:
+                # No proof, or home has nothing of what the file held before it was deleted.
+                self.refused[note] = state
 
     def _take_back(self, note: str, state: str | None, was: str | None) -> bool:
         """Take back at home what git took back in the clone. Returns whether the note needs
