@@ -4,6 +4,9 @@ read through loopback's strict app on `page_kit`'s rounds."""
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 import page_kit
@@ -12,7 +15,8 @@ from test_page import conforms, loopback, run
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
 page = pytest.importorskip("moxi_rounds.page")
-from moxi_rounds import asking, by_name, leads, opening, step_workers  # noqa: E402
+from moxi_rounds import (asking, by_name, leads, open_builds, opening,  # noqa: E402
+                         step_workers)
 
 LONG_AGO = "2000-01-01T00:00:00Z"
 LEAD = "kestrel-lead@kestrel"
@@ -63,6 +67,35 @@ def test_a_builder_reads_the_rounds_it_builds_in_with_their_stages_events_and_st
     assert value["questions"] == []
     small = named(name="builder-2", since=LONG_AGO)
     assert [(one["round"], one["stages"]) for one in small["rounds"]] == [(SMALL, ["B1"])]
+
+
+def test_while_the_first_board_is_read_the_name_read_says_so_at_once(kit, monkeypatch):
+    started, go = threading.Event(), threading.Event()
+    real = open_builds.read
+
+    def read(*args, **kwargs):
+        started.set()
+        go.wait(30)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(open_builds, "read", read)
+    gather = threading.Thread(target=ph.BOARD.current)
+    gather.start()
+    try:
+        assert started.wait(30)
+        began = time.monotonic()
+        [(status, value)] = run(("/api/name", {"name": "builder-1", "since": LONG_AGO}))
+        took = time.monotonic() - began
+        assert not go.is_set() and ph.BOARD.value is None
+    finally:
+        go.set()
+        gather.join(30)
+    assert status == 200 and took < 1
+    lb = loopback()
+    assert conforms(value, lb.Out("table", items=page.NAMED))
+    assert (value["state"], value["detail"]) == ("error", ph.STILL_READING)
+    assert value["rounds"] == value["events"] == value["questions"] == []
+    assert [one["round"] for one in named(name="builder-1", since=LONG_AGO)["rounds"]] == [BUSY]
 
 
 def test_a_later_build_worker_mark_moves_the_stage_to_the_new_builder(kit):

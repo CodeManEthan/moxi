@@ -474,6 +474,11 @@ export function parseReading(data: unknown): Reading | null {
   return typeof done === "number" && typeof of === "number" ? { done, of } : null;
 }
 
+/** A mark's `<start>`, the word of one start of the server; null when there is none. */
+function startOf(mark: unknown): string | null {
+  return typeof mark === "string" && mark.includes(".") ? mark.slice(0, mark.lastIndexOf(".")) : null;
+}
+
 /** A time the server wrote, ISO, in epoch seconds; null when it isn't one. */
 function seconds(data: unknown): number | null {
   if (typeof data !== "string") return null;
@@ -563,7 +568,10 @@ async function readPatiently(read: () => Promise<ApiResult>, wait: Wait,
  *   one with the mark of the value shown is taken as that board read again at the
  *   event's `read_at`, with no read. Any event reads the route while there is no value,
  *   after a failure, and when it isn't one this feed can read (an older server's whole
- *   board), which also sets the clock's offset.
+ *   board), which also sets the clock's offset. One that comes during the first read
+ *   waits for it, and reads the route again only when that read gave another board.
+ * - A count of the server's first reading, the route's or the topic's, never goes down
+ *   while it is of the same start of the server; another start's is taken as it is.
  */
 export class Feed<V> {
   /** The last whole board read, or null before the first. */
@@ -599,6 +607,10 @@ export class Feed<V> {
   #running: Promise<void> | null = null;
   #again = false;
   #closed = false;
+  /** The start of the server that `reading` is of. */
+  #countedStart: string | null = null;
+  /** The last event with a finished board that came while the first read ran. */
+  #told: Record<string, unknown> | null = null;
   /** Counts the answers taken, so a later read of its own runs only after the last. */
   #answers = 0;
 
@@ -635,6 +647,7 @@ export class Feed<V> {
         do {
           this.#again = false;
           await this.#once();
+          this.#takeTold();
         } while (this.#again && !this.#closed);
       } finally {
         this.#running = null;
@@ -652,8 +665,12 @@ export class Feed<V> {
       if (event !== null && this.value === null && this.failure === null) {
         const reading = parseReading(event.reading);
         if (reading !== null) {
-          this.reading = reading;
+          this.#count(event.mark, reading);
           this.#onChange();
+          return;
+        }
+        if (this.#running) {
+          this.#told = event;
           return;
         }
       }
@@ -664,6 +681,27 @@ export class Feed<V> {
     this.behind = false;
     this.taken += 1;
     this.#onChange();
+  }
+
+  /** Takes a count of the server's first reading, unless it is behind the one shown, of
+   * the same start: the route's answer and the topic's event can pass each other. */
+  #count(mark: unknown, reading: Reading): void {
+    const start = startOf(mark);
+    const shown = this.reading;
+    if (shown !== null && start !== null && start === this.#countedStart
+        && (reading.done < shown.done || reading.of < shown.of)) return;
+    this.reading = reading;
+    this.#countedStart = start;
+  }
+
+  /** Takes the event that waited for the first read: nothing more to read when that read
+   * gave the event's own board. */
+  #takeTold(): void {
+    const event = this.#told;
+    this.#told = null;
+    if (event === null || this.#closed) return;
+    if (this.value === null || this.failure !== null || event.mark !== this.mark) this.#again = true;
+    else if ((seconds(event.read_at) ?? 0) > (this.readAt ?? 0)) this.topic(event);
   }
 
   /** Reads the route again after `ms`, unless another answer came first, the feed was
@@ -689,7 +727,8 @@ export class Feed<V> {
       this.failure = null;
       this.gone = false;
       this.mark = typeof data!.mark === "string" ? data!.mark : null;
-      this.reading = reading;
+      if (reading !== null) this.#count(this.mark, reading);
+      else this.reading = null;
       if (value !== null) {
         this.value = value;
         this.loading = false;

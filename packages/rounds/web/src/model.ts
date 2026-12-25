@@ -1594,8 +1594,12 @@ export const EMPTY_TEXT = "A round opens when a lead runs moxi rounds open on yo
   + "with the design's steps and a line per build.";
 export const OPEN_ROUNDS = "Open rounds";
 
-/** The one line the page shows while the server reads its first board. */
+/** The one line the page shows while the server reads its first board: how many of the
+ * open rounds are read, and once all are, that the rest of the board is being made. */
 export function readingWords(reading: { done: number; of: number }): string {
+  if (reading.of > 0 && reading.done >= reading.of) {
+    return `Read ${count(reading.of, "round")}, putting the page together`;
+  }
   return `Reading ${reading.done} of ${count(reading.of, "round")}`;
 }
 

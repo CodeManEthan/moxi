@@ -447,10 +447,18 @@ class Board:
 
     async def answer(self) -> dict:
         """The board route's value: as `current`'s, but waited for at most
-        `ANSWER_WITHIN_S` seconds, by at most `WAITING_MAX` askers at once, holding no
-        worker thread. Not in time, the last whole board with `behind` true; before the
-        first, `mark` and `reading` alone."""
-        run = await aio.offload(self._wanted)
+        `ANSWER_WITHIN_S` seconds, taking the token included, with at most `WAITING_MAX`
+        askers waiting for a gather at once, which holds no worker thread. Not in time,
+        the last whole board with `behind` true; before the first, `mark` and `reading`
+        alone. A token not taken in time is still taken, and the gather it asks for
+        starts, for the next asker."""
+        loop = asyncio.get_running_loop()
+        ends = loop.time() + ANSWER_WITHIN_S
+        try:
+            run = await asyncio.wait_for(asyncio.shield(aio.offload(self._wanted)),
+                                         ANSWER_WITHIN_S)
+        except asyncio.TimeoutError:
+            return self._not_yet()
         if run is None:
             return self._given(self.value)
         with self.state:
@@ -460,7 +468,7 @@ class Board:
         if full:
             return self._not_yet()
         try:
-            await asyncio.wait_for(run.future(asyncio.get_running_loop()), ANSWER_WITHIN_S)
+            await asyncio.wait_for(run.future(loop), ends - loop.time())
         except asyncio.TimeoutError:
             return self._not_yet()
         finally:
@@ -594,14 +602,16 @@ class Board:
             self.reading = {"done": 0, "of": sum(
                 1 for _name, status in token.statuses if status == states.OPEN)}
             self._told_reading(force=True)
-        value = self._gather(token, git_pass=git_pass)
-        self.token = token
-        if git_pass:
-            self.git_at = self.clock()
+        value = self._marked(self._gather(token, git_pass=git_pass))
+        # Set together, and only once the value has its mark: an asker that finds its own
+        # token here is given the value beside it as the present one.
+        with self.state:
+            self.value, self.token = value, token
+            if git_pass:
+                self.git_at = self.clock()
         self.gathers += 1
-        self.value = self._marked(value)
         self.reading = None
-        return self.value
+        return value
 
     def _marked(self, value: dict) -> dict:
         """`value` with its mark: `n` moves when it differs from the last value but for
@@ -1275,6 +1285,25 @@ def _feed() -> _Feed:
     return _current
 
 
-__all__ = ["PERIOD_S", "GIT_PASS_S", "TOPIC", "TEXT_MAX_CHARS", "PASSAGE_MAX_CHARS",
-           "ANSWER_WITHIN_S", "WAITING_MAX", "READING_EVERY_S", "STILL_READING", "Token", "take_token", "Kept", "Held", "Board", "BOARD", "cut", "rounds",
-           "record", "name", "events"]
+__all__ = [
+    "ANSWER_WITHIN_S",
+    "BOARD",
+    "Board",
+    "GIT_PASS_S",
+    "Held",
+    "Kept",
+    "PASSAGE_MAX_CHARS",
+    "PERIOD_S",
+    "READING_EVERY_S",
+    "STILL_READING",
+    "TEXT_MAX_CHARS",
+    "TOPIC",
+    "Token",
+    "WAITING_MAX",
+    "cut",
+    "events",
+    "name",
+    "record",
+    "rounds",
+    "take_token",
+]

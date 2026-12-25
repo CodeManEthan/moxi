@@ -8,7 +8,8 @@
   most 3 seconds for one shared gather, then gives the last whole board marked `behind`
   with its own read time, or before the first board how far it is (`reading`).
   `GET /api/record` answers `reading` and `GET /api/name` an error before the first
-  board. The page shows `Reading 120 of 222 rounds` until the board is whole, says
+  board. The page shows `Reading 120 of 222 rounds`, then `Read 222 rounds, putting the
+  page together`, until the board is whole, says
   "reading again" in its foot while a newer board is made, and keeps an address, a round
   block's step and a stale board until then; Home's questions row reports unread.
 

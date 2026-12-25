@@ -360,6 +360,102 @@ def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
     go.set()
 
 
+def test_a_token_that_is_slow_to_take_is_answered_in_time_and_starts_its_gather(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
+    board_ = ph.Board(clock=Clock())
+    go = threading.Event()
+    real = ph.take_token
+
+    def take(memo):
+        go.wait(10)
+        return real(memo)
+
+    monkeypatch.setattr(ph, "take_token", take)
+
+    async def asked():
+        """An answer given while the token is held, and whether it was, then the gather
+        that token starts, with no other asker."""
+        go.clear()
+        before = board_.gathers
+        answer = await board_.answer()
+        early = not go.is_set() and board_.gathers == before
+        go.set()
+        for _ in range(1000):
+            if board_.gathers > before and board_.run is None:
+                break
+            await asyncio.sleep(0.01)
+        return answer, early, board_.gathers - before
+
+    first, early, gathers = asyncio.run(asked())
+    assert first == {"mark": f"{board_.start}.0", "behind": False,
+                     "reading": {"done": 0, "of": 0}}
+    assert early and gathers == 1
+    ask(QUIET)
+    second, early, gathers = asyncio.run(asked())
+    assert second["behind"] is True and second["mark"] == f"{board_.start}.1"
+    assert early and gathers == 1
+    assert board_.value["mark"] == f"{board_.start}.2"
+
+
+def test_the_token_s_time_comes_off_the_wait_for_the_gather(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 1.5)
+    board_ = ph.Board(clock=Clock())
+    _started, go = _held(monkeypatch)
+    real = board_._wanted
+
+    def wanted():
+        time.sleep(1.2)
+        return real()
+
+    monkeypatch.setattr(board_, "_wanted", wanted)
+
+    async def run():
+        began = time.monotonic()
+        answer = await board_.answer()
+        return answer, time.monotonic() - began
+
+    answer, took = asyncio.run(run())
+    run_ = board_.run
+    go.set()
+    assert run_ is None or run_.done.wait(10)
+    assert "rounds" not in answer
+    assert took < 2.6  # the whole wait after the token would make it 2.7 or more
+
+
+@pytest.mark.parametrize("why", ["a change", "the git pass"])
+def test_an_asker_while_the_new_board_is_marked_never_gets_the_old_one_as_present(
+        kit, monkeypatch, why):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    first = board_.current()
+    marking, go = threading.Event(), threading.Event()
+    real = board_._marked
+
+    def marked(value):
+        marking.set()
+        go.wait(10)
+        return real(value)
+
+    monkeypatch.setattr(board_, "_marked", marked)
+    if why == "a change":
+        ask(QUIET)
+    else:
+        clock.now_s += ph.GIT_PASS_S
+    gather = threading.Thread(target=board_.current)
+    gather.start()
+    assert marking.wait(10)
+    during = asyncio.run(board_.answer())
+    go.set()
+    gather.join(10)
+    assert during["mark"] == first["mark"] and during["behind"] is True
+    after = asyncio.run(board_.answer())
+    assert after["behind"] is False
+    if why == "a change":
+        assert after["mark"] == f"{board_.start}.2"
+
+
 def test_a_change_made_while_a_gather_runs_is_in_the_first_answer_not_behind(
         kit, monkeypatch):
     monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)

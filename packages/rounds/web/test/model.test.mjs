@@ -590,6 +590,11 @@ test("the foot: when it was read, the parked questions, and a failed read after 
 test("the one line while the first board is read", () => {
   assert.equal(readingWords({ done: 120, of: 222 }), "Reading 120 of 222 rounds");
   assert.equal(readingWords({ done: 0, of: 1 }), "Reading 0 of 1 round");
+  assert.equal(readingWords({ done: 216, of: 217 }), "Reading 216 of 217 rounds");
+  assert.equal(readingWords({ done: 217, of: 217 }), "Read 217 rounds, putting the page together");
+  assert.equal(readingWords({ done: 1, of: 1 }), "Read 1 round, putting the page together");
+  // Before the server has counted the rounds, nothing is read yet.
+  assert.equal(readingWords({ done: 0, of: 0 }), "Reading 0 of 0 rounds");
 });
 
 test("a question's or a decision's popover is wide, any other's is not", () => {

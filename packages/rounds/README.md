@@ -6014,12 +6014,13 @@ a gather that changed nothing moves `read_at` alone. A page reads the route at a
 mark and at the same mark only moves its foot's time.
 
 One gather runs at a time and every request shares it. `GET /api/rounds` waits up to 3
-seconds for a board that holds what the files said when the request came, with at most 16
-requests waiting; past that it gives the last whole board with `behind` true and its own
+seconds, looking at the files included, for a board that holds what they said when the
+request came, with at most 16 requests waiting; past that it gives the last whole board with `behind` true and its own
 `read_at`, and the page's foot says `Read 4:41 PM, reading again` until the next mark, or
 30 seconds while the page is shown. Before the first whole board it gives `reading`,
 `{done, of}`, and no board: the page shows `Reading 120 of 222 rounds` in place of the
-rows and reads again every 2 seconds, an address waits until the board is whole, Home's
+rows, a count that never goes down, then `Read 222 rounds, putting the page together`. It
+follows the topic from the start, beside its first read, and reads again every 2 seconds, an address waits until the board is whole, Home's
 questions row reports unread, and `GET /api/name` answers in `state` `error` with
 "rounds is still reading its rounds". A server started again under an open page keeps
 its board drawn as stale until the new one comes.

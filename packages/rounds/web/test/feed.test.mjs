@@ -220,6 +220,70 @@ test("a reading answer is no value and no failure, counts, and reads again after
   assert.equal(feed.loading, false);
 });
 
+test("a count never goes down for one start of the server; another start's is taken as it is", async () => {
+  const START = "a1b2c3d4.0";
+  const count = (done, of = 222) => ({ done, of });
+  const answer = (done, of) => ({ status: 200, data: { ...READING, reading: count(done, of) } });
+  const { feed, reads, release } = heldFeed([answer(120), answer(100), answer(0, 0), answer(180)]);
+  await feed.refresh();
+  // The topic's stored count, older than the route's.
+  feed.topic(event(START, null, count(90)));
+  assert.deepEqual(feed.reading, count(120));
+  feed.topic(event(START, null, count(150)));
+  assert.deepEqual(feed.reading, count(150));
+  // The route's answers, older than the topic's.
+  await release(READING_AGAIN_MS);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(feed.reading, count(150));
+  await release(READING_AGAIN_MS);
+  assert.deepEqual(feed.reading, count(150));
+  await release(READING_AGAIN_MS);
+  assert.deepEqual(feed.reading, count(180));
+  // Another start of the server begins at nothing.
+  feed.topic(event("0f0f0f0f.0", null, count(3)));
+  assert.deepEqual(feed.reading, count(3));
+  const zero = heldFeed([answer(0, 0)]);
+  const first = zero.feed.refresh();
+  zero.feed.topic(event(START, null, count(0)));
+  await first;
+  assert.deepEqual(zero.feed.reading, count(0));
+});
+
+test("an event during the first read shows its count at once, or waits for that read's own board", async () => {
+  const during = async (told, answers = [{ status: 200, data: UP }]) => {
+    const made = heldFeed(answers);
+    const first = made.feed.refresh();
+    made.feed.topic(told);
+    const early = made.feed.reading;
+    await first;
+    return { ...made, early };
+  };
+  const counted = await during(event("a1b2c3d4.0", null, { done: 7, of: 222 }));
+  assert.deepEqual(counted.early, { done: 7, of: 222 });
+  assert.equal(counted.reads.length, 1);
+  assert.equal(counted.feed.reading, null);
+  // The board the read gave: no second read of the whole board.
+  const same = await during(event(MARK));
+  assert.equal(same.reads.length, 1);
+  assert.deepEqual(same.feed.value, BOARD);
+  // The same board read again later, told before the read's answer came.
+  const later = await during(event(MARK, "2026-11-21T12:00:05Z"), [{ status: 200, data: { ...UP, behind: true } }]);
+  assert.equal(later.reads.length, 1);
+  assert.equal(later.feed.readAt, READ_AT + 5);
+  assert.equal(later.feed.behind, false);
+  // An event no newer than a board behind leaves it behind.
+  const behind = await during(event(MARK), [{ status: 200, data: { ...UP, behind: true } }, { status: 200, data: UP }]);
+  assert.equal(behind.feed.behind, true);
+  // Another board, a reading answer or a failure: one more read.
+  const NEXT = { status: 200, data: { ...UP, mark: "a1b2c3d4.8" } };
+  for (const answer of [{ status: 200, data: UP }, { status: 200, data: READING }, { status: 500, data: null }]) {
+    const other = await during(event("a1b2c3d4.8"), [answer, NEXT]);
+    assert.equal(other.reads.length, 2);
+    assert.equal(other.feed.mark, "a1b2c3d4.8");
+    assert.deepEqual(other.feed.value, BOARD);
+  }
+});
+
 test("a server started again under an open page keeps the board shown until the new one", async () => {
   const { feed, reads, release } = heldFeed([{ status: 200, data: UP }, { status: 200, data: READING },
                                              { status: 200, data: { ...UP, mark: "a1b2c3d4.1" } }]);

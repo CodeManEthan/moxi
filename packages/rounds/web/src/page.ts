@@ -343,9 +343,10 @@ export class RoundsPage extends LitElement {
     this.#untray = this.#tray.listen(() => this.requestUpdate());
     const feed = new Feed<Board>(() => api(MODULE, "api/rounds"), parseBoard, () => this.#onValue(feed));
     this.#feed = feed;
-    void feed.refresh().then(() => {
-      if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
-    });
+    void feed.refresh();
+    // Beside the first read, not after it: the topic's count of the server's first
+    // reading shows while the route still waits for the board.
+    this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     if (installed("turns")) void this.#readSessions();
     if (installed("sessions") && installed("comms")) void this.#readRoster();
     void this.#readAgents();

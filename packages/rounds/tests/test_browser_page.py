@@ -22,7 +22,8 @@ words keeping their line break; a sent correction recorded with who recorded it;
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
 correction; a new question without a reload; a board behind a newer one, saying "reading
-again" and read at the next mark; a server started again under an open page, its rows kept
+again" and read at the next mark; the count of the server's first reading, shown from the
+topic while the first read of the route waits; a server started again under an open page, its rows kept
 stale until the new board; an address opened during the first reading, opened once the
 board is whole; a change made while the stream is down, shown when it is back; the strip's way back to a line a filter
 hides; a closed round's card; the phone layout at 390 px; each step's times, on the
@@ -1157,6 +1158,28 @@ def test_a_server_started_again_under_an_open_page_keeps_its_rows_until_the_new_
     expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=10_000)
     expect(panel.locator(".stale")).to_have_count(0)
     expect(panel.locator(".foot")).not_to_contain_text("reading again")
+
+
+def test_the_topics_count_shows_while_the_first_read_of_the_route_still_waits(shell,
+                                                                             ui_page):
+    told = {"mark": "0f0f0f0f.0", "read_at": None, "reading": {"done": 2, "of": 3}}
+    ui_page.add_init_script(
+        f"window.heldTopics = {json.dumps({'rounds.rounds': json.dumps(told)})}")
+    ui_page.add_init_script(HELD_TOPICS)
+    held, waiting = {"on": True}, []
+    ui_page.route(BOARD_ROUTE, lambda route: waiting.append(route) if held["on"]
+                  else route.continue_())
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    line = panel.locator('[data-line="reading"]')
+    expect(line).to_have_text("Reading 2 of 3 rounds")
+    # The one read made is still unanswered.
+    assert len(waiting) == 1
+    ui_page.evaluate("delete window.heldTopics['rounds.rounds']")
+    held["on"] = False
+    waiting[0].continue_()
+    expect(panel.locator(".waiting")).to_contain_text("3 questions in 2 rounds")
+    expect(line).to_have_count(0)
 
 
 def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whole(shell,
