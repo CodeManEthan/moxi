@@ -1675,6 +1675,14 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   which names the parent when its launch stamped one, gives the fork's own session id to
   use, says to run `moxi` by its bare name, lists the shell forms its tool list admits,
   and carries the report duty when one is owed.
+  One launch can go without the text of some entries: a launcher stamps their names, as
+  the list writes them, as a JSON list in `START_TEXT_OFF_ENV`
+  (`MOXI_TURNS_START_TEXT_OFF`, interface 15; a per-launch stamp a launcher scrubs from
+  what a new launch inherits). turns reads it at every start, resume, clear and
+  compaction. Each named entry is still asked, run and waited for, so what it does at a
+  start happens; only its text is dropped, kept text included, before the room is shared.
+  A stamp that isn't a JSON list of names is logged once and drops nothing.
+  `moxi_turns.start_text_off(env)` reads the names.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
   an entry with nothing to say for a session takes no room, and an answer shorter than
@@ -1690,7 +1698,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   texts together pass the total; then the other entries are cut or dropped by what is
   left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
   caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
-  smallest total turns gives any harness.
+  smallest total turns gives any harness. With `off=(name, ...)` the plan is that of a
+  launch that goes without those entries' texts: they take no share and stand in
+  `skipped`, with `off for this launch`. The plan never reads the stamp itself.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `kill_guard.enabled`, `guards.no_nested_agents`,

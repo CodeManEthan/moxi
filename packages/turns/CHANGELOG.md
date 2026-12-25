@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A session can go without the text of some start entries: a launcher stamps their names in
+  `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and
+  turns drops their answers at each start, resume, clear and compaction, before the room is
+  shared. The entries are still asked, run and waited for. `start_plan` takes the names as
+  `off` and lists them under `skipped`. This is interface 15; without the stamp nothing
+  changes.
+
 ## 0.2.13 (2026-12-24)
 
 - On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`

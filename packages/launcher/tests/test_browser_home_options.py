@@ -672,7 +672,7 @@ def test_a_row_drawn_for_one_places_mode_is_gone_once_the_button_launches_in_ano
     expect(changed_line(piece)).to_have_count(0)
     expect(piece.locator(".opt")).to_have_text("Options")
     find = panel.get_by_label("Find an option")
-    find.fill("remote")
+    find.fill("remote control")
     expect(panel.get_by_role("status")).to_have_text("No option matches.")
     find.fill("")
     piece.locator("textarea").fill("say the word modes")

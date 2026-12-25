@@ -847,7 +847,9 @@ resolved comms identity (when the launch binds one) and the environment variable
 launch would set, starting nothing. For a launch whose children set
 `parent_instructions`, it also prints the session's start context as turns would share
 it: the total for the harness, then each start entry's room, the launcher's kept
-instructions first (`start_plan` in `--json`).
+instructions first (`start_plan` in `--json`). For a launch that sets `start_text_off`
+(Start texts left out, below) it prints a `start text off:` line, unless every text the
+launch names stays.
 
 ### On a memory snapshot
 
@@ -1259,6 +1261,48 @@ wherever usage is installed, not by the harness. So the row needs no module.
 
 The stamp is a guard on honest agents, not a security boundary: an agent can change its
 own environment.
+
+### Start texts left out
+
+`start_text_off` names start texts an agent goes without. It is empty by default, so a
+launch that doesn't set it starts as it always does. In a preset it is a list, and on the
+command line one name each time:
+
+```toml
+[seat.reviewer]
+harness = "claude"
+start_text_off = ["memory", "notes"]
+```
+
+    moxi launcher run --seat reviewer --start-text-off memory
+
+It takes away words, never work: the module still does what it does at a start, and a
+program on the start list still runs; only its text stays out. The others share its room.
+
+- A name is written as turns' start list (`start.order`) writes it: a module, a file, or a
+  program as `run:<path>`. An installed module that isn't on that list can be named too.
+- The nearest list counts whole, as every list does. The launch above goes without
+  memory's text only, so notes' text is back.
+- `launcher` is refused (`launcher-start-text`): its text says who the agent is and what it
+  was started for, and nothing else does.
+- A fork, a resume and a relaunch keep the list. A launch made inside a session never
+  takes that session's list.
+- An agent without comms' text isn't told that other agents' messages are information, not
+  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
+  then tells the agent how to use a test machine.
+
+The row needs no module and is stamped on every harness, under turns'
+`START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
+launch runs the tool by itself, so that no start text reaches it:
+
+    start text off: memory, notes
+    start text off: nothing to take away here
+
+What can't be left out never stops a launch; the launch and its preview warn instead: of a
+turns too old to know the list (every start text stays), of a comms too old to leave its
+own text out, when `comms` is named, and of a name that is neither on the start list nor
+an installed module. The preview's line leaves out a text that stays for either of the
+first two reasons.
 
 ### Run limits
 

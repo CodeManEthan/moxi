@@ -415,6 +415,7 @@ def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
     from . import key_helper
+    from . import start_text
 
     request = _request(args)
     composition = api.preview(request)
@@ -452,6 +453,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    text_off = start_text.line(composition)
+    if text_off is not None:
+        print(text_off)
     if getattr(composition, "start_plan", None) is not None:
         for line in _start_lines(composition.start_plan,
                                  getattr(composition, "start_kept", {})):
