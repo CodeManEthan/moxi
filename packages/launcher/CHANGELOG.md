@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- More names nothing called are gone from the Python modules:
+  `catalog.PASSTHROUGH_CLASSES` and `native_windows`, `store.set_run_job` and
+  `entries_log`, and `fork_base_for` of a rotation entry, whose `fork_bases_for` gives
+  every table for a work.
 - Names nothing called are gone from the Python modules: `children.check_child_keys`,
   `children.codex_hook_bounds` and the `hook_bounds` parameter of `children.check_child`
   and `check_child_problems`, `queue_store.last_once` and `BASE_STATES`, and

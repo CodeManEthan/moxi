@@ -169,10 +169,6 @@ class Entry:
     def takes(self, work: str) -> bool:
         return self.accepts is None or work in self.accepts
 
-    def fork_base_for(self, work: str) -> ForkBase | None:
-        """The entry's first fork-base table for `work`, or None."""
-        return next((b for b in self.fork_bases if b.work == work), None)
-
     def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
         """The entry's fork-base tables for `work`, in file order."""
         return tuple(b for b in self.fork_bases if b.work == work)

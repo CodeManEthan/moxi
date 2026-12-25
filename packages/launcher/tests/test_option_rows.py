@@ -5,6 +5,8 @@ another, each refused with its own words on every path that resolves a launch.""
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from moxi_launcher import catalog, presets
@@ -62,7 +64,9 @@ def test_the_cache_rows_are_offered_for_codex_once_cache_times_it(readable, monk
 def test_the_cache_rows_are_offered_on_every_system(monkeypatch, windows):
     """cache's timer reads no session's environment for the launcher's asks, so the
     `cache-timer` condition holds for a Claude launch on native Windows as elsewhere."""
-    monkeypatch.setattr(catalog, "native_windows", lambda: windows)
+    if windows:
+        catalog.cache_timed()  # cache is loaded before the system's name changes
+        monkeypatch.setattr(sys, "platform", "win32")
     for name in ("keep_warm", "recycle_on_expiry"):
         assert catalog.launcher()[name].unoffered(everything, "claude") is None
     assert catalog.parse(["--recycle-on-expiry", "clear"], "claude",
