@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `finish` takes no `--urgent`: it is refused for every build, before anything is
+  written, with `moxi rounds mark ROUND B<n> --level LEVEL --reason TEXT`, or for a build
+  marked urgent before levels, which keeps its place, with the plain finish that joins it
+  urgent. The lander's notices name the level: an ejected, left, held or halved member,
+  one under a red batch's diagnosis or confirmation and one ejected for a conflict say
+  the level the build stays at and how its fix job is queued (`--round`, `--stage`,
+  `--step build`), or, at the level that never runs, the `mark` that releases it; one
+  marked urgent before levels says it stays urgent, and a plain build's notices are as
+  they were. A red target's notices to its owner, its covered leads and the director
+  name the kinds that declare `needs_target_red` and the `mark` that gives an open build
+  one; the pause's notice and `queue`'s `paused:` line name the levels that land while
+  paused, and the builds marked urgent before levels while one waits.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The

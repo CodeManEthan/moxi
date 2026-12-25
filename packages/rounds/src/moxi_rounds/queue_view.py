@@ -1,7 +1,8 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, the
 critical hold while it is on, the member it is for and where that member is, and each
 batch it lets finish first, with its estimated CI left and when it is ended if still
-running (`hold_lines`), a pause and its reason, a wait on something outside the queue, each running batch and its
+running (`hold_lines`), a pause, its reason and what still lands meanwhile
+(`still_lands`), a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
 cap, what keeps members from a batch beside a hunt and whether urgent ones stack on the
 beside batch (`beside_line`), or the CI run it waits on to end,
@@ -92,8 +93,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     said.extend(hold_lines(queue, now_s))
     if queue.paused is not None:
         said.append(f"paused: {queue.paused}")
+        lands = still_lands(queue)
         said.append(f"  fix: moxi rounds queue --repo {queue.repo} --resume, once that is "
-                    "dealt with; urgent members still land meanwhile")
+                    "dealt with" + ("" if lands is None else f"; {lands} still land meanwhile"))
     if passes is not None and passes.failing:
         said.append(f"failing: the lander's {passes.line()}")
         if passes.nobody:
@@ -191,6 +193,23 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def still_lands(queue: queue_file.Queue) -> str | None:
+    """What the lander still takes while `queue` is paused, in words, as the pause's
+    notice and the `paused:` lines say it: `builds at critical` for each configured level
+    that declares `lands_while_paused` (`critical or hotfix` for two), then `and those
+    marked urgent before levels` while a member in the queue stands in the old urgent
+    place (`queue_file.URGENT_BAND`); `builds marked urgent before levels` with no such
+    level; None when nothing does. The levels are the queue's (`level_table`)."""
+    names = [level.name for level in queue.level_table() if level.lands_while_paused]
+    old = any(one.band == queue_file.URGENT_BAND for one in queue.queued())
+    said = (None if not names else "builds at "
+            + (names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"))
+    if not old:
+        return said
+    return ("builds marked urgent before levels" if said is None
+            else f"{said} and those marked urgent before levels")
 
 
 def _plain_name(queue: queue_file.Queue) -> Callable[[], str]:
@@ -700,4 +719,5 @@ def count_lines(found: build_count.Count) -> list[str]:
 
 __all__ = ["NOT_TAKEN", "UNDELIVERED_SHOWN", "LevelOf", "lines", "beside_line",
            "candidates_run", "count_lines", "data", "hold_lines", "landing_line",
-           "member_kind", "member_line", "out_of_queue", "spell_line", "told_lines"]
+           "member_kind", "member_line", "out_of_queue", "spell_line", "still_lands",
+           "told_lines"]
