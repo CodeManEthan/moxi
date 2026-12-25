@@ -9,6 +9,7 @@ import json
 import plistlib
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import moxi.units
@@ -764,6 +765,18 @@ def test_a_recorded_value_with_a_newline_or_tab_is_no_change(fake, relay, clock,
     assert daemons.drift("sched", "relay") is None
 
 
+@pytest.mark.parametrize(("written", "loaded"), [
+    (r"\x01", r"$'X=\001'"),
+    ("`", r'"X=\`"'),
+])
+def test_a_recorded_environment_value_shown_with_an_escape_is_unchanged(
+        fake, relay, written, loaded):
+    ref = _ref(fake)
+    _record(fake, files=((Path(ref), f'[Service]\nEnvironment="X={written}"\n'),))
+    fake.definitions[ref] = _systemd_fields(ref, Environment=loaded)
+    assert daemons.drift("sched", "relay") is None
+
+
 def test_a_line_drift_doesnt_read_is_a_change_by_its_file(fake, relay, clock, teller):
     row, _ = relay
     fake.with_differs()
@@ -870,7 +883,7 @@ def test_a_row_whose_files_cant_be_read_reads_not_known(fake, relay, clock, tell
     a_pass()
     assert _texts(teller) == []
     assert standing(row.id) == given
-    # B13's reading still makes a changed program changed.
+    # An unreadable file doesn't hide a change to the loaded program.
     fake.programs[_ref(fake)] = OTHER
     assert _state(row) == approvals.CHANGED
 
@@ -953,24 +966,79 @@ def test_a_failed_press_leaves_the_request_and_the_keys(fake, relay, clock, tell
     assert _keys(row.id) == keys and store.read_ledger().waiting(row.id) == waiting
 
 
-def test_a_press_cut_off_before_its_write_is_told_once_by_the_watch(
-        fake, relay, clock, teller, monkeypatch):
+@pytest.mark.parametrize("cut", ["before_copy", "after_copy", "before_settle",
+                                 "during_settle", "after_settle"])
+def test_a_press_cut_off_is_settled_by_the_watch(
+        fake, relay, clock, teller, monkeypatch, cut):
     row, _ = relay
     fake.with_differs()
     approve(row)
+    given = standing(row.id)
     _own_line(fake, row)
     a_pass()
-    real, cut = daemons.settle_whole, [True]
-    monkeypatch.setattr(daemons, "settle_whole",
-                        lambda *a, **k: None if cut[0] else real(*a, **k))
-    assert _press(row).ok
-    cut[0] = False
+    waiting = store.read_ledger().waiting(row.id)
+    write, settle, set_told = Path.write_text, daemons.settle_whole, store.set_told
+
+    def interrupt():
+        raise SystemExit("cut off")
+
+    def after_copy(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        interrupt()
+
+    def after_settle(*args, **kwargs):
+        settle(*args, **kwargs)
+        interrupt()
+
+    def during_settle(conn, key, message):
+        set_told(conn, key, message)
+        interrupt()
+
+    with monkeypatch.context() as patch:
+        match cut:
+            case "before_copy":
+                patch.setattr(fake, "put_back", lambda *a, **k: interrupt())
+            case "after_copy":
+                patch.setattr(Path, "write_text", after_copy)
+            case "before_settle":
+                patch.setattr(daemons, "settle_whole", lambda *a, **k: interrupt())
+            case "during_settle":
+                patch.setattr(store, "set_told", during_settle)
+            case "after_settle":
+                patch.setattr(daemons, "settle_whole", after_settle)
+        with pytest.raises(SystemExit, match="cut off"):
+            _press(row)
+
+    [keep] = daemons.copies_dir().glob("*/*/*-whole")
+    copy = keep / DROP_IN.name
+    restored = cut not in ("before_copy", "after_copy")
+    assert copy.is_file() == (cut != "before_copy")
+    if cut != "after_settle":
+        assert store.read_ledger().waiting(row.id) == waiting
+        assert daemons._key(keep) not in store.read_told()
     a_pass()
     a_pass()
     texts = _texts(teller)
-    assert len(texts) == 2 and "was cut off before it finished" in texts[1]
-    assert "starts a program" not in texts[1]
-    assert store.read_ledger().waiting(row.id) is None and _keys(row.id) == []
+    if cut == "after_settle":
+        assert len(texts) == 1
+    else:
+        assert len(texts) == 2 and "was cut off before it finished" in texts[1]
+        assert "starts a program" not in texts[1]
+        if copy.is_file():
+            assert str(copy) in texts[1]
+        else:
+            assert "No copies were kept" in texts[1] and str(keep) in texts[1]
+    assert standing(row.id) == given
+    if not restored:
+        # The cut happened before the file changed, so its request still stands.
+        assert _state(row) == approvals.CHANGED
+        assert store.read_ledger().waiting(row.id) == waiting
+        assert _press(row).ok
+    assert _state(row) == approvals.APPROVED and _settled(row.id)
+    _own_line(fake, row)
+    a_pass()
+    assert len(_texts(teller)) == len(texts) + 1
+    assert _state(row) == approvals.CHANGED
 
 
 def test_an_install_after_a_press_on_an_approved_change_is_told_not_approved(
@@ -994,6 +1062,85 @@ def test_an_install_after_a_press_on_an_approved_change_is_told_not_approved(
     assert store.read_ledger().waiting(row.id) is not None
 
 
+def test_a_press_after_an_install_says_when_the_approval_goes_on(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = standing(row.id)
+    _upgrade(site, SCHED.replace("moxi-sched-relay", "moxi-sched-new"))
+    clock.advance(60)
+    _record(fake, program=("/opt/moxi/bin/moxi-sched-new",), at=store.stamp(clock.at))
+    row = acts.resolve(row.id)
+    _own_line(fake, row)
+
+    out = _press(row)
+
+    assert out.ok and daemons.AS_WRITTEN_GOES_ON in out.lines
+    assert standing(row.id) == given and _state(row) == approvals.CHANGED
+    assert store.read_messages() == ()
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "moxi install changed sched/relay" in text
+    assert standing(row.id).id == given.id and _state(row) == approvals.APPROVED
+
+
+def test_a_press_with_an_environment_file_beside_leaves_it_and_approves_nothing(
+        fake, relay, clock, teller, monkeypatch, tmp_path):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = standing(row.id)
+    _own_line(fake, row)
+    beside = tmp_path / "service.d" / "shared.conf"
+    beside.parent.mkdir()
+    beside.write_text('[Service]\nEnvironment="PATH=/shared/bin"\n')
+    key = (row.module, row.name)
+    fake.differences[key] = replace(fake.differences[key], beside=(beside,))
+    real = fake.put_back
+
+    def put_back(*args, **kwargs):
+        out = real(*args, **kwargs)
+        fake.differences[key] = replace(fake.differences[key], beside=(beside,))
+        ref = _ref(fake)
+        fake.definitions[ref] = _systemd_fields(ref, Environment="PATH=/shared/bin")
+        return out
+
+    monkeypatch.setattr(fake, "put_back", put_back)
+    out = _press(row)
+    said = "\n".join(out.lines)
+    assert out.ok and str(beside) in said and "PATH=/shared/bin" in said
+    assert not any(line.startswith("It is as Moxi wrote it") for line in out.lines)
+    assert beside.read_text() == '[Service]\nEnvironment="PATH=/shared/bin"\n'
+    assert standing(row.id) == given and _state(row) == approvals.CHANGED
+    assert store.read_messages() == ()
+    a_pass()
+    [text] = _texts(teller)
+    assert "PATH=/shared/bin" in text
+
+
+def test_a_press_with_a_new_daemon_leaves_the_switchs_approval_as_given(
+        fake, relay, clock, teller, site):
+    row, _ = relay
+    fake.with_differs()
+    approve(row)
+    given = standing(row.id)
+    _add_extra(fake, site)
+    row = acts.resolve(row.id)
+    _own_line(fake, row)
+
+    out = _press(row)
+
+    assert out.ok and daemons.AS_WRITTEN_OTHER in out.lines
+    assert standing(row.id) == given and _state(row) == approvals.CHANGED
+    assert standing("sched/extra") is None and store.read_messages() == ()
+    a_pass()
+    a_pass()
+    assert "does not go on" in _added_message(teller)
+    assert standing(row.id) == given and standing("sched/extra") is None
+
+
 EXTRA_DROP_IN = Path("/home/you/.config/systemd/user/moxi-sched-extra.service.d/mine.conf")
 
 
@@ -1009,6 +1156,30 @@ def _two(fake, site):
 def _settled(*idents):
     ledger = store.read_ledger()
     return all(ledger.waiting(i) is None and _keys(i) == [] for i in idents)
+
+
+def test_file_only_changes_are_recorded_once_as_one_message(fake, relay, clock, teller,
+                                                           site):
+    row, extra = _two(fake, site)
+    for daemon, path, line in ((row, DROP_IN, "MemoryMax=1G"),
+                               (extra, EXTRA_DROP_IN, "CPUWeight=75")):
+        fake.differences[("sched", daemon.name)] = moxi.units.Difference(
+            "sched", daemon.name, "systemd",
+            files=(moxi.units.DiffFile(path, ("[Service]", line), None),))
+        assert _state(daemon) == approvals.CHANGED
+
+    a_pass()
+    a_pass()
+
+    [message] = store.read_messages()
+    assert json.loads(message.rows) == [extra.id, row.id]
+    assert "MemoryMax=1G" in message.text and "CPUWeight=75" in message.text
+    told = store.read_told()
+    for daemon in (row, extra):
+        request = store.read_ledger().waiting(daemon.id)
+        assert request.code in message.text
+        [key] = _keys(daemon.id)
+        assert told[key] == message.id
 
 
 def test_a_press_puts_back_both_daemons_of_a_switch_and_both_are_settled(

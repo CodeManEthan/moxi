@@ -51,8 +51,8 @@ import re
 import secrets
 import shlex
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import moxi.units
@@ -192,9 +192,9 @@ def _words(value: str) -> list[str]:
     """The words of an environment value as systemd reads it back from `systemctl show`:
     split at blanks, with `"..."`, `'...'` and `$'...'` unquoted and C escapes (`\\n`,
     `\\t`, `\\xNN`, `\\"`, `\\\\`) inside double quotes and `$'...'` read as the
-    characters they stand for."""
+    characters they stand for. Octal escapes and escaped backticks are decoded too."""
     simple = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f",
-              "v": "\v", "e": "\x1b", "\\": "\\", '"': '"', "'": "'", "$": "$"}
+              "v": "\v", "e": "\x1b", "\\": "\\", '"': '"', "'": "'", "$": "$", "`": "`"}
     words: list[str] = []
     word: list[str] | None = None
     place = 0
@@ -227,6 +227,11 @@ def _words(value: str) -> list[str]:
                 if found:
                     word.append(chr(int(found.group(1), 16)))
                     place += 1 + len(found.group())
+                    continue
+                octal = re.match(r"[0-7]{1,3}", value[place + 1:])
+                if octal:
+                    word.append(chr(int(octal.group(), 8)))
+                    place += 1 + len(octal.group())
                     continue
                 word.append(simple.get(escaped, "\\" + escaped))
                 place += 2
@@ -836,12 +841,16 @@ def run(lines: list[str]) -> None:
                 _record_puts([put], [key], [])
             _recover_whole(found_rows, lines)
         _tell_restarts(found_rows, lines)
+        file_changes: list[_Changed] = []
         for row in found_rows:
             standing = ledger.standing(row.id)
             if standing is None or approvals.read_digest(row).value == standing.digest:
                 continue
             with acts.between_acts(acts.LOCK_TIMEOUT):
-                _one(row, lines)
+                _one(row, lines, file_changes)
+        if file_changes:
+            with acts.between_acts(acts.LOCK_TIMEOUT):
+                _tell_file_changes(file_changes)
     except ServicesError as exc:
         lines.append(f"module daemons were left for the next pass: {exc.reason}")
 
@@ -908,10 +917,11 @@ def _tell_restarts(found_rows: Sequence[ModuleRow], lines: list[str]) -> None:
     lines.append(f"told of {len(broke)} daemon(s) a restart didn't bring back")
 
 
-def _one(row: ModuleRow, lines: list[str]) -> None:
+def _one(row: ModuleRow, lines: list[str], file_changes: list[_Changed]) -> None:
     """Row `row` read again and acted on, under the core lock: its program put back, an
     install's change kept, a unit added under its switch told, or another change told. A
-    timer row is acted on only for a unit added under its switch."""
+    timer row is acted on only for a unit added under its switch. Notices of file
+    changes outside the loaded definition are collected in `file_changes`."""
     ledger = store.read_ledger()
     standing = ledger.standing(row.id)
     if standing is None:
@@ -935,7 +945,7 @@ def _one(row: ModuleRow, lines: list[str]) -> None:
     if standing.unit_digests() is None:
         # Given before each approval kept its units: what it covered can't be told, so
         # it is never moved on.
-        _tell_changed(row, digest, lambda code: changed_text(
+        _tell_or_collect(row, digest, found, file_changes, lambda code: changed_text(
             row.id, given=standing.given, found=found, block=list(digest.block),
             code=code, unknown=found is None))
         return
@@ -957,7 +967,7 @@ def _one(row: ModuleRow, lines: list[str]) -> None:
         lines.append(f"{row.id}: an install's change keeps its approval")
         return
     button = bool(offered(row))
-    _tell_changed(row, digest, lambda code: changed_text(
+    _tell_or_collect(row, digest, found, file_changes, lambda code: changed_text(
         row.id, given=standing.given, found=found, block=list(digest.block), code=code,
         button=button))
 
@@ -1052,19 +1062,77 @@ def _tell_changed(row: ModuleRow, digest, text, *, also: Sequence[str] = ()) -> 
     """Tell once of row `row`'s changed version `digest`, with a request for it whose
     code `text(code)` puts in the message it makes, `(subject, text)`; the rows `also`
     are recorded as told of their version by it too."""
-    key = f"{CHANGED_HEAD}{row.id}:{digest.value}"
-    if key in store.read_told():
+    _tell_changes([_Changed(row, digest, text, also)])
+
+
+@dataclass(frozen=True)
+class _Changed:
+    row: ModuleRow
+    digest: approvals.Digest
+    text: Callable[[str | None], tuple[str, str]]
+    also: Sequence[str] = ()
+
+    @property
+    def key(self) -> str:
+        return f"{CHANGED_HEAD}{self.row.id}:{self.digest.value}"
+
+
+def _tell_or_collect(row: ModuleRow, digest: approvals.Digest, found: Drift | None,
+                     file_changes: list[_Changed],
+                     text: Callable[[str | None], tuple[str, str]]) -> None:
+    if found is not None and found.files:
+        file_changes.append(_Changed(row, digest, text))
+    else:
+        _tell_changed(row, digest, text)
+
+
+def _tell_file_changes(changes: Sequence[_Changed]) -> None:
+    """Group the pass's file notices. Read again under the core lock in case an act
+    changed a row after the pass collected it."""
+    ledger = store.read_ledger()
+    seen = store.read_told()
+    current = []
+    for change in changes:
+        if change.key in seen:
+            continue
+        row, value = change.row, change.digest.value
+        standing = ledger.standing(row.id)
+        if (standing is not None and standing.digest != value
+                and approvals.read_digest(row).value == value):
+            current.append(change)
+    _tell_changes(current)
+
+
+def _tell_changes(changes: Sequence[_Changed]) -> None:
+    """Owe one message and record each version's request and told keys with it."""
+    if not changes:
+        return
+    seen = store.read_told()
+    changes = [item for item in changes if item.key not in seen]
+    if not changes:
         return
 
     def change(conn):
-        if key in store.told_of(conn):
+        seen = store.told_of(conn)
+        new = [item for item in changes if item.key not in seen]
+        if not new:
             return
-        request = approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
-                                 asker=store.ASKER_SERVICES)
-        subject, body = text(request.code)
-        ident = told.owe(conn, subject, body, sorted({row.id, *also}))
-        for other in sorted({row.id, *also}):
-            store.set_told(conn, f"{CHANGED_HEAD}{other}:{digest.value}", ident)
+        notices = []
+        keys = {}
+        for item in new:
+            row, digest = item.row, item.digest
+            request = approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
+                                     asker=store.ASKER_SERVICES)
+            notices.append(item.text(request.code))
+            for other in (row.id, *item.also):
+                keys[other] = f"{CHANGED_HEAD}{other}:{digest.value}"
+        subject, body = notices[0]
+        if len(notices) > 1:
+            subject = f"{len(notices)} daemons changed and are not approved"
+            _, body = told.joined([text for _, text in notices])
+        ident = told.owe(conn, subject, body, sorted(keys))
+        for other in sorted(keys):
+            store.set_told(conn, keys[other], ident)
     store.write(change)
 
 
@@ -1182,9 +1250,15 @@ def after_lines(row: ModuleRow, standing, *, recovered: bool = False) -> list[st
     its version stands to the approval; then when the change is gone from what runs."""
     out: list[str] = []
     readings = []
+    remaining = {}
     for ident, kind, _entry in approvals._module_units(row):
         if kind == "daemon":
-            readings.append((ident, difference(*rows.parse_id(ident))))
+            module, name = rows.parse_id(ident)
+            found = difference(module, name)
+            readings.append((ident, found))
+            changed = drift(module, name, found_files=found)
+            if changed is not None:
+                remaining[ident] = changed
     unread = [(i, f) for i, f in readings if f is not None and not f.ok]
     left = [(i, f) for i, f in readings
             if f is not None and f.ok and (f.changed or f.left)]
@@ -1203,7 +1277,10 @@ def after_lines(row: ModuleRow, standing, *, recovered: bool = False) -> list[st
         if found is not None and found.ok and found.beside:
             out.append(f"{ident} is also set by files outside its unit, which were left:")
             out += [f"  {approvals.escape(str(p))}" for p in found.beside]
-    if not unread and not left and drift(row.module, row.name) is None:
+            loaded = remaining.get(ident)
+            if loaded is not None:
+                out += replace(loaded, files=()).lines()
+    if not unread and not left and not remaining:
         value = approvals.read_digest(row).value
         if standing is not None and value == standing.digest:
             out.append(AS_WRITTEN_HOLDS)
@@ -1269,9 +1346,11 @@ def _recover_whole(found_rows: Sequence[ModuleRow], lines: list[str]) -> None:
         keeps = [k for r in group for k in by_row.get(r.id, [])]
         done |= {r.id for r in group}
         copies = [str(p) for k in keeps for p in sorted(k.iterdir())]
+        kept = (["The copies kept are at:", told._indented(copies)] if copies else
+                ["No copies were kept. The press left these folders:",
+                 told._indented([str(k) for k in keeps])])
         body = [f"A press of Put it back on {row.id} began to put back what Moxi wrote of "
-                "it, and was cut off before it finished. The copies kept are at:",
-                told._indented(copies or [str(k) for k in keeps]),
+                "it, and was cut off before it finished.", *kept,
                 "As it reads now:", told._indented(after_lines(
                     row, ledger.standing(row.id), recovered=True))]
         settle_whole(row, keeps, (f"a put-back of {row.id} was cut off",

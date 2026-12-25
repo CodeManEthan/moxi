@@ -213,7 +213,7 @@ def test_put_it_back_puts_a_changed_env_line_back_and_the_approval_holds(
     panel = panel_of(desk)
     part = opened(panel, "relay")
     back = part.locator('[data-part="put-back"]')
-    expect(back.locator('[data-line="path"]')).to_have_text([drop_in("relay")])
+    expect(back.locator('[data-line="path"]')).to_have_text([str(Path(drop_in("relay")))])
     expect(back.locator('[data-line="goes"]')).to_contain_text(['Environment="PATH=/home/you/bin"'])
     expect(back.locator('[data-line="you-approved"]')).to_have_count(0)
     buttons = part.locator('[data-part="approve-acts"] button')

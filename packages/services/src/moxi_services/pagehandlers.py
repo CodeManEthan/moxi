@@ -642,20 +642,28 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
 NO_PUT_BACK_MARK = "mark"
 
 
-def _approved(line: str, block: str) -> bool:
-    """Whether a file's line stands in the approved block `block`: as it is, or as the
-    block shows its setting (`NAME=value`)."""
+def _approved(line: str, block: str, *, path: str = "") -> bool:
+    """Whether the approved block shows the whole file line or its whole setting."""
     text = line.strip()
-    seen = [text]
+    if not text:
+        return False
+    escaped = approvals.escape(text)
+    seen = {escaped}
+    if path:
+        seen.add(f"its file {approvals.escape(path)} now has: {approvals.escape(line)}")
     key, eq, value = text.partition("=")
-    if eq and key == "Environment":
+    if eq and key.strip() == "Environment":
         try:
-            seen.append("=".join(units.read_env_line(text)))
+            assignment = "=".join(units.read_env_line(text))
         except (ValueError, AttributeError):
-            seen.append(value.strip('"'))
+            assignment = value.strip().strip('"')
+        if assignment:
+            shown = approvals.escape(assignment)
+            seen.update((shown, f"its environment now: {shown}"))
     elif eq:
-        seen.append(f"{key.strip()}={value.strip()}")
-    return any(approvals.escape(one) in block for one in seen if one)
+        shown = approvals.escape(f"{key.strip()}={value.strip()}")
+        seen.update((shown, f"its unit now sets {shown}", f"its plist now sets {shown}"))
+    return any(approved.lstrip() in seen for approved in block.split("\n"))
 
 
 def put_back_value(found, held: approvals.State | None, ledger: store.Ledger, *,
@@ -683,7 +691,7 @@ def put_back_value(found, held: approvals.State | None, ledger: store.Ledger, *,
             then = list(item.recorded or ())
             path = str(item.path)
             lines += [{"file": path, "text": line, "goes": True,
-                       "approved": _approved(line, block)}
+                       "approved": _approved(line, block, path=path)}
                       for line in now if line not in then and line.strip()]
             lines += [{"file": path, "text": line, "goes": False, "approved": False}
                       for line in then if line not in now and line.strip()]

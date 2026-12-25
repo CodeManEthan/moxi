@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Put it back marks only whole lines or settings in the approved block, and its answer
+  shows the loaded settings that remain when outside files are left in place. The watch
+  groups changed file lines outside the loaded definition into one notice per pass and
+  reads systemd's octal escapes and escaped backticks in environment values.
 - A module daemon that reads changed since approved can be put back whole as Moxi wrote
   it: `acts.put_back`, and `POST /api/put-back` (or `put_back` on `/api/act`) from a
   page with the person mark, at the digest the page drew. The whole of each file is

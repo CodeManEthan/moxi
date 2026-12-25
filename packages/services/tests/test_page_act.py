@@ -11,6 +11,7 @@ import asyncio
 import json
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -515,9 +516,7 @@ DROP_IN = "/home/you/.config/systemd/user/moxi-jotter-relay.service.d/mine.conf"
 
 def a_changed_relay(fake, relay):
     """Module daemon `relay`, approved as Moxi wrote it, then given a drop-in of the
-    operator's own that sets PATH."""
-    from pathlib import Path
-
+    operator's own that sets a limit."""
     import moxi.units
 
     fake.with_differs()
@@ -542,7 +541,7 @@ def test_put_it_back_shows_what_goes_and_puts_it_back(fake, relay, route):
     row = a_changed_relay(fake, relay)
     shown = get("/api/row", f"id={relay}")[1]["put_back"]
     assert shown["why"] is None and shown["digest"] == approvals.read_digest(row).value
-    assert {"file": DROP_IN, "text": "MemoryMax=1G", "goes": True,
+    assert {"file": str(Path(DROP_IN)), "text": "MemoryMax=1G", "goes": True,
             "approved": False} in shown["lines"]
     if route == "/api/act":
         answer = act("put_back", relay, digest=shown["digest"])
@@ -552,6 +551,30 @@ def test_put_it_back_shows_what_goes_and_puts_it_back(fake, relay, route):
     assert found["state"] == "done", found
     assert ("put_back_whole", "jotter", "relay") in fake.calls
     assert get("/api/row", f"id={relay}")[1]["put_back"] is None
+
+
+@pytest.mark.parametrize(("approved", "shown"), [
+    ("/a:/b", "/a"), ("/a", "/a:/b"), ("/a ", "/a"),
+])
+def test_put_it_back_marks_only_the_whole_approved_value(approved, shown):
+    block = f"  its environment now: PATH={approved}"
+    assert pagehandlers._approved(f'Environment="PATH={approved}"', block)
+    assert not pagehandlers._approved(f'Environment="PATH={shown}"', block)
+
+
+def test_put_it_back_does_not_mark_part_of_older_approval_words():
+    assert not pagehandlers._approved('Environment="PATH=/a"',
+                                      "  its environment now sets PATH=/a:/b")
+    assert not pagehandlers._approved("Environment=", "")
+
+
+def test_put_it_back_marks_a_file_line_as_approved_for_its_path():
+    path = str(Path(DROP_IN))
+    line = "  MemoryMax=1G "
+    block = f"  its file {path} now has: {line}"
+    assert pagehandlers._approved(line, block, path=path)
+    assert not pagehandlers._approved(line.rstrip(), block, path=path)
+    assert not pagehandlers._approved(line, block, path=str(Path(DROP_IN).with_name("other.conf")))
 
 
 def test_put_it_back_goes_with_the_mark_and_the_drawn_digest_only(fake, relay,
