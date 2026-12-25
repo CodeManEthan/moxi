@@ -107,8 +107,8 @@ from pathlib import Path
 from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
-from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
-                         PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
+from ..constants import (CLAIM_SOCKET_ENV, CLAUDE_READY_WAIT_S, COMMAND_ENV, GLOBAL_ENV,
+                         NAME_ENV, PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
 from ..paths import claim_socket, log_dir
@@ -126,7 +126,7 @@ SOCKET_ENV = SHIM_SOCKET_ENV
 #: How long the wrapper waits for the adapter's ready byte. The bind and listen take well
 #: under a second; a launch whose bind isn't answered in this time ends with
 #: `moxi.exit.TEMPFAIL` and never starts `claude`.
-READY_WAIT = 15.0
+READY_WAIT = CLAUDE_READY_WAIT_S
 #: The separator the native layer wears where the comms identity wears `@`.
 NATIVE_AT = "-at-"
 #: turns' Claude host, the console script a headless launch execs.

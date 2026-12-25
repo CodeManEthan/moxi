@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Hooks and commands that ask comms something, such as a session's own name, start
+  quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
+  over a third of its load time. Its names and values are unchanged.
 - Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
   `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
   A post that fails is said as before.

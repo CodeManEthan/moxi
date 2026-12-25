@@ -71,6 +71,7 @@ from moxi import files as moxi_files
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
+from ..constants import OPENCODE_READY_WAIT_S
 from ..context import BARE_COMMS, comms_command, own_script
 from ..mcp.additions import TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
@@ -88,7 +89,7 @@ PROG = "moxi-comms-opencode"
 HOST = "moxi-turns-opencode-host"
 #: How long the wrapper waits for the adapter's word. A launch whose bind isn't answered
 #: in this time ends with `moxi.exit.TEMPFAIL` and never starts the host.
-READY_WAIT = 15.0
+READY_WAIT = OPENCODE_READY_WAIT_S
 #: How long a roster launch's notices stay on screen before its window opens.
 NOTICE_HOLD_S = 5.0
 #: The instructions file (layer one, then the caller's), in the session's directory.
