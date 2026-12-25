@@ -861,13 +861,15 @@ class _Judge:
             made=sorted(path for path in self.made if path in self.home.texts)), by_log
 
     def _read_ignored(self) -> set[str]:
-        """Read the files of notes that only commits of this look had, which git ignores by
-        now, so that the look didn't. Returns those that can't be read or are links."""
+        """Read the files of notes that home has from a commit of this look and that git
+        ignores by now, so that the look didn't. Returns those that aren't read: a link, one
+        that can't be read, and one home has nothing of, which git's ignoring keeps out."""
+        top = self.clone.path
         there = {note for note in self.touched - self.now.keys()
-                 if os.path.isfile(self.clone.path / note)}
-        plain = [note for note in sorted(there) if not os.path.islink(self.clone.path / note)
-                 and not _below_link(self.clone.path, note, {})]
-        self.now.update(store_files(self.clone.path, plain))
+                 if os.path.islink(top / note) or os.path.isfile(top / note)}
+        plain = [note for note in sorted(there) if self.home.family(note)
+                 and not os.path.islink(top / note) and not _below_link(top, note, {})]
+        self.now.update(store_files(top, plain))
         return there - self.now.keys()
 
     def _put_by_git(self, note: str) -> str | None:
