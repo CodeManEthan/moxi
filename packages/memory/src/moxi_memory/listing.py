@@ -33,12 +33,14 @@ from collections.abc import Mapping
 from typing import NamedTuple
 
 from . import table
-from .listener import IDENTITY_WAIT
 
 #: How many sessions a list shows when the caller names no number.
 LIMIT = 20
-#: The most the caller's name and live session id are waited for, together.
-CALLER_WAIT_S = IDENTITY_WAIT
+#: The most the caller's name and live session id are waited for, together. Loading comms
+#: takes most of it on a busy machine, and what is left of a second holds the rest of the
+#: command. Longer than the start lists wait (`listener.IDENTITY_WAIT`), since those share
+#: a session's start.
+CALLER_WAIT_S = 0.75
 #: How far the sessions behind a list are counted. Each counted row is a lookup, so this
 #: keeps the count to a few milliseconds whatever the history holds.
 COUNT_CAP = 1000

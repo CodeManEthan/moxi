@@ -179,8 +179,9 @@ the newest 2 of 43 (--limit for more)
   without comms, and also a session whose comms is offline: it still has its name, and
   `--agent NAME` lists its sessions meanwhile. With no project either, the command names
   the two options and exits 2.
-- comms is waited for half a second at most. A name that comes later is not taken for no
-  name: the command says it was late and exits 1; run it again or give `--agent`.
+- comms is waited for 0.75 seconds at most, loading it included. A name that comes later
+  is not taken for no name: the command says it was late and exits 1; run it again or give
+  `--agent`.
 - Subagents, scratch and fork launches, and sessions memory hasn't read a model answer of
   yet are left out, as in the start lists.
 - The last line counts the sessions up to 1000, or up to one past `--limit` when that is

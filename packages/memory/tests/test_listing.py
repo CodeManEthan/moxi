@@ -14,7 +14,7 @@ from moxi import store
 from moxi_dev.testing import PROC_WAIT_S, timed_slack
 from moxi_sessions import api as sessions
 
-from moxi_memory import cli, clock, index, links, listing, settings, state, table
+from moxi_memory import cli, clock, index, links, listener, listing, settings, state, table
 
 #: The ask itself, which the `comms` fixture replaces with one that waits longer.
 ASK_CALLER = listing.ask_caller
@@ -216,9 +216,10 @@ def test_a_name_that_comes_too_late_is_said_to_be_late(comms, conn, shop, monkey
         held.set()
 
 
-def test_the_wait_for_comms_is_half_a_second_at_most():
-    assert listing.CALLER_WAIT_S == 0.5
-    assert ASK_CALLER.__kwdefaults__ == {"timeout_s": 0.5}
+def test_the_wait_for_comms_is_the_lists_own_and_leaves_the_start_lists_theirs():
+    assert listing.CALLER_WAIT_S == 0.75
+    assert ASK_CALLER.__kwdefaults__ == {"timeout_s": 0.75}
+    assert listener.IDENTITY_WAIT == 0.5
 
 
 def test_a_live_session_id_that_is_late_or_fails_leaves_nothing_out(comms):
@@ -483,26 +484,45 @@ def test_the_table_reads_of_a_long_history_in_time(history, asked, timed_reading
 COMMAND_S = 1.0
 
 
-@pytest.mark.timed
-@pytest.mark.parametrize("argv", [["--agent", "planner"], []], ids=["agent", "caller"])
-def test_the_command_answers_over_a_long_history_in_time(history, argv, shop, tmp_path,
-                                                         monkeypatch, timed_reading):
-    """The whole process, from the start of `moxi` to its exit, with byte code there as in
-    an install: a first run, not measured, writes it. With no option the command also
-    loads comms, where it is installed, and asks it for a name this process lacks."""
+@pytest.fixture
+def run_command(shop, tmp_path, monkeypatch, timed_reading):
+    """`moxi memory list` as a whole process, from its start to its exit, with byte code
+    there as in an install: a first run, not measured, writes it. Returns a function that
+    gives the second run and its seconds."""
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "pycache"))
 
-    def run():
+    def run(*argv):
         return subprocess.run([str(moxi.paths.script("moxi")), "memory", "list", *argv],
                               cwd=shop, capture_output=True, text=True,
                               timeout=PROC_WAIT_S)
 
-    run()
-    began = time.perf_counter()
-    done = run()
-    took = time.perf_counter() - began
-    timed_reading(took, COMMAND_S, "s")
+    def timed(*argv):
+        run(*argv)
+        began = time.perf_counter()
+        done = run(*argv)
+        took = time.perf_counter() - began
+        timed_reading(took, COMMAND_S, "s")
+        return done, took
+    return timed
+
+
+@pytest.mark.timed
+@pytest.mark.parametrize("argv", [["--agent", "planner"], []], ids=["agent", "caller"])
+def test_the_command_answers_over_a_long_history_in_time(history, argv, run_command):
+    """With no option the command also loads comms, where it is installed, and asks it for
+    a name this process lacks."""
+    done, took = run_command(*argv)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines()[-1] == "the newest 20 of 1000 or more (--limit for more)"
+    assert took < COMMAND_S * timed_slack(), took
+
+
+@pytest.mark.timed
+def test_the_command_says_a_name_is_late_in_time(history, claim, run_command):
+    """An adapter that takes the ask and never answers costs the command its whole wait."""
+    with claim.lock:
+        done, took = run_command()
+    assert (done.returncode, done.stdout) == (1, ""), done.stderr
+    assert "your name didn't come in time" in done.stderr
     assert took < COMMAND_S * timed_slack(), took
