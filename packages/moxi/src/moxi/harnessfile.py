@@ -17,7 +17,9 @@ one writer they share, so they share one rule for it:
   link. No lock file is left beside the file: the harness's folder is not ours.
 
 A refusal's line names the file and why, and never the module that read it: each caller
-says what it does about it.
+says what it does about it. The line is for people: a caller that acts on why a file was
+refused reads the refusal's `cause`, and one with words of its own for a file that changed
+since it was read hands them to `write` (`changed`).
 """
 
 from __future__ import annotations
@@ -30,8 +32,22 @@ from pathlib import Path
 from .files import atomic_write, private_dir
 
 
+#: `Refused.cause`: the file can't be read.
+UNREAD = "unread"
+#: `Refused.cause`: a JSON file that doesn't parse as plain JSON.
+NOT_JSON = "not-json"
+#: `Refused.cause`: a JSON file that parses, and holds no object.
+NOT_OBJECT = "not-object"
+
+
 class Refused(Exception):
-    """A harness file that can't be used as it is: one line naming it and why."""
+    """A harness file that can't be used as it is: one line naming it and why. `cause` is
+    why as a word, `UNREAD`, `NOT_JSON` or `NOT_OBJECT`, or None when it was made without
+    one."""
+
+    def __init__(self, line: str, *, cause: str | None = None):
+        super().__init__(line)
+        self.cause = cause
 
 
 class Doc:
@@ -51,7 +67,8 @@ class Doc:
         except FileNotFoundError:
             self.raw = None
         except OSError as exc:
-            raise Refused(f"{self.path} can't be read ({exc.strerror or exc})") from None
+            raise Refused(f"{self.path} can't be read ({exc.strerror or exc})",
+                          cause=UNREAD) from None
         if kind == "json":
             self.data = self._json()
             self.indent = _indent(self.raw)
@@ -68,9 +85,10 @@ class Doc:
         try:
             data = json.loads(self.raw)
         except ValueError as exc:
-            raise Refused(f"{self.path} is not plain JSON ({exc})") from None
+            raise Refused(f"{self.path} is not plain JSON ({exc})",
+                          cause=NOT_JSON) from None
         if not isinstance(data, dict):
-            raise Refused(f"{self.path} is not a JSON object")
+            raise Refused(f"{self.path} is not a JSON object", cause=NOT_OBJECT)
         return data
 
     def dumps(self) -> bytes:
@@ -100,16 +118,16 @@ def _indent(raw: bytes | None) -> int:
 
 def write(  # noqa: MX1 -- keep is a count of backups, not a duration
         doc: Doc, backups: Path, keep: int, *, remove_empty: bool = False,
-        keep_copy=None) -> str | None:
+        keep_copy=None, changed: str | None = None) -> str | None:
     """Write `doc` back once, or remove it when `remove_empty` and nothing is left in it,
     keeping the old bytes under `backups` (`backup`, the newest `keep`). With
     `keep_copy`, `keep_copy(path, now)` is called first, on a file that exists, with the
     bytes just read again and checked.
 
     Returns None when written, else the one line saying why not: `<path> changed since it
-    was read`, `<path> can't be read again (<why>)`, or, when `keep_copy` raises
-    `OSError`, `a copy of <path> couldn't be kept (<why>), so it was not written`. Either
-    way nothing was written.
+    was read` (or `changed`, the caller's own line for that case, when given), `<path>
+    can't be read again (<why>)`, or, when `keep_copy` raises `OSError`, `a copy of <path>
+    couldn't be kept (<why>), so it was not written`. Either way nothing was written.
     """
     target = Path(os.path.realpath(doc.path))
     try:
@@ -119,7 +137,7 @@ def write(  # noqa: MX1 -- keep is a count of backups, not a duration
     except OSError as exc:
         return f"{doc.path} can't be read again ({exc.strerror or exc})"
     if now != doc.raw:
-        return f"{doc.path} changed since it was read"
+        return changed if changed is not None else f"{doc.path} changed since it was read"
     if now is not None and keep_copy is not None:
         try:
             keep_copy(doc.path, now)
@@ -159,4 +177,4 @@ def backup(  # noqa: MX1 -- keep is a count of backups, not a duration
     return out
 
 
-__all__ = ["Refused", "Doc", "write", "backup"]
+__all__ = ["UNREAD", "NOT_JSON", "NOT_OBJECT", "Refused", "Doc", "write", "backup"]
