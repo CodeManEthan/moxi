@@ -263,6 +263,17 @@ def test_the_loop_keeps_saving_when_the_folder_it_was_started_in_is_removed(tmp_
     assert os.path.samefile(os.getcwd(), clone)
 
 
+def test_a_home_given_as_a_relative_path_is_read_from_the_start_folder(tmp_path, loop,
+                                                                       monkeypatch):
+    bare, clone = export(tmp_path)
+    monkeypatch.setenv("MOXI_CLOUD_HOME", os.path.join("..", "relative"))
+    state = loop(clone, {1: lambda: write(clone, "one.md")}, stop_s=30)
+    assert "notes/one.md" in on_remote(bare) and "reason" not in row(state, clone)
+    assert watch.state_path().resolve().is_relative_to(tmp_path / "work" / "relative")
+    assert tree_of(state, clone).is_dir()
+    assert not (clone / "relative").exists()
+
+
 def test_a_failed_push_is_tried_again_once_the_minute_is_over(tmp_path, clock, monkeypatch):
     bare, clone = export(tmp_path)
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)

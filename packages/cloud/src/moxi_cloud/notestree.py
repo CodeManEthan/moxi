@@ -64,7 +64,8 @@ class Tree:
 
 def trees_dir(env=None) -> Path:
     from .notessession import state_dir
-    return state_dir(env) / TREES_DIR
+    # git reads a path from the folder it runs in, and a home may be given as a relative one.
+    return Path(os.path.abspath(state_dir(env))) / TREES_DIR
 
 
 def mark_of(path: str | os.PathLike) -> str | None:
