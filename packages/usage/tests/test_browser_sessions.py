@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -113,23 +114,36 @@ def times_page(times_shell, ui_contexts, ui_times):
     return ui_times.context(times_shell).pages[0]
 
 
-def _zone_for_hour(hour: int) -> str:
-    """An IANA fixed-offset zone where the current local hour is `hour` (0..23), so a
-    clock-sensitive layout test reads the same hour width at any time of day."""
-    offset = (hour - datetime.now(timezone.utc).hour) % 24
+def _zone_for_hour(hour: int, *, at: float | None = None) -> str:
+    """An IANA fixed-offset zone where the local hour at `at` (a time, now when None) is
+    `hour` (0..23), so a clock-sensitive layout test reads the same hour width at any time
+    of day."""
+    moment = datetime.now(timezone.utc) if at is None else datetime.fromtimestamp(at, timezone.utc)
+    offset = (hour - moment.hour) % 24
     if offset > 12:
         offset -= 24
     return "Etc/GMT" if offset == 0 else f"Etc/GMT{-offset:+d}"
 
 
+#: How long before the moment `CODEX_SEED` starts Codex's thread.
+CODEX_AGE_S = 600
+#: The unpriced session of `tab_shells`, which `cached` starts a day and an hour before
+#: Codex's thread.
+UNPRICED_ROW = session_id(4)
+
+
 @pytest.fixture(scope="module")
 def cached(ui_shells, ui_shell_options):
     """`tab_shells`' sessions and Codex's session, with cache's clock records for the two of
-    today, so Sessions draws Cache and To resume where cache is installed. Fixed to a zone
-    where the local hour is 12 and the 12-hour clock is in force, so today's rows always
-    read two-digit hours (`today 11:xx AM` or `12:xx PM`)."""
-    zone = _zone_for_hour(12)
-    shell = seed_shell(ui_shells, SESSIONS, zone=zone, **ui_shell_options)
+    today, so Sessions draws Cache and To resume where cache is installed. Held at the
+    widest hours the table reads, whatever the time of day: the 12-hour clock in force, a
+    zone where Codex's thread started `today 11:xx AM`, and the unpriced session started
+    a day and an hour before it, `yesterday 10:xx AM`."""
+    codex_start = time.time() - CODEX_AGE_S
+    zone = _zone_for_hour(11, at=codex_start)
+    specs = [dict(spec, hours_ago=25 + CODEX_AGE_S / 3600) if spec["session"] == UNPRICED_ROW else spec
+             for spec in SESSIONS]
+    shell = seed_shell(ui_shells, specs, zone=zone, **ui_shell_options)
     run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX, zone)
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
     for key, value in (("time.clock", "12-hour"), ("time.zone", zone)):
@@ -523,8 +537,9 @@ def test_a_sort_button_reads_as_its_columns_label_and_the_sorted_one_in_the_text
 def test_from_1280_px_a_row_is_one_line_and_the_table_does_not_scroll_sideways(cached, ui_contexts, width):
     """At 1280 px and up the kit's table in the kit's box shows every column, Cache and To
     resume too where cache is installed, each row's cells hold one line, and the table
-    needs no sideways scroll. `cached` fixes the clock to 12-hour with two-digit hours on
-    today's rows; an unpriced row draws no cost meter, and warm cache reads `warm N m more`."""
+    needs no sideways scroll. `cached` holds the widest times, `today 11:xx AM` beside
+    `yesterday 10:xx AM` on the 12-hour clock; an unpriced row draws no cost meter, and warm
+    cache reads `warm N m more`."""
     page = ui_contexts(cached, viewport={"width": width, "height": 900}).pages[0]
     _panel, tab = sessions(page)
     expect(tab.locator(".moxi-box table.moxi-table[data-table=sessions-tab]")).to_have_count(1)
@@ -537,10 +552,13 @@ def test_from_1280_px_a_row_is_one_line_and_the_table_does_not_scroll_sideways(c
     expect(heads).to_have_count(len(columns))
     assert heads.evaluate_all("(cells) => cells.map((cell) => cell.dataset.col)") == columns
     assert all(head.is_visible() for head in heads.all())
-    # Today's unnamed Codex row carries a two-digit 12-hour time in both Session and Started.
+    # Today's unnamed Codex row reads `today 11:xx AM` in both Session and Started, and the
+    # unpriced row `yesterday 10:xx AM` in Started.
     codex_row = table_of(tab).locator(f'tbody tr[data-row="codex/{CODEX}"]')
-    expect(codex_row.locator("td[data-col=session]")).to_contain_text(re.compile(r"today 1[0-2]:\d\d [AP]M"))
-    expect(codex_row.locator("td[data-col=started]")).to_have_text(re.compile(r"^today 1[0-2]:\d\d [AP]M$"))
+    expect(codex_row.locator("td[data-col=session]")).to_contain_text(re.compile(r"today 11:\d\d AM"))
+    expect(codex_row.locator("td[data-col=started]")).to_have_text(re.compile(r"^today 11:\d\d AM$"))
+    yesterday_row = table_of(tab).locator(f'tbody tr[data-row="claude/{UNPRICED_ROW}"]')
+    expect(yesterday_row.locator("td[data-col=started]")).to_have_text(re.compile(r"^yesterday 10:\d\d AM$"))
     # A priced row draws a cost meter; an unpriced row draws none.
     expect(rows_of(tab).first.locator("td[data-col=cost] moxi-ui-meter")).to_have_count(1)
     unpriced = rows_of(tab).filter(has_text="no price")

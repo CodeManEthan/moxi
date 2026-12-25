@@ -603,7 +603,7 @@ export const SESSIONS_TAB_STYLES = css`
   .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg-sunken); }
   .stab .moxi-table { font-size: var(--moxi-font-size-sm); }
   /* Narrower cells than the kit's, so at 1280 px every column holds one line unscrolled. */
-  .stab .moxi-table :is(th, td) { padding-left: 6px; padding-right: 6px; }
+  .stab .moxi-table :is(th, td) { padding-left: 5px; padding-right: 5px; }
   .stab .moxi-table :is(th, td):first-child { padding-left: 12px; }
   .stab .moxi-table :is(th, td):last-child { padding-right: 12px; }
   .stab .moxi-table th button.sort { color: inherit; text-transform: inherit; letter-spacing: inherit; }
@@ -621,10 +621,11 @@ export const SESSIONS_TAB_STYLES = css`
   .stab .more { margin-top: 0; padding: 0; border-top: 0; }
   /* On a phone the table drops Started, Active, Requests, Output and To resume, and the
      session's name and its project wrap, so a row shows the session and its cost without
-     scrolling. */
+     scrolling; its cells keep 6 px at each side. */
   @media (max-width: 720px) {
     .stab [data-col=started], .stab [data-col=active], .stab [data-col=requests], .stab [data-col=output],
       .stab [data-col=resume] { display: none; }
     .stab tbody td[data-col=session], .stab tbody td[data-col=project] { white-space: normal; overflow-wrap: anywhere; }
+    .stab .moxi-table :is(th, td) { padding-left: 6px; padding-right: 6px; }
   }
 `;
