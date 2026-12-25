@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -19,7 +20,7 @@ import pytest
 import moxi.modules
 import moxi.paths
 from moxi import files, proc, terminal, units
-from moxi.units import _backend, _state
+from moxi.units import _backend, _state, _written
 from moxi.units._backend import Backend, RenderError, Schedule, Spec, UnitRef
 from moxi.units._fence import Fence
 from moxi.units._schtasks import BACKEND, NS, SchtasksBackend
@@ -61,6 +62,13 @@ class FakeSchtasks:
     command fails with; `powershell=False` makes `powershell.exe` missing. `calls` lists
     each command as `(verb, task[, arg])`, the read as `("tasks",)`.
 
+    `/query /tn <task> /xml` prints the XML the task was registered from as Task
+    Scheduler would, with more than it was given: its declaration, a `URI` under
+    `RegistrationInfo`, `Settings`' own `Enabled` as the task has it now, and `\r\n` line
+    ends (`printed`). `xml` keeps each registered XML; a test may change it to stand for
+    a change made outside Moxi. Its call is `("/query", task, "/xml")`, and `fail` takes
+    it as `("/query", task)`.
+
     A foreign task takes `/run`, `/end` and `/change` too. As on Windows, `State` follows
     `/run` and `/end` late: the read shows the change only after `lag[task]` reads (0 by
     default) have still shown the task as it was. A registered task's `/end` follows
@@ -80,12 +88,15 @@ class FakeSchtasks:
         self.lag: dict[str, int] = {}
         self.stuck: set[str] = set()
         self.after_run: dict[str, dict] = {}
+        self.xml: dict[str, str] = {}
         self._pending: dict[str, list] = {}
 
     def __call__(self, cmd, *, env=None, timeout=None):
         if cmd[0] == "powershell.exe":
             return self._read(cmd, env)
         verb = cmd[1]
+        if verb == "/query" and cmd[2] == "/tn":
+            return self._query_xml(cmd, cmd[3])
         task = cmd[3] if verb != "/query" else None
         self.calls.append((verb, task, cmd[4]) if verb == "/change" else
                           (verb,) if verb == "/query" else (verb, task))
@@ -97,8 +108,10 @@ class FakeSchtasks:
         if task in self.foreign:
             return self._foreign_act(cmd, verb, task)
         if verb == "/create":
-            root = ET.fromstring(Path(cmd[5]).read_bytes())
+            raw = Path(cmd[5]).read_bytes()
+            root = ET.fromstring(raw)
             enabled = root.find("t:Settings/t:Enabled", N).text == "true"
+            self.xml[task] = raw.decode("utf-16")
             old = self.tasks.get(task, {})
             self.tasks[task] = {"enabled": enabled, "running": old.get("running", False)}
             return self._done(cmd, 0, "SUCCESS")
@@ -123,6 +136,24 @@ class FakeSchtasks:
         elif verb == "/change":
             state["enabled"] = cmd[4] == "/enable"
         return self._done(cmd, 0, "SUCCESS")
+
+    def _query_xml(self, cmd, task):
+        self.calls.append(("/query", task, "/xml"))
+        if ("/query", task) in self.fail:
+            return self._done(cmd, 1, "", self.fail[("/query", task)])
+        if task not in self.xml or task not in self.tasks:
+            return self._done(cmd, 1, "", "ERROR: The system cannot find the file specified.")
+        return self._done(cmd, 0, self.printed(task))
+
+    def printed(self, task: str) -> str:
+        """The task's XML as this fake prints it (see the class docstring)."""
+        text = re.sub(r"\A\s*<\?xml[^>]*\?>\s*", "", self.xml[task])
+        value = "true" if self.tasks[task]["enabled"] else "false"
+        text = re.sub(r"(<Settings>.*?<Enabled>)[^<]*(</Enabled>)", rf"\g<1>{value}\2",
+                      text, count=1, flags=re.S)
+        text = text.replace("<RegistrationInfo>",
+                            f"<RegistrationInfo>\n    <URI>{task}</URI>", 1)
+        return ('<?xml version="1.0" encoding="UTF-16"?>\n' + text).replace("\n", "\r\n")
 
     def _foreign_act(self, cmd, verb, task):
         info = self.foreign[task]
@@ -417,6 +448,155 @@ def test_the_backend_meets_the_protocol_and_is_the_one_found_on_windows(monkeypa
     assert _backend.implementation() is BACKEND
 
 
+# -- what differs, and the whole put-back ------------------------------------------------------
+
+RELAY = "\\Moxi\\demo-relay"
+
+
+def _installed(w):
+    """The daemon `relay`, installed: registered, and read again right after."""
+    w.module(DAEMONS=DAEMON)
+    [done] = w.apply(w.plan().values())
+    assert done.ok, done.lines
+    return units.written("demo", "relay").files[0][0]
+
+
+def _differs(w, runner=None):
+    return units.differs("demo", "relay", runner=runner or w.sup)
+
+
+def _put_back(w, runner=None, **kw):
+    return units.put_back("demo", "relay", keep=w.tmp / "keep", runner=runner or w.sup, **kw)
+
+
+def _other_program(w):
+    w.sup.xml[RELAY] = re.sub(r"<Command>[^<]*</Command>",
+                              r"<Command>C:\\other\\relay.exe</Command>", w.sup.xml[RELAY])
+
+
+def test_a_task_windows_prints_with_more_than_it_was_given_is_no_difference(w):
+    _installed(w)
+    kept = _written.row("demo", "relay")["printed"]
+    assert f"<URI>{RELAY}</URI>" in kept and "<URI>" not in w.sup.xml[RELAY]
+    diff = _differs(w)
+    assert diff.ok and not diff.changed and diff.files == ()
+    result = _put_back(w, whole=True)
+    assert result.ok and result.copies == () and result.restored == ()
+    assert ("/create", RELAY) not in w.sup.calls[-3:]
+
+
+@pytest.mark.parametrize("change", ["a setting", "a second trigger"])
+def test_a_change_of_the_task_differs_and_the_whole_put_back_takes_it_off(w, change):
+    path = _installed(w)
+    registered = w.sup.xml[RELAY]
+    if change == "a setting":
+        w.sup.xml[RELAY] = registered.replace("<ExecutionTimeLimit>PT0S<",
+                                              "<ExecutionTimeLimit>PT1H<")
+    else:
+        w.sup.xml[RELAY] = registered.replace(
+            "</Triggers>", "  <BootTrigger><Enabled>true</Enabled></BootTrigger>\n  </Triggers>")
+    assert w.sup.xml[RELAY] != registered
+    before = _differs(w)
+    [item] = before.files
+    assert item.path == path and item.now != item.recorded
+    assert _put_back(w).restored == ()  # the same program: without whole, nothing
+    result = _put_back(w, whole=True)
+    assert result.ok and result.restored == (path,)
+    assert result.copied == ((path, result.copies[0]),)
+    copy = result.copies[0].read_bytes().decode("utf-16")
+    assert ("PT1H" in copy) if change == "a setting" else ("BootTrigger" in copy)
+    assert w.sup.xml[RELAY] == registered
+    after = _differs(w)
+    assert after.ok and not after.changed
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("on", [False, True])
+def test_a_put_back_registers_the_task_with_the_switch_it_has_now(w, on, whole):
+    path = _installed(w)
+    if not on:
+        w.sup(["schtasks", "/change", "/tn", RELAY, "/disable"])
+        assert not _differs(w).changed  # on and off are no difference
+    _other_program(w)
+    assert _differs(w).changed
+    result = _put_back(w, whole=whole)
+    assert result.ok and result.restored == (path,)
+    assert w.sup.tasks[RELAY]["enabled"] is on
+    assert path.read_bytes().decode("utf-16") == units.written("demo", "relay").files[0][1]
+    assert not _differs(w).changed
+
+
+def test_a_task_with_no_kept_text_reads_by_its_program_alone(w):
+    _installed(w)
+    _written.keep_printed("demo", "relay", None)
+    assert "printed" not in _written.row("demo", "relay")
+    assert not _differs(w).changed
+    _other_program(w)
+    diff = _differs(w)
+    assert diff.changed and len(diff.files) == 1
+    assert _put_back(w, whole=True).ok
+    assert "printed" in _written.row("demo", "relay") and not _differs(w).changed
+
+
+def test_a_read_that_fails_after_registering_keeps_no_text_and_the_registering_holds(w):
+    w.module(DAEMONS=DAEMON)
+    w.sup.fail[("/query", RELAY)] = "ERROR: Access is denied."
+    [done] = w.apply(w.plan().values())
+    assert done.ok and RELAY in w.sup.tasks
+    assert "printed" not in _written.row("demo", "relay")
+    del w.sup.fail[("/query", RELAY)]
+    _put_back(w, whole=True)  # untouched: nothing to do
+    _written.keep_printed("demo", "relay", w.sup.printed(RELAY))
+    _other_program(w)
+    created = []
+
+    def fails_after_create(cmd, **kwargs):
+        if cmd[1] == "/create":
+            created.append(cmd)
+        if created and cmd[1] == "/query" and cmd[2] == "/tn":
+            return subprocess.CompletedProcess(cmd, 1, "", "ERROR: Access is denied.")
+        return w.sup(cmd, **kwargs)
+
+    result = _put_back(w, runner=fails_after_create, whole=True)
+    assert result.ok and created
+    assert "printed" not in _written.row("demo", "relay")
+
+
+def test_a_whole_task_put_back_whose_copy_fails_registers_nothing(w):
+    _installed(w)
+    _other_program(w)
+    (w.tmp / "keep").write_text("a file, not a folder")
+    w.sup.calls.clear()
+    result = _put_back(w, whole=True)
+    assert not result.ok and "keep" in result.problem
+    assert not any(call[0] == "/create" for call in w.sup.calls)
+
+
+def test_a_whole_task_put_back_whose_registering_fails_names_what_it_reached(w):
+    path = _installed(w)
+    _other_program(w)
+    w.sup.fail[("/create", RELAY)] = "ERROR: The task XML is malformed."
+    result = _put_back(w, whole=True)
+    assert not result.ok and "malformed" in result.problem
+    assert result.restored == (path,) and len(result.copied) == 1
+
+
+def test_a_task_read_that_fails_is_a_problem_and_the_put_back_changes_nothing(w):
+    _installed(w)
+    _other_program(w)
+    w.sup.fail[("/query", RELAY)] = "ERROR: Access is denied."
+    diff = _differs(w)
+    assert not diff.ok and "Access is denied" in diff.problem
+    w.sup.calls.clear()
+    result = _put_back(w, whole=True)
+    assert not result.ok and result.copies == ()
+    assert not any(call[0] == "/create" for call in w.sup.calls)
+
+
+def test_a_task_with_no_write_record_differs_in_nothing(w):
+    diff = units.differs("demo", "nothing", runner=w.sup)
+    assert diff.ok and not diff.changed and w.sup.calls == []
+
 # -- plan and apply ----------------------------------------------------------------------
 
 def test_a_new_daemon_is_written_utf16_created_and_run(w):
@@ -425,7 +605,9 @@ def test_a_new_daemon_is_written_utf16_created_and_run(w):
     assert change.action == "add"
     [done] = w.apply([change])
     assert done.ok, done.lines
-    assert w.sup.calls == [("/create", "\\Moxi\\demo-relay"), ("/run", "\\Moxi\\demo-relay")]
+    assert w.sup.calls == [("/create", "\\Moxi\\demo-relay"),
+                           ("/query", "\\Moxi\\demo-relay", "/xml"),
+                           ("/run", "\\Moxi\\demo-relay")]
     raw = change.paths[0].read_bytes()
     assert raw[:2] == b"\xff\xfe"
     assert ET.fromstring(raw).find("t:RegistrationInfo/t:Source", N).text == (
@@ -443,7 +625,8 @@ def test_a_new_timer_is_created_and_not_run(w):
     w.module(TIMERS=TIMER)
     [done] = w.apply(w.ready(list(w.plan().values())))
     assert done.ok
-    assert w.sup.calls == [("/create", "\\Moxi\\demo-snap")]
+    assert w.sup.calls == [("/create", "\\Moxi\\demo-snap"),
+                           ("/query", "\\Moxi\\demo-snap", "/xml")]
     [ref] = w.backend.marked("demo")
     assert ref.kind == "timer" and ref.ids == ("\\Moxi\\demo-snap",)
 
@@ -457,7 +640,8 @@ def test_a_changed_daemon_is_ended_recreated_and_run(w):
     [done] = w.apply([change])
     assert done.ok
     task = "\\Moxi\\demo-relay"
-    assert w.sup.calls == [("/end", task), ("/create", task), ("/run", task)]
+    assert w.sup.calls == [("/end", task), ("/create", task), ("/query", task, "/xml"),
+                           ("/run", task)]
     assert w.sup.tasks[task]["running"]
 
 
@@ -468,7 +652,8 @@ def test_a_changed_daemon_with_upgrade_keep_is_recreated_without_end_or_run(w):
                      "'doc': 'new'}}")
     [done] = w.apply(w.plan().values())
     assert done.ok
-    assert w.sup.calls == [("/create", "\\Moxi\\demo-relay")]
+    assert w.sup.calls == [("/create", "\\Moxi\\demo-relay"),
+                           ("/query", "\\Moxi\\demo-relay", "/xml")]
     assert "\\Moxi\\demo-relay rewritten; the new code runs from its next start" in w.lines
 
 
@@ -634,18 +819,19 @@ def test_a_disabled_daemon_is_created_disabled_and_a_flip_takes_effect_now(w, si
     task = "\\Moxi\\demo-extra"
     declare(enabled=False)
     [done] = w.apply(w.plan().values())
-    assert done.ok and w.sup.calls == [("/create", task)]
+    assert done.ok and w.sup.calls == [("/create", task), ("/query", task, "/xml")]
     assert w.sup.tasks[task] == {"enabled": False, "running": False}
     declare(enabled=True)
     [change] = w.plan().values()
     assert change.action == "change" and change.enabled_before is False
     [done] = w.apply([change])
-    assert done.ok and w.sup.calls == [("/end", task), ("/create", task), ("/run", task)]
+    assert done.ok and w.sup.calls == [("/end", task), ("/create", task),
+                                       ("/query", task, "/xml"), ("/run", task)]
     assert w.sup.tasks[task] == {"enabled": True, "running": True}
     declare(enabled=False)
     [done] = w.apply(w.plan().values())
     assert done.ok, done.lines
-    assert w.sup.calls == [("/create", task), ("/end", task)]
+    assert w.sup.calls == [("/create", task), ("/query", task, "/xml"), ("/end", task)]
     assert w.sup.tasks[task] == {"enabled": False, "running": False}
 
 
