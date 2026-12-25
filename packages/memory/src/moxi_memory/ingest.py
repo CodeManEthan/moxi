@@ -41,8 +41,8 @@ under the same session, with another label (its folder changed). So a line two s
 share (a cloud session teleported by hand and its pulled copy hold the same uuids) is one
 row, under the session read first, and keeps its label whichever is read later.
 
-**Files read whole.** Nothing says a Grok, Muse or Antigravity file only grows, so a source
-of a harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads
+**Files read whole.** Nothing says a Grok, Muse, Antigravity or Copilot file only grows,
+so a source of a harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads
 it from its start to its end, with no secret-path call known beforehand, and then, in one
 transaction, leaves the index holding for it exactly what that read gave: the rows, tails
 and secret-path calls the read didn't give go, the rest are written where any column
@@ -55,8 +55,8 @@ memory reads each of these harnesses only through a sessions that offers the int
 out, records nothing for it, and keeps what the index holds of it, a rebuild included.
 
 **Which sources.** The main sessions of each harness in config `harnesses`; subagents only
-with `index.include_subagents` on, their rows under their main session's id. A subagent
-that was a subconscious recall's fork (its agent id is a fork id in memory's recall log)
+with `index.include_subagents` on, their rows under their main session's id and their
+own agent id. A subagent that was a subconscious recall's fork (its agent id is a fork id in memory's recall log)
 is never read, and any rows of it read before its id reached the log are taken out when
 it is next met, since the fork holds a copy of its parent's conversation. The fork's
 answers, the task notices Claude Code hands the main session for it, are left out of the
@@ -75,6 +75,36 @@ starts with a copy of its parent's entries; the records sessions marks carried
 (`is_carried`) give no rows, so a fork's rows are its own turns and the copied part is
 found once, under the parent, and not at all when the parent's file is gone or in a
 folder memory doesn't read.
+
+**Copilot sessions.** Every agent of a Copilot session writes into the session's one
+`events.jsonl`; sessions lists the main agent alone, and its helpers by `subagents`, each
+a source of the same file with its `agent_id`. A helper's source key is
+`<path>#<agent id>` (`source_key`, taken apart by `split_key`), so its rows lie outside the
+main agent's `key_range` and the other way round: each agent's read replaces its own rows
+alone. Every read of the file, the walk's, `read_session`'s and a waiting source's, goes
+through `Ingest.read_copilot`, one read per agent, each giving that agent's lines alone:
+with `index.include_subagents` on, every helper first, to any depth, then the main agent,
+each its own transaction, all storing the file's reuse value taken before the first. A
+helper that couldn't be read, or a listing that names a part it couldn't read (a helper
+whose parent can't be told is never read), leaves the main agent's source with no reuse
+value, so the next walk reads the file again; a child killed between two agents leaves
+the main source's old value, with the same effect. Once every listing was read whole, the
+helpers' sources of the session that no listing names leave the index. With the setting
+off no helper is read, and the rows read before stay. A helper gives no row in the session
+table and no tails, as every subagent.
+
+**Grok helpers.** A Grok helper is a session of its own in Grok's folders, tied to its
+parent in the parent's folder. A run lists every Grok folder once, with no time filter,
+the first time it needs to (`Ingest.grok_parents`), and `classify` files a source whose
+listing names a parent under its topmost parent's id, with its own id as the agent, so the
+walk, a reindex and a read of one session (the parent's, or the helper's own, which with
+the setting off reads nothing) file it alike. Where the listing names no parent but the
+index already files the source under another session (in a rebuild, the generation it
+replaces), the source stays there. Each walk also compares the stored Grok sources with
+that listing (`Ingest.grok_moved`): one filed under another session than its listed
+parent is read again whole with the setting on, or taken out with it off, and its own row
+leaves the session table. One the listing names no parent for, or doesn't hold, stays as
+it is.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
 roots, any Cowork root, sessions' store of pulled cloud copies, then the archive
@@ -186,6 +216,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping
@@ -299,6 +330,18 @@ class Role:
     agent: str | None = None
 
 
+@dataclass
+class Tree:
+    """What one read of a session's subagents met, at every depth: the source key of
+    each subagent a listing named (`named`), whether every listing was read whole
+    (`whole`: each was listed or held none, named no part it couldn't read, and lay
+    within `MAX_DEPTH`), and whether a subagent's read failed (`failed`)."""
+
+    named: set[str] = field(default_factory=set)
+    whole: bool = True
+    failed: bool = False
+
+
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
 #: The sessions interface whose `cloud_sessions()` gives the list of cloud sessions, each
@@ -310,7 +353,10 @@ CLOUD_HARNESS = "claude"
 UNLABELLED = (roots.COWORK,)
 #: The harnesses whose files are read whole (the module's "Files read whole"), each with
 #: the sessions interface from which its reader is right.
-WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15}
+WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15, "copilot": 21}
+#: The file name after which a source key's `#<agent id>` names an agent of that file, by
+#: harness: a Claude Code subagent read from a Cowork `audit.jsonl`, a Copilot helper.
+AGENT_FILES = {"claude": "audit.jsonl", "copilot": "events.jsonl"}
 
 
 def _api():
@@ -363,15 +409,35 @@ def reader_is_right(harness: str) -> bool:
 
 
 def source_key(src) -> str:
-    """A source's name in `sources`: its file, `<database>#<session>` for OpenCode, or
+    """A source's name in `sources`: its file, `<database>#<session>` for OpenCode,
     `<audit log path>#<agent id>` for a Claude Code subagent read from a Cowork
-    `audit.jsonl`."""
+    `audit.jsonl`, or `<events.jsonl path>#<agent id>` for a Copilot helper, whose lines
+    are in its session's file (the main agent's is the path). `split_key` takes one
+    apart."""
     if src.harness == "opencode":
         return f"{src.path}#{src.session_id}"
     if (src.harness == "claude" and src.agent_id is not None
             and os.path.basename(str(src.path)) == "audit.jsonl"):
         return f"{src.path}#{src.agent_id}"
+    if src.harness == "copilot" and src.agent_id is not None:
+        return f"{src.path}#{src.agent_id}"
     return str(src.path)
+
+
+def split_key(harness: str, skey: str) -> tuple[str, str | None]:
+    """The file a source key names, and the agent it names in that file or None: a
+    Claude Code `<path>/audit.jsonl#<agent>` and a Copilot `<path>/events.jsonl#<agent>`
+    (`AGENT_FILES`) give the path and the agent. The key is split at its last `#` only
+    when the part before it ends in a path part of that very name and the part after it
+    is no path, so a `#` in a folder's name changes nothing; `/` and `\\` both end a path
+    part, on any system. Every other key, an OpenCode `<database>#<session>` among them,
+    is its own path with no agent."""
+    name = AGENT_FILES.get(harness)
+    head, sep, agent = skey.rpartition("#")
+    if (name is None or not sep or not agent or "/" in agent or "\\" in agent
+            or re.split(r"[\\/]", head)[-1] != name):
+        return skey, None
+    return head, agent
 
 
 def _reuse(entry) -> str | None:
@@ -508,6 +574,12 @@ class Ingest:
         self._cloud_names: dict[str, str] | None = None
         #: When the recall log was last read for `_forks`, or None before the first read.
         self._forks_at: float | None = None
+        #: Each Grok source of each folder that listed, by source key, to its parent's
+        #: session id or None (`grok_parents`), read at the first need; each listed
+        #: session's id to its parent's; and each listed source by its key.
+        self._grok: dict[str, str | None] | None = None
+        self._grok_ids: dict[str, str | None] = {}
+        self._grok_sources: dict[str, Any] = {}
 
     # -- the launcher ------------------------------------------------------------------
 
@@ -704,7 +776,116 @@ class Ingest:
             return Role(own)
         if src.harness == "opencode" and src.agent_id is not None:
             return Role(self.main_of("opencode", header.parent) or own, src.agent_id)
+        if src.harness == "grok":
+            return self.grok_role(src, own)
         return Role(own, src.agent_id)
+
+    # -- Grok helpers ------------------------------------------------------------------
+
+    def grok_parents(self) -> dict[str, str | None]:
+        """Each Grok source of each folder, by `source_key`, to its parent's session id or
+        None, from sessions' listing of every folder with no time filter and no heads,
+        read once in a run, the first time it is needed. A folder that doesn't list, or a
+        listing that fails, holds no entry here."""
+        if self._grok is None:
+            self._grok = {}
+            try:
+                listings = _api().corpus("grok", heads=False)
+            except Exception:  # noqa: BLE001 - a listing that fails names no parent
+                listings = ()
+            for listing in listings:
+                if not listing.ok:
+                    continue
+                for entry in listing:
+                    src, parent = entry.source, _text(getattr(entry, "parent_id", None))
+                    skey = source_key(src)
+                    self._grok[skey] = parent
+                    self._grok_sources[skey] = src
+                    if _text(src.session_id) is not None:
+                        self._grok_ids[src.session_id] = parent
+        return self._grok
+
+    def grok_main(self, skey: str) -> str | None:
+        """The session a Grok source is a helper of, by `grok_parents`: its parent's id,
+        climbing past parents that are helpers themselves, at most `MAX_DEPTH`; None when
+        the listing names no parent."""
+        current = self.grok_parents().get(skey)
+        passed = set()
+        for _ in range(MAX_DEPTH):
+            above = self._grok_ids.get(current) if current is not None else None
+            if above is None or above in passed or above == current:
+                break
+            passed.add(current)
+            current = above
+        return current
+
+    def grok_role(self, src, own: str) -> Role:
+        """Whose rows a Grok source gives, asked by `classify` alone: a source whose
+        listing names a parent is its topmost parent's helper (`grok_main`), under its own
+        id as the agent. Where the listing names none (the parent's folder is gone or
+        can't be read) but the index already files the source under another session than
+        its own id (its `sources` row; in a rebuild, the generation it replaces), it stays
+        that session's helper. Any other source, one the index holds nowhere or under its
+        own id, is a session of its own."""
+        skey = source_key(src)
+        main = self.grok_main(skey)
+        if main is not None and main != own:
+            return Role(main, own)
+        stored = self._filed_under(src.harness, skey)
+        if stored is not None and stored != own:
+            return Role(stored, own)
+        return Role(own)
+
+    def _filed_under(self, harness: str, skey: str) -> str | None:
+        """The session the index files a source under: its `sources` row's, in a rebuild
+        the generation it replaces; None when it holds none."""
+        db = self.prior if self.rebuilding else self.conn
+        if db is None:
+            return None
+        row = db.execute("SELECT session_id FROM sources WHERE harness = ? AND source = ?",
+                         (harness, skey)).fetchone()
+        return None if row is None else _text(row[0])
+
+    def grok_moved(self, run: dict[str, Seen]) -> list:
+        """Put right each Grok source the index files under another session than the one
+        its listing's parent names (`grok_main`), once its folder has been listed in this
+        walk: with `index.include_subagents` on it is read again whole (the items
+        returned, as the walk reads them, whatever their time and reuse value), with it
+        off its rows, tails, secret-path calls and `sources` row are taken out; either way
+        the helper's own row leaves the session table. A source the listing names no
+        parent for, one it doesn't hold, and one whose folder didn't list stay as they
+        are."""
+        from moxi import store
+
+        stored = self.conn.execute("SELECT source, session_id FROM sources "
+                                   "WHERE harness = 'grok'").fetchall()
+        if not stored:
+            return []
+        out = []
+        for skey, session in stored:
+            main = self.grok_main(skey)
+            src = self._grok_sources.get(skey)
+            if main is None or src is None or session == main:
+                continue
+            seen = run.get(_longest(list(run), skey) or "")
+            if seen is None or not seen.listed or seen.offline is not None:
+                continue
+            own = _text(src.session_id)
+            if own is None or own == main:
+                continue
+            if self.subagents:
+                out.append((src, None, Role(main, own), seen))
+            else:
+                with store.transaction(self.conn):
+                    for table_name in ("rows", "tails"):
+                        _put_exactly(self.conn, table_name, "grok", skey, [])
+                    self.conn.execute("DELETE FROM secret_calls WHERE harness = 'grok' "
+                                      "AND source = ?", (skey,))
+                    self.conn.execute("DELETE FROM sources WHERE harness = 'grok' "
+                                      "AND source = ?", (skey,))
+                self.passed.add(("grok", skey))
+            table.remove(self.sc, "grok", own)
+        return out
 
     # -- reading one source ------------------------------------------------------------
 
@@ -791,10 +972,13 @@ class Ingest:
              time.time()))
 
     def read_source(self, item, header, role: Role, *, reuse: str | None = None,
-                    from_start: bool = False, held_in: str = "live") -> None:
+                    reuse_known: bool = False, from_start: bool = False,
+                    held_in: str = "live") -> bool:
         """Read one source since its cursor (from its start when `fresh` or
         `from_start`) and write its rows, tails and cursor, batch by batch. A source of a
-        harness in `WHOLE_READ` is read whole and written at once (`_read_whole`)."""
+        harness in `WHOLE_READ` is read whole and written at once (`_read_whole`), and
+        stores `reuse`, or with `reuse_known` false and none given, its file's reuse value
+        taken just before the read. False when the read failed."""
         from moxi import store
 
         api = _api()
@@ -802,13 +986,13 @@ class Ingest:
         skey = source_key(src)
         if self.recall_fork(src.harness, role.agent):
             self.leave_out_fork(src, skey, role)
-            return
+            return True
         if self.recall_agent(src.harness, role.main):
             self.leave_out_agent(src, skey, role)
-            return
+            return True
         if src.harness in WHOLE_READ:
-            self._read_whole(item, src, skey, header, role, reuse=reuse, held_in=held_in)
-            return
+            return self._read_whole(item, src, skey, header, role, reuse=reuse,
+                                    reuse_known=reuse_known, held_in=held_in)
         stored = self.conn.execute("SELECT cursor FROM sources WHERE harness = ? AND "
                                    "source = ?", (src.harness, skey)).fetchone()
         cursor = None if self.fresh or from_start or stored is None else stored[0]
@@ -821,6 +1005,7 @@ class Ingest:
         label = self.label_for(src.harness, role.main, cwd, held_in=held_in)
         newest = None
         read_any = False
+        ok = True
         self.begun.add((src.harness, role.main))
         while True:
             try:
@@ -830,6 +1015,7 @@ class Ingest:
                 why = getattr(exc, "reason", None) or exc.strerror or str(exc)
                 self._error(str(src.path), why, (src.harness, role.main))
                 self._unread(src, role.main, why)
+                ok = False
                 break
             read_any = True
             # A Pi fork's copy of its parent's entries lands once, under the parent.
@@ -855,12 +1041,13 @@ class Ingest:
             self.report.sources += 1
             if role.agent is None:
                 self.write_table(src.harness, role.main, newest, cwd, held_in=held_in)
+        return ok
 
     def _read_whole(self, item, src, skey: str, header, role: Role, *,
-                    reuse: str | None, held_in: str) -> None:
+                    reuse: str | None, reuse_known: bool = False, held_in: str) -> bool:
         """Read a source from its start to its end, then put the index where the read is
         in one transaction (the module's "Files read whole"). A read that fails writes
-        nothing, and its source waits on its folder."""
+        nothing, its source waits on its folder, and it returns False."""
         from moxi import store
 
         key, session = (src.harness, skey), (src.harness, role.main)
@@ -868,7 +1055,7 @@ class Ingest:
         label = self.label_for(src.harness, role.main, cwd, held_in=held_in)
         self.touched.add(key)
         self.begun.add(session)
-        if reuse is None:
+        if reuse is None and not reuse_known:
             reuse = _reuse_now(src)     # before the read: a later write then shows
         try:
             got, cursor = self._gather(item, skey, role, label)
@@ -876,7 +1063,7 @@ class Ingest:
             why = getattr(exc, "reason", None) or exc.strerror or str(exc)
             self._error(str(src.path), why, session)
             self._unread(src, role.main, why)
-            return
+            return False
         with store.transaction(self.conn):
             self._replace(src.harness, skey, role, got, cursor, reuse, held_in=held_in)
         self.read_whole[key] = role.main
@@ -884,6 +1071,7 @@ class Ingest:
         self.report.sources += 1
         if role.agent is None:
             self.write_table(src.harness, role.main, got.newest, cwd, held_in=held_in)
+        return True
 
     def _gather(self, item, skey: str, role: Role,
                 label: str | None) -> tuple[rows.Converted, str]:
@@ -988,31 +1176,101 @@ class Ingest:
     # -- one session, and the walk -----------------------------------------------------
 
     def read_subagents(self, item, role: Role, depth: int = 0, *,
-                       from_start: bool = False, held_in: str = "live") -> None:
+                       from_start: bool = False, held_in: str = "live", header: Any = None,
+                       reuse: str | None = None, tree: Tree | None = None) -> Tree:
+        """Read each subagent sessions' `subagents` lists under `item`, and below a
+        subagent that isn't Claude Code's (whose session's listing holds every agent) the
+        subagents it lists, to `MAX_DEPTH`; returns what the listings named and how the
+        reads went (`Tree`). Each subagent's read is its own (`read_source`). `header`,
+        when given, stands for each subagent's own: a Copilot helper's lines are in its
+        session's file, which is read once per agent. `reuse`, when given, is the reuse
+        value each subagent's read stores."""
         api = _api()
+        tree = Tree() if tree is None else tree
         if depth >= MAX_DEPTH:
-            return
+            tree.whole = False
+            return tree
         listing = api.subagents(item)
+        if listing.state != "listed" or listing.unreadable_parts:
+            tree.whole = tree.whole and listing.state == "none"
         if listing.state != "listed":
-            return
+            return tree
         for sub in listing:
-            header = self.header_of(sub.source)
-            if header is None:
-                self._error(str(sub.source.path), "its first lines can't be read",
-                            (sub.source.harness, role.main))
-                self._unread(sub.source, role.main, "its first lines can't be read")
-                continue
+            tree.named.add(source_key(sub.source))
+            sub_header = header if header is not None else self.header_of(sub.source)
             agent = _text(sub.agent_id) or _text(sub.source.agent_id) or \
                 _text(sub.source.session_id)
             sub_role = Role(role.main, agent)
-            self.read_source(sub, header, sub_role, from_start=from_start, held_in=held_in)
+            if sub_header is None:
+                self._error(str(sub.source.path), "its first lines can't be read",
+                            (sub.source.harness, role.main))
+                self._unread(sub.source, role.main, "its first lines can't be read")
+                tree.failed = True
+                tree.whole = False      # its own listing is not asked
+                continue
+            if not self.read_source(sub, sub_header, sub_role, reuse=reuse,
+                                    reuse_known=reuse is not None, from_start=from_start,
+                                    held_in=held_in):
+                tree.failed = True
             if sub.source.harness != "claude":
                 self.read_subagents(sub, sub_role, depth + 1, from_start=from_start,
-                                    held_in=held_in)
+                                    held_in=held_in, header=header, reuse=reuse, tree=tree)
+        return tree
+
+    def read_copilot(self, item, header, role: Role, *, reuse: str | None = None,
+                     from_start: bool = False, held_in: str = "live") -> None:
+        """Read one Copilot session's file, every agent's lines on their own, each agent
+        its own read and transaction (the module's "Copilot sessions"): the file's reuse
+        value is taken once, before anything is read (`reuse` when the listing gave it);
+        with `index.include_subagents` on every helper is read first, to any depth
+        (`read_subagents`), each storing that value; then the main agent. Its source
+        stores the value too, unless a helper couldn't be read or a listing named a part
+        it couldn't read: then it stores none, so the next walk reads the file again.
+        Once every listing was read whole and the main agent was read, each helper's
+        source of this session (`<path>#<agent>`) that no listing names leaves the index:
+        its rows, tails, secret-path calls and `sources` row. With the setting off no
+        helper is read and none is taken out."""
+        api = _api()
+        src = item if isinstance(item, api.Source) else item.source
+        if reuse is None:
+            reuse = _reuse_now(src)
+        tree = None
+        stored = reuse
+        if self.subagents:
+            tree = self.read_subagents(item, role, from_start=from_start, held_in=held_in,
+                                       header=header, reuse=reuse)
+            if tree.failed or not tree.whole:
+                stored = None
+        ok = self.read_source(item, header, role, reuse=stored, reuse_known=True,
+                              from_start=from_start, held_in=held_in)
+        if ok and tree is not None and tree.whole:
+            self._take_out_helpers(src, role, tree.named)
+
+    def _take_out_helpers(self, src, role: Role, named: set[str]) -> None:
+        """Take out of the index each helper's source of `src`'s file that session
+        `role.main` holds and `named` doesn't: its rows, tails, secret-path calls and
+        `sources` row, each source in a transaction of its own."""
+        from moxi import store
+
+        path = str(src.path)
+        held = [skey for (skey,) in self.conn.execute(
+            "SELECT source FROM sources WHERE harness = ? AND session_id = ?",
+            (src.harness, role.main))
+            if skey not in named and split_key(src.harness, skey)[0] == path
+            and split_key(src.harness, skey)[1] is not None]
+        for skey in held:
+            with store.transaction(self.conn):
+                for table_name in ("rows", "tails"):
+                    _put_exactly(self.conn, table_name, src.harness, skey, [])
+                self.conn.execute("DELETE FROM secret_calls WHERE harness = ? AND source = ?",
+                                  (src.harness, skey))
+                self.conn.execute("DELETE FROM sources WHERE harness = ? AND source = ?",
+                                  (src.harness, skey))
 
     def read_session(self, harness: str, session_id: str) -> None:
         """Read one session's sources since their cursors, and its subagents' when
-        `index.include_subagents` is on."""
+        `index.include_subagents` is on (a Copilot session's file as `read_copilot`
+        reads it)."""
         if harness not in self.harnesses:
             return
         found = _api().find(harness, session_id)
@@ -1021,6 +1279,7 @@ class Ingest:
             if hit.compressed:
                 self.note_compressed(hit.source)
                 continue
+            reuse = _reuse_now(hit.source) if harness == "copilot" else None
             header = self.header_of(hit.source)
             if header is None:
                 self.report.unreadable += 1
@@ -1028,6 +1287,9 @@ class Ingest:
                 continue
             role = self.classify(hit.source, header)
             if role is None or (role.agent is not None and not self.subagents):
+                continue
+            if harness == "copilot":
+                self.read_copilot(hit.source, header, role, reuse=reuse, held_in=held_in)
                 continue
             self.read_source(hit.source, header, role, held_in=held_in)
             if self.subagents and role.agent is None:
@@ -1158,6 +1420,8 @@ class Ingest:
             index.meta_set(self.conn, f"listed.{harness}",
                            sum(1 for _, _, role, _ in found
                                if role.agent is None or self.subagents) + compressed)
+        if harness == "grok":
+            found += self.grok_moved(run)
         found.sort(key=lambda item: item[2].agent is not None)   # mains, then subagents
         for item, header, role, seen in found:
             self._reading = seen
@@ -1172,6 +1436,9 @@ class Ingest:
                     (harness, source_key(item.source))).fetchone()
                 if stored is not None and stored[0] == reuse:
                     continue
+            if harness == "copilot":
+                self.read_copilot(item, header, role, reuse=reuse, held_in=seen.held_in)
+                continue
             self.read_source(item, header, role, reuse=reuse, held_in=seen.held_in)
             if (isinstance(item, _api().Source) and self.subagents and role.agent is None
                     and harness == "claude"):
@@ -1387,6 +1654,10 @@ class Ingest:
                 if role is None or (role.agent is not None and not self.subagents):
                     self.passed.add((harness, source_key(hit.source)))
                     continue
+                if harness == "copilot":
+                    self.read_copilot(hit.source, header, role, from_start=True,
+                                      held_in=seen.held_in)
+                    continue
                 self.read_source(hit.source, header, role, from_start=True,
                                  held_in=seen.held_in)
                 if self.subagents and role.agent is None:
@@ -1418,10 +1689,10 @@ class Ingest:
             if w.harness in self.held_back:
                 continue
             if (w.harness not in self.harnesses or self._clean(key) or key in self.passed
-                    or (not self.subagents and _claude_subagent(w.harness, w.source))):
+                    or (not self.subagents and _is_subagent_key(w.harness, w.source))):
                 cleared.append(key)
             elif ((w.harness, w.root_dir, w.lookup) in self.asked_waiting
-                  and key not in self.touched and _gone(w.source)):
+                  and key not in self.touched and _gone(w.harness, w.source)):
                 cleared.append(key)
         if add or cleared:
             state.write_waiting(self.sc, add, cleared)
@@ -1482,8 +1753,8 @@ class Ingest:
         """The sources a rebuild leaves waiting on a folder: each it tried and couldn't
         read to its end, and each source of the generation it replaces that lies in a
         folder that didn't answer and that it didn't read. A compressed rollout, a
-        session it read cleanly from another folder, and a Claude Code subagent's file
-        with `index.include_subagents` off never wait."""
+        session it read cleanly from another folder, and a Claude Code subagent's file or a
+        Copilot helper with `index.include_subagents` off never wait."""
         now = time.time()
         out: dict[tuple[str, str], state.Waiting] = {}
         for (harness, skey), (session, lookup, why) in self.unread.items():
@@ -1505,7 +1776,7 @@ class Ingest:
                 key = (harness, skey)
                 if (reuse == compressed or key in out or self._clean(key)
                         or (harness, session) in done
-                        or (not self.subagents and _claude_subagent(harness, skey))):
+                        or (not self.subagents and _is_subagent_key(harness, skey))):
                     continue
                 root_dir = _longest(down, skey)
                 if root_dir is not None:
@@ -1744,45 +2015,40 @@ def _longest(paths, skey: str) -> str | None:
 
 def _is_audit_subagent_key(harness: str, skey: str) -> bool:
     """Whether `skey` names an audit-borne Claude Code subagent (`<path>/audit.jsonl#<agent>`)."""
-    if harness != "claude" or "#" not in skey:
-        return False
-    return os.path.basename(skey.rpartition("#")[0]) == "audit.jsonl"
+    return harness == "claude" and split_key(harness, skey)[1] is not None
 
 
-def _key_path(skey: str) -> str:
-    """The filesystem path of `skey`, stripping `#<agent>` from an audit-borne subagent key."""
-    if "#" in skey:
-        head = skey.rpartition("#")[0]
-        if os.path.basename(head) == "audit.jsonl":
-            return head
-    return skey
+def _key_path(harness: str, skey: str) -> str:
+    """The filesystem path of `skey`: the file before an agent's `#<agent>` (`split_key`)."""
+    return split_key(harness, skey)[0]
 
 
 def _lookup(harness: str, root_dir: str, skey: str) -> str | None:
     """The id sessions' `find` takes for the source `skey` names in `root_dir`: an
-    OpenCode session's own id, else the session sessions' `session_of` names."""
+    OpenCode session's own id, else the session sessions' `session_of` names for its
+    file (a Copilot helper's is its session's)."""
     if harness == "opencode":
         return skey.rpartition("#")[2] or None
-    return _session_of(harness, root_dir, _key_path(skey))
+    return _session_of(harness, root_dir, skey)
 
 
-def _claude_subagent(harness: str, skey: str) -> bool:
-    """Whether `skey` names a Claude Code subagent (a `/subagents/` file or an
-    audit-borne `<path>/audit.jsonl#<agent id>`)."""
-    return harness == "claude" and (
-        f"{os.sep}subagents{os.sep}" in skey
-        or _is_audit_subagent_key(harness, skey)
-    )
+def _is_subagent_key(harness: str, skey: str) -> bool:
+    """Whether `skey` names a subagent read from a file of its own kind: a Claude Code
+    subagent (a `/subagents/` file or an audit-borne `<path>/audit.jsonl#<agent id>`) or
+    a Copilot helper (`<path>/events.jsonl#<agent id>`)."""
+    if harness == "claude" and f"{os.sep}subagents{os.sep}" in skey:
+        return True
+    return harness in ("claude", "copilot") and split_key(harness, skey)[1] is not None
 
 
-def _gone(skey: str) -> bool:
-    """Whether the file a source key names no longer exists. An audit-borne subagent key
-    checks its `audit.jsonl` path; a key that isn't a file (an OpenCode
-    `<database>#<session>`) is gone too, which its caller asks only once `find` has
-    answered without it. A path that can't be checked (a folder above it unreadable)
-    isn't gone."""
+def _gone(harness: str, skey: str) -> bool:
+    """Whether the file a source key names no longer exists. An agent's key checks the
+    file it names (`split_key`), so a Copilot helper isn't gone while its session's file
+    is there; a key that isn't a file (an OpenCode `<database>#<session>`) is gone too,
+    which its caller asks only once `find` has answered without it. A path that can't be
+    checked (a folder above it unreadable) isn't gone."""
     try:
-        os.lstat(_key_path(skey))
+        os.lstat(_key_path(harness, skey))
     except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
@@ -1816,7 +2082,9 @@ def _named_source(key: str) -> str | None:
 def key_range(harness: str, skey: str) -> tuple[str, str]:
     """The bounds, the first in and the second out, between which lie the keys of every
     row and tail that names a line of the source `skey`: those that start with
-    `<harness>|<source>@`."""
+    `<harness>|<source>@`. The range ends at `@`, so a Copilot helper's keys
+    (`<path>#<agent>@...`, `#` sorting before `@`) lie outside its session's main agent's
+    range, and the main agent's outside each helper's."""
     start = f"{harness}|{skey}"
     return f"{start}@", f"{start}{chr(ord('@') + 1)}"
 
@@ -1879,8 +2147,8 @@ def _top_now(path: str) -> tuple[str, str | None]:
 
 def _session_of(harness: str, root: str, path: str) -> str | None:
     """The session a failed path under `root` belongs to, delegated to sessions'
-    `session_of` (taking the path before `#` for an audit-borne subagent key)."""
-    return _api().session_of(harness, root, _key_path(path))
+    `session_of` (taking the file an agent's key names, `split_key`)."""
+    return _api().session_of(harness, root, _key_path(harness, path))
 
 
 # -- the modes -------------------------------------------------------------------------
@@ -2129,4 +2397,5 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = ["MAX_BYTES", "RECORD", "REPLACED_KEY", "TRIGGERS", "WAITING", "WHOLE_READ", "Report",
            "Role", "Ingest", "Writerless", "key_range", "reader_is_right", "source_key",
+           "split_key",
            "imported", "not_read", "writerless", "rebuild", "run", "main"]
