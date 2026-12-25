@@ -308,7 +308,7 @@ def _list(args, out, prog: str) -> int:
             "sessions": [{"harness": row.harness, "session_id": row.session_id,
                           "time": row.newest, "at": searching.stamp(row.newest),
                           "agent": row.identity} for row in found.rows],
-            "total": found.total, "total_at_least": found.total_at_least,
+            "total": found.total, "is_total_capped": found.is_total_capped,
             "notes": [found.note] if found.note else [],
         }), file=out)
         return codes.OK

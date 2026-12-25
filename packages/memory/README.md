@@ -186,7 +186,7 @@ the newest 2 of 43 (--limit for more)
 - The last line counts the sessions up to 1000, or up to one past `--limit` when that is
   more: `the newest 20 of 1000 or more`.
 - `--json` prints one object: `agent`, `project`, `sessions` (each `harness`, `session_id`,
-  `time`, `at` and `agent`), `total`, `total_at_least` (true when the count stopped at its
+  `time`, `at` and `agent`), `total`, `is_total_capped` (true when the count stopped at its
   cap) and `notes`. A list that can't be given prints `error` and `message`.
 
 It reads memory's session table alone, never a transcript or the index, so it answers

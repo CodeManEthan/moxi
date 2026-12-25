@@ -121,7 +121,7 @@ def test_the_callers_own_sessions_from_any_project_and_harness_without_the_live_
     got = listing.read(cwd=shop)
     assert ids(got) == ["far", "older"]
     assert (got.agent, got.project, got.note) == ("planner@shop", None, "")
-    assert (got.total, got.total_at_least) == (2, False)
+    assert (got.total, got.is_total_capped) == (2, False)
     assert fake.asked == ["caller_identity", "planner@shop"]
 
 
@@ -254,12 +254,12 @@ def test_the_count_stops_at_its_cap(conn, monkeypatch):
     for n in range(8):
         listed(conn, "claude", f"s{n}", identity="planner", newest=float(n))
     got = listing.read(agent="planner", limit=2)
-    assert (got.total, got.total_at_least) == (5, True)
+    assert (got.total, got.is_total_capped) == (5, True)
     assert listing.lines(got)[-1] == "the newest 2 of 5 or more (--limit for more)"
     got = listing.read(agent="planner", limit=7)
-    assert (got.total, got.total_at_least) == (8, True)
+    assert (got.total, got.is_total_capped) == (8, True)
     got = listing.read(agent="planner", limit=8)
-    assert (len(got.rows), got.total, got.total_at_least) == (8, 8, False)
+    assert (len(got.rows), got.total, got.is_total_capped) == (8, 8, False)
 
 
 # -- the store ---------------------------------------------------------------------------
@@ -417,12 +417,12 @@ def test_the_commands_json(capsys, comms, conn, shop, monkeypatch):
     code, out, _ = command(capsys, "--agent", "planner", "--json")
     assert code == 0 and json.loads(out) == {
         "agent": "planner", "project": None, "sessions": [row], "total": 1,
-        "total_at_least": False, "notes": []}
+        "is_total_capped": False, "notes": []}
     comms(FakeComms(None))
     code, out, _ = command(capsys, "--json")
     assert code == 0 and json.loads(out) == {
         "agent": None, "project": "shop", "sessions": [row], "total": 1,
-        "total_at_least": False,
+        "is_total_capped": False,
         "notes": [NO_NAME]}
 
 
@@ -475,7 +475,7 @@ def test_the_table_reads_of_a_long_history_in_time(history, asked, timed_reading
     got = listing.read(**asked)
     took = (time.perf_counter() - began) * 1000
     timed_reading(took, READS_MS, "ms")
-    assert (len(got.rows), got.total, got.total_at_least) == (20, listing.COUNT_CAP, True)
+    assert (len(got.rows), got.total, got.is_total_capped) == (20, listing.COUNT_CAP, True)
     assert took < READS_MS * timed_slack(), took
 
 

@@ -98,7 +98,7 @@ class Listing(NamedTuple):
     project: str | None
     rows: tuple[table.Listed, ...]
     total: int
-    total_at_least: bool = False
+    is_total_capped: bool = False
     note: str = ""
 
 
@@ -276,7 +276,7 @@ def lines(listing: Listing,
     out += ["  ".join(text.ljust(width) for text, width in zip(cell, widths)).rstrip()
             for cell in cells]
     if listing.total > len(listing.rows):
-        of = f"{listing.total} or more" if listing.total_at_least else str(listing.total)
+        of = f"{listing.total} or more" if listing.is_total_capped else str(listing.total)
         out.append(f"the newest {len(listing.rows)} of {of} (--limit for more)")
     return out
 
