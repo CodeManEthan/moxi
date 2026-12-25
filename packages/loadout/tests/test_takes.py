@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 from moxi import harnesses
 
-from moxi_loadout import harness, takes
+from moxi_loadout import convert, entries, harness, takes
 
 
 def test_every_row_is_a_harness_the_core_knows():
@@ -48,3 +51,50 @@ def test_a_harness_without_a_row_has_no_files():
     assert harness.settings_file("sample") is None
     with pytest.raises(KeyError):
         harness.home("sample")
+
+
+def test_every_form_has_what_makes_it():
+    made = {row.agent.form for row in takes.ROWS.values()} - {None, "as-is"}
+    assert made == set(convert.CONVERTERS)
+    written = {row.kind(kind).form for row in takes.ROWS.values()
+               for kind in ("hook", "permissions", "mcp")} - {None}
+    assert written == set(entries.WRITERS)
+
+
+def test_a_kind_a_harness_does_not_take_says_so():
+    for row in takes.ROWS.values():
+        for kind in ("agent", "hook", "permissions", "mcp"):
+            assert row.kind(kind).form is not None or row.kind(kind).note, (row.name, kind)
+        if not all(row.kind(kind).confirmed for kind in ("hook", "permissions", "mcp")):
+            assert row.unconfirmed, row.name
+
+
+#: Where a harness's name stands in a tuple, list, set or dict outside the table, by file
+#: and name, and why: each is one harness's own mechanism, not what a harness takes.
+NAMED_OUTSIDE = {
+    ("install.py", "opencode"): "the row that says OpenCode's rules are out of order",
+    ("view.py", "codex"): "the note of Codex's own switch for agents, in its config.toml",
+}
+
+
+def test_no_other_list_names_a_harness():
+    """A list of harnesses written out anywhere else would miss the next row."""
+    known = set(harnesses.built_in())
+    found = set()
+    for path in sorted(Path(takes.__file__).parent.glob("*.py")):
+        if path.name == "takes.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # `__all__` names functions, and a converter may go by its harness's name.
+        tree.body = [node for node in tree.body if not (
+            isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "__all__")]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Tuple | ast.List | ast.Set):
+                parts = node.elts
+            elif isinstance(node, ast.Dict):
+                parts = [*node.keys, *node.values]
+            else:
+                continue
+            found |= {(path.name, part.value) for part in parts
+                      if isinstance(part, ast.Constant) and part.value in known}
+    assert found == set(NAMED_OUTSIDE)

@@ -480,7 +480,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                 return _carry(plan, want, "bad-source", f"{source} {_why(exc)}", ERROR,
                               filename=filename, root=root, machine=machine)
             source = _generated(plan, want, root, name, source, text)
-    elif kind == "agent" and harness in convert.SUFFIX:
+    elif kind == "agent" and convert.converter(harness) is not None:
         source, filename = _generate(plan, want, root, name, source, fields, body)
         held = False
     if root is None:
@@ -652,7 +652,7 @@ def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     Returns its path and the placed file name."""
     harness = want.harness
     extra = plan.manifest.item("agent", name).get(harness)
-    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
+    text, lost = convert.converter(harness)(name, fields, body, extra)
     path = _generated(plan, want, root, name, source, text)
     if lost:
         want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
@@ -669,7 +669,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
     if root is not None:
         digest = hashlib.sha256(os.fspath(root).encode("utf-8", "surrogatepass"))
         generated_dir = generated_dir / f"project-{digest.hexdigest()[:16]}"
-    path = generated_dir / (name + convert.SUFFIX[harness])
+    path = generated_dir / (name + convert.suffix(harness))
     data = convert.with_header(os.fspath(source), text)
     try:
         now = path.read_bytes()
@@ -685,7 +685,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
 def _filename(kind: str, name: str, harness: str) -> str:
     if kind == "skill":
         return name
-    return name + convert.SUFFIX.get(harness, convert.SOURCE_SUFFIX)
+    return name + convert.suffix(harness)
 
 
 def _carry(plan: Plan, want: Want, state: str, reason: str, code: int, *,
