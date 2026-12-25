@@ -404,11 +404,13 @@ def test_the_index_is_a_declared_rebuildable_store_and_the_session_table_is_kept
 
 # -- the additions -----------------------------------------------------------------------------
 
-def test_the_additions_let_the_two_commands_run_in_claude_and_opencode():
+def test_the_additions_let_the_three_commands_run_in_claude_and_opencode():
     got = additions.additions(object())
     assert got == {"tool_permissions": {
-        "claude": ("Bash(moxi memory search:*)", "Bash(moxi sessions read:*)"),
-        "opencode": ("bash moxi memory search*", "bash moxi sessions read*")}}
+        "claude": ("Bash(moxi memory search:*)", "Bash(moxi memory list:*)",
+                   "Bash(moxi sessions read:*)"),
+        "opencode": ("bash moxi memory search*", "bash moxi memory list*",
+                     "bash moxi sessions read*")}}
 
 
 def test_turns_puts_the_additions_into_a_launch(monkeypatch):
@@ -416,6 +418,7 @@ def test_turns_puts_the_additions_into_a_launch(monkeypatch):
 
     adds = turns.launch_additions("claude", cwd="/", env={})
     assert "--allowedTools=Bash(moxi memory search:*)" in adds.argv
+    assert "--allowedTools=Bash(moxi memory list:*)" in adds.argv
     assert "--allowedTools=Bash(moxi sessions read:*)" in adds.argv
     codex = turns.launch_additions("codex", cwd="/", env={})
     assert not any("moxi memory" in a for a in codex.argv)

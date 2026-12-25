@@ -30,7 +30,7 @@ FAILING = "failing"
 #: How a `NONE` link's reason says the module is installed without the interface.
 NO_INTERFACE = "doesn't offer interface"
 
-#: The comms interface memory speaks: `caller_identity`.
+#: The comms interface memory speaks: `caller_identity` and `session_of`.
 COMMS = "comms"
 COMMS_INTERFACE = 2
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.

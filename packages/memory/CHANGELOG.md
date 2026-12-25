@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi memory list` lists your own past sessions, newest first: every session run under
+  your comms name, from any project and harness, without the one you are in. `--agent NAME`
+  lists another agent's, `--project LABEL` a project's with the agent that ran each,
+  `--limit N` changes the 20 shown, and `--json` prints one object. With no name it lists
+  the folder's project and says so. It reads the session table alone, never a transcript
+  or the index, so it answers within a second on a history of 200,000 sessions. A launch
+  through turns lets it run without an approval prompt, and the `chat-recall` child may
+  run it.
 - A pulled cloud copy's row in the session table takes its identity from the entry of
   sessions' list of cloud sessions with its store id (sessions' interface 18, read once in
   a child's run that reads `claude`): the identifier the chat whose `startup` gave the id

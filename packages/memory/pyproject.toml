@@ -88,7 +88,8 @@ memory = "moxi_memory.listeners"
 [project.entry-points."moxi.turns.guards"]
 memory = "moxi_memory.guards"
 
-# The two commands the start line names run without an approval prompt in a launch.
+# `moxi memory search`, `moxi memory list` and `moxi sessions read` run without an approval
+# prompt in a launch.
 [project.entry-points."moxi.turns.additions"]
 memory = "moxi_memory.additions:additions"
 
