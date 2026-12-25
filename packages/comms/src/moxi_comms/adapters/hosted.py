@@ -869,7 +869,6 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
                                  steered=True, policy=self._policy_directors())
-            self.marks[str(high)] = self.claims.hold_mark()
             receipt = self._hand_in(text, high, ids, steer=True,
                                     senders=digest_senders(batch),
                                     report=invocation_of(batch[0]) if batch else None,
@@ -892,8 +891,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                 report_kind=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
-        outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
-        not come may be in a turn already, so it is waited on, never handed again.
+        outcome when no turn will name it. A hand-in whose answer did not come may be in
+        a turn already, so it is waited on, never handed again.
         `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
                              senders=digest_senders(self.digest_batch(high)),

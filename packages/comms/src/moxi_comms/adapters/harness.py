@@ -5,19 +5,19 @@ model at a turn boundary, and reports each turn's end to the daemon, which keeps
 books: the rows, the digests and the cursor. Most of that is the same in
 every adapter: the daemon binding and its liveness, the queue and the replay hold, the
 one flush path, supervision and the daemon notifications. That is this class. What is a
-harness's own -- how a digest gets into its session, which outcomes put a batch back,
-and how the harness says a turn finished -- is the port, a subclass that fills in the
-hooks below. `adapters/codex` and `adapters/opencode_hosted` are the ports today.
+harness's own -- how a digest gets into its session, and how the harness says a turn
+finished -- is the port, a subclass that fills in the hooks below. `adapters/codex` and
+`adapters/opencode_hosted` are the ports today.
 
 The class runs in exactly the order the adapters ran before it existed, and each place
 where they differed is a flag or a hook here, so moving onto it changed no behavior.
 
 **When a batch goes back.** The flush path puts a batch back on the queue only when the
-port's `deliver` returns `REQUEUE`, and a port returns it only for an outcome after which
-an immediate retry cannot put the same digest into a live turn it already reached. Any
-other value is a receipt, and a receipt is a delivery: the digest is recorded and the
-receipt is handed to `on_delivered`. The base tests `receipt is REQUEUE` and never the
-receipt's truth, so a receipt of None is a delivery. Whether that digest is ever acked
+daemon refused to open its digest or didn't answer (`_open_batch`), before the port sees
+it. Once `deliver` is called the batch never goes back, since its text may be in a turn.
+What `deliver` returns is a receipt, None too, and a receipt is a delivery: the digest is
+recorded and the receipt is handed to `on_delivered`. A `deliver` that raises drops the
+batch, which replays at the next registration. Whether a delivered digest is ever acked
 is the port's call, on its harness's own evidence that the turn completed.
 
 **The books.** Before it renders a batch, the flush opens a digest with the daemon
@@ -61,11 +61,8 @@ from .claude_shim import (ACTIVITY_METHODS, OFFLINE_MESSAGE, first_hand,
                           invocation_of, render_digest, report_kind_of,
                           survive_supervisor_error, takes_report_kind)
 
-#: The one value of `deliver` that puts a batch back on the queue.
-REQUEUE = object()
-
-#: How long a port that doesn't answer `retry_delay` waits after a `REQUEUE`, and how long
-#: `reopen` waits after a refused or unanswered try.
+#: How long a port that doesn't answer `retry_delay` waits after a refused or unanswered
+#: open of a batch's digest, and how long `reopen` waits after such a try.
 FLUSH_RETRY = 1.0
 
 
@@ -127,9 +124,6 @@ class HarnessAdapter:
     KIND: str = ""
     #: What the port keys by the qualified name, for the bind error.
     STATE_NOUN: str = "state file"
-    #: One delivery in flight per identity: mail that arrives during one queues, and the
-    #: next flush coalesces it.
-    ONE_AT_A_TIME: bool = False
     #: Say nothing when the daemon connection closes because `stop()` closed it.
     QUIET_OFFLINE_ON_STOP: bool = False
     #: The port reports each digest's turn end itself (`report_turn_end` with the ids it
@@ -180,8 +174,7 @@ class HarnessAdapter:
         #: (`digest_ids`), while `deliver` runs.
         self._digests: dict[str, tuple] = {}
         #: The payloads of the same digest, by its high id, while `deliver` runs
-        #: (`digest_batch`): a port that may have to put a digest back in the queue
-        #: later (OpenCode's follow of a window /new) keeps them.
+        #: (`digest_batch`).
         self._batches: dict[str, list] = {}
         #: The `turn_ended` reports of this binding the daemon refused or didn't answer,
         #: each with its own marks, the last refused last: `reopen` sends them again.
@@ -201,11 +194,7 @@ class HarnessAdapter:
         self._stop = threading.Event()
         #: The exception type the supervisor last reported, so it says each once.
         self._supervisor_error: str | None = None
-        self._running = False              # the ONE_AT_A_TIME mark
         self._threads: list = []
-        #: The hold each injection was made under, by the high message id it carried: a
-        #: batch put back after the name was released is dropped, not requeued.
-        self.marks: dict = {}
         #: Reply enforcement, as the Claude shim keeps it: the ledger of owed replies,
         #: opened when `deliver` returns a receipt (the model has the digest); this
         #: adapter's own reminders in the running turn (0 or 1); whether a reminder
@@ -355,9 +344,8 @@ class HarnessAdapter:
             raise DroppedAfterAnswer(
                 "comms offline: the daemon closed the connection after answering "
                 "register")
-        self.log.info("registered as %s (tier %s, adapter %s%s)",
-                      self.identity, self.tier, self.KIND,
-                      self.registered_detail())
+        self.log.info("registered as %s (tier %s, adapter %s)",
+                      self.identity, self.tier, self.KIND)
         with self._lock:
             owed, self._owed_ready = self._owed_ready, None
         if owed:
@@ -377,7 +365,6 @@ class HarnessAdapter:
             daemon = self._daemon
         if daemon is not None:
             daemon.close()                 # closing this IS the deregistration
-        self.stop_after_unbind()
 
     # ------------------------------------------------------------------ daemon side
     def _on_push(self, method: str, params: dict) -> None:
@@ -426,11 +413,11 @@ class HarnessAdapter:
         self.status_sink(OFFLINE_MESSAGE)
 
     def _supervise(self) -> None:
-        """Reconnect to the daemon forever, then give the port its turn.
+        """Reconnect to the daemon forever.
 
-        Any exception the daemon arm below does not name, and anything the port's turn
-        raises, is logged with its traceback, said once per exception type, and the loop
-        carries on at its next backoff: no exception ends the thread."""
+        Any exception the daemon arm below does not name is logged with its traceback,
+        said once per exception type, and the loop carries on at its next backoff: no
+        exception ends the thread."""
         delays = self._backoff or backoff_delays()
         while not self._stop.is_set():
             try:
@@ -463,8 +450,6 @@ class HarnessAdapter:
                         continue
                     finally:
                         self.claims.register_lock.release()
-                if not self.supervise_port():
-                    continue                # the port waited out its own backoff
                 self._stop.wait(0.05)
             except Exception as exc:                          # noqa: BLE001 -- see docstring
                 delays = survive_supervisor_error(self, exc, delays, self.log)
@@ -568,8 +553,6 @@ class HarnessAdapter:
             for mid in (*handled, *unhandled, *failed):
                 self.digest_of.pop(mid, None)
             client, binds = self._daemon, self.in_hand.binds
-        for mid in handled:
-            self.marks.pop(mid, None)
         if identity:
             self._send_report(identity, {"handled": sorted(acked), "unhandled": sorted(back),
                                          "hand_in_failed": hand_in_failed},
@@ -792,21 +775,17 @@ class HarnessAdapter:
         """ONE flush path. Backlog coalesces into one digest; live messages arrive one
         at a time and take the same path. Nothing is delivered while catch-up is still
         arriving, while the adapter is offline (a new binding's client is not installed
-        yet), while the port says it can't take a digest, or, for a port that holds one
-        delivery at a time, while a delivery is running.
+        yet), or while the port says it can't take a digest.
 
         The batch's digest is opened with the daemon first, and only the ids its answer
         keeps are rendered. With the daemon gone the batch is dropped (its rows wait
         again with the binding's end); a refused or unanswered open puts it back.
 
-        An exception out of `deliver` that the port did not turn into `REQUEUE` leaves
-        here: the taken batch is dropped and replays at the next registration. A
-        `REQUEUE` after this adapter stopped holding the name the batch was injected
-        under drops it too: an adapter with no claim injects nothing addressed to one,
-        and the daemon has re-pended those ids for the name's next holder."""
+        An exception out of `deliver` leaves here: the taken batch is dropped and
+        replays at the next registration."""
         with self._lock:
-            if (self.replaying or self.offline or not self.queue or not self.can_inject()
-                    or (self.ONE_AT_A_TIME and self._running)):
+            if (self.replaying or self.offline or not self.queue
+                    or not self.can_inject()):
                 return None
             # A row released from the queue (`held: true`) never goes into a running
             # turn: it waits in the queue, in id order, for the turn's end.
@@ -818,8 +797,6 @@ class HarnessAdapter:
             self.queue = [p for p in self.queue if not takes_held and p.get("held")]
             identity = self.identity
             binds = self.in_hand.binds
-            if self.ONE_AT_A_TIME:
-                self._running = True
         batch, rest = first_hand(batch)
         if rest:
             with self._lock:
@@ -828,16 +805,12 @@ class HarnessAdapter:
             self._wake.set()
         batch = self._open_batch(batch, binds=binds)
         if not batch:
-            if self.ONE_AT_A_TIME:
-                with self._lock:
-                    self._running = False
             return None
         ids = tuple(str(p["message_id"]) for p in batch)
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
                                  policy=self._policy_directors())
-            mark = self.marks[str(high)] = self.claims.hold_mark()
             self._digests[str(high)] = ids
             self._batches[str(high)] = batch
             report = invocation_of(batch[0]) if batch else None
@@ -854,26 +827,6 @@ class HarnessAdapter:
         finally:
             self._digests.pop(str(high), None)
             self._batches.pop(str(high), None)
-            if self.ONE_AT_A_TIME:
-                with self._lock:
-                    self._running = False
-        if receipt is REQUEUE and not self.claims.may_advance(mark):
-            self.marks.pop(str(high), None)
-            self.release_held(ids)
-            self.log.info("a delivery for %s through %s did not complete and the name has "
-                          "been released since; the batch is dropped, not requeued",
-                          identity, high)
-            return None
-        if receipt is REQUEUE:
-            with self._lock:               # nothing was delivered: put it back, in order
-                self.in_hand.release(ids)
-                if binds == self.in_hand.binds:
-                    self.queue = batch + self.queue
-            delay = self.retry_delay()
-            if delay:
-                time.sleep(delay)
-            self._wake.set()
-            return None
         with self._lock:
             self.injected.append(text)
             # A receipt: the model has the digest, so its owed replies open now. The
@@ -966,10 +919,9 @@ class HarnessAdapter:
         return self.in_hand.name_of(high)
 
     def release_held(self, ids) -> None:
-        """A digest's turn ended, completed or not, or its batch was dropped, raised or
-        put back: exactly its ids stop being held, so the daemon may hand any of them
-        again, and the launch no longer has them in hand (a copy of one goes in as new
-        mail)."""
+        """A digest's turn ended, completed or not, or its batch was dropped or raised:
+        exactly its ids stop being held, so the daemon may hand any of them again, and
+        the launch no longer has them in hand (a copy of one goes in as new mail)."""
         with self._lock:
             self.held_ids.difference_update(str(mid) for mid in ids)
             self.in_hand.release(ids)
@@ -995,7 +947,7 @@ class HarnessAdapter:
 
     def deliver(self, text: str, high: int, identity, count: int, *, report=None,
                 report_kind=None):
-        """Put the digest in front of the model. `REQUEUE`, or a receipt.
+        """Put the digest in front of the model and return a receipt.
 
         `report` is the invocation id when the digest is one granted send, and
         `report_kind` that send's kind: `finding` when more may follow, `report` for the
@@ -1012,26 +964,16 @@ class HarnessAdapter:
         """After the base recorded a delivered digest."""
 
     def retry_delay(self) -> float:
-        """Seconds to wait after a `REQUEUE` before the next try. Read at call time.
+        """Seconds to wait before the next try after the daemon refused or didn't answer
+        a digest's open or a turn's end. Read at call time.
 
         Every port answers a positive wait outside tests. A set wake runs the next flush
-        at once, so a `REQUEUE` with no wait retries as fast as the port can fail."""
+        at once, so a batch put back with no wait is tried again as fast as the daemon
+        refuses it."""
         return FLUSH_RETRY
-
-    def supervise_port(self) -> bool:
-        """The port's turn in each supervision pass. False when it already waited out
-        its own backoff, so the pass starts again at once."""
-        return True
 
     def stop_before_unbind(self) -> None:
         """Called by `stop()` before the daemon connection closes."""
-
-    def stop_after_unbind(self) -> None:
-        """Called by `stop()` after the daemon connection closes."""
-
-    def registered_detail(self) -> str:
-        """Appended inside the parentheses of the "registered as" log line."""
-        return ""
 
     def session_report(self, *, register: bool) -> dict:
         """The port's evidence for the daemon's cache clock, sent with `register`
@@ -1042,6 +984,6 @@ class HarnessAdapter:
         return {}
 
 
-__all__ = ["ACTIVITY_READY", "ACTIVITY_TURN", "FLUSH_RETRY", "REQUEUE",
-           "SOURCE_CLEAR", "SOURCE_COMPACT", "SOURCE_RESUME", "SOURCE_STARTUP",
-           "HarnessAdapter", "launch_stamp"]
+__all__ = ["ACTIVITY_READY", "ACTIVITY_TURN", "FLUSH_RETRY", "SOURCE_CLEAR",
+           "SOURCE_COMPACT", "SOURCE_RESUME", "SOURCE_STARTUP", "HarnessAdapter",
+           "launch_stamp"]

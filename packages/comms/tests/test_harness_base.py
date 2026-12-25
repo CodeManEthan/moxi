@@ -13,6 +13,7 @@ import pytest
 from moxi_comms.adapters import binding as binding_mod
 from moxi_comms.adapters import harness
 from moxi_comms.adapters.harness import HarnessAdapter
+from moxi_comms.client import DaemonError
 
 IDENTITY = "planner@proj-a"
 
@@ -360,8 +361,6 @@ class BooksDaemon(FakeDaemon):
         self._numbers = itertools.count(200)
 
     def call(self, method, params=None, **kw):
-        from moxi_comms.client import DaemonError
-
         self.frames.append(dict(params or {}, op=method))
         if self.refusing.get(method):
             self.refusing[method] -= 1
@@ -512,27 +511,29 @@ def test_an_ack_read_under_an_earlier_bind_settles_nothing():
     assert port.in_hand.answered == {"5"}
 
 
-def test_a_requeued_batch_leaves_the_hand_and_goes_back_only_without_a_bind():
-    class Requeue(TurnPort):
+def test_a_batch_whose_open_is_refused_goes_back_in_order_and_only_without_a_bind():
+    class Refused(TurnPort):
         def __init__(self):
             super().__init__()
-            self.rebind_in_deliver = False
+            self.meanwhile = lambda: None
 
-        def deliver(self, text, high, identity, count):
-            if self.rebind_in_deliver:
-                rebind(self)
-            return harness.REQUEUE
+        def open_digest(self, ids):
+            self.meanwhile()
+            raise DaemonError("refused by the test")
 
         def retry_delay(self):
             return 0
 
-    port = online_port(Requeue)
+    port = online_port(Refused)
     push(port, 5)
-    port.flush()
-    assert queued(port) == ["5"] and port.in_hand.held == {}
-    port.rebind_in_deliver = True
-    port.flush()
+    port.meanwhile = lambda: push(port, 7)
+    assert port.flush() is None
+    assert queued(port) == ["5", "7"], "put back ahead of what came meanwhile"
+    assert held(port) == ["5", "7"] and port.in_hand.held == {}
+    port.meanwhile = lambda: rebind(port)
+    assert port.flush() is None
     assert port.queue == [] and port.in_hand.held == {}, "dropped after a bind"
+    assert port.delivered_batches == []
 
 
 def test_a_port_that_holds_nothing_past_deliver_repeats_after_a_bind():
