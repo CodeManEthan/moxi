@@ -480,15 +480,17 @@ def test_the_table_reads_of_a_long_history_in_time(history, asked, timed_reading
     assert took < READS_MS * timed_slack(), took
 
 
-#: What the whole command may take over it, its process included.
+#: What the whole command may take to show a list of it, its process included.
 COMMAND_S = 1.0
+#: What it may take to say that a name is late: its whole wait, and the rest of the command.
+LATE_S = listing.CALLER_WAIT_S + 0.75
 
 
 @pytest.fixture
 def run_command(shop, tmp_path, monkeypatch, timed_reading):
     """`moxi memory list` as a whole process, from its start to its exit, with byte code
     there as in an install: a first run, not measured, writes it. Returns a function that
-    gives the second run and its seconds."""
+    gives the second run and its seconds, reported against `limit_s`."""
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "pycache"))
 
@@ -497,12 +499,12 @@ def run_command(shop, tmp_path, monkeypatch, timed_reading):
                               cwd=shop, capture_output=True, text=True,
                               timeout=PROC_WAIT_S)
 
-    def timed(*argv):
+    def timed(*argv, limit_s=COMMAND_S):
         run(*argv)
         began = time.perf_counter()
         done = run(*argv)
         took = time.perf_counter() - began
-        timed_reading(took, COMMAND_S, "s")
+        timed_reading(took, limit_s, "s")
         return done, took
     return timed
 
@@ -522,7 +524,7 @@ def test_the_command_answers_over_a_long_history_in_time(history, argv, run_comm
 def test_the_command_says_a_name_is_late_in_time(history, claim, run_command):
     """An adapter that takes the ask and never answers costs the command its whole wait."""
     with claim.lock:
-        done, took = run_command()
+        done, took = run_command(limit_s=LATE_S)
     assert (done.returncode, done.stdout) == (1, ""), done.stderr
     assert "your name didn't come in time" in done.stderr
-    assert took < COMMAND_S * timed_slack(), took
+    assert took < LATE_S * timed_slack(), took

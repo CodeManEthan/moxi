@@ -39,7 +39,8 @@ and `--project` a project's, with the agent that ran each. A caller comms gives 
 gets its folder's project, and a first line says so. When there are more than it shows, a last line
 says how many. A list that was read exits 0, also an empty one; one exits 1 when the
 caller's name didn't come in time, or with no session table or one that can't be read; and
-2 when the caller has neither a name nor a project.
+2 with bad arguments, or with no option where comms gives no name and the folder is in no
+project.
 
 `weigh` prints the short note for TEXT or UTF-8 standard input, counting how many past
 sessions mention its parts. It uses search's project, scratch, fork and subagent scope;

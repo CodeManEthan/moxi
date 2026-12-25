@@ -58,8 +58,8 @@ rebuild asked for, a status with an index, and an export or import done; 1 no in
 one that can't be read, no session table to list from, or one that can't be read, an agent
 name that didn't come in time, an export or import refused, an export whose commit or push
 failed, and an ingest or reindex while the index came from an export; 2 bad arguments, a
-setting memory can't use, or a list with neither a name nor a project; 3 a snapshot cut
-refused.
+setting memory can't use, or a list asked for with no option where comms gives no name and
+the folder is in no project; 3 a snapshot cut refused.
 
 ### Search
 
@@ -191,8 +191,10 @@ the newest 2 of 43 (--limit for more)
   cap) and `notes`. A list that can't be given prints `error` and `message`.
 
 It reads memory's session table alone, never a transcript or the index, so it answers
-within a second on a history of 200,000 sessions. `moxi sessions read <session>` opens a
-listed one.
+within a second on a history of 200,000 sessions. When comms doesn't give your name, or
+the id of the session you are in, in time, it takes longer, up to about a second and a
+half. The first call after an install or update can say that your name came too late: run
+it once more and it gives the list. `moxi sessions read <session>` opens a listed one.
 
 ### Weigh a prompt
 

@@ -8,8 +8,9 @@
   `--limit N` changes the 20 shown, and `--json` prints one object. Where comms gives no
   name it lists the folder's project and says so. It reads the session table alone, never
   a transcript or the index, so it answers within a second on a history of 200,000
-  sessions. A launch through turns lets it run without an approval prompt, and the
-  `chat-recall` child may run it.
+  sessions, or in up to about a second and a half when comms doesn't answer in time. A
+  launch through turns lets it run without an approval prompt, and the `chat-recall` child
+  may run it.
 - A pulled cloud copy's row in the session table takes its identity from the entry of
   sessions' list of cloud sessions with its store id (sessions' interface 18, read once in
   a child's run that reads `claude`): the identifier the chat whose `startup` gave the id
