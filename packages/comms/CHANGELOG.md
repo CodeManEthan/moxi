@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A launch can go without comms' start text: where the launcher's `start_text_off` names
+  `comms`, no session on any tool gets the block on how to send and reply, the roster, or
+  the later lines on who joined and left. A caller's own instructions still reach the tool,
+  messages arrive as before, and a Claude Code session whose comms adapter was replaced at
+  a start is told at its next prompt if mail is still stopped. `moxi_comms.api` says so
+  with `leaves_start_text_out(env)`. Needs the moxi-turns released with it; without the
+  setting nothing changes.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.

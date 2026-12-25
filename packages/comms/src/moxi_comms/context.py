@@ -44,8 +44,8 @@ write. Without the pair, layer one is the CLI form, unchanged.
 
 **A launch that goes without it.** `leaves_start_text_out` says whether a launch's start
 texts leave comms' out, by turns' stamp. The wrappers then write no layer one, and comms'
-listener gives no roster changes at a prompt. Everything else comms does for the session
-stays.
+listener answers nothing at a start and gives no roster changes at a prompt. Everything
+else comms does for the session stays.
 """
 
 import os

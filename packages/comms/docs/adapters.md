@@ -129,6 +129,12 @@ takes mail into it. Claude Code's headless host is that
    fallback, Claude keeps the listener fallback, and OpenCode refuses before launch.
    Codex's thread record hashes the director sentence and that line with the rest, so a
    thread whose director changes is handed the new layer one.
+   A launch that names `comms` under turns' `MOXI_TURNS_START_TEXT_OFF` goes without layer
+   one on every harness (`context.leaves_start_text_out`). The Codex, OpenCode, ACP and
+   terminal wrappers then write none, the host reads the caller's instructions file itself,
+   the plan says that comms' start text is off, and the thread or session record holds no
+   hash of one. Claude Code gets no layer one or roster at a start and no joins and leaves
+   at a prompt. Mail, the claim and the tools are the same.
 6. **One flush path.** Nothing is delivered while catch-up is still arriving. A backlog
    coalesces into one digest, sorted by message id; live mail arrives one message at a
    time and takes the same path.
@@ -376,9 +382,12 @@ start or prompt (the daemon's cap was reached, or its new adapter couldn't bind)
 listener starts one itself, waits for its word within its 1.5-second bound and says the
 same line without the time. A refusal that arrives after that wait stays in its own note
 until the next start or prompt, when it is printed before that event's line. No later
-ordinary note or binding line replaces an unshown refusal. A daemon that is not running
-is no failure: the new adapter binds when it returns. Mail sent while the session was
-unbound waits at the daemon and is delivered once the name is bound again.
+ordinary note or binding line replaces an unshown refusal. A session that goes without
+comms' start text is told at its next prompt only: a start replaces the adapter and prints
+nothing, and leaves for that prompt what is still wrong, not that the new adapter bound.
+A daemon that is not running is no failure: the new adapter binds when it returns. Mail
+sent while the session was unbound waits at the daemon and is delivered once the name is
+bound again.
 
 When no new adapter can be started (the claim file's `claude` can't be found, or the
 system has no process handle to watch it with) or the new one's bind is refused (another
@@ -579,9 +588,9 @@ directors = ["main"]
 ```
 
 **What runs.** The wrapper checks the whole host line with turns' own parser, starts the
-adapter, waits for its bind, writes layer one followed by the caller's instructions,
-then passes each repeatable `--instruction-file` after that file, and starts
-`moxi-turns-opencode-host`. The host owns `opencode serve`, the event stream,
+adapter, waits for its bind, writes layer one (when the launch keeps it) followed by the
+caller's instructions, then passes each repeatable `--instruction-file` after that file,
+and starts `moxi-turns-opencode-host`. The host owns `opencode serve`, the event stream,
 the window, prompt posting, supervision and the session tree. The wrapper opens the
 host's window unless `--no-window` or `--headless`; the roster form opens it too. A bind
 the daemon does not answer in 15 seconds exits 75 and starts no host.
@@ -937,7 +946,8 @@ aren't offered here: a model or a folder goes in the tool's own command line. Th
   its exit code; the adapter then lets the name go and ends. turns' host runs on Linux
   only.
 - **No comms tools.** The host adds no MCP server, so the launch stamps no tools address
-  or token, and layer one goes in its command-line form by `--instructions-file`.
+  or token, and layer one, when the launch keeps it, goes in its command-line form by
+  `--instructions-file`.
 - **The terminal is yours.** Nothing of comms writes to it once the tool has opened. The
   adapter runs in a session of its own, logs to the launch's log, outlives a Ctrl-C typed
   in the window and ends with the host.
