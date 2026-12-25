@@ -332,3 +332,201 @@ def test_a_revision_that_is_not_there_and_unrelated_histories_exit_2(ws, landing
     alone = git(ws, "commit-tree", tree, "-m", "alone").strip()
     assert cli.main(["settle-changelogs", "--target", alone, "--tip", "HEAD"]) == 2
     assert "share no history here" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("drop", "extra"), [
+    pytest.param(False, "- ours\n", id="kept entry, with new entry"),
+    pytest.param(True, "- ours\n", id="dropped entry, with new entry"),
+    pytest.param(False, "", id="kept entry, no new entry"),
+    pytest.param(True, "", id="dropped entry, no new entry"),
+])
+def test_a_heading_added_above_an_existing_entry_stays_out_of_the_release(
+        ws, landing, monkeypatch, drop, extra):
+    def release_side(root):
+        if drop:
+            edit(root / LOG, "- landed\n", "- kept\n")
+        release_alpha_with_bump(root)
+
+    target = on_main(ws, release_side)
+    edit(ws / LOG, "- landed\n", f"### Fixed\n\n{extra}- landed\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    unreleased = f"### Fixed\n\n{extra}\n" if extra else ""
+    released = RELEASED.replace("- landed\n", "- kept\n") if drop else RELEASED
+    assert text == f"# Changelog\n\n## Unreleased\n\n{unreleased}{released}"
+    assert placed(ws, target, target) == []
+
+
+@pytest.mark.parametrize("with_entry", [False, True], ids=["alone", "beside a new entry"])
+def test_an_empty_heading_under_unreleased_is_not_brought(ws, landing, monkeypatch,
+                                                          with_entry):
+    target = on_main(ws, release_alpha_with_bump)
+    added = "### Fixed\n\n- ours\n\n### Empty\n\n" if with_entry else "### Empty\n\n"
+    edit(ws / LOG, "- landed\n", f"{added}- landed\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    unreleased = "### Fixed\n\n- ours\n\n" if with_entry else ""
+    assert text == f"# Changelog\n\n## Unreleased\n\n{unreleased}{RELEASED}"
+    assert placed(ws, target, target) == []
+
+
+def test_a_heading_changed_under_a_released_version_is_still_merged(ws, landing, monkeypatch):
+    edit(ws / LOG, "## 0.2.0 (2026-01-01)\n\n",
+         "## 0.2.0 (2026-01-01)\n\n### Old\n\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+    on_main(ws, release_alpha_with_bump)
+    edit(ws / LOG, "### Old\n", "### Renamed\n")
+    add_line(ws, "- built")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text.startswith("# Changelog\n\n## Unreleased\n\n- built\n\n## 0.2.1 (2026-02-01)\n")
+    assert "### Renamed\n" in text.split("## 0.2.0 (2026-01-01)", 1)[1]
+
+
+def test_new_headings_keep_the_builds_order(ws, landing, monkeypatch):
+    target = on_main(ws, release_alpha_with_bump)
+    edit(ws / LOG, "- landed\n",
+         "- landed\n\n### Added\n\n- a\n\n### Changed\n\n- c\n\n### Fixed\n\n- f\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == ("# Changelog\n\n## Unreleased\n\n### Added\n\n- a\n\n"
+                    "### Changed\n\n- c\n\n### Fixed\n\n- f\n\n" + RELEASED)
+    assert placed(ws, target, target) == []
+
+
+def test_an_added_paragraph_keeps_a_blank_line_above_an_existing_bullet(ws, landing,
+                                                                        monkeypatch):
+    def release_and_more(root):
+        release_alpha_with_bump(root)
+        add_line(root, "- theirs\n")
+
+    target = on_main(ws, release_and_more)
+    add_line(ws, "A standalone paragraph.\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == ("# Changelog\n\n## Unreleased\n\nA standalone paragraph.\n\n- theirs\n\n"
+                    + RELEASED)
+    assert placed(ws, target, target) == []
+
+
+@pytest.mark.parametrize("blank", ["   ", "\t"], ids=["spaces", "tab"])
+def test_a_whitespace_line_after_unreleased_does_not_overshoot_into_the_release(
+        ws, landing, monkeypatch, blank):
+    def release_with_blank(root):
+        release_alpha_with_bump(root)
+        edit(root / LOG, "## Unreleased\n\n", f"## Unreleased\n{blank}\n")
+
+    target = on_main(ws, release_with_blank)
+    edit(ws / LOG, "- landed\n", "- landed\n\n### Fixed\n\n- ours\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == ("# Changelog\n\n## Unreleased\n\n### Fixed\n\n- ours\n\n" + RELEASED)
+    assert placed(ws, target, target) == []
+
+
+@pytest.mark.parametrize("pad", ["", "  "], ids=["margin", "two spaces"])
+def test_indented_bullets_keep_their_sub_bullets_and_continuations(ws, landing, monkeypatch,
+                                                                   pad):
+    edit(ws / LOG, "- landed\n", f"{pad}- landed\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+    target = on_main(ws, release_alpha_with_bump)
+    entry = f"{pad}- built,\n{pad}  continued on the next line\n{pad}  - a sub-bullet\n"
+    edit(ws / LOG, f"{pad}- landed\n", f"{entry}{pad}- landed\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text == (f"# Changelog\n\n## Unreleased\n\n{entry}\n"
+                    + RELEASED.replace("- landed\n", f"{pad}- landed\n"))
+    assert placed(ws, target, target) == []
+
+
+def test_an_entry_moved_down_into_a_version_is_refused_when_the_target_dropped_it(
+        ws, landing, monkeypatch):
+    edit(ws / LOG, "- landed\n", "- a\n- b\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+
+    def drop_and_release(root):
+        edit(root / LOG, "- a\n- b\n", "- b\n")
+        release_alpha_with_bump(root)
+
+    target = on_main(ws, drop_and_release)
+    edit(ws / LOG, "- a\n- b\n", "- b\n")
+    edit(ws / LOG, "- The first release.\n", "- a\n- The first release.\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text.startswith("# Changelog\n\n## Unreleased\n\n## 0.2.1 (2026-02-01)\n\n- b\n")
+    assert text.endswith("## 0.2.0 (2026-01-01)\n\n- a\n- The first release.\n")
+    [said] = placed(ws, target, target)
+    assert "the line '- a' lands under ## 0.2.0 (2026-01-01)" in said
+
+
+def test_a_misplaced_duplicate_under_a_version_is_refused_and_not_lifted(
+        ws, landing, monkeypatch):
+    edit(ws / LOG, "- landed\n", "- a\n- b\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+    target = on_main(ws, release_alpha_with_bump)
+    edit(ws / LOG, "- a\n- b\n", "- b\n- a\n")
+    edit(ws / LOG, "- The first release.\n", "- a\n- The first release.\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text.startswith("# Changelog\n\n## Unreleased\n\n## 0.2.1 (2026-02-01)\n\n- a\n- b\n")
+    assert text.endswith("## 0.2.0 (2026-01-01)\n\n- a\n- The first release.\n")
+    [said] = placed(ws, target, target)
+    assert "the line '- a' lands under ## 0.2.0 (2026-01-01)" in said
+
+
+@pytest.mark.parametrize("also_add", [False, True], ids=["reorder only", "reorder and add"])
+def test_reordering_within_a_released_version_keeps_the_targets_drop(
+        ws, landing, monkeypatch, also_add):
+    edit(ws / LOG, "- The first release.\n", "- x\n- y\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+
+    def drop_old_and_release(root):
+        edit(root / LOG, "- x\n- y\n", "- y\n")
+        release_alpha_with_bump(root)
+
+    target = on_main(ws, drop_old_and_release)
+    edit(ws / LOG, "- x\n- y\n", "- y\n- x\n")
+    if also_add:
+        add_line(ws, "- x")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    unreleased = "- x\n\n" if also_add else ""
+    assert text == (f"# Changelog\n\n## Unreleased\n\n{unreleased}"
+                    + RELEASED.replace("- The first release.\n", "- y\n"))
+    assert placed(ws, target, target) == []
+
+
+def test_moved_down_entry_is_not_covered_by_an_untouched_older_copy(ws, landing, monkeypatch):
+    edit(ws / LOG, "- landed\n", "- a\n- b\n")
+    edit(ws / LOG, "- The first release.\n", "- a\n- The first release.\n")
+    commit(ws)
+    git(ws, "branch", "-f", "main", "build")
+
+    def drop_new_and_release(root):
+        edit(root / LOG, "- a\n- b\n", "- b\n")
+        release_alpha_with_bump(root)
+
+    target = on_main(ws, drop_new_and_release)
+    edit(ws / LOG, "- a\n- b\n", "- b\n")
+    edit(ws / LOG, "- a\n- The first release.\n", "- a\n- a\n- The first release.\n")
+    commit(ws)
+    code, text = merge(ws, monkeypatch)
+    assert code == 0
+    assert text.count("- a") == 2
+    [said] = placed(ws, target, target)
+    assert "the line '- a' lands under ## 0.2.0 (2026-01-01)" in said

@@ -18,17 +18,22 @@ CHANGELOG that dates a version at the target which it doesn't at the merge-base 
    reword the last ones taken out, in order; any more put in are added and any more taken
    out are gone. With nothing taken out there, an entry is added, also when an older one
    has the same text. An entry under one `##` heading is never read as one under another.
-   An entry is a line at the margin that starts a list item, or that follows a blank line
-   or a heading, with every line up to the next one.
+   An entry is a line that starts a list item at its list's indentation, or a line at the
+   margin (or first under a heading) after a blank line or a heading, with every
+   more-indented continuation line or sub-bullet up to the next one.
 2. In the target's file each reworded entry is reworded and each one gone is taken out,
-   under whichever heading they stand there. One the build moved stays where the target has
-   it, unless the build moved it up from under a version: then it is taken out there and
-   added. Of one text the build takes out and puts in again, as many are moved as the target
-   still holds, and any more put in under `## Unreleased` are added. A rewording of an entry
-   the target has reworded or dropped is told as an added one. What else the build changes
-   in the file, a line it adds under a version among it, is merged into that by git's own
-   union merge. With nothing else changed, every other byte is the target's, so a line the
-   release dropped doesn't come back.
+   under whichever heading they stand there. One the build moved within one version's
+   section stays as the target has it, dropped included; one moved up from under a version
+   is taken out there and added. Of one text the build takes out and puts in again, as many
+   put under `## Unreleased` are moved as the target still holds and any more are added;
+   one put under a version from elsewhere that the target doesn't hold stays for git's
+   merge and the release step. A `###` heading added or changed under `## Unreleased` never
+   goes to git's merge and is brought only with a new entry under it; one changed inside a
+   version's section is still git's to merge. A rewording of an entry the target has
+   reworded or dropped is told as an added one. What else the build changes in the file, a
+   line it adds under a version among it, is merged into that by git's own union merge.
+   With nothing else changed, every other byte is the target's, so a line the release
+   dropped doesn't come back.
 3. The added entries go to the top of `## Unreleased` there, in the build's order, each under
    its own `###` heading where it had one.
 
@@ -45,6 +50,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +59,9 @@ from moxi_publishing import tags
 from moxi_publishing.content import ScanError, read_blobs
 
 from .release import _BULLET, _DRIVERS, CHANGELOG, _hunks, _lf, _merge
+
+_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+_TOP_HEADING = re.compile(r"^#{1,2}[ \t]")
 
 
 class SettleError(Exception):
@@ -72,7 +81,7 @@ def _entries(text: str) -> list[Entry]:
     """The headings and entries of a CHANGELOG, in order."""
     found: list[Entry] = []
     lines = text.splitlines()
-    section, group, before, fence, first = "", "", "", False, None
+    section, group, before, fence, first, indent = "", "", "", False, None, 0
 
     def close(end: int) -> None:
         if first is not None:
@@ -88,11 +97,17 @@ def _entries(text: str) -> list[Entry]:
             section = section if group else line.rstrip()
             found.append(Entry(group, line.rstrip(), range(number, number + 1),
                                heading=True, section=section))
-        elif not fence and line.strip() and not line[0].isspace() and (
-                _BULLET.match(line) or not before.strip() or before.startswith("#")
-                or first is None):
-            close(number)
-            first = number
+        elif not fence and line.strip():
+            expanded = line.expandtabs(4)
+            lead = len(expanded) - len(expanded.lstrip())
+            starts = (first is None
+                      or (lead <= indent and (
+                          bool(_BULLET.match(line)) or not before.strip()
+                          or before.startswith("#")))
+                      or (bool(_BULLET.match(line)) and not _BULLET.match(lines[first])))
+            if starts:
+                close(number)
+                first, indent = number, lead
         if line.lstrip().startswith(("```", "~~~")):
             fence = not fence
         before = line
@@ -110,10 +125,13 @@ def _split(text: str) -> tuple[list[str], list[str], list[str]] | None:
         return None
     lines = text.splitlines()
     start = end = log.unreleased[0]
-    while end < len(lines) and not lines[end].strip():
-        end += 1
-    end += len((log.section or "").splitlines())
-    while end < len(lines) and not lines[end].strip():
+    fence = False
+    while end < len(lines):
+        line = lines[end]
+        if _FENCE.match(line):
+            fence = not fence
+        elif not fence and _TOP_HEADING.match(line):
+            break
         end += 1
     return lines[:start], lines[start:end], lines[end:]
 
@@ -153,14 +171,17 @@ def _put(text: str, puts: list[tuple[range, list[str]]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _without(text: str, entries: list[Entry]) -> list[tuple[range, list[str]]]:
+def _without(text: str, entries: list[Entry],
+             *, headings_in: range | None = None) -> list[tuple[range, list[str]]]:
     """What takes `entries` out of `text` (`_put`), with each `###` heading that only they
-    stand under."""
+    stand under, and every `###` heading inside `headings_in`."""
     puts = [(one.lines, []) for one in entries]
     every = _entries(text)
     for number, one in enumerate(every):
         under = list(itertools.takewhile(lambda other: not other.heading, every[number + 1:]))
-        if one.heading and one.group and under and all(other in entries for other in under):
+        if one.heading and one.group and (
+                (headings_in is not None and one.lines.start in headings_in)
+                or (under and all(other in entries for other in under))):
             puts.append((one.lines, []))
     return puts
 
@@ -172,27 +193,28 @@ def _with(text: str, added: list[Entry]) -> str | None:
     if parts is None:
         return None
     head, body, rest = parts
-    for group in reversed(dict.fromkeys(one.group for one in added)):
+    for group in dict.fromkeys(one.group for one in added):
         texts = [one.text for one in added if one.group == group]
         new: list[str] = []
         for before, one in zip([None, *texts], texts, strict=False):
             # Two list items stand on consecutive lines, as the CHANGELOGs write them.
             apart = before is not None and not (_BULLET.match(before) and _BULLET.match(one))
             new += ["", *one.split("\n")] if apart else one.split("\n")
-        at = next((number + 1 for number, line in enumerate(body)
-                   if group and line.rstrip() == group), None)
-        if group and at is None:
+        position = next((number + 1 for number, line in enumerate(body)
+                         if group and line.rstrip() == group), None)
+        if group and position is None:
             while body and not body[-1].strip():
                 body = body[:-1]
             body = [*body, "", group]
-            at = len(body)
-        at = at or 0
-        after = at
+            position = len(body)
+        position = position or 0
+        after = position
         while after < len(body) and not body[after].strip():
             after += 1
         follows = after < len(body)
-        gap = [""] if not follows or not _BULLET.match(body[after]) else []
-        body = [*body[:at], "", *new, *gap, *body[after:]]
+        gap = [""] if (not follows
+                       or not (_BULLET.match(texts[-1]) and _BULLET.match(body[after]))) else []
+        body = [*body[:position], "", *new, *gap, *body[after:]]
     if not rest:
         while body and not body[-1].strip():
             body = body[:-1]
@@ -202,15 +224,17 @@ def _with(text: str, added: list[Entry]) -> str | None:
 def settled(git, fork: str, target: str, tip: str) -> str | None:
     """The CHANGELOG a merge of the build's `tip` and the target's `target` leaves, `fork`
     being the merge-base's text, by the module docstring's steps; None when git's own
-    merge stands: no version was dated on the target since the fork, the build adds and
-    rewords no entry, or a text has no `## Unreleased` heading to read."""
+    merge stands: no version was dated on the target since the fork, the build changes no
+    entry or `## Unreleased` heading to settle, or a text has no `## Unreleased` heading
+    to read."""
     before = tags.read_changelog(fork)
     if all(one.date is None or before.dated(one.version) is not None
            for one in tags.read_changelog(target).headings):
         return None
     if any(_split(one) is None for one in (fork, target, tip)):
         return None
-    gone, added, reworded = changes(git, _entries(fork), _entries(tip))
+    fork_entries, tip_entries = _entries(fork), _entries(tip)
+    gone, added, reworded = changes(git, fork_entries, tip_entries)
     found: dict[str, list[Entry]] = {}
     for one in _entries(target):
         found.setdefault(one.text, []).append(one)
@@ -227,34 +251,74 @@ def settled(git, fork: str, target: str, tip: str) -> str | None:
             continue
         gone.append(old)
         (added if new.text in moved else lifted).append(new)
-    # Moved up out of a version, an entry goes; moved anywhere else, it stays the target's.
     old_place, new_place = _unreleased(fork), _unreleased(tip)
+    # An entry moved within one version's section stays as the target has it, dropped
+    # included, and never counts as moved up into Unreleased.
+    same_puts: dict[tuple[str, str], list[Entry]] = {}
+    for one in added:
+        if one.lines.start not in new_place:
+            same_puts.setdefault((one.section, one.text), []).append(one)
+    strip_fork: list[Entry] = []
+    strip_tip: list[Entry] = []
+    remaining_gone: list[Entry] = []
+    for one in gone:
+        matches = (same_puts.get((one.section, one.text))
+                   if one.lines.start not in old_place else None)
+        if matches:
+            strip_fork.append(one)
+            strip_tip.append(matches.pop(0))
+        else:
+            remaining_gone.append(one)
+    gone = remaining_gone
+    if strip_tip:
+        paired = set(strip_tip)
+        added = [one for one in added if one not in paired]
+    # Moved up out of a version, an entry goes; moved anywhere else, it stays the target's.
+    moved = {one.text for one in gone} & {one.text for one in added}
     raised = (moved & {one.text for one in added if one.lines.start in new_place}
               & {one.text for one in gone if one.lines.start not in old_place})
     stays = moved - raised
-    # The target's copies stand for as many as the build moved; any more it put in are new.
-    more = []
+    # Entries put under Unreleased are settled; ones put under a version stay for git's
+    # merge unless matched by a moved entry the target still holds. Misplaced copies under
+    # a version use up none of the target's copies when Unreleased entries are counted.
+    strip_tip += [one for one in added if one.lines.start in new_place]
+    more: list[Entry] = []
     for text in stays:
+        gone_count = sum(one.text == text for one in gone)
         puts = [one for one in added if one.text == text]
-        held = min(sum(one.text == text for one in gone), len(found.get(text, ())))
         above = [one for one in puts if one.lines.start in new_place]
-        more += above[:max(0, len(puts) - held)]
-    # One put in under a version is the build's own mistake, and git's to merge.
-    added = [one for one in added if one.text in stays or one.lines.start in new_place]
-    if not (gone or added or lifted or kept):
+        below = [one for one in puts if one.lines.start not in new_place]
+        unchanged = (sum(not one.heading and one.text == text for one in fork_entries)
+                     - gone_count - sum(one.text == text for one in strip_fork))
+        available = max(0, len(found.get(text, ())) - unchanged)
+        held = min(gone_count, available)
+        more += above[:max(0, len(above) - held)]
+        rem_gone = max(0, gone_count - len(above))
+        rem_target = max(0, available - min(len(above), held))
+        strip_tip += below[:min(len(below), rem_gone, rem_target)]
+    unreleased_changed = (
+        [(one.heading, one.text) for one in fork_entries if one.lines.start in old_place]
+        != [(one.heading, one.text) for one in tip_entries if one.lines.start in new_place])
+    if not (gone or strip_fork or strip_tip or lifted or kept or unreleased_changed):
         return None
     # The same changes made in all three texts leave git only what else the build did.
-    fork_left = _put(fork, [*_without(fork, gone),
-                            *((old.lines, new.text.split("\n")) for old, new, _at in kept)])
-    tip_left = _put(tip, _without(tip, [*added, *lifted]))
+    fork_left = _put(fork, [*_without(fork, [*gone, *strip_fork], headings_in=old_place),
+                            *((old.lines, new.text.split("\n"))
+                              for old, new, _position in kept)])
+    tip_left = _put(tip, _without(tip, [*strip_tip, *lifted], headings_in=new_place))
     out = [there.pop(one.text) for one in gone
            if one.text not in stays and one.text in there]
     merged = _put(target, [*_without(target, out),
-                           *((at.lines, new.text.split("\n"))
-                             for _old, new, at in kept)]) if out or kept else target
+                           *((position.lines, new.text.split("\n"))
+                             for _old, new, position in kept)]) if out or kept else target
     if _filled(tip_left) != _filled(fork_left):
+        fork_parts, tip_parts = _split(fork_left), _split(tip_left)
+        if (fork_parts is not None and tip_parts is not None
+                and _filled("\n".join(fork_parts[1])) == _filled("\n".join(tip_parts[1]))):
+            tip_left = "\n".join([*tip_parts[0], *fork_parts[1], *tip_parts[2]]) + "\n"
         merged = _merge(git, _DRIVERS["union"], merged, fork_left, tip_left)
-    lifted += [one for one in added if one.text not in stays or one in more]
+    lifted += [one for one in added
+               if one.lines.start in new_place and (one.text not in stays or one in more)]
     if merged is None or not lifted:
         return merged
     return _with(merged, sorted(lifted, key=lambda one: one.lines.start))
