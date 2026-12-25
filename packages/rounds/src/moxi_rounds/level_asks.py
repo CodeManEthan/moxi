@@ -15,10 +15,11 @@ the build's own where that stands higher, and never lowers a place (an urgent ma
 before levels keeps its place in the merge queue, `keeps_urgent_place`); `target-red`
 takes the level at once when the build's kind needs its target red and the target is red;
 `reason` takes it at once when a reason is recorded with the act; `wait` takes nothing.
-The level line written then names the question (`asked`), so the answer (`answered`)
-sets the level on every build whose newest level line still names it: a yes the level
-asked, a no the level option b names, an option of a hurry question the level it names,
-each with `agreed` the ruling.
+The self-start reads `wait` as `below` (`wait_reads_below`): it is never refused and never
+waits for the sake of a kind. The level line written then names the question (`asked`),
+so the answer (`answered`) sets the level on every build whose newest level line still
+names it: a yes the level asked, a no the level option b names, an option of a hurry
+question the level it names, each with `agreed` the ruling.
 
 **A kind's level whole.** A commission with a kind, and a release from the level that
 never runs of a build with one, give the build its kind's level the same way
@@ -361,13 +362,14 @@ def origin_of(build: builds.Build, stage: str) -> str:
 def placed(state: states.State, stage: str, *, level: levels.Level,
            configured: tuple[levels.Level, ...], kind: kind_guards.Kind | None,
            rank: int, base: dict, reason: str | None, settings, env=None,
-           rank_only: bool = False) -> Placed:
+           rank_only: bool = False, wait_reads_below: bool = False) -> Placed:
     """The level line a level set on the stage's open build writes: `level` itself, or
     while the operator's answer to a level that asks is out, what its `unanswered`
     gives. `base` holds the line's other fields (stage, build, kind, rank, unblocks,
     reason, record, by). A mark of the rank alone (`rank_only`) keeps the build's urgent
     place where it holds one: an urgent mark with no level on record, or a level line
-    that keeps it."""
+    that keeps it. With `wait_reads_below`, as the self-start reads it, `wait` reads as
+    `below`."""
     record = levels.recorded(state, stage)
     line = {**base, "rank": rank}
     if not level.asks or (record is not None and record.get("level") == level.name):
@@ -380,6 +382,8 @@ def placed(state: states.State, stage: str, *, level: levels.Level,
         return Placed({**line, "level": level.name, "as_set": as_set(configured, level),
                        "agreed": yes}, why=f"agreed by {yes}")
     how = level.unanswered or BELOW
+    if how == WAIT and wait_reads_below:
+        how = BELOW
     if how == TARGET_RED and kind is not None and kind.needs_target_red and (
             kind_guards.target_red(kind, kind_guards._repo(state, stage),
                                    settings=settings, env=env) is None):
@@ -408,7 +412,7 @@ def placed(state: states.State, stage: str, *, level: levels.Level,
 def kind_placed(state: states.State, stage: str, *, kind: kind_guards.Kind,
                 configured: tuple[levels.Level, ...], kinds: dict[str, kind_guards.Kind],
                 rank: int, base: dict, reason: str | None, settings,
-                env=None) -> Placed:
+                env=None, wait_reads_below: bool = False) -> Placed:
     """The level line a build of the kind `kind` takes when it is given its kind's level
     whole: by a commission with the kind, or a release from the level that never runs.
     A build of the round's kind takes the level `round_kind` gives: with the ruling that
@@ -416,7 +420,7 @@ def kind_placed(state: states.State, stage: str, *, kind: kind_guards.Kind,
     A build of another kind takes its kind's level, unless the newest standing answer
     about a level that asks is a no: then the level option b names, agreed by that
     ruling, and no question is put. `base` holds the line's other fields, as `placed`
-    takes them."""
+    takes them, and `wait_reads_below` goes to `placed`."""
     by_name = {one.name: one for one in configured}
     line = {**base, "rank": rank}
     given = round_kind(state, configured=configured, kinds=kinds)
@@ -442,7 +446,8 @@ def kind_placed(state: states.State, stage: str, *, kind: kind_guards.Kind,
                           why=f"the operator said no to {level.name} in {answer[0]}, and "
                               "that answer holds; mark it to ask again")
     return placed(state, stage, level=level, configured=configured, kind=kind, rank=rank,
-                  base=base, reason=reason, settings=settings, env=env)
+                  base=base, reason=reason, settings=settings, env=env,
+                  wait_reads_below=wait_reads_below)
 
 
 def _keeps_urgent_place(state: states.State, stage: str, record: dict | None) -> bool:
