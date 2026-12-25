@@ -367,7 +367,7 @@ def test_a_queue_that_can_t_be_read_gives_no_member_and_is_logged_once(
 
 
 def test_closing_the_board_lets_its_kept_queue_file_go(queued, write_config):
-    key = str(queue_path())
+    key = (str(queue_path()), "short")
     texts()
     assert key in queue_file._kept_open
     other = ph.Board()

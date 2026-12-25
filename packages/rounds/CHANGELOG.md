@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The Rounds page's first board, and each later one, take less work: inside one gather
+  each round's log, each project's own log and each index summary is read once while
+  unchanged and let go when the gather ends; what a reader asks of every stage of a round
+  is worked out in one pass and kept beside the round's state while its history holds;
+  the board's listing asks for no step; the strip reads each round's acts once; the open
+  rounds' parts, with their reads of git, and the module settings a listing reads are
+  read up to `at_once.AT_MOST` (8) at a time; and the queue files are read in a short
+  form that leaves out what no reader of the board reads (`queue_file.SHORT_LEFT_OUT`). A
+  queue file with a line that is no event, or one that can't be read, no longer takes the
+  board down: that repo has no members and no notices on it, the failure is logged once,
+  and the other repos' are there.
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),

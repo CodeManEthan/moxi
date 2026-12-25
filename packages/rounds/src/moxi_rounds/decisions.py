@@ -70,7 +70,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 
-from . import builds, corrections, findings, flows, questions, report_block
+from . import builds, corrections, findings, flows, questions, report_block, walks
 from . import state as states
 
 #: A decision's key outside its report, and the item of a ruling of one.
@@ -268,10 +268,36 @@ def of_build(state: states.State, build: builds.Build) -> tuple[Decision, ...]:
 
 def finished(state: states.State, build: builds.Build) -> bool:
     """Whether `build` is its stage's finished build: the finish is recorded after its
-    commission and before the stage's next."""
+    commission and before the stage's next. The lines of every stage's finishes are
+    found in one pass over the history and kept beside the state while it holds that
+    history (`walks.kept`)."""
+    lines = walks.kept(state, "finished", _finishes)
+    try:
+        if lines is not None:
+            return any(findings.within(state, build, n) for n in lines.get(build.stage, ()))
+    except TypeError:  # a stage no event's stage can equal as a key
+        pass
     return any(event["type"] == "finish.done" and event.get("stage") == build.stage
                and findings.within(state, build, event.get("n"))
                for event in state.history)
+
+
+def _finishes(state: states.State) -> dict | None:
+    """The line of each `finish.done`, by its stage, oldest first, in one pass; None
+    where an event has no type, which the walk reads as it reads it."""
+    found: dict = {}
+    for event in state.history:
+        if "type" not in event:
+            return None
+        if event["type"] != "finish.done":
+            continue
+        stage = event.get("stage")
+        try:
+            hash(stage)
+        except TypeError:  # equal to no build's stage
+            continue
+        found.setdefault(stage, []).append(event.get("n"))
+    return found
 
 
 def finished_builds(state: states.State) -> tuple[builds.Build, ...]:
