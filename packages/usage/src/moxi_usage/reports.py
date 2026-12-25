@@ -70,6 +70,13 @@ had a token count the harness did not report, so its sums are at least what they
 `complete` is false for either. `rules` names a provider rule that stood in for an
 unknown cache-write count (`moxi_usage.cost`). `harness_cost` is the harness's own cost
 figure where it gave one (OpenCode), beside usage's, else None.
+
+**A lower bound.** A stored cloud copy (a file of the index's cloud lane) lacks the turns
+Claude Code compacted away before it was first copied, and always the subagents' own
+turns, so figures that count one are at least what they show. Each report that counts
+tokens (`COUNTED`) and counts a claimed request of a copy under its range and filters
+says so once, in `Report.lower_bound` (`lower_bound`): how many copies, and what sessions
+says they lack, in its own words. A report that counts none has no `lower_bound`.
 """
 
 from __future__ import annotations
@@ -134,7 +141,8 @@ class Report:
     `unpriced_models` every model the report could not price; `rules` every provider rule
     that applied; `index` what the report knows of the index it read: `passed` (a pass ran
     first), `last_pass` (epoch seconds, or None), and `note`, set when the report read the
-    index without a fresh pass, or found none.
+    index without a fresh pass, or found none. `lower_bound` is set when the report counts
+    a stored cloud copy (`lower_bound`), else None, and `as_dict` leaves it out then.
     """
 
     kind: str
@@ -147,6 +155,7 @@ class Report:
     unpriced_models: list[str] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
     index: Mapping[str, Any] = field(default_factory=dict)
+    lower_bound: Mapping[str, Any] | None = None
 
     @property
     def complete(self) -> bool:
@@ -156,10 +165,14 @@ class Report:
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready: an `UNKNOWN` value is left out and named in its object's
         `"unknown"` list (after the token columns a `requests` row names there)."""
-        return {"kind": self.kind, "since": self.since, "until": self.until, "tz": self.tz,
-                "filters": dict(self.filters), "rows": [_json(row) for row in self.rows],
-                "total": _json(self.total), "unpriced_models": list(self.unpriced_models),
-                "rules": list(self.rules), "index": dict(self.index)}
+        out = {"kind": self.kind, "since": self.since, "until": self.until, "tz": self.tz,
+               "filters": dict(self.filters), "rows": [_json(row) for row in self.rows],
+               "total": _json(self.total), "unpriced_models": list(self.unpriced_models),
+               "rules": list(self.rules), "index": dict(self.index)}
+        if self.lower_bound is not None:
+            out["lower_bound"] = {"copies": self.lower_bound["copies"],
+                                  "lacks": list(self.lower_bound["lacks"])}
+        return out
 
 
 def _json(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -2095,12 +2108,66 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
             extra["env"] = env
         result = fn(conn, since=since, until=until, harness=harness, project=project,
                     model=model, tz=tz, table=table, work_dir=work_dir, **extra)
+        copies = ([] if kind not in COUNTED else
+                  copies_counted(conn, _query(since, until, harness, project, model, tz,
+                                              session, _report_agent(kind, agent),
+                                              work_dir=work_dir)))
         last = store.get_meta(conn, store.META_LAST_PASS)
     finally:
         conn.close()
     return replace(result, index={"passed": passed,
                                   "last_pass": None if last is None else float(last),
-                                  "note": note})
+                                  "note": note},
+                   lower_bound=lower_bound(copies, env=env))
+
+
+#: The reports that count tokens, so may count a stored cloud copy.
+COUNTED = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
+           "requests")
+
+
+def _report_agent(kind: str, agent: str | None) -> str | None:
+    """The agent a report of `kind` keeps: `requests` keeps `main` unless asked."""
+    return (agent or "main") if kind == "requests" else None
+
+
+def copies_counted(conn: sqlite3.Connection, query: _Query) -> list[str]:
+    """The store ids of the stored cloud copies (files of the cloud lane) that hold a
+    claimed request `query` keeps, sorted."""
+    from .store import CLOUD_LANE
+
+    where, args = query.where(claimed=False)
+    # From the cloud lane's few files, each by its own requests' primary key.
+    return [row[0] for row in conn.execute(
+        "SELECT DISTINCT f.session_id FROM files f"
+        " WHERE f.lane = ? AND f.excluded IS NULL AND f.session_id IS NOT NULL"
+        " AND EXISTS (SELECT 1 FROM requests r WHERE r.file_id = f.id AND +r.won = 1"
+        f" AND {where}) ORDER BY f.session_id", (CLOUD_LANE, *args))]
+
+
+def lower_bound(copies: Sequence[str], *,
+                env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+    """What a report that counts the stored cloud copies `copies` (store ids) says of its
+    figures, None for none: `copies`, how many, and `lacks`, what sessions says the copies
+    don't hold, each line once: each copy's gaps (`cloud.lacks_of`), then the subagents'
+    turns no copy holds (`cloud.NO_SUBAGENTS`). `lacks` is empty where the sessions
+    installed doesn't offer them."""
+    if not copies:
+        return None
+    from .index import cloud_sessions
+
+    api = cloud_sessions()
+    lacks: list[str] = []
+    if api is not None:
+        alone = api.cloud.NO_SUBAGENTS
+        for sid in copies:
+            try:
+                said = api.cloud.lacks_of(sid, env)
+            except Exception:                   # the figures never wait on the list
+                said = []
+            lacks.extend(line for line in said if line != alone)
+        lacks.append(alone)
+    return {"copies": len(copies), "lacks": list(dict.fromkeys(lacks))}
 
 
 def _empty(kind: str, since: Any, until: Any, harness: str | None, project: Keys,

@@ -13,8 +13,8 @@ Questions row.
 On the desk layout, in a shell with a small seeded module whose `tools` component keeps the
 facts Home hands it: `N need you` is the open list's items, which are the questions and the
 decisions put to the operator, by name; `also` stands at the list's end and is not counted;
-a route that fails gives `couldn't read Questions` until the next good read; and the seeded
-component is handed rounds' `work` facts. With only a job there is no button and no list.
+a route that fails gives `couldn't read Questions` until the next good read, and so does a
+server still reading its first board; and the seeded component is handed rounds' `work` facts. With only a job there is no button and no list.
 
 On a phone, through a gateway-mode shell with every module, Home shows no Questions row and
 the page reads nothing of rounds'; and under `gateway()` the component itself reads nothing
@@ -23,6 +23,7 @@ and reports nothing."""
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -250,10 +251,13 @@ def desk_job_shell(ui_shells, tmp_path_factory):
     return _desk_shell(ui_shells, tmp_path_factory, seed_job)
 
 
-def _on_desk(shell, ui_contexts):
+def _on_desk(shell, ui_contexts, *, board=None):
+    """Home on the desk layout; `board`, when given, answers rounds' board route."""
     context = ui_contexts(shell)
     context.add_init_script(ROWS)
     page = context.pages[0]
+    if board is not None:
+        page.route("**/m/rounds/api/rounds", board)
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto("/m/ui/")
     expect(_home(page).locator("moxi-rdesk-tools")).to_be_attached()
@@ -316,6 +320,29 @@ def test_on_the_desk_a_route_that_fails_says_it_couldnt_read_questions_until_a_g
     page.unroute("**/m/rounds/api/rounds")
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(count).not_to_contain_text("couldn't read Questions")
+
+
+def test_on_the_desk_questions_are_unread_while_the_server_reads_its_first_board(
+        desk_shell, ui_contexts):
+    held = {"on": True}
+
+    def board(route):
+        if held["on"]:
+            route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False,
+                                "reading": {"done": 1, "of": 3}, "now": time.time()})
+        else:
+            route.continue_()
+
+    page = _on_desk(desk_shell, ui_contexts, board=board)
+    assert page_kit.wait_for(lambda: _report(page), 30, what="the Questions report") == {
+        "parts": [], "unread": True}
+    expect(_count(page)).to_contain_text("couldn't read Questions")
+    # The row reads again by itself, and gets the whole board.
+    held["on"] = False
+    expect(_count(page)).not_to_contain_text("couldn't read Questions", timeout=15_000)
+    expect(_count(page)).to_contain_text("need you")
+    report = _report(page)
+    assert report["items"] and "unread" not in report
 
 
 def test_on_the_desk_the_seeded_component_is_handed_rounds_work_facts(desk_shell, ui_contexts):

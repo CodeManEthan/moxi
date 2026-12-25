@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
+  `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
+  A post that fails is said as before.
+- Inside comms, an adapter no longer reads or keeps a notice of a catch-up that was cut
+  short: the daemon sends every waiting message and never one. What a session is shown is
+  unchanged, and `render_digest` still takes its `notice`.
+- Inside comms, the daemon's `_position`, which nothing called, and the `live` argument of
+  its `attribute`, which was ignored, are gone. What comms does is unchanged.
 - On Home's desk layout, comms' row sends one item for each name with mail that no
   session runs, and one for each ask to the operator that waits and whose questions no
   module keeps, so the count line names each; it says `unread` while it can't read
