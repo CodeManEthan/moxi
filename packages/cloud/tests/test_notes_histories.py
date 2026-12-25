@@ -520,8 +520,8 @@ class History:
                 )
                 return "take", None
         elif op == "ignore":
-            with open(c / ".gitignore", "a") as s:
-                s.write(note + "\n")
+            with open(c / ".gitignore", "a") as fh:
+                fh.write(note + "\n")
         elif op == "assume":
             g("update-index", rnd.choice(["--assume-unchanged", "--skip-worktree"]), note)
         elif op == "unassume" and not self.has("info/sparse-checkout"):
