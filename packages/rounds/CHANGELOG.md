@@ -11,6 +11,19 @@
   `failed`, and a commit git gives no answer about is no longer told as one that was not
   sent. Output that is not UTF-8 no longer stops a push, a merge, a commit or a listing of
   CI's refs with a decoding error.
+- The views say a build's level, its kind and its rank, in one set of words
+  (`critical (kind red-main, rank 2)`, `urgent (marked before levels)` for an urgent
+  mark with no level), and a plain build adds nothing. `show` gives an open build's
+  `level:` line, its changes oldest first, a parked build's `release:` line, one
+  `merge queue:` line where the queue holds it otherwise and a `builder queue:` line for
+  each launcher job tied to it; `list` gives `levels:` and `kind ruled:` parts, and its
+  `parked: N` is now `parked questions: N`; `next` gives a `level:` line and a held
+  stage's `release:` line; `queue` says each member's level and lists the builds out of
+  the queue that keep a level ahead of the plain one. New JSON keys: `queue --json`'s
+  `hold`, `members` and `out` on each repo; `show --json`'s `level`, `level_changes`,
+  `merge_queue` and `jobs` on each build and `builder_queue_unread` on the round; `list
+  --json`'s `levels` and `kinds_ruled`; `next --json`'s `level` and `release`. The index
+  keeps each open round's levels and kinds ruled (`level` items).
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

@@ -5,8 +5,10 @@ running (`hold_lines`), a pause and its reason, a wait on something outside the 
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
 cap, what keeps members from a batch beside a hunt and whether urgent ones stack on the
 beside batch (`beside_line`), or the CI run it waits on to end,
-each member still in the queue in the order it is taken, each build marked urgent that
-is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
+each member still in the queue in the order it is taken, with its level (`member_line`),
+each build marked urgent before levels that is out of it (ejected or left) and each one
+out of it whose level now stands it before the plain level (as `level_of` reads its
+round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
 batch whose carry's check runs (`carry check at` the merge, onto its head, for how long,
@@ -25,6 +27,16 @@ those new, landed and dropped since a time, with whose the builds started since 
 Everything said is read from the queue file (`queue_file.read`), and the lander's count
 of failed passes from its record (`pass_record`), named after a pause; nothing is
 written.
+
+**Levels.** A member's level and rank are the member's own, as the queue file holds
+them, since that is what the lander acts on; the queue file holds no kind, so its kind
+is the round's, and only where the round's level line names the member's level. A plain
+member (`levels.is_plain`) says nothing of its level, a member marked urgent before
+levels says `urgent (by NAME)`, any other says its level in `levels.words`, a member at
+the level that never runs adds `not taken until released`, and one in a running batch
+built while it stood at another level says the level the batch keeps until it ends.
+`data` gives the same as data for `moxi rounds queue --json`: the critical hold, the
+members in the queue's order and the builds out of it that the lines list.
 """
 
 from __future__ import annotations
@@ -34,7 +46,8 @@ from typing import TYPE_CHECKING
 
 from moxi import times
 
-from . import critical_hold, pass_record, queue_file, queue_log, retesting, telling, write
+from . import (critical_hold, levels, pass_record, queue_file, queue_log, retesting, telling,
+               write)
 
 if TYPE_CHECKING:
     from . import build_count
@@ -44,20 +57,29 @@ UNDELIVERED_SHOWN = 5
 #: How many logs that can't be read `count_lines` names, one a line, before it counts
 #: the rest.
 UNREAD_SHOWN = 3
+#: What a member's line says of a member at the level that never runs, out of a batch.
+NOT_TAKEN = "not taken until released"
+
+#: What `level_of(name, stage)` gives of a member's round: None when it can't be read,
+#: else `{"open", "level", "kind", "rank", "as_set", "old_urgent", "record"}`
+#: (`build_count.level_of`).
+LevelOf = Callable[[str, str], "dict | None"]
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
           started: str | None = None, batches_at_once: int = 1,
           now_s: float | None = None,
-          still_urgent: Callable[[str, str], bool] | None = None,
+          level_of: LevelOf | None = None,
           passes: pass_record.Record | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
     `started` how one was started by this command, None when none was, and `now_s` the
     clock used for the seven-day flake list. None reads the clock now. `passes` is the
     lander's record of failed passes (`pass_record`), named after a pause while its
     count is above 0.
-    `still_urgent(name, stage)` says whether a build out of the queue is still marked
-    urgent; with none, an ejected or left member that joined urgent is."""
+    `level_of(name, stage)` gives what the member's round says of the stage's open
+    build (`LevelOf`): a member's kind, and whether a build out of the queue is still
+    marked urgent or now stands before the plain level. With none, no member has a kind,
+    an ejected or left member marked urgent before levels is listed, and no other one."""
     if now_s is None:
         import time
 
@@ -112,23 +134,22 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
+    plain = _plain_name(queue)
     for position, member in enumerate(members, start=1):
-        where = (f", in batch {member.batch}" if member.state == queue_file.IN_BATCH
-                 else "")
-        urgent = (f", urgent (by {member.urgent_by or member.by})" if member.old_urgent
-                   else "")
-        waits = _lock_waits(queue, member)
-        waiting = "" if not waits else ", " + "; ".join(waits)
-        said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
-                    f"{urgent}{where}{waiting}")
-    out = [one for one in queue.members.values()
-           if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.old_urgent
-           and (still_urgent is None or still_urgent(one.name, one.stage))]
-    if out:
+        said.append(f"  {position}. "
+                    f"{member_line(queue, member, _facts(level_of, member), plain)}")
+    urgent_out, ahead = out_of_queue(queue, level_of)
+    if urgent_out:
         said.append("urgent, out of the queue:")
-    for member in out:
+    for member, _facts_now in urgent_out:
         said.append(f"  {member.name} {member.stage} at {member.tip[:12]}, "
                     f"{member.state}: {member.reason}; {queue_log.STAYS_URGENT}")
+    if ahead:
+        said.append("ahead of the plain level, out of the queue:")
+    for member, facts in ahead:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}, "
+                    f"{member.state}: {member.reason}; it keeps "
+                    f"{levels.facts_words(facts, plain())} when it is finished again")
     holds = queue.held()
     if holds:
         said.append("held aside:")
@@ -170,6 +191,134 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def _plain_name(queue: queue_file.Queue) -> Callable[[], str]:
+    """The plain level's name, read from the queue's levels (rounds' config) the first
+    time a line needs to name it, and never otherwise."""
+    found: list[str] = []
+
+    def name() -> str:
+        if not found:
+            found.append(levels.plain(queue.level_table()).name)
+        return found[0]
+
+    return name
+
+
+def _facts(level_of: LevelOf | None, member: queue_file.Member) -> dict | None:
+    return None if level_of is None else level_of(member.name, member.stage)
+
+
+def member_kind(member: queue_file.Member, facts: dict | None) -> str | None:
+    """A member's kind: its round's, where the round's level line names the member's
+    level; None where the round can't be read or names another level."""
+    if facts is None or member.level is None or facts.get("level") != member.level:
+        return None
+    return facts.get("kind")
+
+
+def _same_level(one: str | None, other: str | None, plain: Callable[[], str]) -> bool:
+    """Whether two recorded level names are the same level, None being the plain one."""
+    return one == other or (one or plain()) == (other or plain())
+
+
+def member_line(queue: queue_file.Queue, member: queue_file.Member, facts: dict | None,
+                plain: Callable[[], str]) -> str:
+    """A member's line after its position: the build and its tip, then its level as the
+    member holds it (nothing for a plain member, `urgent (by NAME)` for one marked
+    urgent before levels, else `levels.words`, with `not taken until released` at the
+    level that never runs), the running batch it is in, with the level that batch was
+    built at where that is another, and its lock waits. `facts` is what its round says
+    (`LevelOf`), for its kind; `plain` gives the plain level's name."""
+    level = ""
+    if member.old_urgent:
+        level = f", urgent (by {member.urgent_by or member.by})"
+    elif not levels.is_plain(member.level, member.as_set, member.rank):
+        level = ", " + levels.words(member.level, member_kind(member, facts), member.rank)
+    where = ""
+    if member.state == queue_file.IN_BATCH:
+        where = f", in batch {member.batch}"
+        if not _same_level(member.batch_level, member.level, plain):
+            where += f" at {member.batch_level or plain()} until it ends"
+    elif member.level is not None and member.runs == queue_file.NEVER:
+        level += f": {NOT_TAKEN}"
+    waits = _lock_waits(queue, member)
+    waiting = "" if not waits else ", " + "; ".join(waits)
+    return f"{member.name} {member.stage} at {member.tip[:12]}{level}{where}{waiting}"
+
+
+def out_of_queue(queue: queue_file.Queue, level_of: LevelOf | None
+                 ) -> tuple[list[tuple[queue_file.Member, dict | None]],
+                            list[tuple[queue_file.Member, dict]]]:
+    """The members ejected or left that the lines list out of the queue, each with what
+    its round says (`LevelOf`): those marked urgent before levels whose build is still
+    marked urgent (with no `level_of`, every one that the queue file marks so); then
+    those whose build is still open and whose level now, from the round, stands before
+    the plain level (its `as_set`'s `side`), none with no `level_of`. A member whose
+    round can't be read is in neither."""
+    ended = [one for one in queue.members.values()
+             if one.state in (queue_file.EJECTED, queue_file.LEFT)]
+    urgent: list[tuple[queue_file.Member, dict | None]] = []
+    ahead: list[tuple[queue_file.Member, dict]] = []
+    for member in ended:
+        facts = _facts(level_of, member)
+        if level_of is None:
+            if member.old_urgent:
+                urgent.append((member, None))
+            continue
+        if facts is None or not facts.get("open"):
+            continue
+        if member.old_urgent and facts.get("old_urgent"):
+            urgent.append((member, facts))
+        elif (facts.get("level") is not None
+              and facts["as_set"].get("side") == levels.BEFORE):
+            ahead.append((member, facts))
+    return urgent, ahead
+
+
+def data(queue: queue_file.Queue, now_s: float, *,
+         level_of: LevelOf | None = None) -> dict:
+    """The queue's levels as data, for `moxi rounds queue --json`: `hold`, the critical
+    hold (None while it is off; else its member's `round` and `stage`, the running
+    `batch` it is in, None while it waits, and each batch it lets finish first, with
+    its CI left as recorded less the time since, `left_s`, and `until`); `members`, in
+    the queue's order, each with its level as the member holds it, its kind as the
+    lines read it and the level its running batch was built at (`batch_level`); and
+    `out`, the builds out of the queue that the lines list, each with its level now as
+    its round says it."""
+    found = queue.critical_hold()
+    hold = None
+    if found is not None:
+        opened = critical_hold.open_hold(queue)
+        finishing = []
+        for batch in queue.running_batches():
+            record = critical_hold.decision(batch, opened)
+            if record is None or record.get("decision") != critical_hold.FINISH:
+                continue
+            since = max(0.0, now_s - float(record.get("at_s") or now_s))
+            finishing.append({"batch": batch.id,
+                              "left_s": max(0.0, float(record.get("left_s") or 0) - since),
+                              "until": record.get("until")})
+        hold = {"round": found.member.name, "stage": found.member.stage,
+                "batch": None if found.batch is None else found.batch.id,
+                "finishing": finishing}
+    members = [{"position": position, "round": member.name, "stage": member.stage,
+                "tip": member.tip, "state": member.state, "batch": member.batch,
+                "level": member.level,
+                "kind": member_kind(member, _facts(level_of, member)),
+                "rank": member.rank, "runs": member.runs,
+                "old_urgent": member.old_urgent, "batch_level": member.batch_level}
+               for position, member in enumerate(queue.queued(), start=1)]
+    urgent, ahead = out_of_queue(queue, level_of)
+    out = [{"round": member.name, "stage": member.stage, "tip": member.tip,
+            "state": member.state, "reason": member.reason,
+            "level": None if facts is None or facts.get("old_urgent") else facts["level"],
+            "kind": None if facts is None or facts.get("old_urgent") else facts["kind"],
+            "rank": 0 if facts is None or facts.get("old_urgent") else facts["rank"],
+            "old_urgent": facts is None or bool(facts.get("old_urgent"))}
+           for member, facts in [*urgent, *ahead]]
+    return {"hold": hold, "members": members, "out": out}
 
 
 def hold_lines(queue: queue_file.Queue, now_s: float) -> list[str]:
@@ -549,5 +698,6 @@ def count_lines(found: build_count.Count) -> list[str]:
     return said
 
 
-__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "count_lines",
-           "hold_lines", "landing_line", "spell_line", "told_lines"]
+__all__ = ["NOT_TAKEN", "UNDELIVERED_SHOWN", "LevelOf", "lines", "beside_line",
+           "candidates_run", "count_lines", "data", "hold_lines", "landing_line",
+           "member_kind", "member_line", "out_of_queue", "spell_line", "told_lines"]

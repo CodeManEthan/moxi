@@ -59,8 +59,8 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import (builds, decisions, folders, log, on_hold, paths, questions, since, state,
-               versions)
+from . import (builds, decisions, folders, levels, log, on_hold, paths, questions, since,
+               state, versions)
 from . import usual_time
 from .errors import NoLog, Unreadable
 
@@ -120,7 +120,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 42
+DERIVED = 43
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -165,6 +165,10 @@ SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
 HOLD = "hold"
+#: And each stage whose open build is not plain, with its level, kind, rank and urgent
+#: mark from before levels, and each kind a standing ruling of the round opens, under
+#: `kind:` and its name (`levels.items`), which the list says with no log read.
+LEVEL = "level"
 #: And what a round opened past the small fixes' list says is broken now, with its
 #: proof, under the id `opening` (`small_fixes.broken_items`).
 BROKEN = "broken"
@@ -229,7 +233,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
-    HOLD: on_hold.items,
+    HOLD: on_hold.items, LEVEL: levels.items,
     BROKEN: _broken, SPAN: usual_time.items}
 
 #: The slug the tables give a project's own log.
@@ -800,7 +804,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
-           "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD",
+           "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
            "SPAN",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "glance", "landings", "usable",
