@@ -1288,6 +1288,28 @@ CASES = [
           "write a.md later", "git add -A", "git commit -qm c", "look",
           "git revert --no-edit HEAD~1", "look", "git checkout -q HEAD~2 -- notes/a.md",
           "git commit -qm r"]),
+    case("a note written, committed, deleted, committed, one look",
+         ["write n.md fresh", "git add -A", "git commit -qm c", "git rm -q notes/n.md",
+          "git commit -qm c"]),
+    case("a note written, committed, a look, deleted, committed",
+         ["write n.md fresh", "git add -A", "git commit -qm c", "look",
+          "git rm -q notes/n.md", "git commit -qm c"]),
+    case("a note written, committed, renamed, committed, one look",
+         ["write n.md fresh", "git add -A", "git commit -qm c",
+          "git mv notes/n.md notes/m.md", "git commit -qm c"], {"m.md": "fresh"}),
+    case("a note written, committed, deleted by hand, one look",
+         ["write n.md fresh", "git add -A", "git commit -qm c", "delete n.md"]),
+    case("a note committed, a look, edited, committed, deleted, committed",
+         ["write n.md fresh", "git add -A", "git commit -qm c", "look", "write n.md later",
+          "git add -A", "git commit -qm c", "git rm -q notes/n.md", "git commit -qm c"]),
+    case("a note renamed and renamed again, each committed, one look",
+         ["git mv notes/b.md notes/m.md", "git commit -qm c",
+          "git mv notes/m.md notes/c.md", "git commit -qm c"], {"b.md": None, "c.md": "newb"}),
+    case("a note written, committed, taken out of git and ignored, one look, then edited",
+         ["write n.md fresh", "git add -A", "git commit -qm c",
+          "git rm -q --cached notes/n.md", "put .gitignore notes/n.md", "git add -A",
+          "git commit -qm c", "look", {"n.md": "fresh"}, "write n.md later"],
+         {"n.md": "later"}),
 ]
 
 WORK_TREE = "git worktree add -q --detach ../other"
@@ -1596,6 +1618,18 @@ def test_behind_a_left_lock_texts_go_home_and_absent_files_wait(session):
     lock.unlink()
     session.look()
     assert session.at_home() == expected({"a.md": "mine", "b.md": None})
+
+
+def test_behind_a_left_lock_a_note_committed_and_taken_away_stays_and_is_named(session):
+    session.look()
+    session.run(["write n.md fresh", "git add -A", COMMIT, "git rm -q notes/n.md", COMMIT])
+    lock = Path(f"{session.clone.index}.lock")
+    lock.touch()
+    then = time.time() - notesedits.LEFT_LOCK_S - 5
+    os.utime(lock, (then, then))
+    session.look()
+    assert session.at_home() == expected({"n.md": "fresh"})
+    assert session.memory.refused == {"notes/n.md": None}
 
 
 @pytest.mark.parametrize("gone", ["the .git file", "git's list"])

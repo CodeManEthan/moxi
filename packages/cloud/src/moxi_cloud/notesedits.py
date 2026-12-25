@@ -836,10 +836,11 @@ class _Judge:
         if opening:
             stood = self.clone.texts(self.command["head"])
             self.command["differs"].update({note: stood.get(note) for note in self.touched})
+        waits = look.waits | self._read_ignored()
         # Absent notes first, so that a folder's place is free before a file takes it.
-        for note in sorted(self.now.keys() | self.before.keys(),
+        for note in sorted(self.now.keys() | self.before.keys() | self.touched,
                            key=lambda note: (self.now.get(note) is not None, note)):
-            if note not in look.waits:
+            if note not in waits:
                 self.is_commands = not opening or note not in look.unstaged
                 self._judge_file(note)
         unread = set() if self.is_quiet else (set(was.unread) & look.waits) | set(look.changing)
@@ -854,6 +855,16 @@ class _Judge:
             unread=sorted(unread), waited={note: self._put_by_git(note) for note in look.waits},
             unborn=[] if look.head else sorted(self.unborn), hidden=sorted(look.hidden),
             made=sorted(path for path in self.made if path in self.home.texts)), by_log
+
+    def _read_ignored(self) -> set[str]:
+        """Read the files of notes that only commits of this look had, which git ignores by
+        now, so that the look didn't. Returns those that can't be read or are links."""
+        there = {note for note in self.touched - self.now.keys()
+                 if os.path.isfile(self.clone.path / note)}
+        plain = [note for note in sorted(there) if not os.path.islink(self.clone.path / note)
+                 and not _below_link(self.clone.path, note, {})]
+        self.now.update(store_files(self.clone.path, plain))
+        return there - self.now.keys()
 
     def _put_by_git(self, note: str) -> str | None:
         """The text git had put into the file of a note that waits."""
@@ -895,7 +906,7 @@ class _Judge:
         look, was = self.look, self.was
         if not self.is_quiet or note in was.unread or note in self.refused:
             return False
-        if state is None and was.is_first and note in self.head:
+        if state is None and (look.left_lock or was.is_first and note in self.head):
             return False
         # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, a
         # `--skip` of a command that stops again at once, a merge that fails.
