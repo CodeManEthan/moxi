@@ -3362,12 +3362,13 @@ each such stage from its first day. To keep a stage out on purpose, put it on ho
 2 stages are ready and nobody has started them.
 - proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
 - proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
 
-A line whose kind is `KIND` names the configured kinds after it, each `name (level):
-doc`. Where the round has a kind and that kind's guards pass, the line names the kind,
-and adds `--unblocks REF` when the kind names what it unblocks.
+Where any line's kind is `KIND`, one line under the list names the configured kinds,
+each `name (level): doc`. Where a round has a kind and that kind's guards pass, its
+line names the kind, and adds `--unblocks REF` when the kind names what it unblocks.
 
 `moxi rounds list` shows every such stage on its round's line, with how long it has
 been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
@@ -3389,6 +3390,7 @@ Nothing is due now. The next list would go out at the first pass from Dec 29, 3:
 To owner-a, the queue owner:
 1 stage is ready and nobody has started it.
 - proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME --kind KIND
+The kinds are: red-main (critical): a fix to a red target, lander (critical): a fix to the lander or the merge queue, ruled (priority): work in a round the operator ruled a priority round, unblocks (priority): work that unblocks urgent work, work (normal): anything else, low (low): work that can wait behind every normal build, backlog (parked): backlog and design-only work; it never builds until released
 If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR
 ```
 
@@ -5696,8 +5698,8 @@ a mark or an answer moved it. A release of a parked build with a kind gives it t
 a commission would. The self-start commissions with no kind. Every `moxi rounds
 commission` line rounds prints carries `--kind`: the round's kind where that kind's
 guards pass, with `--unblocks REF` when the kind names what it unblocks, otherwise
-`--kind KIND` and the configured kinds beside it, each `name (level): doc`. `--kind`
-on the command stays optional.
+`--kind KIND` and the configured kinds, each `name (level): doc` (once under a ready
+list). `--kind` on the command stays optional.
 
 **The critical hold.** While a member at a level that runs alone is in the lander, no
 other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its

@@ -15,9 +15,10 @@ from test_level_mark import LEVELS
 from test_queue_join import (  # noqa: F401 -- fixtures
     ROUND, configure, events, no_lander_process, read_state, repo, round_log)
 
-from moxi_rounds import (briefing, commissioning, dropping, levels, log, marking, on_hold,
-                         queue_file, ruling)
+from moxi_rounds import (briefing, commissioning, dropping, finishing, joining, levels, log,
+                         marking, on_hold, queue_file, ruling)
 from moxi_rounds import settings as own
+from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -427,3 +428,72 @@ def test_a_hurry_option_no_longer_configured_moves_nothing(repo, declare, round_
               + '[kinds.work]\nlevel = "normal"\n')
     ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
     assert [line["level"] for line in lines(round_log)] == ["normal"]
+
+
+# -- printed commission lines --------------------------------------------------------------
+
+def test_no_build_refusals_for_brief_finish_join_and_mark_carry_the_kind(
+        repo, declare, round_log):
+    declare(round_log)
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    assert told.kinds is not None and told.kinds.startswith("the kinds are: red-main")
+
+    with pytest.raises(Refused) as brief_caught:
+        briefing.block_lines(ROUND, "B1")
+    assert brief_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as finish_caught:
+        finishing.finish(ROUND, "B1", by="coder")
+    assert finish_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as join_caught:
+        joining.join(ROUND, "B1", by="coder")
+    assert join_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as mark_caught:
+        marking.set_level(ROUND, "B1", level="priority", reason="now", by="lead")
+    assert mark_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --kind KIND; {told.kinds}")
+
+    give_kind("work")
+
+    with pytest.raises(Refused) as brief_kind:
+        briefing.block_lines(ROUND, "B1")
+    assert brief_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as finish_kind:
+        finishing.finish(ROUND, "B1", by="coder")
+    assert finish_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as join_kind:
+        joining.join(ROUND, "B1", by="coder")
+    assert join_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as mark_kind:
+        marking.set_level(ROUND, "B1", level="priority", reason="now", by="lead")
+    assert mark_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --kind work")
+
+
+def test_declare_refusals_carry_kind_and_the_kinds_sentence(repo, declare, round_log):
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    assert told.kinds is not None and told.kinds.startswith("the kinds are: red-main")
+
+    with pytest.raises(BadArgument) as mixed:
+        commissioning.commission(ROUND, "B1", repo="proj-a", builder="coder", by="lead")
+    assert mixed.value.fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND, or leave the "
+        f"stage out to declare one; {told.kinds}")
+
+    with pytest.raises(BadArgument) as missing:
+        commissioning.commission(ROUND, repo="proj-a", builder="coder", by="lead")
+    assert missing.value.fix == (
+        f"moxi rounds commission {ROUND} --repo KEY --branch NAME --builder NAME --kind "
+        f"KIND, or name a stage of the plan: moxi rounds commission {ROUND} B<n> "
+        f"--builder NAME --kind KIND; {told.kinds}")

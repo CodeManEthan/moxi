@@ -9,8 +9,9 @@ from moxi import times as moxi_times
 from test_notice_timer import FakeComms, settings
 from test_stall_scan import NAME, World, check, commissioned, event, fold, job, opened, stage
 
-from moxi_rounds import (listing, log, module, notice_timer, notices, opening, places,
-                         queue_read, starting)
+from moxi_rounds import (commissioning, listing, log, module, notice_timer, notices,
+                         opening, places, queue_read, starting)
+from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import RoundsError
 
@@ -89,11 +90,11 @@ def named(comms, recipient="owner-a"):
     return found
 
 
-def line(name, scope, since, days, lead):
+def line(name, scope, since, days, lead, kind="--kind KIND"):
     who = f"lead {lead}" if lead else "no lead"
     return (f"- {name} {scope}: ready since {moxi_times.moment(log.stamp(since))} "
             f"({days} {'day' if days == 1 else 'days'}), {who}. Next: moxi rounds "
-            f"commission {name} {scope} --builder NAME --kind KIND")
+            f"commission {name} {scope} --builder NAME {kind}")
 
 
 HINT = "If one waits on purpose: moxi rounds mark ROUND STAGE --park --record PTR"
@@ -779,3 +780,82 @@ def test_the_list_shows_ready_stages_from_the_last_pass_and_folds_the_record_onc
     [one] = listing.rounds(now=log.stamp(8 * DAY)).rounds
     assert [row["scope"] for row in one.ready_stages] == ["B1", "B2"]
     assert len(reads) == 1
+
+
+def _with_shipped_kinds(days=7):
+    shipped = own.load()
+    setting = conf(days)
+    setting.update({"kinds": shipped["kinds"], "levels": shipped["levels"]})
+    return setting
+
+
+def test_the_ready_list_with_shipped_kinds_prints_the_kinds_sentence_once_under_the_list(
+        monkeypatch):
+    world = Ready(monkeypatch)
+    world.add("proj-a/one", fold(opened(lead="lead-a"), stage(2, "B1")))
+    world.add("proj-a/two", fold(opened(lead="lead-a"), stage(2, "B2")))
+    setting = _with_shipped_kinds()
+    told = commissioning.printed_kind(states.State(), settings=setting)
+    assert told.kinds is not None and told.kinds.startswith("the kinds are: red-main")
+    kinds_line = f"{told.kinds[0].upper()}{told.kinds[1:]}"
+    comms = FakeComms()
+    world.run(0, comms, setting)
+    world.run(7 * DAY, comms, setting)
+    calls = {to: text for to, text, _options in ready_calls(comms)}
+    expected = "\n".join([
+        "2 stages are ready and nobody has started them.",
+        line("proj-a/one", "B1", 0, 7, "lead-a"),
+        line("proj-a/two", "B2", 0, 7, "lead-a"),
+        kinds_line,
+        HINT])
+    assert calls[("owner-a",)] == expected
+    assert calls[("lead-a",)] == expected
+    stage_lines = [one for one in expected.splitlines() if one.startswith("- ")]
+    assert all(one.endswith("--builder NAME --kind KIND") for one in stage_lines)
+    assert expected.lower().count("the kinds are:") == 1
+
+
+def test_the_ready_list_names_a_rounds_kind_and_omits_the_kinds_sentence_when_none_is_kind(
+        monkeypatch):
+    world = Ready(monkeypatch)
+    world.add("proj-a/work", fold(
+        opened(lead="lead-work"), stage(2, "B1"),
+        event(3, "ruling.recorded", id="C1", text="Plain work.", record=PTR,
+              build_kind="work")))
+    world.add("proj-a/unblocks", fold(
+        opened(lead="lead-work"), stage(2, "B1"),
+        event(3, "ruling.recorded", id="C1", text="Unblocks work.", record=PTR,
+              build_kind="unblocks")))
+    world.add("proj-a/plain", fold(opened(lead="lead-plain"), stage(2, "B1")))
+    world.add("proj-a/unruled", fold(
+        opened(lead="lead-plain"), stage(2, "B1"),
+        event(3, "ruling.recorded", id="C1", text="Priority work.", record=PTR,
+              build_kind="ruled")))
+    setting = _with_shipped_kinds()
+    told = commissioning.printed_kind(states.State(), settings=setting)
+    kinds_line = f"{told.kinds[0].upper()}{told.kinds[1:]}"
+    comms = FakeComms()
+    world.run(0, comms, setting)
+    world.run(7 * DAY, comms, setting)
+    calls = {to: text for to, text, _options in ready_calls(comms)}
+    assert calls[("lead-work",)] == "\n".join([
+        "2 stages are ready and nobody has started them.",
+        line("proj-a/unblocks", "B1", 0, 7, "lead-work", "--kind unblocks --unblocks REF"),
+        line("proj-a/work", "B1", 0, 7, "lead-work", "--kind work"),
+        HINT])
+    assert "kinds are:" not in calls[("lead-work",)].lower()
+    assert calls[("lead-plain",)] == "\n".join([
+        "2 stages are ready and nobody has started them.",
+        line("proj-a/plain", "B1", 0, 7, "lead-plain"),
+        line("proj-a/unruled", "B1", 0, 7, "lead-plain"),
+        kinds_line,
+        HINT])
+    assert calls[("owner-a",)] == "\n".join([
+        "4 stages are ready and nobody has started them.",
+        line("proj-a/plain", "B1", 0, 7, "lead-plain"),
+        line("proj-a/unblocks", "B1", 0, 7, "lead-work", "--kind unblocks --unblocks REF"),
+        line("proj-a/unruled", "B1", 0, 7, "lead-plain"),
+        line("proj-a/work", "B1", 0, 7, "lead-work", "--kind work"),
+        kinds_line,
+        HINT])
+    assert calls[("owner-a",)].lower().count("the kinds are:") == 1
