@@ -34,8 +34,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import (DAYS, ZONE, claude, clock_pattern, clock_words, day_key, day_words, env_of, group,
-                               in_zone, noon, open_list, row, sid, tid)
+from test_browser_list import (ZONE, claude, clock_pattern, clock_words, day_key, day_words, days_since, env_of,
+                               group, in_zone, noon, open_list, row, sid, tid)
 from test_browser_running import SMALL, LauncherStub, labels, launch, launched_row, seed, small_shell  # noqa: F401
 from test_browser_running import full_shell  # noqa: F401
 
@@ -58,7 +58,7 @@ def words_at(at: float, times=None) -> str:
     AM`); in the clock of the arrangement `times` exactly, or in either without one."""
     moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
     clock = T if times is None else re.escape(clock_words(times, moment.hour, moment.minute))
-    ago = (DAYS.today() - moment.date()).days
+    ago = days_since(moment)
     return clock if ago == 0 else rf"{re.escape(day_words(ago))} {clock}"
 
 
