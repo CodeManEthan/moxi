@@ -1,0 +1,19 @@
+{
+  "tip": "c33873b868611c0782b09324a8e95c3b857da181",
+  "base": "8a1ca8394c458ad8c4f3fb725843849fbeec2a4b",
+  "command": "uv run --locked moxi-dev check --base 8a1ca8394c458ad8c4f3fb725843849fbeec2a4b",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 197,
+    "comms": 57
+  },
+  "duration_s": 1198,
+  "notes": "All steps and suites passed (moxi 7095 passed, comms 7542 passed); browser tests ran with preinstalled Chromium 1243 linked as 1248. git 2.43.0 (git-core PPA blocked), older than 2.54."
+}
