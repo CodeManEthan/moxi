@@ -29,6 +29,11 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
   its last record. Two items wanting different values under one key: the second is
   `blocked`, naming the first.
 
+An OpenCode shell rule for the command `curl` is written as `curl *`. An older loadout
+wrote `curl*`, which matches `curlish` too: a record of that form is the same entry, reads
+`stale`, and the write that adds the new key takes the old one out. One edited since is
+`modified`, and the new key isn't written beside it until `--replace`.
+
 A hook near-match (its event, matcher and command there, the rest edited) is shown with
 the group found; `--replace` rewrites it only while the group still holds the recorded
 command, else drops the record and adds loadout's group beside it.
@@ -50,7 +55,7 @@ import hashlib
 import json
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED
@@ -100,6 +105,7 @@ class Entry:
     value: object
     sent: object = None
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
+    was: list | None = None   # the key an older loadout wrote this entry under
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -117,7 +123,9 @@ class Action:
     edited since loadout wrote it, one loadout didn't write that `--replace` takes over,
     or one the user had first (`prior`); the file is kept under `displaced/` before it is
     written. `cause` is the refusal's (`moxi.harnessfile.Refused`) on a `stand` whose
-    `reason` is a refused file's line."""
+    `reason` is a refused file's line. `drops` is the key an older loadout wrote the entry
+    under, taken out by the same write. `keeps_prior` marks an `update` that leaves the
+    entry's own value as it is, so its record's `prior` stays what it was."""
 
     entry: Entry | None
     record: dict | None
@@ -131,6 +139,8 @@ class Action:
     shared: bool = False   # an `end` whose entry another wanted item keeps
     over: bool = False
     cause: str | None = None
+    drops: list | None = None
+    keeps_prior: bool = False
 
     @property
     def where(self) -> Entry | dict:
@@ -295,9 +305,12 @@ def _permissions(item, name, table, h) -> list[Entry]:
         path = str(hz.settings_file("opencode"))
         for lst, (_, decision) in DECISIONS.items():
             for r in table.get(lst, ()):
-                pattern = " ".join(r["shell"]) + "*"
+                # OpenCode reads `curl *` as the command alone or with arguments. `curl*`,
+                # which an older loadout wrote, matches `curlish` too.
+                words = " ".join(r["shell"])
                 out.append(Entry(item, h, path, "opencode-permission",
-                                 ["permission", "bash", pattern], decision))
+                                 ["permission", "bash", f"{words} *"], decision,
+                                 was=["permission", "bash", f"{words}*"]))
         for key, value in native.items():
             out.append(Entry(item, h, path, "opencode-permission", ["permission", key],
                              value))
@@ -689,11 +702,18 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
     for where in want + [r for r in records
                          if (r.get("item"), r.get("harness")) not in carried]:
         _check_shape(run, where)
+    older = {e.location(): e.was for e in want if e.was is not None}
+    for e in want:   # whichever item's entry leads takes the older key out
+        e.was = older.get(e.location())
     used: set[int] = set()
     by_location: dict[tuple, Action] = {}
     for e in want:
         rec = next((i for i, r in enumerate(records) if i not in used and _same(r, e)),
                    None)
+        if rec is None and e.was is not None:
+            rec = next((i for i, r in enumerate(records) if i not in used
+                        and _same(r, replace(e, key=e.was))
+                        and not any(_same(r, x) for x in want)), None)
         if rec is not None:
             used.add(rec)
         first = by_location.get(e.location())
@@ -705,7 +725,9 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
             else:
                 run.actions.append(Action(e, None if rec is None else records[rec],
                                           first.op, first.reason, first.prior,
-                                          replace=first.replace, follows=first))
+                                          replace=first.replace, follows=first,
+                                          drops=first.drops,
+                                          keeps_prior=first.keeps_prior))
             continue
         doc = _doc(run, e.file, e.kind)
         if doc is None:
@@ -720,8 +742,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
                                       f"no {e.harness} on PATH, so its MCP servers are "
                                       f"not written; {path_fix(e.harness)}"))
             continue
-        action = _one(e, None if rec is None else records[rec], doc, records,
-                      claimed=_claimed(claims, e.ident(), e.harness))
+        action = _one_or_swap(e, None if rec is None else records[rec], doc, records, want,
+                              claimed=_claimed(claims, e.ident(), e.harness))
         by_location[e.location()] = action
         run.actions.append(action)
     for i, r in enumerate(records):
@@ -816,6 +838,31 @@ def _shared_prior(records: list, e: Entry) -> bool:
     return True
 
 
+def _one_or_swap(e: Entry, rec, doc, records, want, *, claimed: bool) -> Action:
+    """`_one`, for an entry an older loadout may have written under another key (`was`).
+    What it wrote there goes in the write that adds the entry. One edited there since is
+    `modified`, and the entry isn't written beside it. One the user had first stays."""
+    if e.was is None or (rec is not None and rec.get("key") == e.key):
+        return _one(e, rec, doc, records, claimed=claimed)
+    found = _get(doc, e.kind, e.was)
+    olds = [r for r in records if (r.get("file"), r.get("kind"), r.get("key"))
+            == (e.file, e.kind, e.was) and not r.get("prior")]
+    if found is _MISSING or not olds or any(
+            (x.file, x.kind, x.key) == (e.file, e.kind, e.was) for x in want):
+        return replace(_one(e, None, doc, records, claimed=claimed), record=rec)
+    edited = all(found != r.get("written") for r in olds)
+    if edited and not claimed:
+        return Action(e, rec, "modified", "edited since loadout wrote it; --replace "
+                      "rewrites it")
+    action = replace(_one(e, None, doc, records, claimed=claimed), record=rec)
+    if action.op == "blocked" or not (edited or rec is not None or found == e.value):
+        return action   # another item's older entry of another value stays with that item
+    return replace(action, op="update", drops=e.was, keeps_prior=action.op == "ok",
+                   over=edited or action.over,
+                   reason=f"written as {e.was[-1]}, which matches longer words too; "
+                          f"install writes {e.key[-1]}")
+
+
 def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
     value = e.sent if e.kind == "mcp" else e.value
     if e.kind in MEMBERS:
@@ -880,7 +927,7 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
               x.get("key"), x.get("written")) == (r.get("file"), kind, key, written)]
     if any(records.index(x) in used for x in others):
         return Action(None, r, "end")
-    if any((e.file, e.kind, e.key) == (r.get("file"), kind, key)
+    if any(e.file == r.get("file") and e.kind == kind and key in (e.key, e.was)
            and (e.sent == r.get("sent") if kind == "mcp" else e.value == written)
            for e in want):
         return Action(None, r, "end", shared=True)
@@ -928,7 +975,7 @@ def row(a: Action) -> Row:
     else:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
-    reason = a.reason
+    reason = "" if a.done else a.reason
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
@@ -1084,6 +1131,8 @@ def _edit(doc, a: Action) -> None:
         _delete(doc, kind, key)
     else:
         _set(doc, kind, key, e.value)
+    if a.drops is not None:
+        _delete(doc, kind, a.drops)
 
 
 def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
@@ -1187,16 +1236,19 @@ def _record(run: Run, data: dict, scope) -> None:
             written = r.get("written") if r else _get(run.docs[e.file], "mcp", e.key)
         rec = {"item": e.item, "harness": e.harness, "file": e.file, "kind": e.kind,
                "key": e.key, "written": written,
-               "prior": bool(a.prior) if a.op == "ok" else False}
+               "prior": bool(a.prior) if a.op == "ok" or a.keeps_prior else False}
         if e.kind == "mcp":
             rec["sent"] = e.sent
         out.append(rec)
     # A dropped item's record of an entry another item still wants goes once that item
     # holds a record of it, so the entry is never left with none (the next run would
     # take it for the user's).
+    # An entry the run rewrote under its present key needs no record of the older one.
     where = ("file", "kind", "key", "written")
+    dropped = [a.drops for a in run.actions
+               if a.drops is not None and a.done and covers(scope, a)]
     for r in shared:
-        if not any(x is not r and all(x.get(k) == r.get(k) for k in where) for x in out):
+        if r.get("key") not in dropped and not any(x is not r and all(x.get(k) == r.get(k) for k in where) for x in out):
             out.append(r)
     data["entries"] = out
 

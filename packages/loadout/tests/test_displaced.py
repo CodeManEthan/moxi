@@ -245,7 +245,7 @@ def _edit_block():
 def _edit_opencode_permission():
     path = harness.settings_file("opencode")
     data = json.loads(path.read_text())
-    data["permission"]["bash"]["git status*"] = "ask"
+    data["permission"]["bash"]["git status *"] = "ask"
     path.write_text(json.dumps(data))
     return path, "permissions:git-reads@opencode"
 
@@ -329,7 +329,7 @@ def test_an_update_of_an_entry_the_user_had_first_keeps_its_file(lo, kind):
     elif kind == "permission":
         path = harness.settings_file("opencode")
         path.parent.mkdir(parents=True)
-        path.write_text('{"permission": {"bash": {"git status*": "allow"}}}')
+        path.write_text('{"permission": {"bash": {"git status *": "allow"}}}')
         write(lo, '[user]\npermissions = ["git-reads"]\n[permissions.git-reads]\n'
                   'allow = [{ shell = ["git", "status"] }]\n'
                   '[permissions.git-reads.opencode]\n')

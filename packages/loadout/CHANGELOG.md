@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: a permission rule for OpenCode also matched longer words, so a rule for `curl`
+  held for `curlish` as well. loadout now writes `curl *`, which OpenCode reads as `curl`
+  alone or with arguments. A rule an older loadout wrote reads `stale`, and the next
+  `moxi loadout install` rewrites it; one you edited stays as it is until `--replace`.
 - The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
   and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
   a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
