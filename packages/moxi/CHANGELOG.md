@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
+  group's entries from that module's own distribution and opens no other, as
+  `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
+  Without it, every installed distribution is read, as before.
+
 ## 0.1.16 (2026-12-24)
 
 - `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step

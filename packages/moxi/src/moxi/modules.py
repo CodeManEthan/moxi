@@ -78,14 +78,16 @@ cheap import check) or `load` where it needs it, and is off when the answer is n
 `present`.
 
 `extensions(group)` reads the behaviour one module offers another, an entry-point group
-named `moxi.<module>` or `moxi.<module>.<part>`. `session_env()` collects every present
+named `moxi.<module>` or `moxi.<module>.<part>`, from every distribution;
+`extensions(group, module=name)` reads it from the distribution `moxi-<name>` alone, found
+as `load` finds it. `session_env()` collects every present
 module's `SESSION_ENV`; `scrub_claude(env)` removes the other half of a session's stamps,
 every `CLAUDE*` name but the user's own Claude Code configuration and sign-in
 (`CLAUDE_KEEP`), and `AI_AGENT`. `setup_ran(module)` says whether the core records that the
 module's `SETUP` has run in this home. A `TEARDOWN` raises `Refused` to stop an uninstall.
 
-A hook may import this module and call `available`, `announced` and `load`: neither they
-nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
+A hook may import this module and call `available`, `announced`, `load` and, for one
+module, `extensions(group, module=name)`: neither they nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
 `json` (beyond what the announcement's own package imports). So the record types are plain
 frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
 functions off that path. The patterns that check an announcement's names compile on their
@@ -563,8 +565,13 @@ def scan() -> list[Found]:
     return out
 
 
-def extensions(group: str) -> list[Extension]:
+def extensions(group: str, *, module: str | None = None) -> list[Extension]:
     """The entries of extension group `group`, sorted by name. Imports none of them.
+
+    With `module`, only the entries that module's own distribution, `moxi-<module>`,
+    declares: it is found as `load` finds it and no other distribution is read, so a
+    caller that wants one module's entry doesn't pay for the whole environment. A module
+    `load` finds no distribution for has none.
 
     A group is named `moxi.<module>` or `moxi.<module>.<part>`, owned by its second
     segment; any other name has no entries. Never raises: a metadata read that fails
@@ -574,6 +581,8 @@ def extensions(group: str) -> list[Extension]:
         _debug(f"{group!r} is not an extension group name: moxi.<module> or "
                "moxi.<module>.<part>")
         return []
+    if module is not None:
+        return _module_extensions(group, module)
     out: list[Extension] = []
     try:
         from importlib.metadata import distributions
@@ -591,6 +600,20 @@ def extensions(group: str) -> list[Extension]:
     except Exception as exc:  # noqa: BLE001 - extensions never raises
         _debug(f"reading the extension group {group} failed: {_describe(exc)}")
     return sorted(out, key=lambda e: (e.name, e.distribution))
+
+
+def _module_extensions(group: str, module: str) -> list[Extension]:
+    """The entries of `group` in the distribution `moxi-<module>`, sorted by name."""
+    try:
+        dist = _DistInfo.find(module) if names.is_module_name(module) else None
+        if dist is None:
+            return []
+        out = [Extension(module=name.split(".")[0], name=name, target=value,
+                         distribution=dist.name) for name, value in dist.entries(group)]
+    except Exception as exc:  # noqa: BLE001 - extensions never raises
+        _debug(f"reading the extension group {group} of {module} failed: {_describe(exc)}")
+        return []
+    return sorted(out, key=lambda e: e.name)
 
 
 #: The `CLAUDE*` names `scrub_claude` keeps: the user's own Claude Code configuration and
@@ -885,6 +908,11 @@ class _DistInfo:
 
     def entry(self, name: str) -> str | None:
         """The value of this distribution's `moxi.modules` entry point `name`, or None."""
+        return next((value for key, value in self.entries(GROUP) if key == name), None)
+
+    def entries(self, group: str) -> list[tuple[str, str]]:
+        """This distribution's entry points in `group`, `(name, value)` in file order."""
+        found = []
         text = _read_text(self.path, "entry_points.txt") or ""
         section = None
         for line in text.splitlines():
@@ -895,9 +923,9 @@ class _DistInfo:
                 section = line.strip("[]")
                 continue
             key, sep, value = line.partition("=")
-            if section == GROUP and sep and key.strip() == name:
-                return value.strip()
-        return None
+            if section == group and sep:
+                found.append((key.strip(), value.strip()))
+        return found
 
 
 def _highest(infos: list[tuple[str, str, str]]) -> tuple[str, str, str]:
