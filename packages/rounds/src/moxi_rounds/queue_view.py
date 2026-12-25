@@ -198,18 +198,41 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
 def still_lands(queue: queue_file.Queue) -> str | None:
     """What the lander still takes while `queue` is paused, in words, as the pause's
     notice and the `paused:` lines say it: `builds at critical` for each configured level
-    that declares `lands_while_paused` (`critical or hotfix` for two), then `and those
-    marked urgent before levels` while a member in the queue stands in the old urgent
-    place (`queue_file.URGENT_BAND`); `builds marked urgent before levels` with no such
-    level; None when nothing does. The levels are the queue's (`level_table`)."""
+    that declares `lands_while_paused` (`critical or hotfix` for two), with queued builds
+    named when their saved eligibility differs. Last come those in the old urgent place
+    (`queue_file.URGENT_BAND`), which the lander can take while paused. None when nothing
+    does."""
     names = [level.name for level in queue.level_table() if level.lands_while_paused]
-    old = any(one.band == queue_file.URGENT_BAND for one in queue.queued())
-    said = (None if not names else "builds at "
-            + (names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"))
-    if not old:
-        return said
-    return ("builds marked urgent before levels" if said is None
-            else f"{said} and those marked urgent before levels")
+    added = []
+    excepted = []
+    old = False
+    for member in queue.queued():
+        band = member.band
+        if band == queue_file.URGENT_BAND:
+            old = True
+            continue
+        takes = band != queue_file.NEVER_BAND and member.lands_while_paused
+        named = member.level in names
+        if takes and not named:
+            added.append(f"{member.name} {member.stage}")
+        elif named and not takes:
+            excepted.append(f"{member.name} {member.stage}")
+
+    said = []
+    if names:
+        which = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+        clause = f"builds at {which}"
+        if excepted:
+            clause += f" (not {', '.join(excepted)}, set before the levels changed)"
+        said.append(clause)
+    if added:
+        builds = "those" if said else "builds"
+        said.append(f"{builds} set to land while paused before the levels changed "
+                    f"({', '.join(added)})")
+    if old:
+        builds = "those" if said else "builds"
+        said.append(f"{builds} marked urgent before levels")
+    return " and ".join(said) if said else None
 
 
 def _plain_name(queue: queue_file.Queue) -> Callable[[], str]:

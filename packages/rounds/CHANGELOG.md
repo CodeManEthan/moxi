@@ -13,7 +13,8 @@
   they were. A red target's notices to its owner, its covered leads and the director
   name the kinds that declare `needs_target_red` and the `mark` that gives an open build
   one; the pause's notice and `queue`'s `paused:` line name the levels that land while
-  paused, and the builds marked urgent before levels while one waits.
+  paused, and the builds marked urgent before levels while one waits. If a notice written
+  before the upgrade still names `--urgent`, the refusal says what to run.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The

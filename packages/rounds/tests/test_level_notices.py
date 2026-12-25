@@ -141,14 +141,15 @@ def test_the_round_says_the_level_over_the_members_own():
         "Said. " + STAYS_CRITICAL)
 
 
-def test_the_fix_jobs_line_filled_in_is_one_the_launchers_parser_takes(tmp_path):
+def test_the_fix_jobs_line_filled_in_is_one_the_launchers_parser_takes():
     cli = pytest.importorskip("moxi_launcher.cli")
     said = batching.staying(a_member(level="critical", as_set=BEFORE_ALONE, rank=2), None)
     command = re.search(r"moxi launcher (queue add [^,]*), then", said)[1]
-    words = shlex.split(command.replace("FILE", str(tmp_path / "brief.md")))
+    brief_file = r"C:\round work\brief.md"
+    words = [brief_file if word == "FILE" else word for word in shlex.split(command)]
     args = cli.build_parser().parse_args(words)
     assert (args.action, args.brief_file, args.round, args.stage, args.step) == (
-        "add", str(tmp_path / "brief.md"), "proj1/search", "B2", "build")
+        "add", brief_file, "proj1/search", "B2", "build")
     assert not args.urgent and args.level is None
 
 
@@ -281,16 +282,25 @@ def test_a_red_target_with_no_kind_that_needs_it_names_the_kinds_that_run_alone(
             in comms.to("lead-a")[-1])
 
 
+@pytest.mark.parametrize("kind", ["red-main", "flare"])
 def test_the_red_targets_mark_line_filled_in_is_taken_while_the_target_reads_red(
-        two_landed, ready, comms, capsys, tmp_path):
-    two_landed()
+        two_landed, ready, comms, tmp_path, kind):
+    needs_unblocks = kind == "flare"
+    two_landed('[kinds.flare]\nlevel = "priority"\nneeds_target_red = true\n'
+               'names_unblocked = true\n' if needs_unblocks else "")
     third = "proj-a/c-round"
     ready(third, branch="third", file="third.txt", joins=False)
+    if needs_unblocks:
+        log.append(round_log_of(tmp_path, third), "stage.declared",
+                   {"id": "B2", "repo": "proj-a", "branch": "next", "after": []},
+                   by="planner")
     line = re.search(r"moxi rounds (mark [^.]*)\.", comms.to("lead-a")[-1])[1]
     words = shlex.split(line.replace("ROUND", third).replace("B<n>", "B1")
-                        .replace("TEXT", "main-is-red"))
+                        .replace("ITEM", "B2").replace("TEXT", "main-is-red"))
     assert main([*words, "--as", "lead-c"]) == 0
-    assert events(tmp_path, third, levels.LEVEL)[-1]["kind"] == "red-main"
+    assert events(tmp_path, third, levels.LEVEL)[-1]["kind"] == kind
+    if needs_unblocks:
+        assert "--unblocks ITEM --reason" in line
 
 
 # -- the pause ---------------------------------------------------------------------------
@@ -326,6 +336,31 @@ def test_what_still_lands_while_paused_is_read_from_what_the_levels_declare(
                if one.startswith("  fix: "))
     assert fix == ("  fix: moxi rounds queue --repo proj-a --resume, once that is dealt "
                    "with" + ("" if said is None else f"; {said} still land meanwhile"))
+
+
+@pytest.mark.parametrize(("lands", "level", "as_set", "old", "takes", "said"), [
+    ({}, "rush", BEFORE_BATCHED | {"lands_while_paused": True}, False, True,
+     "builds set to land while paused before the levels changed (p/search B1)"),
+    ({"rush": True}, "rush", BEFORE_BATCHED, False, False,
+     "builds at rush (not p/search B1, set before the levels changed)"),
+    ({"rush": True}, "retired", BEFORE_BATCHED | {"lands_while_paused": True}, True, True,
+     "builds at rush and those set to land while paused before the levels changed "
+     "(p/search B1) and those marked urgent before levels"),
+    ({"rush": True}, "rush", NEVER, False, False,
+     "builds at rush (not p/search B1, set before the levels changed)"),
+    ({"rush": True}, "rush", BEFORE_BATCHED | {"keeps_urgent_place": True}, False, True,
+     "builds at rush and those marked urgent before levels"),
+], ids=["flag off", "flag on", "renamed, old urgent", "saved never", "saved urgent place"])
+def test_what_still_lands_while_paused_accounts_for_saved_levels(
+        lands, level, as_set, old, takes, said):
+    member = join_event("p/search") | {"level": level, "as_set": as_set}
+    found = queue_file.fold("proj-a", [
+        member, *([join_event("p/old", urgent=True)] if old else []),
+        {"event": queue_file.PAUSED, "reason": "a pause"}], levels=a_table(**lands))
+    assert batching._takes_now(found, found.member("p/search", "B1"), idle=True) is takes
+    if old:
+        assert batching._takes_now(found, found.member("p/old", "B1"), idle=True)
+    assert queue_view.still_lands(found) == said
 
 
 #: `[levels]` and `[kinds]` under other names, with no level that lands while paused.

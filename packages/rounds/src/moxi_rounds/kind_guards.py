@@ -83,7 +83,8 @@ def red_target_fix(settings) -> str | None:
     """The sentence the notices of a red target say of its fix: commission it with a
     kind for it, or mark an open build with one. The kinds are those that declare
     `needs_target_red`; with none, those whose level runs alone; with none of those,
-    those of the first level in order that a kind gives. None with no kinds in
+    those of the first level in order that a kind gives. The `mark` line includes
+    `--unblocks` when its kind declares `names_unblocked`. None with no kinds in
     `settings`."""
     kinds = configured(settings) if settings is not None and "kinds" in settings else {}
     if not kinds:
@@ -100,8 +101,9 @@ def red_target_fix(settings) -> str | None:
             found = [kind for kind in kinds.values() if kind.level == first]
     said = [f"--kind {kind.name} ({kind.level})" for kind in found]
     either = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
+    unblocks = " --unblocks ITEM" if found[0].names_unblocked else ""
     return (f"Commission the fix with {either}, or give it to a build that is open: "
-            f"moxi rounds mark ROUND B<n> --kind {found[0].name} --reason TEXT.")
+            f"moxi rounds mark ROUND B<n> --kind {found[0].name}{unblocks} --reason TEXT.")
 
 
 def unknown(name: str, kinds: dict[str, Kind]) -> Unmet | None:
