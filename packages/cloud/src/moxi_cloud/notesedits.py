@@ -1158,6 +1158,21 @@ class _Judge:
                 for text in {*texts[texts.index(one.text):]} - {one.text}:
                     if not self.home.holder(one.note, text) and text in self.seen[one.note]:
                         self.seen[one.note].remove(text)
+            elif one.is_held and not one.is_new:
+                self._forget_withdrawn(one, brought[:position])
+
+    def _forget_withdrawn(self, back: _Brought, earlier: list[_Brought]) -> None:
+        """`back` put a text home has over newer ones of this look. They were never at home, so
+        they are new to a later look: git may bring them again."""
+        todo = list(back.before)
+        while todo:
+            text = todo.pop()
+            made = [other for other in earlier
+                    if other.note == back.note and other.is_new and other.text == text]
+            if (made and text in self.seen[back.note]
+                    and self.home.holder(back.note, text) is None):
+                self.seen[back.note].remove(text)
+                todo += [before for other in made for before in other.before]
 
     def _edits(self, note: str) -> list[str]:
         """The edits of `note` that a commit of this look may have left out: the one open in
