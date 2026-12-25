@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Rounds page updates live and never answers a first opening with a 504. The topic
+  `rounds` carries the board's `mark`, `read_at` and the first reading's count, not the
+  board, so it stays under ui's cap at any number of rounds. `GET /api/rounds` waits at
+  most 3 seconds for one shared gather, then gives the last whole board marked `behind`
+  with its own read time, or before the first board how far it is (`reading`).
+  `GET /api/record` answers `reading` and `GET /api/name` an error before the first
+  board. The page shows `Reading 120 of 222 rounds` until the board is whole, says
+  "reading again" in its foot while a newer board is made, and keeps an address, a round
+  block's step and a stale board until then; Home's questions row reports unread.
+
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),

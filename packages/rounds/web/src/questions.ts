@@ -72,7 +72,8 @@ export class RoundsQuestions extends HTMLElement {
     if (feed !== this.#feed || !this.isConnected) return;
     this.#good = lastGood(this.#good, feed.value);
     this.#report(feed.gone ? null : questionsReport(feed.value, {
-      desk: this.#desk, failed: feed.failure !== null, good: this.#good }));
+      desk: this.#desk, failed: feed.failure !== null, good: this.#good,
+      reading: feed.value === null && feed.reading !== null }));
   }
 
   /** Tells Home the row's report when it changed. */

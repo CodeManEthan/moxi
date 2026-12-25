@@ -21,6 +21,8 @@ LEAD = "kestrel-lead@kestrel"
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     monkeypatch.setattr(ph, "BOARD", ph.Board())
+    # A slow machine finishes a small kit's gather inside the wait.
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
     monkeypatch.setattr(ph, "_logged", set())
     monkeypatch.setattr(ph, "_current", None)
     ph._cards.clear()
@@ -36,7 +38,7 @@ def kit(tmp_path, capsys):
 
 
 def named(**query) -> dict:
-    [(status, value)] = run(("/api/name", query))
+    [_, (status, value)] = run(("/api/rounds", None), ("/api/name", query))
     assert status == 200, value
     lb = loopback()
     assert conforms(value, lb.Out("table", items=page.NAMED))

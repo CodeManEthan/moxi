@@ -38,15 +38,31 @@ seconds a gather runs whatever the token says (the git pass), and it makes again
 part of every round with an open build or at a step whose state git says. An open
 build's own git state is always this gather's reading.
 
-**When a gather runs.** Whoever wants the value, the poller or a route, takes the token
-again under the lock: when it matches the last gather's and the git pass is not due, the
-last value answers and nothing is gathered. So a route that waited on the poller's
-gather answers that gather's value, and a poller that waited on a route's gathers
-nothing. The stream's first call starts the poller, which every `PERIOD_S` seconds
-takes the token and asks the `Snapshot` for the value only when the token changed, the
-git pass is due or a route gathered since it last published; the `Snapshot` publishes
-only a value that changed. The poller survives every exception, logged once per class,
-and never holds the server's idle exit.
+**When a gather runs.** One gather runs at a time, in a thread of its own that the
+server's end doesn't wait for, and every asker shares it. Whoever wants the value, the
+poller or a route, takes the token: when it matches the last gather's and the git pass is
+not due, the last value answers and nothing is gathered. Else it waits for a gather that
+holds what its token says: the running one only when that gather's own token is the
+same, else the one that follows it at once and takes the token again as it starts. The
+stream's first call starts the poller, which every `PERIOD_S` seconds takes the token and
+starts a gather only when none runs and the token changed, the git pass is due or no
+board has been made. The poller survives every exception, logged once per class, and
+never holds the server's idle exit.
+
+**The topic** (`TOPIC`) carries no board: only its `mark`, `<start>.<n>`, where `start`
+is a random word made with the board and `n` counts the boards that differ (the value
+without `read_at`); `read_at`, when the files were last read; and `reading`, null, or
+`{done, of}` while the first board is read, published at most every `READING_EVERY_S`
+seconds. Each finished gather publishes it, so a gather that changed nothing moves
+`read_at` alone.
+
+**The board route** (`Board.answer`) waits up to `ANSWER_WITHIN_S` seconds for a gather
+that holds what its request's token says, with at most `WAITING_MAX` requests waiting at
+once and no worker thread held by one. Not done by then, or with that many waiting, it
+gives the last whole board with `behind` true and its own `read_at`, whatever its age;
+before the first whole board it gives `mark` and `reading` and no board keys. A gather
+that fails gives every waiting request the board in `state` `error`, and the next request
+starts a new one.
 
 **The strip** is the `board.STRIP_SIZE` builds last acted on, open rounds and closed. A
 closed round is read only while its log was written at or after the oldest act of the
@@ -59,10 +75,13 @@ with no open build or the board is closed (`Board.close`), so a gather parses on
 lines appended to the file since the last one. The reader parses the whole file again
 when it was replaced or cut short, reads no member while it is not there, and leaves a
 last line with no line end until its line end is written. The page server closes `BOARD`
-at exit.
+at exit; a close that meets a running gather leaves the files to that gather's end.
 
-**The record route** answers from the last gather's parts and never gathers. A gather
-replaces the parts whole when it finishes, so a record never waits on one in flight.
+**The record route** answers from the last gather's parts and never gathers; before the
+first whole board it answers `reading`. A gather replaces the parts whole when it
+finishes, so a record never waits on one in flight. **The name route** answers from the
+last whole board, waiting for a newer one as the board route does, and before the first
+whole board at once in `state` `error`.
 
 **The step** a round is at is the one `next` reads, with git and its design read. On a
 round whose `design.md` changed since its version was frozen, `moxi rounds list` keeps
@@ -86,8 +105,11 @@ import asyncio
 import atexit
 import contextlib
 import dataclasses
+import hashlib
+import json
 import logging
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -116,6 +138,14 @@ PERIOD_S = 5.0
 #: Seconds between git passes: a part fed by git lags git by at most this.
 GIT_PASS_S = 60.0
 TOPIC = "rounds"
+#: Seconds the board route waits for a board that holds what its request's token says.
+ANSWER_WITHIN_S = 3.0
+#: How many requests wait for a gather at once; one more is answered at once.
+WAITING_MAX = 16
+#: The least seconds between two publications of the first reading's count.
+READING_EVERY_S = 2.0
+#: The name route's detail before the first whole board.
+STILL_READING = "rounds is still reading its rounds"
 #: The longest free text a value carries; longer text is cut, ending in `…`.
 TEXT_MAX_CHARS = 2000
 #: The longest passage of a question's design a record carries.
@@ -274,6 +304,45 @@ class Held:
     known: workers.Workers | None = None
 
 
+class _Run:
+    """One gather and the askers that wait for it: its token and whether it is a git
+    pass, both set as it starts; whether it is done, its value or the exception that
+    must reach its askers; and the futures of the askers waiting on an event loop."""
+
+    def __init__(self, token: Token | None = None, *, git_pass: bool = False):
+        self.token = token
+        self.git_pass = git_pass
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.value: dict | None = None
+        self.error: BaseException | None = None
+        self.waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
+
+    def future(self, loop: asyncio.AbstractEventLoop) -> asyncio.Future:
+        """A future on `loop` that is done when this gather is."""
+        made = loop.create_future()
+        with self.lock:
+            if not self.done.is_set():
+                self.waiters.append((loop, made))
+                return made
+        made.set_result(None)
+        return made
+
+    def finish(self, value: dict | None, error: BaseException | None = None) -> None:
+        with self.lock:
+            self.value, self.error = value, error
+            self.done.set()
+            waiters, self.waiters = self.waiters, []
+        for loop, made in waiters:
+            with contextlib.suppress(RuntimeError):  # that asker's loop has closed
+                loop.call_soon_threadsafe(_settle, made)
+
+
+def _settle(made: asyncio.Future) -> None:
+    if not made.done():
+        made.set_result(None)
+
+
 class Board:
     """The board's one shared place: the lock every gather runs under, the last token,
     value and git pass, the cached parts, what the records answer from, and the queue
@@ -294,12 +363,35 @@ class Board:
         #: The queue files this board keeps (`queue_file.kept`), each held open by its
         #: stack, by the file's path.
         self.queues: dict[str, contextlib.ExitStack] = {}
+        #: The mark's random word, so a mark of another board is never one of this.
+        self.start = secrets.token_hex(4)
+        #: How many boards that differ this board has made, and the last one's digest.
+        self.n = 0
+        self.digest: str | None = None
+        #: The first reading's count, `{done, of}`, while no board has been made.
+        self.reading: dict | None = None
+        self.reading_at: float | None = None
+        #: The topic's last value, and where it is published (`_Feed` sets it).
+        self.topic: dict | None = None
+        self.publish: Callable[[dict], None] | None = None
+        #: The running gather, the one that follows it, and the askers waiting now.
+        self.state = threading.Lock()
+        self.run: _Run | None = None
+        self.next_run: _Run | None = None
+        self.waiting = 0
+        self.closing = False
 
     def close(self) -> None:
         """Let go of every queue file this board keeps. A later gather keeps them
-        again."""
-        with self.lock:
+        again. A close that meets a running gather doesn't wait for it: that gather lets
+        go of them as it ends."""
+        if not self.lock.acquire(blocking=False):
+            self.closing = True
+            return
+        try:
             self._let_go(set())
+        finally:
+            self.lock.release()
 
     def _let_go(self, keep: set[str]) -> None:
         """Let go of each queue file this board keeps whose path is not in `keep`."""
@@ -335,27 +427,184 @@ class Board:
     def _git_due(self) -> bool:
         return self.git_at is None or self.clock() - self.git_at >= GIT_PASS_S
 
+    def mark(self) -> str:
+        """This board's mark now: its random word and how many boards that differ it
+        has made."""
+        return f"{self.start}.{self.n}"
+
     def current(self) -> dict:
         """The board's value: the last one, when the token is as it was and the git
-        pass is not due; else a gather's. Never raises: a failure of the reads every
-        row needs is a value in `state` `error`."""
+        pass is not due; else the value of a gather that holds what the token says,
+        waited for however long it takes. Never raises but what a test's fence raises: a
+        failure of the reads every row needs is a value in `state` `error`."""
+        run = self._wanted()
+        if run is None:
+            return self.value
+        run.done.wait()
+        if run.error is not None:
+            raise run.error
+        return run.value
+
+    async def answer(self) -> dict:
+        """The board route's value: as `current`'s, but waited for at most
+        `ANSWER_WITHIN_S` seconds, by at most `WAITING_MAX` askers at once, holding no
+        worker thread. Not in time, the last whole board with `behind` true; before the
+        first, `mark` and `reading` alone."""
+        run = await aio.offload(self._wanted)
+        if run is None:
+            return self._given(self.value)
+        with self.state:
+            full = self.waiting >= WAITING_MAX
+            if not full:
+                self.waiting += 1
+        if full:
+            return self._not_yet()
+        try:
+            await asyncio.wait_for(run.future(asyncio.get_running_loop()), ANSWER_WITHIN_S)
+        except asyncio.TimeoutError:
+            return self._not_yet()
+        finally:
+            with self.state:
+                self.waiting -= 1
+        if run.error is not None:
+            raise run.error
+        return self._given(run.value)
+
+    def kick(self) -> None:
+        """Starts a gather, waiting for none, when none runs and one is due: the token
+        changed, the git pass is due or no board has been made."""
+        if self.run is None and self.due():
+            self._wanted()
+
+    def _given(self, value: dict, *, behind: bool = False) -> dict:
+        return {**value, "behind": behind, "reading": None}
+
+    def _not_yet(self) -> dict:
+        value = self.value
+        if value is not None:
+            return self._given(value, behind=True)
+        return {"mark": self.mark(), "behind": False,
+                "reading": dict(self.reading or {"done": 0, "of": 0})}
+
+    def _wanted(self) -> _Run | None:
+        """The gather that holds what the token now says, started when none does; None
+        when the last value does."""
+        try:
+            token = take_token(self.memo)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the page shows it whole
+            _log_once(exc, "finding the rounds folders failed")
+            token = None
+            failed = exc
+        due = self._git_due()
+        with self.state:
+            if token is None:
+                if self.run is not None:
+                    return self.run
+                self._failed(failed)
+                return None
+            if self.value is not None and token == self.token and not due:
+                return None
+            run = self.run
+            if run is not None:
+                if run.token == token and (run.git_pass or not due):
+                    return run
+                if self.next_run is None:
+                    self.next_run = _Run()
+                return self.next_run
+            run = self.run = _Run(token, git_pass=due)
+        threading.Thread(target=self._work, args=(run,), daemon=True,
+                         name="rounds board gather").start()
+        return run
+
+    def _work(self, run: _Run) -> None:
+        """Runs `run` and each gather asked for while one ran, one after another."""
+        while True:
+            self._one(run)
+            with self.state:
+                run = self.next_run
+                self.next_run = None
+                if run is None:
+                    self.run = None
+                    return
+                try:
+                    run.token = take_token(self.memo)
+                except Exception as exc:  # noqa: BLE001 - the page shows it whole
+                    _log_once(exc, "finding the rounds folders failed")
+                run.git_pass = self._git_due()
+                self.run = run
+
+    def _one(self, run: _Run) -> None:
+        error: BaseException | None = None
         with self.lock:
             try:
-                token = take_token(self.memo)
-            except UnfencedTest:
-                raise
+                if run.token is None:
+                    value = self._failed(RoundsError("the rounds folders can't be found"))
+                elif self.value is not None and run.token == self.token and not run.git_pass:
+                    value = self.value
+                else:
+                    value = self._gathered(run.token, git_pass=run.git_pass)
+            except UnfencedTest as exc:
+                value, error = None, exc
             except Exception as exc:  # noqa: BLE001 - the page shows it whole
-                _log_once(exc, "finding the rounds folders failed")
-                return self._failed(exc)
-            due = self._git_due()
-            if self.value is not None and token == self.token and not due:
-                return self.value
-            self.value = self._gather(token, git_pass=due)
-            self.token = token
-            if due:
-                self.git_at = self.clock()
-            self.gathers += 1
-            return self.value
+                _log_once(exc, "gathering the board failed")
+                value = self._failed(exc)
+            if self.closing:
+                self.closing = False
+                self._let_go(set())
+        run.finish(value, error)
+        if value is not None:
+            self._tell({"mark": value["mark"], "read_at": value.get("read_at"),
+                        "reading": None})
+
+    def _gathered(self, token: Token, *, git_pass: bool) -> dict:
+        if self.value is None:
+            self.reading = {"done": 0, "of": sum(
+                1 for _name, status in token.statuses if status == states.OPEN)}
+            self._told_reading(force=True)
+        value = self._gather(token, git_pass=git_pass)
+        self.token = token
+        if git_pass:
+            self.git_at = self.clock()
+        self.gathers += 1
+        self.value = self._marked(value)
+        self.reading = None
+        return self.value
+
+    def _marked(self, value: dict) -> dict:
+        """`value` with its mark: `n` moves when it differs from the last value but for
+        `read_at`."""
+        digest = hashlib.sha256(json.dumps(
+            {key: one for key, one in value.items() if key != "read_at"},
+            sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+        if digest != self.digest:
+            self.n += 1
+            self.digest = digest
+        value["mark"] = self.mark()
+        return value
+
+    def _read_one(self) -> None:
+        """One more open round of the first reading handled."""
+        if self.reading is not None:
+            self.reading = {**self.reading, "done": self.reading["done"] + 1}
+            self._told_reading()
+
+    def _told_reading(self, *, force: bool = False) -> None:
+        now = self.clock()
+        if not force and self.reading_at is not None \
+                and now - self.reading_at < READING_EVERY_S:
+            return
+        self.reading_at = now
+        self._tell({"mark": self.mark(), "read_at": None, "reading": dict(self.reading)})
+
+    def _tell(self, topic: dict) -> None:
+        self.topic = topic
+        if self.publish is not None:
+            try:
+                self.publish(topic)
+            except Exception as exc:  # noqa: BLE001 - the next gather tells again
+                _log_once(exc, "publishing the rounds topic failed")
 
     def due(self) -> bool:
         """Whether a gather is due: the token changed or the git pass is due. False
@@ -373,7 +622,7 @@ class Board:
         value = _empty(log.stamp())
         value["notices"] = []
         value.update(state="error", detail=_detail(exc))
-        self.value, self.token = value, None
+        self.value, self.token = self._marked(value), None
         self.gathers += 1
         return value
 
@@ -419,6 +668,7 @@ class Board:
                 if summary.status != states.OPEN:
                     closed_summaries.append((project.home, summary))
                     continue
+                self._read_one()
                 key = token.key(project.home, summary.slug)
                 kept = self.parts.get(summary.name)
                 step = next((item.body for item in summary.of(index.STEP)), {})
@@ -802,14 +1052,17 @@ BOARD = Board()
 atexit.register(BOARD.close)
 
 
-def rounds(call: Any) -> dict:
-    """`GET /api/rounds`: the board's value with the server's `now`."""
-    return {"now": time.time(), **BOARD.current()}
+async def rounds(call: Any) -> dict:
+    """`GET /api/rounds`: the board's value with the server's `now`, its `mark`, and
+    `behind` and `reading` as `Board.answer` gives them."""
+    value = await BOARD.answer()
+    return {"now": time.time(), **value}
 
 
 def record(call: Any) -> dict:
     """`GET /api/record`: one marker's, item's or card's record, from the last gather;
-    `gone` true for a round that is no longer open."""
+    `gone` true for a round that is no longer open; before the first whole board,
+    `reading` true, `gone` false and no record."""
     query = call.query
     what = query.get("what")
     if what not in board.WHATS:
@@ -821,15 +1074,18 @@ def record(call: Any) -> dict:
         raise lb.BadRequest("column", "missing")
     if what not in (board.STEP, board.CARD) and not query.get("id"):
         raise lb.BadRequest("id", "missing")
+    if BOARD.value is None:
+        return {"gone": False, "reading": True, "record": None}
     found = BOARD.record(what, name, column=query.get("column"),
                          stage=query.get("stage") or None, item_id=query.get("id"))
-    return {"gone": found is None, "record": found}
+    return {"gone": found is None, "reading": False, "record": found}
 
 
-def name(call: Any) -> dict:
+async def name(call: Any) -> dict:
     """`GET /api/name`: the rounds the agent `name` leads or builds in, their events
     from `since` to `until` and the operator's open questions asked in that span that
-    are the name's, from the board as it reads now (`by_name`)."""
+    are the name's, from the last whole board, waited for as the board route waits
+    (`by_name`); before the first whole board, at once in `state` `error`."""
     query = call.query
     who = query.get("name")
     if not who:
@@ -845,11 +1101,17 @@ def name(call: Any) -> dict:
     made = {"name": who, "since": query["since"], "until": query.get("until") or None,
             "state": "up", "detail": None, "rounds": [], "events": [], "older": 0,
             "questions": []}
-    value = BOARD.current()
+    if BOARD.value is None:
+        await aio.offload(BOARD.kick)
+        return {**made, "state": "error", "detail": STILL_READING}
+    value = await BOARD.answer()
     if value.get("state") != "up":
         return {**made, "state": "error", "detail": value.get("detail")}
+    return await aio.offload(_named, made, who, by_name.Span(since, until), value)
+
+
+def _named(made: dict, who: str, span: by_name.Span, value: dict) -> dict:
     held = BOARD.held
-    span = by_name.Span(since, until)
     parts = [held.parts[one["name"]] for one in value.get("rounds", ())
              if one["name"] in held.parts]
     for one in value.get("closed", ()):
@@ -940,27 +1202,21 @@ async def events(call: Any) -> Any:
 
 
 class _Feed:
-    """The topic, its Snapshot and the poller, on one event loop."""
+    """The topic and the poller, on one event loop. The board publishes the topic after
+    each gather and while its first reading counts."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, board_: Board):
         self.loop = loop
         self.board = board_
         self.topics = lb.Topics(TOPIC)
-        self.snapshot = lb.Snapshot(self._value, self.topics, TOPIC)
-        #: The gather count of the value the Snapshot last had.
-        self.had: int | None = None
+        if board_.topic is not None:
+            self.topics.publish(TOPIC, board_.topic)
+        board_.publish = lambda value: self.topics.publish(TOPIC, value)
         self.task = loop.create_task(self._poll(), name="rounds board poller")
 
-    def _value(self) -> dict:
-        value = self.board.current()
-        self.had = self.board.gathers
-        return value
-
     async def tick(self) -> None:
-        """One tick: ask the Snapshot for the value when the token changed, the git
-        pass is due or a gather ran that it did not have."""
-        if self.had != self.board.gathers or await aio.offload(self.board.due):
-            await self.snapshot.on_changed()
+        """One tick: start a gather when none runs and one is due."""
+        await aio.offload(self.board.kick)
 
     async def _poll(self) -> None:
         while True:
@@ -987,5 +1243,5 @@ def _feed() -> _Feed:
 
 
 __all__ = ["PERIOD_S", "GIT_PASS_S", "TOPIC", "TEXT_MAX_CHARS", "PASSAGE_MAX_CHARS",
-           "Token", "take_token", "Kept", "Held", "Board", "BOARD", "cut", "rounds",
+           "ANSWER_WITHIN_S", "WAITING_MAX", "READING_EVERY_S", "STILL_READING", "Token", "take_token", "Kept", "Held", "Board", "BOARD", "cut", "rounds",
            "record", "name", "events"]

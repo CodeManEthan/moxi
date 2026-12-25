@@ -1594,14 +1594,20 @@ export const EMPTY_TEXT = "A round opens when a lead runs moxi rounds open on yo
   + "with the design's steps and a line per build.";
 export const OPEN_ROUNDS = "Open rounds";
 
-/** The foot: `Read 11:40`, the parked questions, and the last read's failure while the
- * board shown is an older one. */
+/** The one line the page shows while the server reads its first board. */
+export function readingWords(reading: { done: number; of: number }): string {
+  return `Reading ${reading.done} of ${count(reading.of, "round")}`;
+}
+
+/** The foot: `Read 11:40`, when the board's files were read; `, reading again` while a
+ * newer board is made (`again`); the parked questions; and the last read's failure while
+ * the board shown is an older one. */
 export function footWords(board: Board | null, readAt: number | null, failed: string | null, today: string,
-                          clock: Times): string[] {
+                          clock: Times, again = false): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    made.push(failed ? `Read ${timeWord(readAt, today, clock)}; the last read failed: ${failed}`
-                     : `Read ${timeWord(readAt, today, clock)}`);
+    const read = `Read ${timeWord(readAt, today, clock)}`;
+    made.push(failed ? `${read}; the last read failed: ${failed}` : again ? `${read}, reading again` : read);
   }
   const parked = board ? parkedWords(board) : null;
   if (parked) made.push(parked);
