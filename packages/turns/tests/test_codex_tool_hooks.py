@@ -456,8 +456,6 @@ def test_the_shipped_guards_refuse_a_subagents_spawn_by_either_name_and_its_rm(
         end_endpoint(endpoint)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a "
-                    "Unix socket, which Python can't serve there")
 def test_a_claude_endpoint_and_a_codex_host_write_the_same_record(turns_env):
     from claude_runner import FakeRunner, pipe_pair
     from moxi_turns import protocol

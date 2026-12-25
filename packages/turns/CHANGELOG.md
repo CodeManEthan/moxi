@@ -26,8 +26,9 @@
   session's end asks the endpoint to settle a report it holds, within
   the hook's limit, but not at a clear, a resume or an unload. Linux and macOS keep their
   behaviour. On Windows `moxi doctor turns` adds `claude session socket`, a fail with the
-  reason when a trial listen through the endpoint's code fails, and `claude guards`, a
-  warn: the guards run there but haven't been proved yet.
+  reason when a trial listen through the endpoint's code fails. The guards refuse calls
+  in Claude Code sessions there too; the removal guard reads Claude Code's `Bash` tool
+  alone, as on every system, and the kill guard `Bash`, `Monitor` and `PowerShell`.
 - `moxi-turns-ping --guards-only` starts faster: it reads whether a guard runs only for the
   guards that could cover the call, and loads a Codex host's code only when its environment
   names a host. It imports the judges the call needs before their time starts. A module's

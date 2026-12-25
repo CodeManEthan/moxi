@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import itertools
 import os
-import sys
 import threading
 import time
 
@@ -27,10 +26,6 @@ from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Registry
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe server comes later")
-
 
 def until(pred, timeout=PROC_WAIT_S):
     deadline = time.monotonic() + timeout
