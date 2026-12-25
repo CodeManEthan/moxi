@@ -1,0 +1,21 @@
+{
+  "tip": "0980399e165a90233af32d70c06181813f908c86",
+  "base": "8a1ca8394c458ad8c4f3fb725843849fbeec2a4b",
+  "command": "uv run --locked moxi-dev check --base 8a1ca8394c458ad8c4f3fb725843849fbeec2a4b",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed",
+    "turns": "passed",
+    "statusline": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "turns": 36,
+    "statusline": 4
+  },
+  "duration_s": 1126,
+  "notes": "All static steps and suites passed (sessions 3556, turns 7013, statusline 339 tests). git is 2.43.0: the git-core PPA was blocked, so tests that need git 2.54 or newer may have been skipped; Chromium 1243 is symlinked as 1248."
+}
