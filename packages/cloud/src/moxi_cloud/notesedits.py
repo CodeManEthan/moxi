@@ -452,6 +452,9 @@ class Memory:
     unread: list[str] = field(default_factory=list)
     #: Per note that waited at the last look, the text git had put into its file.
     waited: dict[str, str | None] = field(default_factory=dict)
+    #: Per note in a clash at the last look with no command open, as a stash pop leaves it,
+    #: the text git was merging into HEAD's.
+    popping: dict[str, str] = field(default_factory=dict)
     #: Notes written on a branch that has no commit yet.
     unborn: list[str] = field(default_factory=list)
     #: Notes a sparse checkout hid.
@@ -590,7 +593,9 @@ class Look:
     hidden: frozenset[str]
     #: Notes whose index entry is assume-unchanged, skip-worktree or unmerged.
     marked: frozenset[str]
-    #: Notes whose file isn't what the index has.
+    #: Per note in `unmerged`, the text git was merging into HEAD's.
+    merging: dict[str, str]
+    #: Notes whose file isn't what the index has. One git left there in a clash isn't among them.
     unstaged: frozenset[str]
     #: The commands git stands open in, and whether one can be aborted.
     opens: frozenset[str]
@@ -682,15 +687,18 @@ def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
     return look
 
 
-def _read_index(clone: Clone) -> dict[str, tuple[str, str]]:
-    """The notes whose index entry isn't an ordinary one: git's letter for it and its text."""
-    out = {}
+def _read_index(clone: Clone) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """The notes whose index entry isn't an ordinary one: git's letter for it and its text.
+    And of each note in a clash, the text git was merging into HEAD's."""
+    out, merging = {}, {}
     for row in clone.read("ls-files", "-v", "-s", "-z", "--", NOTES_DIR).split(b"\0"):
         meta, _, path = row.partition(b"\t")
         if meta and not meta.startswith(b"H"):
-            letter, _, blob, _ = meta.decode("ascii").split(" ")
+            letter, _, blob, stage = meta.decode("ascii").split(" ")
             out[os.fsdecode(path)] = letter, blob
-    return out
+            if stage == "3":
+                merging[os.fsdecode(path)] = blob
+    return out, merging
 
 
 def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozenset[str], *,
@@ -713,7 +721,7 @@ def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozens
             not_carried.add(path.rstrip("/"))
         else:
             codes[path] = code
-    committed, marked = clone.texts(head), _read_index(clone)
+    committed, (marked, merging) = clone.texts(head), _read_index(clone)
     hidden = set()
     to_read: dict[str, os.stat_result] = {}
     for path in sorted(committed.keys() | codes.keys() | known):
@@ -758,7 +766,9 @@ def _read_files(clone: Clone, head: str | None, known: set[str], linked: frozens
         "not_carried": tuple(sorted(not_carried)), "waits": frozenset(waits),
         "ignored": tuple(sorted(ignored)), "hidden": frozenset(hidden),
         "marked": frozenset(marked),
-        "unstaged": frozenset(path for path, code in codes.items() if code[1] in "MD?")}
+        "merging": {path: text for path, text in merging.items() if path in unmerged},
+        "unstaged": frozenset(path for path, code in codes.items()
+                              if code[1] in "MD?" and code not in _UNMERGED)}
 
 
 def _below_link(top: Path, path: str, seen: dict[str, bool]) -> bool:
@@ -867,6 +877,7 @@ class _Judge:
     def run(self) -> tuple[Memory, bool]:
         look, was = self.look, self.was
         self._read_lines()
+        self._undo_aborted()
         found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
         opening = self.command is not None and was.command is None
         # What was done before the command, in the look that first sees it open, isn't its.
@@ -894,6 +905,7 @@ class _Judge:
             opens=sorted(look.opens), rebase=self.rebase, command=self.command,
             given_up=self.given_up, given_back=self.given_back, refused=self.refused,
             unread=sorted(unread), waited={note: self._put_by_git(note) for note in look.waits},
+            popping=dict(look.merging) if self.command is None else {},
             unborn=[] if look.head else sorted(self.unborn), hidden=sorted(look.hidden),
             made=sorted(path for path in self.made if path in self.home.texts)), by_log
 
@@ -1104,14 +1116,28 @@ class _Judge:
         texts = [self._last(note) if self._went_on() else None, put_there]
         if note not in self.was.hidden:
             texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
+        texts += self._popped_into(note)
         # A change that was popped and stashed again in this look isn't in the file.
         for entry in [] if self._is_added(note) else self.popped:
             stashed, before, stood = self.clone.stashed(entry)
             if before.get(note) == self.head.get(note) or self.clone.is_ancestor(
                     stood, self.look.head):
                 texts.append(stashed.get(note))
-        is_heads = put_there is not None and put_there == self.head.get(note)
-        return texts, self.look.head if is_heads else None
+        # In a stopped merge the file may have the other side's text, made in its history.
+        sides = (self.look.head,
+                 *(self.look.brings[:1] if "MERGE_HEAD" in self.look.opens else ()))
+        return texts, next((side for side in sides if put_there is not None
+                            and put_there == self.clone.texts(side).get(note)), None)
+
+    def _popped_into(self, note: str, until: Line | None = None) -> list[str]:
+        """The text a stash pop clashed with, for one that settles the clash: only commits
+        came since, up to the line `until`."""
+        for line in self.look.lines:
+            if line is until:
+                break
+            if not line.made_commit:
+                return []
+        return [self.was.popping[note]] if note in self.was.popping else []
 
     def _had_before(self, note: str) -> tuple[list[str | None], str | None]:
         """The texts a note had before it was deleted, the newest first, and the last commit
@@ -1164,7 +1190,8 @@ class _Judge:
                     if line:                    # made from the file, as the session had it
                         there = self._put_there(note, line)
                         made_from = [self._last(note) if self._went_on(line) else None, there,
-                                     *(before if len(parents) > 1 else ())]
+                                     *(before if len(parents) > 1 else ()),
+                                     *self._popped_into(note, line)]
                         stood = {there}
                     if commit == self.went_on_to:
                         made_from.append(self._last(note))
@@ -1375,14 +1402,52 @@ class _Judge:
     def _is_aborted(self, note: str, state: str | None, was: str | None) -> bool:
         """Whether a command was closed and took back its change of `note`'s file just now."""
         command = self.was.command
-        if (command is None or self.command is not None or note not in command["had"]
-                or state == was or not self.stash_stood
-                or self.look.head != command["head"]
-                or any(line.made_commit or line.kind == "move" for line in self.look.lines)):
-            return False
-        stood = (command["differs"][note] if note in command["differs"]
-                 else self.clone.texts(command["last"]).get(note))
-        return state == stood
+        return (command is not None and self.command is None and note in command["had"]
+                and state != was and self._only_aborted() and state == self._stood_before(note))
+
+    def _only_aborted(self) -> bool:
+        """Whether this look shows nothing after the end of a command that was aborted."""
+        return (self.stash_stood and self.look.head == self.was.command["head"]
+                and not any(line.made_commit or line.kind == "move" for line in self.look.lines))
+
+    def _stood_before(self, note: str) -> str | None:
+        """The state of `note` before the command that stood open at the last look."""
+        command = self.was.command
+        return (command["differs"][note] if note in command["differs"]
+                else self.clone.texts(command["last"]).get(note))
+
+    def _undo_aborted(self) -> None:
+        """Where a command was aborted and more was done in the same look, first give home and
+        the last look's states back what stood before it, so that the rest is judged as if a
+        look had come between."""
+        command = self.was.command
+        if command is None or self.command is not None:
+            return
+        lines = [line for line in self.look.lines if line.kind != "renamed"]
+        ends = next((position for position, line in enumerate(lines)
+                     if line.made_commit or line.kind == "move" or (
+                         line.new == command["head"] and (line.loose or line.step == "abort"))),
+                    None)
+        if ends is None or lines[ends].made_commit or lines[ends].kind == "move":
+            return
+        for note in self.now.keys() | self.before.keys():
+            state, was, stood = self.now.get(note), self.before.get(note), self._stood_before(note)
+            had = command["had"].get(note)
+            # A plain reset leaves the command's text in the file.
+            if state == was or was == stood or state == stood and self._only_aborted():
+                continue
+            brought = {self.home.texts[path] for path in self.home.family(note)
+                       } - {*had["texts"].values()} if had else set()
+            kept = {self.clone.texts(line.new).get(note) for line in lines[ends + 1:]} | {
+                self.clone.stash_text(entry, note) for entry in self.added
+                if self.clone.stash_holds(entry, note)}
+            if brought & kept:      # committed after all, or stashed away
+                continue
+            if had:
+                self._undo(note)
+            if stood is None or self._is_known(note, stood):
+                self.before[note] = stood
+        self.home_before = dict(self.home.texts)
 
     def _undo(self, note: str) -> None:
         had = self.was.command["had"][note]

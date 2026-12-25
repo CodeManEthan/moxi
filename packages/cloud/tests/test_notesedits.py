@@ -144,8 +144,9 @@ class Session:
                 patch.setattr(notesedits, "_same_file", lambda path, found: same(path, found) and (
                     path.relative_to(self.path).as_posix() not in self.unreadable))
                 index = notesedits._read_index
-                patch.setattr(notesedits, "_read_index", lambda clone: {
-                    **dict.fromkeys(self.unreadable, ("H", "")), **index(clone)})
+                patch.setattr(notesedits, "_read_index", lambda clone: (
+                    {**dict.fromkeys(self.unreadable, ("H", "")), **index(clone)[0]},
+                    index(clone)[1]))
             self.seen = notesedits.read_look(self.clone, self.memory, self.home.texts)
         memory, self.by_log = notesedits.judge(self.clone, self.seen, self.memory, self.home)
         # What is remembered goes through the state file.
@@ -968,6 +969,69 @@ CASES = [
          [*TWO_HOME, "upstream a=theirs", "upstream b=theirs", REBASE, "look",
           "write a.md both", "git add -A", "git rebase --continue", "look",
           {"a.md": "both", "b.md": "minb"}, *SETTLED], {"a.md": "both", "b.md": "minb"}),
+    *(case(f"a {what} that stopped is aborted, then {name} in the same look",
+           [*TWO_HOME, "upstream a=newa/up", "upstream b=theirs", start, "look",
+            {"a.md": "up/mine", "b.md": "minb"}, f"git {what} --abort", *then],
+           {"a.md": "mine", "b.md": "minb", **want})
+      for what, start in (("merge", MERGE), ("rebase", REBASE))
+      for name, then, want in (
+          ("the note edited", ["write a.md after"], {"a.md": "after"}),
+          ("the note edited and committed", ["write a.md after", COMMIT], {"a.md": "after"}),
+          ("another committed and the note edited later",
+           ["write k.md more", COMMIT, "look", {"a.md": "mine", "b.md": "minb", "k.md": "more"},
+            "write a.md after"], {"a.md": "after", "k.md": "more"}),
+          ("another branch checked out", [TO_OLDER], {}),
+          ("an edit stashed", ["write a.md after", STASH], {}),
+          ("an older commit reset to", ["git reset -q --hard HEAD~1"], {}))),
+    *(case(f"a {what} that stopped is aborted, a note only origin changed edited in the same look",
+           ["write b.md minb", COMMIT, "look", "upstream a=newa/up", "upstream b=theirs", start,
+            "look", {"b.md": "minb"}, f"git {what} --abort", "write a.md mine"],
+           {"a.md": "mine", "b.md": "minb"})
+      for what, start in (("merge", MERGE), ("rebase", REBASE))),
+    *(case(f"a {what} stops at a note deleted here and changed on origin, and is aborted",
+           ["git rm -q notes/a.md", "git commit -qm d", "look", {"a.md": None},
+            "upstream a=theirs", start, "look", f"git {what} --abort"], {"a.md": None})
+      for what, start in (("merge", MERGE), ("rebase", REBASE))),
+    case("a rebase stops at the later deletion of an edited note, and is aborted",
+         [MINE, COMMIT, "git rm -q notes/a.md", "git commit -qm d", "look", {"a.md": None},
+          "upstream a=newa/up", REBASE, "look", {"a.md": "up/mine"}, "git rebase --abort"],
+         {"a.md": None}),
+    case("a rebase aborted and a commit amended in one look, the next one's clash settled",
+         [*TWO_HOME, "upstream a=newa/up", "upstream b=theirs", REBASE, "look",
+          {"a.md": "up/mine", "b.md": "minb"}, "git rebase --abort", "write b.md more",
+          "git commit -qa --amend --no-edit", "look", "upstream a=newer/up", REBASE, "look",
+          "write a.md both up", "git add -A", "git rebase --continue"],
+         {"a.md": "up/both", "b.md": "more"}),
+    *(case(f"a merge that stopped is ended by a plain reset, the merged note {name}",
+           [*TWO_HOME, "upstream a=newa/up", "upstream b=theirs", MERGE, "look",
+            {"a.md": "up/mine", "b.md": "minb"}, "git reset -q",
+            "git checkout -q -- notes/b.md", *then], {"a.md": last, "b.md": "minb"})
+      for name, then, last in (
+          ("committed", [COMMIT], "up/mine"),
+          ("committed and the branch left", [COMMIT, TO_OLDER], "up/mine"),
+          ("edited on and committed", ["write a.md more up", COMMIT], "up/more"))),
+    case("a note edited while a merge stands stopped, the merge aborted and the edit stashed",
+         [*TWO_HOME, "upstream b=theirs", MERGE, "look", "write a.md later", "look",
+          {"a.md": "later", "b.md": "minb"}, "git merge --abort", STASH],
+         {"a.md": "later", "b.md": "minb"}),
+    *(case(f"a note origin changed, edited while the pull stands stopped{name}",
+           ["write b.md minb", COMMIT, "look", "upstream a=newa/up", "upstream b=theirs", MERGE,
+            "look", {"b.md": "minb"}, "write a.md after up", *then],
+           {"a.md": "up/after", "b.md": "minb"})
+      for name, then in (("", []), (", settled and committed", ["write b.md minb", COMMIT]))),
+    *(case(f"a stash popped over a pull clashes and is settled, {name}",
+           [MINE, "look", STASH, "look", "upstream a=theirs", MERGE, "look", POP, "look",
+            {"a.md": "mine"}, "write a.md both", *then], {"a.md": "both"})
+      for name, then in (("the entry dropped", ["git add -A", "git stash drop"]),
+                         ("the entry kept", ["git add -A"]),
+                         ("the entry kept and all committed", [COMMIT]),
+                         ("committed and edited on", [COMMIT, "write a.md both"]))),
+    case("a pull's autostash clashes and is settled",
+         [MINE, "look", "upstream a=theirs", f"{REBASE} --autostash", "look", {"a.md": "mine"},
+          "write a.md both", COMMIT], {"a.md": "both"}),
+    case("a stash popped over a pull clashes, is reset away, and the note edited anew",
+         [MINE, "look", STASH, "look", "upstream a=theirs", MERGE, "look", POP, "look", HARD,
+          "write a.md other"], {"a.md": "mine", "a.copy-2.md": "other"}),
     case("rebase of two commits stops at the second",
          ["write a.md mine", "git add -A", "git commit -qm c", "write a.md later",
           "write b.md minb", "git add -A", "git commit -qm c", "look",
