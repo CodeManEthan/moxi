@@ -70,12 +70,6 @@ class PiAdapter(HostedAdapter):
 
         return str(pi_agent_dir(env) / "sessions")
 
-    def record_read(self) -> tuple:
-        """The session this launch runs, once turns has named it."""
-        with self._lock:
-            thread_id = self.thread_id or self.agent.session_id
-        return ("recorded", thread_id) if thread_id else ("none", None)
-
     def _record_write(self, session_id: str, born_with: dict) -> None:
         """Pi keeps its own session file; comms writes no record of its own."""
         self.agent.session_id = session_id

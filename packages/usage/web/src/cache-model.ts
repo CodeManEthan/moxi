@@ -3,10 +3,12 @@
 // installed, at the desk, the page reads cache's `/api/clocks` and follows its topic
 // `clocks`; a session takes the record of its own harness and session id.
 //
-// A row with a timed record has a Cache cell, `warm for 56 m more` or `cold 9 h`, and a To
+// A row with a timed record has a Cache cell, `warm 56 m more` or `cold 9 h`, and a To
 // resume cell: what a cold resume would pay to write the context again (usage's own figure
-// on the row's context), or `warm, no cost` while the cache is warm. A row with no record
-// has neither. Without cache, or while its read fails, the two columns are not drawn.
+// on the row's context), or `no cost` while the cache is warm, since the Cache cell beside
+// it says so. Compare all, with no Cache cell beside its own, reads `warm, no cost`. A row
+// with no record has neither. Without cache, or while its read fails, the two columns are
+// not drawn.
 //
 // A session launcher runs now takes launcher's own cache fact where launcher gives one, as
 // the Sessions page does, so the same session reads the same on both pages.
@@ -115,13 +117,13 @@ export function lengthWords(seconds: number, up: boolean): string {
   return `${Math.floor(hours / 24)} d`;
 }
 
-/** The Cache cell: `warm for 56 m more`, `cold 9 h`, with `, est.` where launcher marks
+/** The Cache cell: `warm 56 m more`, `cold 9 h`, with `, est.` where launcher marks
  * its time estimated; `warm` or `cold` alone with no time. */
 export function cacheWords(state: CacheState, now: number): string {
   const est = state.estimated ? ", est." : "";
   if (state.at === null) return `${state.cold ? "cold" : "warm"}${est}`;
   return state.cold ? `cold ${lengthWords(now - state.at, false)}${est}`
-    : `warm for ${lengthWords(state.at - now, true)} more${est}`;
+    : `warm ${lengthWords(state.at - now, true)} more${est}`;
 }
 
 /** The resume on a row's context; null where the context or its resume was not sent. */
@@ -145,15 +147,15 @@ export interface ResumeCell {
   title: string | null;
 }
 
-export const WARM_NO_COST = "warm, no cost";
+export const NO_COST = "no cost";
 export const NO_PRICE = "no price";
 
 /** The To resume cell: the resume's dollars once the cache is cold (`no price`, with why
- * as its hover, when usage could not price it), `warm, no cost` while it is warm; null with
- * no cache state, or cold with no resume sent. */
+ * as its hover, when usage could not price it), `no cost` while it is warm, the Cache cell
+ * beside it saying warm; null with no cache state, or cold with no resume sent. */
 export function resumeCell(state: CacheState | null, resume: Resume | null): ResumeCell | null {
   if (state === null) return null;
-  if (!state.cold) return { text: WARM_NO_COST, title: null };
+  if (!state.cold) return { text: NO_COST, title: null };
   if (resume === null) return null;
   if (resume.dollars === null) return { text: NO_PRICE, title: resume.reason };
   const write = WRITE_WORDS[resume.write];

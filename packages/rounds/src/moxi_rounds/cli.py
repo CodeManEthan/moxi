@@ -3863,7 +3863,9 @@ def _start_landers(found: dict) -> list[str]:
 def _declare_queue(verbs) -> None:
     said = ("Show each queue project's queue: whether its lander runs, a pause and its "
             "reason, its running batches, stack cap and CI readings, the members in the "
-            "queue in the order they are taken, and the target's last full run. Where a "
+            "queue in the order they are taken with each one's level, kind and rank, the "
+            "builds out of it still urgent or ahead of the plain level, and the "
+            "target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
             "a pause. Under each queue, how many of the repo's builds aren't completed, "
             "started or not, and in how many rounds; the started ones by step (building, "
@@ -3885,7 +3887,9 @@ def _declare_queue(verbs) -> None:
                              "ISO time, UTC when it names no zone, or a length back from "
                              "now, as 90m, 6h or 2d (default 6h)")
     parser.add_argument("--json", dest="as_json", action="store_true",
-                        help="print only the figures, as data, and start no lander")
+                        help="print the figures and each queue's critical hold, "
+                             "members and builds out of it with their levels, as data, "
+                             "and start no lander")
     _writes(parser)
 
 
@@ -3893,7 +3897,7 @@ def _queue(args, out) -> int:
     import json
     import time
 
-    from . import build_count, joining, lander, pass_record, queue_file, queue_view, telling
+    from . import build_count, lander, pass_record, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -3902,17 +3906,23 @@ def _queue(args, out) -> int:
         raise BadArgument("--resume and --drop-undelivered each change the queue",
                           "give one of them")
     if args.as_json and (args.resume or args.drop_undelivered):
-        raise BadArgument("--json prints only the figures, and --resume and "
-                          "--drop-undelivered change the queue",
+        raise BadArgument("--json only reads the queue, and --resume and "
+                          "--drop-undelivered change it",
                           "run the change without --json, then --json alone")
     now = build_count.utc_now()
     since = build_count.since_of(args.since, now)
     if args.as_json:
         logs = build_count.read(settings) if repos else build_count.Logs((), (), ())
-        found = [build_count.count(logs, repo, members=[
-            one.key for one in queue_file.read(repo).queued()], since=since, now=now)
-            for repo in repos]
-        out.write(json.dumps(build_count.as_json(found, now), indent=2) + "\n")
+        level_of = build_count.level_of(logs)
+        queues = [queue_file.read(repo) for repo in repos]
+        found = [build_count.count(logs, repo, members=[one.key for one in queue.queued()],
+                                   since=since, now=now)
+                 for repo, queue in zip(repos, queues, strict=True)]
+        said = build_count.as_json(found, now)
+        now_s = time.time()
+        for shown, queue in zip(said["repos"], queues, strict=True):
+            shown.update(queue_view.data(queue, now_s, level_of=level_of))
+        out.write(json.dumps(said, indent=2) + "\n")
         return codes.OK if all(one.adds_up for one in found) else codes.ERROR
     # Read once for every repo shown; a failure is said after the queues' own lines.
     logs, failed = None, None
@@ -3957,8 +3967,7 @@ def _queue(args, out) -> int:
                                      now_s=time.time(),
                                      batches_at_once=own.build_setting(
                                          settings, repo, "batches_at_once"),
-                                     still_urgent=lambda name, stage: joining.still_urgent(
-                                         name, stage, settings=settings),
+                                     level_of=build_count.level_of(logs),
                                      passes=pass_record.read(
                                          pass_record.lander_loop(repo))):
             print(line, file=out)
@@ -4298,8 +4307,9 @@ def _declare_show(verbs) -> None:
     said = ("Show one round: what it is for, its status, its flow and the steps "
             "recorded for it, the step it is at and what its close waits for, its "
             "design, its stages and builds with their checks, verdicts, findings, "
-            "waiting items and decisions, its questions by state, its rulings, its "
-            "history and, once it has "
+            "waiting items and decisions, each open build's level and what the merge "
+            "queue and the launcher's queue hold of it, its questions by state, its "
+            "rulings, its history and, once it has "
             "ended, its numbers. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
@@ -4311,7 +4321,7 @@ def _declare_show(verbs) -> None:
 def _show(args, out) -> int:
     from . import showing
 
-    found = showing.show(args.round, reads_core=True)
+    found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
     return codes.OK
 

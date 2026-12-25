@@ -61,9 +61,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace as _replaced
 from pathlib import Path
 
+from ..config import switch_problem
 from . import _backend, _path
 from ._backend import RenderError, Schedule, Socket, Spec, UnitRef
-from ._declare import digest, merge, switch_problem, switch_value
+from ._declare import digest, merge, switch_value
 from ._home import unit_env, locators_set
 from ._types import DeclarationError, Declarations, UnitChange
 

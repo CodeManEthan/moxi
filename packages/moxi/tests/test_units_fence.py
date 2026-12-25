@@ -42,6 +42,7 @@ pytestmark = pytest.mark.usefixtures("default_home")
     ("launchd", "kill", ("gui/501/moxi.a.b",), ["launchctl", "kill", "SIGTERM",
                                                 "gui/501/moxi.a.b"]),
     ("launchd", "print", ("gui/501",), ["launchctl", "print", "gui/501"]),
+    ("launchd", "bootsession", (), ["sysctl", "-n", "kern.bootsessionuuid"]),
     ("schtasks", "/create", ("\\Moxi\\a-b", "/s/a-b.xml"),
      ["schtasks", "/create", "/tn", "\\Moxi\\a-b", "/xml", "/s/a-b.xml", "/f"]),
     ("schtasks", "/change", ("\\Moxi\\a-b", "/disable"),
@@ -74,6 +75,7 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     ("systemd", "timers", ("a.timer",)),
     ("launchd", "bootout", ("system/moxi.a.b",)),
     ("launchd", "bootstrap", ("gui/501", "relative.plist")),
+    ("launchd", "bootsession", ("kern.hostname",)),
     ("schtasks", "/change", ("\\Moxi\\a", "/delete")),
     ("schtasks", "/run", ("Moxi\\a",)),
     ("schtasks", "tasks", ("\\Moxi\\a",)),
@@ -93,6 +95,11 @@ def test_the_systemd_verb_set_is_closed():
     old = {"daemon-reload", "enable", "disable", "start", "stop", "restart", "show",
            "linger"}
     assert set(_fence._BUILDERS["systemd"]) == old | {"show-environment", "timers"}
+
+
+def test_the_launchd_verb_set_is_closed():
+    old = {"bootstrap", "bootout", "enable", "disable", "kickstart", "kill", "print"}
+    assert set(_fence._BUILDERS["launchd"]) == old | {"bootsession"}
 
 
 def test_the_task_read_carries_refs_only_in_its_env():

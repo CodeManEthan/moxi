@@ -171,10 +171,6 @@ class OpenCodeHostedAdapter(HostedAdapter):
             self.log.warning("could not write the session file %s: %s", path, exc)
         super().start_port()
 
-    def record_read(self) -> tuple:
-        """Read this identity's session file."""
-        return opencode_record.read_outcome(self.agent.session_file)
-
     def _born_with_record(self) -> dict:
         if not self.layer_one:
             return {}

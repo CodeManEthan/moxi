@@ -160,7 +160,7 @@ def test_implicit_accounts_and_exact_root_resolution(tmp_path):
     env["XDG_DATA_HOME"] = str(tmp_path / "data")
     found = accounts.all_accounts(check_text("usage", settings.schema(), ""), env=env)
     assert {account.id for account in found} == {
-        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"}
+        "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"}
     pi = next(account for account in found if account.harness == "pi")
     assert pi.source_root == accounts.normalize(
         home_dir / ".pi" / "agent" / "sessions", env)
@@ -502,7 +502,7 @@ def test_a_harness_usage_reads_no_sessions_of_is_never_observed(tmp_path, monkey
         raise AssertionError("sessions was asked")
 
     monkeypatch.setattr(sessions, "root", refuse)
-    assert client.observed_account("copilot", env=observing_env(tmp_path)) is None
+    assert client.observed_account("madeup", env=observing_env(tmp_path)) is None
 
 
 def test_a_root_set_in_sessions_config_is_followed_without_a_launch_env(

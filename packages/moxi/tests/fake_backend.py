@@ -624,7 +624,13 @@ class FakeBackend:
 
         return Program(ref, self.name, problem="the fake backend reads no program")
 
-    def put_back(self, written, keep: Path, fence: Fence):
+    def differs(self, written, fence: Fence):
+        from moxi.units import Difference
+
+        return Difference(written.module, written.name, self.name,
+                          problem="the fake backend reads no difference")
+
+    def put_back(self, written, keep: Path, fence: Fence, *, whole: bool = False):
         from moxi.units import PutBack
 
         return PutBack(written.module, written.name, self.name,

@@ -139,14 +139,14 @@ takes mail into it. Claude Code's headless host is that
    coalesces into one digest, sorted by message id; live mail arrives one message at a
    time and takes the same path.
    - **When a batch goes back.** The flush puts a batch back on the queue, ahead of
-     anything newer, only when the adapter's delivery reports that nothing reached a
-     live turn, so that trying again at once can't put
-     the same digest into a turn it already reached. Any other outcome is a delivery:
-     the digest is recorded, and whether it is acked is decided by the completion
-     evidence. An error the adapter didn't expect drops the batch, which
-     replays when the name next binds.
-   - **The wait before a retry.** Every batch that goes back waits before the next try,
-     one second by default, so an adapter whose delivery keeps failing doesn't spin.
+     anything newer, only when the daemon refuses to open its digest or doesn't answer,
+     before any of it is handed to the session. Once a digest is handed over it never
+     goes back in the queue, since its text may be in a turn: it is recorded, and whether
+     it is acked is decided by the completion evidence. An error the adapter didn't
+     expect drops the batch, which replays when the name next binds.
+   - **The wait before a retry.** A batch that goes back waits before the next try: one
+     second by default on the shared base, and until the next boundary on the Claude
+     adapter.
 7. **The adapter reports completion; the daemon keeps the books.** The adapter opens each
    digest with the daemon (`open_digest`), hands it to turns with the digest's id as its
    ref, `by="comms"` and the qualified name of each of its messages' senders, once each
@@ -233,39 +233,36 @@ An adapter for a CLI is a subclass, its **port**, which fills in these hooks:
 | hook | what the port says | default |
 |---|---|---|
 | `KIND` | the kind it registers as | |
-| `deliver(text, high, identity, count)` | puts the digest in front of the model; returns `REQUEUE` or a receipt | required |
-| `delivered(..., receipt)` | what to do after the base recorded a delivered digest | nothing |
+| `deliver(text, high, identity, count)` | puts the digest in front of the model and returns a receipt | required |
+| `on_delivered(..., receipt)` | what to do after the base recorded a delivered digest | nothing |
 | `WAIT_WHEN_HELD` | wait for a name another binding holds, rather than exit refused | true |
-| `retry_delay()` | seconds to wait after a `REQUEUE`, read each time | the base module's `FLUSH_RETRY`, 1.0 |
+| `retry_delay()` | seconds to wait before the next try when the daemon refuses a digest's open or a turn's end, or doesn't answer it, read each time | the base module's `FLUSH_RETRY`, 1.0 |
 | `can_inject()` | whether a digest can go in now, such as "the CLI server is connected" | true |
 | `start_port()` | brings the CLI side up after the bind | nothing |
-| `supervise_port()` | one supervision pass on the CLI side; false if it already waited its own backoff | true |
-| `stop_before_unbind()`, `stop_after_unbind()` | what `stop()` closes around closing the daemon connection | nothing |
-| `ONE_AT_A_TIME` | hold one delivery in flight per name | false |
-| `QUIET_OFFLINE_ON_STOP`, `STATE_NOUN`, `registered_detail()` | wording of the offline line, the bind error and the "registered as" log line | |
+| `stop_before_unbind()` | what `stop()` closes before it closes the daemon connection | nothing |
+| `QUIET_OFFLINE_ON_STOP`, `STATE_NOUN` | whether the offline line stays unsaid when `stop()` closed the connection, and what the bind error calls the port's record | false, `state file` |
 
 The flush path, in order:
 
-1. Under the lock, return if catch-up is still arriving, the queue is empty,
-   `can_inject()` is false, or the port holds one delivery at a time and one is running.
-   Otherwise take the queue sorted by message id.
+1. Under the lock, return if catch-up is still arriving, the queue is empty or
+   `can_inject()` is false. Otherwise take the queue sorted by message id.
 2. Open a digest with the daemon for those ids, keep the ids its answer keeps (a
    withdrawn or expired one is dropped), render the digest and call `deliver`. A batch
    taken before a bind is dropped instead of opened or recorded: the new binding hands
-   its messages again. A `deliver` that raises puts nothing in hand.
-3. On `REQUEUE`, put the batch back ahead of the queue, wait
-   `retry_delay()`, and wake the flush loop.
-4. On any other value, record the digest and call `delivered` with the receipt. The base never
-   reads a receipt's truth: `None` is a delivery too.
+   its messages again. When the daemon refuses the open or doesn't answer it, put the
+   batch back ahead of the queue, wait `retry_delay()`, and wake the flush loop. A
+   `deliver` that raises puts nothing in hand.
+3. Record the digest and call `on_delivered` with the receipt. The base never reads a
+   receipt's truth: `None` is a delivery too.
 
-The Codex and OpenCode hosted ports never return `REQUEUE`. A receipt is the digest's
-id, which is also the `ref` handed to turns, and the digest settles from turns' own
-outcome: at the end of the turn that names the ref, or at once as `unhandled` when turns
-refuses it or says it is lost. A refusal or loss carries `hand_in_failed: true`, so that
-report settles the digest but releases no mail; its rows wait for the next release
-point. A hand-in whose answer never came is waited on, not put back: the text may
-already be in a turn. Codex can steer interrupt mail into a running turn. OpenCode's
-host offers no steer, so interrupt mail waits for idle with the rest.
+The hosted ports' receipt is the digest's id, which is also the `ref` handed to turns,
+and the digest settles from turns' own outcome: at the end of the turn that names the
+ref, or at once as `unhandled` when turns refuses it or says it is lost. A refusal or
+loss carries `hand_in_failed: true`, so that report settles the digest but releases no
+mail; its rows wait for the next release point. A hand-in whose answer never came is
+waited on, not put back: the text may already be in a turn. Codex can steer interrupt
+mail into a running turn. OpenCode's host offers no steer, so interrupt mail waits for
+idle with the rest.
 
 ## Adding a harness
 
@@ -290,10 +287,12 @@ one, answer these for your CLI:
 5. **How does it load a recorded session, and does that carry the same settings the
    session started with?**
 
-Then write down which of the port's failures return `REQUEUE`, against the rule in
-"When a batch goes back", give `retry_delay()` a positive answer, and, if the CLI runs a
-server, make `can_inject()` false while it is down so the flush doesn't fail and wait in
-a loop while supervision brings it back.
+Then write down how the port settles each failure of `deliver`, against the rule in "When
+a batch goes back": a hand-in that failed is reported with
+`report_turn_end(unhandled=..., hand_in_failed=True)`, and one whose answer never came is
+waited on. If the port answers `retry_delay()`, the answer is positive. If the CLI runs a
+server, make `can_inject()` false while it is down, so that mail waits in the queue until
+it is back.
 
 ## What each harness supports
 

@@ -535,7 +535,13 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
         # another message's.
         ids = [m.id for m, *_ in rows if not from_archive(m)]
         dropped = _dropped(db, ids)
-        waiting = _waiting(db, ids)
+        # A send returns before its message is routed, and until then no queue has a row
+        # for it. How far routing has come is read before the queue: a message routed
+        # between the two reads then counts as waiting for this one answer, where the
+        # other order would call it delivered while it waits.
+        routed_to = daemon.routed_to()
+        waiting = {i for i in map(str, ids) if i.isdigit() and int(i) > routed_to}
+        waiting |= _waiting(db, ids)
     lines = [] if rows else [f"no {NAMES} history for {identity}."]
     messages = []
     for m, ml, author, direction in rows:

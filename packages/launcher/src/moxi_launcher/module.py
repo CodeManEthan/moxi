@@ -86,8 +86,9 @@ OPTIONAL = {
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
                 "The run queue shares each lane's places between the projects of its "
-                "jobs' folders. Without it a launch's place is a path or scratch, and "
-                "every queued job outside a round counts in one group.",
+                "jobs' folders, and New agent can make an agent its own folder. Without "
+                "it a launch's place is a path or scratch, and every queued job outside a "
+                "round counts in one group.",
     "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
           "the launch log and resume past sessions there, and watch each launched "
           "session's state. Without it the launcher is its command only.",

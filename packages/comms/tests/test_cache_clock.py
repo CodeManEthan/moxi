@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from conftest import cache_api, record_rows, wait_until, write_transcript
+from conftest import cache_api, record_rows, reregister, wait_until, write_transcript
 
 from moxi_comms import cache, cli, codex_threads, paths
 from moxi_comms.cache import CacheState
@@ -819,23 +819,13 @@ def test_an_unreadable_record_is_not_read(rig, codex_wrapper):
     assert codex_threads.read(CODER_Q) == adapter.thread_id
 
 
-def never_read(monkeypatch, kind_cls, outcome_module, outcome_name):
-    from moxi_comms.adapters import harness
-
-    def never(*args, **kwargs):
-        raise AssertionError("a launch read its record for an id")
-
-    monkeypatch.setattr(kind_cls, "record_read", never)
-    monkeypatch.setattr(harness.HarnessAdapter, "read_for_register", never)
-    monkeypatch.setattr(harness.HarnessAdapter, "read_for_attempt", never)
-    monkeypatch.setattr(outcome_module, outcome_name, never)
-
-
 def test_a_codex_launch_never_reads_the_record_for_an_id(
         rig, codex_wrapper, monkeypatch):
-    never_read(monkeypatch, CodexAdapter, codex_threads, "read_outcome")
-    monkeypatch.setattr(codex_threads, "read", lambda qualified: (_ for _ in ()).throw(
-        AssertionError("a launch read the record's id")))
+    def never(qualified):
+        raise AssertionError("a launch read its record")
+
+    monkeypatch.setattr(codex_threads, "read", never)
+    monkeypatch.setattr(codex_threads, "read_meta", never)
     codex_threads.write(CODER_Q, "old-launch")
     adapter = codex_wrapper()
     assert adapter.thread_id != "old-launch"
@@ -844,7 +834,7 @@ def test_a_codex_launch_never_reads_the_record_for_an_id(
 def test_a_reregister_inside_a_launch_reports_the_held_thread(
         rig, codex_wrapper):
     adapter = codex_wrapper()
-    adapter.reregister()
+    reregister(adapter)
     reports = [report for register, report in adapter.reports if register]
     assert reports[-1]["new_session"] is False
     assert reports[-1]["session_id"] == adapter.thread_id
@@ -852,7 +842,7 @@ def test_a_reregister_inside_a_launch_reports_the_held_thread(
     adapter.fake.start_turn()
     adapter.fake.end_turn("answer")
     assert wait_until(lambda: binding(rig).turned)
-    adapter.reregister()
+    reregister(adapter)
     assert [report for register, report in adapter.reports if register][-1][
         "turned"] is True
 
@@ -952,26 +942,25 @@ def test_every_launch_registers_a_new_session(rig, oc_wrapper):
 def test_a_re_register_inside_a_launch_reports_the_held_session(rig, oc_wrapper):
     adapter = oc_wrapper()
     sid = adapter.thread_id
-    adapter.reregister()
+    reregister(adapter)
     reg = [r for reg, r in adapter.reports if reg][-1]
     assert (reg["new_session"], reg["session_id"], reg["turned"]) == (False, sid, False)
     adapter.fake.start_turn()
     adapter.fake.end_turn("answer")
     assert wait_until(lambda: binding(rig).turned)
-    adapter.reregister()
+    reregister(adapter)
     reg = [r for reg, r in adapter.reports if reg][-1]
     assert (reg["new_session"], reg["session_id"], reg["turned"]) == (False, sid, True)
 
 
 def test_an_opencode_launch_never_reads_the_session_file_for_an_id(
-        rig, oc_wrapper, monkeypatch):
-    from moxi_comms.adapters.opencode_hosted import OpenCodeHostedAdapter
-
-    never_read(monkeypatch, OpenCodeHostedAdapter, opencode_record, "read_outcome")
+        rig, oc_wrapper):
     opencode_record.update_record(opencode_roster.session_path(CODER_Q),
                                   session_id="ses_ef0000000000000000000000000")
     adapter = oc_wrapper()
     assert adapter.thread_id != "ses_ef0000000000000000000000000"
+    reg = [r for reg, r in adapter.reports if reg][0]
+    assert reg["new_session"] is True and "session_id" not in reg
     adapter.fake.start_turn()
     adapter.fake.end_turn("answer")
     wait_until(lambda: binding(rig).turned)

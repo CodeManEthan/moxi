@@ -8,6 +8,18 @@
   on every harness, and refuses `launcher`. `moxi launcher preview` prints what is off, and
   a launch warns of what it can't leave out: with a turns or a comms too old for it, or a
   name nothing answers to. It needs the moxi-turns released with it.
+- The launcher's `work` section of the connector's `startup` needs a connector with
+  provider interface 8, which the released connector 0.1.2 is the first to offer. Beside
+  an older one, a connector installed from the repository before mid-December, the section
+  is gone from the chat app and `moxi connector status` shows a failed `launcher` row. Such
+  a connector may give its version as 0.1.2 too. The cure is to install connector 0.1.2 or
+  later from its release.
+- New agent on Home's Agents row offers `Its own folder`, picked while projects' agents
+  folder is set and can be used: one press makes a folder with the agent's name in the
+  agents folder, a project of kind `agent` at it and the seat preset that starts there,
+  and leaves none of the three when one fails (`GET /api/agents-dir`,
+  `POST /api/new-agent`). While the agents folder can't be used the form says why, with
+  `Open Settings`. Needs the moxi-projects released with it (interface 4).
 
 ## 0.1.6 (2026-12-24)
 

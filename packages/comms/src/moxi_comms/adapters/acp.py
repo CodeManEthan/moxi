@@ -211,12 +211,6 @@ class AcpAdapter(HostedAdapter):
             report["agent_model"] = self._opencode[1]
         return report
 
-    def record_read(self) -> tuple:
-        """The session this launch runs, once turns has named it."""
-        with self._lock:
-            session_id = self.thread_id or self.agent.session_id
-        return ("recorded", session_id) if session_id else ("none", None)
-
     def _record_write(self, session_id: str, born_with: dict) -> None:
         """The ACP host owns its session id; comms writes no record file of its own."""
         self.agent.session_id = session_id
