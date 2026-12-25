@@ -5,7 +5,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
   tag, comment-reference, naming and Ruff checks, the release, pronoun, machine-text,
-  shown-time and read steps (see below), the
+  shown-time, starts and read steps (see below), the
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
@@ -57,7 +57,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
-  git's index, as the next commit lands.
+  git's index, as the next commit lands, and in a git hook the index the hook was given.
 - `moxi-dev new <module>` starts a new package under `packages/`.
 - `moxi-dev stamp` checks that each web page's committed build matches its sources.
 - `moxi-dev timed` runs the timed tests on their own, each counted only when little other
@@ -264,6 +264,18 @@ removing a source line makes the old row stale, and a scoped check refuses growt
 the merge base. A full or static check validates the current rows without comparing a
 base. Each problem names the path, line, shape and fix.
 
+The starts step (`MX8`) reads every `.py` file under a package's `src/`, vendored code
+left out, as a syntax tree: a helper Python starts with `-P` or `-I`, so it runs the
+same from every folder. It refuses a list, a tuple or a call's arguments where `-m` or
+`-c` follows a Python (`sys.executable`, or a name, a call or a text that reads as
+`python`, `pythonw` or `py`) with neither option between them, lists and tuples added in
+one expression counting as one; the same where
+`-m` is followed by a module of Moxi's own or by `__name__`, with neither option before
+it; and an import of `multiprocessing` or a use of `ProcessPoolExecutor`. `-m pytest`
+passes, since a project's tests import its own code. A rightful exception carries
+`# noqa: MX8 -- <why>` on the line of the `-m`, the `-c` or the import. The step can't
+see a command line built over several statements, or one inside a string.
+
 The read step keeps each package's declared lists complete. It reads every member's `.py`
 files (git's tracked and untracked files, less the ignored ones) for a read that names
 another member without a plain `import`: a dynamic import (`import_module`,
@@ -287,7 +299,7 @@ package and fails nothing. A plain `import` is the lint's: deptry already fails 
 undeclared one. The step takes about 20 s on this repository.
 
 `moxi-dev check --static` runs the tag, comment-reference, naming, Ruff, release,
-pronoun, machine-text, shown-time and read steps alone, over the whole repository,
+pronoun, machine-text, shown-time, starts and read steps alone, over the whole repository,
 with the lines, summary line and exit codes they give in a full check, and nothing else:
 no lock check, no package picking, no stamps, web compare, sync, lint or tests, and
 nothing that needs the network, so it suits a gate run before a push. On a large

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from moxi import modules, names
-from moxi_dev import contract
+from moxi_dev import contract, gitcalls
 from moxi_dev.contract import CheckError, check
 from moxi_dev.testing import need_symlinks
 
@@ -154,6 +154,7 @@ def test_the_core_modules_another_module_may_import(repo):
         "exit",
         "files",
         "git",
+        "github",
         "harnesses",
         "harnessfile",
         "ipc",
@@ -1086,6 +1087,75 @@ def test_staged_reads_a_staged_settings_schema(repo):
     repo.git("init", "-q")
     repo.git("add", ".")
     assert "is not valid TOML" in repo.findings("7", staged=True)[0]
+
+
+def test_a_hook_run_judges_the_commit_it_was_started_for(repo):
+    """`git commit <path>` gives its hook an index of its own, holding that path alone."""
+    repo.git("init", "-q")
+    repo.git("config", "user.name", "Test")
+    repo.git("config", "user.email", "test@example.com")
+    repo.git("add", ".")
+    repo.git("commit", "-qm", "start")
+    hook = repo.write(".git/hooks/pre-commit",
+                      f"#!/bin/sh\nexec '{Path(sys.executable).as_posix()}' "
+                      "-m moxi_dev contract --staged .\n")
+    hook.chmod(0o755)
+    repo.src("bad.py", "from moxi import _thing\n")
+    repo.git("add", ".")
+    repo.src("good.py", "GOOD = 1\n")
+    repo.git("add", "-N", "src/moxi_alpha/good.py")
+
+    def commit(name: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(repo.root), "commit", "-qm", name, "--",
+                               f"src/moxi_alpha/{name}"], capture_output=True, text=True)
+
+    passed = commit("good.py")
+    assert passed.returncode == 0, passed.stderr
+    refused = commit("bad.py")
+    assert refused.returncode != 0 and "src/moxi_alpha/bad.py:1: check 1" in (
+        refused.stdout + refused.stderr)
+
+
+def test_only_a_staged_run_reads_the_callers_index_and_repository(repo, tmp_path, monkeypatch):
+    repo.git("init", "-q")
+    repo.write(".gitignore", "src/moxi_alpha/bad.py\n")
+    repo.git("add", ".")
+    repo.src("bad.py", "from moxi import _thing\n")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "hook-index"))
+    repo.git("add", "-f", ".")
+    assert len(repo.findings("1", staged=True)) == 1
+    assert repo.findings("1") == []
+    # Another repository's variables, as a hook there would hand them on.
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "gone"))
+    assert repo.findings("1") == []
+    with pytest.raises(CheckError):
+        check(repo.root, staged=True)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_git_that_gives_no_answer_is_not_read_as_no_repository(repo, monkeypatch, staged):
+    repo.git("init", "-q")
+    repo.git("add", ".")
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    with pytest.raises(CheckError, match="git gave no answer in 0 seconds"):
+        check(repo.root, staged=staged)
+
+
+def test_without_a_git_the_tree_is_walked_and_a_staged_run_says_so(repo, tmp_path,
+                                                                      monkeypatch):
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    repo.src("bad.py", "from moxi import _thing\n")
+    assert len(repo.findings("1")) == 1
+    with pytest.raises(CheckError, match="cannot run git"):
+        check(repo.root, staged=True)
+
+
+def test_a_staged_run_says_why_git_refused_a_repository(repo):
+    repo.git("init", "-q")
+    repo.write(".git/config", "[core\n")
+    with pytest.raises(CheckError, match="git rev-parse failed in .*config"):
+        check(repo.root, staged=True)
 
 
 def test_staged_outside_git_is_an_error(repo):

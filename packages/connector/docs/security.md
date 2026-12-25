@@ -128,8 +128,11 @@ Mint a new key with moxi connector key and give it to the app."
 `moxi connector revoke <id>` revokes one grant, a key included, and `moxi connector
 revoke --all` revokes every grant and key and forgets every client; either works with the
 process up or down, and takes effect on the next call. `moxi connector disable` revokes every grant before it turns the
-switch off, and the process does the same when it stops with the switch off, so no grant
-outlives the door it was made for.
+switch off, and the process does the same when it stops with the switch read as off, so no grant
+outlives the door it was made for. A stop that can't read the config file (a syntax error,
+an unknown key, a wrong type, a file it may not open) can't tell whether the switch is off,
+so it revokes nothing and logs why in one line; the next start refuses until the file
+reads, so the grants it kept stay behind a door that stays closed.
 
 ### Gemini's refresh tokens
 

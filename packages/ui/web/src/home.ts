@@ -9,9 +9,13 @@
 //
 // A main piece that shows a side panel at the window's right edge says how wide it is with
 // a `moxi-home-side` event, and Home moves its column to the centre of what the panel
-// leaves, in a window wide enough for both. Home moves it with a margin only: a transform,
-// a filter or `contain` here would make Home, not the window, the box a piece's
-// `position: fixed` panel is placed in.
+// leaves, in a window wide enough for both. When the shell is drawing its own side panels
+// (`data-panels` on `#moxi-shell`, and `moxi-page-frame` when that changes) Home leaves
+// the column centred in the page area: the shell reserves only the part of the options
+// panel that reaches past the right side, and only while 700 px of the page area remain.
+// With no side panel drawn, the 1100 px rule stands. Home moves the column with a margin
+// only: a transform, a filter or `contain` here would make Home, not the window, the box
+// a piece's `position: fixed` panel is placed in.
 //
 // A row component (`home_as: "row"`) is placed in a host that stays hidden, as soon as the
 // modules list names it. It reports its line with a `moxi-home-row` event and Home draws
@@ -104,6 +108,18 @@ async function seat(host: Element, piece: { module: string; name: string }, curr
   return load !== null && "placed" in load;
 }
 
+/** Whether `start` is inside a shell that is drawing side panels. `closest` stays in
+ * one tree, and Home is in the page element's shadow root. */
+function shellHasPanels(start: Node): boolean {
+  let node: Node | null = start;
+  while (node !== null) {
+    if (node instanceof Element && node.id === "moxi-shell") return node.hasAttribute("data-panels");
+    const root = node.getRootNode();
+    node = root instanceof ShadowRoot ? root.host : node.parentElement;
+  }
+  return false;
+}
+
 /** The element that holds the focus under `root`, followed through each shadow root. */
 function deepFocus(root: DocumentOrShadowRoot): Element | null {
   let at = root.activeElement;
@@ -138,6 +154,7 @@ export class UiHome extends LitElement {
     @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
       :host { margin-left: var(${unsafeCSS(SIDE_MARGIN)}, auto); }
     }
+    :host-context(#moxi-shell[data-panels]) { margin-left: auto; margin-right: auto; }
     @media (max-width: 720px) {
       :host { padding-top: 0; }
       .spot { margin-top: 10px; }
@@ -181,6 +198,7 @@ export class UiHome extends LitElement {
   #stop: (() => void) | null = null;
   /** The piece in the spot whose side panel the column stands beside. */
   #sider: Node | null = null;
+  #onFrame = (): void => { this.#margin(); };
   /** The element inside the rows that held the focus when this update began. */
   #focused: HTMLElement | null = null;
 
@@ -200,6 +218,7 @@ export class UiHome extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    addEventListener("moxi-page-frame", this.#onFrame);
     this.#stop = subscribe("ui", "modules", (data) => {
       this.modules = Array.isArray(data?.modules) ? data.modules : [];
     });
@@ -207,6 +226,7 @@ export class UiHome extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    removeEventListener("moxi-page-frame", this.#onFrame);
     this.#stop?.();
     this.#stop = null;
   }
@@ -357,7 +377,9 @@ export class UiHome extends LitElement {
   }
 
   /** Moves the column beside a side panel `width` px wide, or back with 0. The page's
-   * policy allows no style attribute, so the margin is set on the style object. */
+   * policy allows no style attribute, so the margin is set on the style object. While the
+   * shell's own side panels are drawn, Home steps out of the way and tells the shell the
+   * width, and the shell keeps the reserve. */
   #side(from: Node | null, width: number): void {
     this.#sider = width > 0 ? from : null;
     this.#sideWidth = width;
@@ -365,6 +387,14 @@ export class UiHome extends LitElement {
   }
 
   #margin(): void {
+    // Home sits in the page element's shadow root, so closest() never sees the shell.
+    if (shellHasPanels(this)) {
+      this.style.removeProperty(SIDE_MARGIN);
+      this.dispatchEvent(new CustomEvent("moxi-panels-options", {
+        detail: { width: this.#sideWidth }, bubbles: true, composed: true,
+      }));
+      return;
+    }
     if (this.#sideWidth > 0) this.style.setProperty(SIDE_MARGIN, sideMargin(this.#sideWidth, this.#isDesk() ? HALF_DESK_PX : undefined));
     else this.style.removeProperty(SIDE_MARGIN);
   }

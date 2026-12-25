@@ -288,9 +288,15 @@ creates more than three.) Moving or deleting a `free-ref` tag, or pushing a bran
 the one tag, is not counted.
 
 Everything the push makes public for the first time is judged as a commit would have
-been. Already public means reachable from the remote's tracking refs or a ref's remote
-tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent, read through repo's shared reader as the content
+been. Already public means reachable from a branch or tag that the address the push goes
+to lists, asked at each push, or from a ref's remote tip. An address that doesn't answer
+refuses the push, unless every ref pushed moves on from a tip this repo holds. The question
+may ask you to sign in a second time (a passphrase, a touch key, a name and password), with
+at most 90 s to answer. A long first push can take minutes and says how far it is; if you
+end it while it checks, nothing has been sent. If the host closes the connection
+meanwhile, push an older commit first, then the rest; with a standing branch, push that
+commit there (`git branch start COMMIT`, `git push NAME start:refs/heads/ci/start`), since
+`main` waits for CI. For each commit sent, read through repo's shared reader as the content
 piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
@@ -331,7 +337,7 @@ branch: one CI runs on, which a tool pushes and removes as it goes. It keeps its
 | a standing branch deleted | always, whatever its tip, with no merge check and no fetch first |
 
 What it sends is judged as any push's, with no setting that narrows it; a forced one sends
-what the remote's tracking refs and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
+what the remote and its old tip lack. A tag under the prefix (`refs/tags/ci/x`)
 is no standing branch.
 
 A standing branch needs no word from the push piece, and push approval guards one only

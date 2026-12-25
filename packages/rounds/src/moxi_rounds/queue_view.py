@@ -81,15 +81,20 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             reading = pending
         carrying = _carrying(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
-        stacked = f", on {running.on}" if running.on is not None else ""
+        stacked = _stacked(queue, running)
         local = _local_check(queue.repo, running, now_s,
                              lander_runs=lander_runs or started is not None)
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
                     f"member(s), CI {reading}{stacked}{carrying}{local}{url}")
     running = queue.running_batches()
-    if (queue.waiting() and len(running) >= batches_at_once
+    checking = batches_at_once > 1 and any(_carry_checked(one) for one in running)
+    counted = ([one for one in running if queue_file.deciding_jobs_run(one)] if checking
+               else running)
+    if (queue.waiting() and len(counted) >= batches_at_once
             and not any(one.source for one in running) and not queue.regrouped()):
-        said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
+        counts = ("batches whose deciding jobs run while a carry's check runs" if checking
+                  else "batches running")
+        said.append(f"stack: {len(counted)}/{batches_at_once} {counts}; members "
                     "wait at batches_at_once")
     beside = beside_line(queue, batches_at_once=batches_at_once)
     if beside is not None:
@@ -314,6 +319,32 @@ def landing_line(queue: queue_file.Queue) -> str | None:
             + (f" ({named})" if named else ""))
 
 
+def _stacked(queue: queue_file.Queue, running: queue_file.Batch) -> str:
+    """What a stacked batch's line says of the batch below: `on` its id, or `on` its
+    id's merge when the batch was built on that batch's merge onto the target or onto
+    the place before it, not on its candidate."""
+    if running.on is None:
+        return ""
+    below = queue.batch(running.on)
+    if below is not None and below.candidate is not None and running.main != below.candidate:
+        return f", on {running.on}'s merge"
+    return f", on {running.on}"
+
+
+def _newest_carry(running: queue_file.Batch) -> dict | None:
+    """`running`'s newest record of its carry: a `carry`, a check's start or end, or a
+    `carry wait`; None with none."""
+    return next((one for one in reversed(running.runs)
+                 if one.get("kind") in ("carry", "carry check", "carry check ended",
+                                        "carry wait")), None)
+
+
+def _carry_checked(running: queue_file.Batch) -> bool:
+    """Whether `running`'s newest carry record is the start of its carry's check."""
+    newest = _newest_carry(running)
+    return newest is not None and newest.get("kind") == "carry check"
+
+
 def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
               lander_runs: bool) -> str:
     """What a running batch's line says of its carry: a check started with no end after
@@ -321,9 +352,7 @@ def _carrying(repo: str, running: queue_file.Batch, now_s: float, *,
     running was started by a lander that has ended; a check whose end left a process
     that could not be ended (`carry check ended` with `left`) holds the carry; else a
     carry that passed is `carrying onto` its head."""
-    newest = next((one for one in reversed(running.runs)
-                   if one.get("kind") in ("carry", "carry check", "carry check ended",
-                                          "carry wait")), None)
+    newest = _newest_carry(running)
     kind = None if newest is None else newest.get("kind")
     if newest is not None and kind == "carry check":
         log = queue_file.queue_dir(repo) / "carry.log"

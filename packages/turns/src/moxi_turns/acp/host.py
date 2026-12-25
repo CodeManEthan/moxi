@@ -27,7 +27,7 @@ from moxi_turns.host_life import _Life, _Stopped
 from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
 
 from . import mcp
-from .chat import Chat
+from .chat import READ_BYTES, Chat
 from .hookcmd import form_command
 from .profiles import (GuardReach, HookLaunch, HookPath, HookUnplaced, ProcessConfig,
                        ProcessLaunch, Profile, get)
@@ -247,6 +247,8 @@ class AcpHost(Harness):
         self._idle_timer: threading.Timer | None = None
         self._signal_heard = False
         self._cancel_sent = False
+        #: The turn the agent began whose Cancel the chat said its work outlives.
+        self._spared_turn: str | None = None
         self._stop_passed = False
         #: The current turn's prompts with their origins, for a guard that reads them.
         self._prompts: list[tuple[str | None, str]] = []
@@ -1467,16 +1469,28 @@ class AcpHost(Harness):
         return
 
     def cancel(self) -> str:
-        """Cancel immediately, outside the endpoint's ordered worker."""
+        """Cancel immediately, outside the endpoint's ordered worker. On a turn the agent
+        began, where the profile's Cancel can't stop it (`cancel_spares_own_work`), the
+        chat says once in that turn that the agent's work may go on and that Release ends
+        the turn."""
         with self._lock:
             turn_id = self._turn_id or self._next_turn
             self._cancel_sent = turn_id is not None
+            spared = turn_id is not None and turn_id == self._turn_id \
+                and self._turn_self_started and self.profile.cancel_spares_own_work \
+                and self._spared_turn != turn_id
+            if spared:
+                self._spared_turn = turn_id
         if turn_id is None:
             return "refused"
         self._notify("session/cancel", {"sessionId": self.session_id})
         self._cancel_interactions()
         self._chat.add("moxi", text="interrupted by you", event="cancel",
                        session_id=self.session_id, turn_id=turn_id)
+        if spared:
+            self._chat.add("moxi", text=f"{self.profile.title}'s own work may go on after "
+                                        "Cancel; Release ends this turn",
+                           event="goes-on", session_id=self.session_id, turn_id=turn_id)
         if self._stop_retry():
             self._end_prompt("aborted")
         return "sent"
@@ -2974,7 +2988,8 @@ class AcpHost(Harness):
                     self._replaying = False
         with self._lock:
             self_started = self._turn_self_started and self._turn_id is not None
-        return {**self._chat.read(since), "turn_self_started": self_started}
+        return {**self._chat.read(since, most_bytes=READ_BYTES),
+                "turn_self_started": self_started}
 
     def _remember_options(self, source: object, *, replace: bool = False,
                           late: bool = False) -> None:
