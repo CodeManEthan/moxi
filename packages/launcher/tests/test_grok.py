@@ -384,10 +384,13 @@ def test_the_launch_carries_the_warning_its_preview_shows(monkeypatch, work, tmp
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    grok = bin_dir / "grok"
-    grok.write_text("#!/bin/sh\nexit 0\n")
-    grok.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    if os.name == "nt":
+        (bin_dir / "grok.cmd").write_text("@exit /b 0\r\n", newline="")
+    else:
+        grok = bin_dir / "grok"
+        grok.write_text("#!/bin/sh\nexit 0\n")
+        grok.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     fake_turns(monkeypatch, NO_HOOK)
     monkeypatch.setattr("moxi_launcher.targets._spawn", lambda argv, **kw: 99)
     request = api.LaunchRequest(typed={"harness": "grok", "target": "headless",

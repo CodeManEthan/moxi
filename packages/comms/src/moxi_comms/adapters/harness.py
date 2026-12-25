@@ -235,7 +235,6 @@ class HarnessAdapter:
         self.tier: str | None = None
         self.offline = True
         self.replaying = False
-        self.replay_notice: str | None = None
         self.queue: list = []
         #: Ids queued or injected under this binding whose digest's turn has not ended:
         #: a second hand-over of one is dropped. A new binding starts it empty, since
@@ -483,8 +482,6 @@ class HarnessAdapter:
         elif method == "replay_complete":
             with self._lock:
                 self.replaying = False
-                if params.get("truncated"):
-                    self.replay_notice = params.get("notice")
             self.log.info("replay complete for %s at cursor %s", params.get("identity"),
                           params.get("cursor"))
             self._wake.set()
@@ -620,7 +617,6 @@ class HarnessAdapter:
             with self._lock:
                 self.held_ids.difference_update(str(p["message_id"]) for p in self.queue)
                 self.queue = []
-                self.replay_notice = None
             deadline = time.monotonic() + REREGISTER_WAIT
             while True:
                 try:
@@ -1001,7 +997,6 @@ class HarnessAdapter:
             if not batch:
                 return None
             self.queue = [p for p in self.queue if not takes_held and p.get("held")]
-            notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
             binds = self.in_hand.binds
             if self.ONE_AT_A_TIME:
@@ -1011,12 +1006,8 @@ class HarnessAdapter:
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = rest + self.queue
-                    if invocation_of(batch[0]) is not None and notice is not None:
-                        self.replay_notice = notice
-            if invocation_of(batch[0]) is not None:
-                notice = None
             self._wake.set()
-        batch = self._open_batch(batch, notice, binds=binds)
+        batch = self._open_batch(batch, binds=binds)
         if not batch:
             if self.ONE_AT_A_TIME:
                 with self._lock:
@@ -1025,7 +1016,7 @@ class HarnessAdapter:
         ids = tuple(str(p["message_id"]) for p in batch)
         high = max(int(mid) for mid in ids)
         try:
-            text = render_digest(batch, notice, self.agent.directors, clock=self.clock,
+            text = render_digest(batch, None, self.agent.directors, clock=self.clock,
                                  policy=self._policy_directors())
             mark = self.marks[str(high)] = self.claims.hold_mark()
             self._digests[str(high)] = ids
@@ -1059,7 +1050,6 @@ class HarnessAdapter:
                 self.in_hand.release(ids)
                 if binds == self.in_hand.binds:
                     self.queue = batch + self.queue
-                    self.replay_notice = notice or self.replay_notice
             delay = self.retry_delay()
             if delay:
                 time.sleep(delay)
@@ -1080,7 +1070,7 @@ class HarnessAdapter:
             self.release_held(ids)         # the digest's turn ended inside `deliver`
         return text
 
-    def _open_batch(self, batch: list, notice, *, binds: int | None = None) -> list:
+    def _open_batch(self, batch: list, *, binds: int | None = None) -> list:
         """`open_digest` for a taken batch: the payloads the answer keeps, each id
         mapped to the digest and held by the launch (`in_hand`). Empty when nothing is
         left to render: the daemon dropped every id, the daemon is gone (the batch is
@@ -1114,7 +1104,6 @@ class HarnessAdapter:
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = batch + self.queue
-                    self.replay_notice = notice or self.replay_notice
             delay = self.retry_delay()
             if delay:
                 time.sleep(delay)

@@ -28,6 +28,15 @@ export interface RowItem {
   detail: string | null;
   /** Where the item links; null for none. */
   href: string | null;
+  /** The word for one such item and for many (`question`, `questions`), which the right
+   * panel's Waiting tile counts it under; null for none. */
+  noun: Noun | null;
+}
+
+/** The word for one thing and for many. */
+export interface Noun {
+  one: string;
+  many: string;
 }
 
 /** One of a row's numbers: a count, or a meter of `value` out of `max`. */
@@ -119,10 +128,17 @@ function readItems(value: unknown, needs: number): RowItem[] {
       key, title, words: words as string,
       needs: finite(item.needs) && item.needs > 0 ? item.needs : needs,
       harness: text(item.harness), harness_label: text(item.harness_label), model: text(item.model),
-      detail: text(item.detail), href: link(item.href),
+      detail: text(item.detail), href: link(item.href), noun: readNoun(item.noun),
     });
   }
   return items;
+}
+
+/** An item's `noun`: `{one, many}`, each one line; else null. */
+function readNoun(value: unknown): Noun | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { one, many } = value as Record<string, unknown>;
+  return oneLine(one) && oneLine(many) ? { one, many } : null;
 }
 
 /** The report's figures, the first `FIGURES_MAX` with a one-line `label` and a finite

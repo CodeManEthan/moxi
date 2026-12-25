@@ -16,7 +16,8 @@ import pytest
 from conftest import wait_until
 
 from moxi.store import transaction
-from moxi_comms import client as client_mod, constants, machine_line, page, pagereads, store
+from moxi_comms import (client as client_mod, constants, kept_asks, machine_line, page,
+                        pagereads, store)
 from moxi_comms.paths import comms_db
 
 from test_page import run
@@ -98,8 +99,15 @@ def test_a_verified_once_ask_to_him_is_owed(rig, today):
     assert list(body) == KEYS and body["state"] == "up"
     (owed,) = body["owed"]
     assert {**owed, "at": 0} == {"message_id": asked.id, "author": OTHER, "at": 0,
-                                 "text": "which way, left or right?"}
+                                 "text": "which way, left or right?", "kept_by": None}
     assert abs(owed["at"] - (time.time() - 60)) < 2
+
+
+def test_an_ask_marked_as_kept_says_who_keeps_its_questions(rig, today):
+    kept, alone = ask(rig, ago_s=120), ask(rig, by="planner@proj-a", ago_s=60)
+    assert kept_asks.keep(kept.id, "rounds")
+    assert [(o["message_id"], o["kept_by"]) for o in read()["owed"]] == [
+        (kept.id, "rounds"), (alone.id, None)]
 
 
 def test_owed_is_oldest_first(rig, today):

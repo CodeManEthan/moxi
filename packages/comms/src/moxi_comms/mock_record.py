@@ -11,7 +11,6 @@ provisioner talk only to these methods and never learn which one they hold:
 
 Fidelity the tests depend on:
   * monotonic message ids (string, comparable as ints);
-  * 429s with Retry-After, injectable;
   * MESSAGE_CREATE events over a subscription, with a real RESUME-vs-fresh-IDENTIFY
     distinction (a non-RESUME reconnect loses the gap -- the daemon must rescan);
   * an optional JSON store so separate PROCESSES (the `comms` CLI, the daemon) share
@@ -41,7 +40,6 @@ from .record import (
     Forbidden,
     RecordError,
     Message,
-    RateLimited,
     Subscription,
     _State,
 )
@@ -85,7 +83,6 @@ class MockRecord:
         self._depth = 0
         self._subs: list[Subscription] = []
         self._connected = True
-        self._rate_limits: list[float] = []
         self._pump: threading.Thread | None = None
         self._stop = threading.Event()
         if self.store_path:
@@ -177,11 +174,6 @@ class MockRecord:
             return channel_id not in st.denied.get(principal, [])
 
     # ------------------------------------------------------------------ posting
-    def inject_rate_limit(self, count: int = 1, retry_after: float = 0.01) -> None:
-        """Queue `count` 429s for the next executes (test hook)."""
-        with self._lock:
-            self._rate_limits.extend([retry_after] * count)
-
     def post_as_user(self, user_id: str, channel_id: str, content: str, *,
                      token: str | None = None, person: bool = False) -> Message:
         """The operator is a first-class sender in every lane (types the machine line,
@@ -199,9 +191,6 @@ class MockRecord:
 
         `person` is kept with the message, as the local backend keeps it.
         """
-        with self._lock:
-            if self._rate_limits:
-                raise RateLimited(self._rate_limits.pop(0))
         if len(content) > self.max_content_length:
             raise RecordError(
                 f"content is {len(content)} characters, "
@@ -427,4 +416,4 @@ class MockRecord:
 
 
 __all__ = ["MockRecord", "Message", "Subscription",
-           "RecordError", "RateLimited", "Forbidden", "Fatal"]
+           "RecordError", "Forbidden", "Fatal"]

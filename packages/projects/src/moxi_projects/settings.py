@@ -13,7 +13,9 @@ the rules the schema can't say (`chat`):
 - `chat.unblock` maps a project key to a list of names, each one of `LIFTABLE`, case
   ignored;
 - no two keys of `chat.blocked`, or of `chat.unblock`, name one project: keys are matched
-  ignoring case, as projects matches them.
+  ignoring case, as projects matches them;
+- each of `browse.roots` is a non-empty string with no NUL, an absolute path on this
+  system or one starting with `~/` (`~\\` too on Windows), or `~` alone.
 
 Standard library only at import; `moxi.config` is light.
 """
@@ -69,7 +71,33 @@ def check_text(text: str) -> None:
     refuses."""
     from moxi import config
 
-    chat(config.check_text(MODULE, schema(), text))
+    settings = config.check_text(MODULE, schema(), text)
+    chat(settings)
+    browse_roots(settings)
+
+
+def read_browse_roots() -> tuple[str, ...]:
+    """`browse.roots` from projects' config now, checked. Raises
+    `moxi.config.ConfigError`."""
+    from moxi import config
+
+    return browse_roots(config.load(MODULE, schema()))
+
+
+def browse_roots(settings) -> tuple[str, ...]:
+    """`browse.roots` of `settings`, checked by the rule the schema can't say. Raises
+    `ConfigError`."""
+    import os
+
+    seps = ("/", "\\") if os.name == "nt" else ("/",)
+    found = settings["browse.roots"]
+    for i, entry in enumerate(found):
+        tilde = entry == "~" or entry.startswith(tuple("~" + sep for sep in seps))
+        if not entry or "\x00" in entry or not (tilde or os.path.isabs(entry)):
+            raise ConfigError(settings.file, "browse.roots",
+                              f"item {i + 1} isn't an absolute folder: {entry!r}",
+                              "write a whole path, such as /srv/work, or one starting with ~/")
+    return tuple(found)
 
 
 def glob_fault(glob: object) -> str | None:
@@ -135,5 +163,5 @@ def chat(settings) -> Chat:
     return Chat(tuple(keys), blocked, unblock)
 
 
-__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "chat", "check_text",
-           "glob_fault", "read", "schema"]
+__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "browse_roots", "chat", "check_text",
+           "glob_fault", "read", "read_browse_roots", "schema"]

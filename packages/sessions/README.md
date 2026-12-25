@@ -7,7 +7,8 @@ harness's folder, Claude Desktop's folders or an archive folder, and keeps only 
 its own: one bounded state file holding an ended Claude Code shell's output tail, copied
 because Claude Code can clean that temporary output file before its transcript; the
 upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
-and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+one short line for each session another module describes (see
+[A session's description](#a-sessions-description)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
 [Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
@@ -586,6 +587,56 @@ stand, and no other text of the turn. A session a list has already read is named
 no further read. A list reads the last turn of a session that was only named, so a row
 loses nothing to this cheaper read.
 
+## A session's description
+
+A session can have one short line that says what it was about, written by its own agent.
+sessions keeps the lines and gives them back; it never makes one up, and most sessions may
+have none. Both calls are in interface 22:
+
+```python
+from moxi import modules
+
+sessions = modules.load("sessions", interface=22).api
+key = ("claude", "0190b000-0000-7000-8000-000000000001")
+sessions.save_description(*key, "Moved the checkout form to the new layout; tests pass.")
+# True
+sessions.descriptions([key, ("codex", "0190c000-0000-7000-8000-000000000002")],
+                      timeout_s=0.25)
+# {("claude", "0190b000-0000-7000-8000-000000000001"):
+#      "Moved the checkout form to the new layout; tests pass."}
+```
+
+`save_description(harness, session_id, text)` makes one line of the text: line breaks
+and tabs become spaces, control and format characters go, and the line, redacted as said
+below, is cut at 120 characters between two words, with `…`. Chinese, Japanese and Korean
+text is cut between two of its characters, never beside a Latin letter or a digit. A line
+never ends inside a word, since half a credential can't be told from a word, so text whose
+first word alone is longer gives no line. A new line replaces the old one, and the same
+one again writes nothing. The answer is True when the
+store holds the line. It is False, and an earlier line stays, when the text gives none or
+the store can't be written; a failure leaves one line in the log, without the text. The
+call waits about a second at the most for another process that holds the store. The
+redaction before that has no limit: it takes milliseconds with secrets' `re2` extra, and
+can take some seconds without it.
+
+`descriptions(keys, *, timeout_s)` gives the lines of the `(harness, session_id)` pairs
+asked for, by pair, and leaves out a session with none. The call ends at `timeout_s`, and
+answers `{}` when the lines aren't there by then, whether the store, loading secrets or the
+redaction took the time; what is left of the work ends on a thread of its own and changes
+nothing. It also answers `{}` when there is no store, when a newer sessions wrote it, when
+it is broken, and while sessions' config names a [cut list](#the-cut-list), since a line
+may be newer than the moment the list was cut for. Neither call raises for any of these.
+
+**Redaction.** With secrets installed, the text as given and the line made of it each pass
+through the sets `moxi sessions read` uses, and only what both leave standing is kept. The
+line passes through them again each time it is given, so one kept before secrets was
+installed comes out redacted. A line secrets can't redact, or can't scan in its time, is
+not kept, so an earlier one stays, and isn't given. Without secrets a line is kept as written.
+
+The store is `descriptions.db` in sessions' state folder, private to your account, and
+made by the first line kept. Nothing rebuilds it, so `moxi uninstall sessions --purge` is
+what removes it.
+
 ## How long transcripts last
 
 sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
@@ -771,8 +822,8 @@ Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `upl
 and they carry no resume command. A folder an uploaded session names that isn't on this
 machine is in no folder list. The connector serves them like every session.
 
-**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
-opens a panel naming the formats installed, with a drop area and two pickers (several
+**From the page.** At the desk, the sessions list's header has `Upload`, which opens a
+panel naming the formats installed, with a drop area and two pickers (several
 files, or a folder). One drop or pick is one upload: the page sends each file, with its
 position and its path in what was dropped, to sessions' page server, which keeps them in
 `incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
@@ -873,13 +924,23 @@ nothing reports is pulled only once someone adds it.
 Two ways need no one to type the id, and each records only while `cloud.enabled` is on:
 
 - **A chat's `startup`.** With the `connector` extra, a chat in the Claude apps that passes
-  its session id to the connector's `startup` has it handed to sessions, which starts one
-  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
-  The child records the id (source `startup`) and when `startup` handed it over. When
-  `startup` gave another session's id before, that previous session is pulled at once,
-  as `pull` would, so its last turns are copied when a new chat starts; the same id
-  again pulls nothing, and two children that run out of order leave the list as in
-  order. While copying is stopped the child records the id and pulls nothing. A child
+  its session id to the connector's `startup` has it handed to sessions with the
+  identifier the call gave (the agent's name), whatever the grant, and sessions starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME --identity NAME`
+  (`--identity` left out when there is no name), and waits on nothing. The child records
+  the id (source `startup`), when `startup` handed it over, and the name, which the list
+  keeps as the entry's `identity`. When the same identifier gave another session's id
+  before, that previous session is pulled at once, as `pull` would, so its last turns are
+  copied when that agent's new chat starts; another identifier's sessions are never its
+  previous one. An id given without a name, or added by hand, is nobody's previous session
+  and pulls none. The same id again pulls nothing; the same id under another identifier
+  takes the new name, and the one before it among that identifier's sessions is pulled.
+  Two children that run out of order leave the list as in order. While copying is stopped
+  the child records the id and its name and pulls nothing. When the name changed and a
+  copy is stored, the child tells memory at once, without a pull, so the copy is in that
+  agent's start list. An agent whose name is qualified by its project (`name@project`)
+  isn't told apart from another of the same name: an identifier can't hold the `@`, so its
+  copies carry the bare name. A child
   that can't start leaves a line in sessions' log, `<sessions state dir>/logs/cloud.log`
   (where the children write), and a `warn` row in `moxi connector status` until a later
   hand-off starts one; that id isn't recorded. sessions takes no part in agents' mail,
@@ -1006,7 +1067,8 @@ it indexes each stored copy on its next walk, which a pull that stored lines sta
 
 Each refuses, exit 3, while `cloud.enabled` is off, except `list`, `enable` and `remove`.
 `moxi-sessions-cloud --due` is the `cloud` timer's script, and `moxi-sessions-cloud --took
-SESSION --at TIME` the child a chat's `startup` starts; neither is a command to type.
+SESSION --at TIME [--identity NAME]` the child a chat's `startup` starts; neither is a
+command to type.
 
 **Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
 of memory's search: they stay until `moxi memory reindex`, which reads the store without
@@ -1430,23 +1492,41 @@ eight sessions, and `N more · Show` adds the next thirty. The sessions a progra
 are not in those rows: a day that has any ends with `N started by a program · Show`, which
 shows them under the line and hides them again.
 
-A row is named by the name typed for the session in its harness, with its folder beside
-it; without one, by the folder and when it started. With the `projects` extra, where a
-project holds the session's folder, the project's key stands in the folder's place, on
-the list and on the session's page alike. Its second line is the newest message
-a person typed in the session, with its time and `You:`, and `2 subagents` before it when
-there are any. A session with no such message, and every Codex and OpenCode session, is
-one line. One-line rows are expected: on the machine this was built on, 50 of the 133
-rows of a week's sessions started in a terminal had a second line.
+The page is drawn in the ui kit's frame: a header with the title `Sessions`, a summary of
+the counts (`3 running · 1 working · 62 sessions`) and the header's acts at the right
+(`Live sessions` and `Upload`, below), then the toolbar, then one section per group. Each
+section is a heading with its icon, a count chip (the sessions the group holds, less those
+the running group draws) and a dim note, over a box that holds one table. The first group
+after the running one notes that its rows are `ended, or started outside Moxi`, since the
+list can't tell which.
 
-Above the list, the find field takes a session id or the start of one, or part of a
+Each table has six columns: Session, Project (Folder where projects is not installed),
+State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
+typed for the session in its harness, with its folder in the second column; without one, by the folder and when it started. With the
+`projects` extra, where a project holds the session's folder, the project's key stands in
+the folder's place, on the list and on the session's page alike. A stored session's State
+is a dashed ring and `not running in Moxi`, with `2 subagents` after it when there are
+any. Last message is the time of the newest message a person typed in the session; the
+message itself shows when the row is opened. A session with no such message, and every
+Codex and OpenCode session, has no time there. Harness names the harness. From 1280 px of
+window up a row's cells stay on one line; the Running table has column widths of its own,
+with more room for the place, the cache fact and the Harness cell and less for the state
+words. Where the box is narrower than 960 px the Harness column goes, under 780 px the Project column and under
+620 px the Cache column; at 720 px of window and under each row is a card that shows every
+cell again. A group's `N more`, a day's program line and `Earlier`'s line are rows of the
+same table.
+
+In the toolbar, the find field takes a session id or the start of one, or part of a
 folder's name or of the name the session was given in Claude Code (the one its row
-shows), in any case, from two characters on, and its matches replace the groups. It does
-not look through what was said in a session. Under it are
-three filters: Folder (the folders the sessions ran in, which you can narrow by typing),
-Harness (the harnesses that have sessions) and When (today, the last 7 or 30 days, or a
-range of days), and the count: `62 sessions`, or `15 of 62 sessions` once something
-narrows the list. With the `projects` extra, Project stands in Folder's place: the
+shows), in any case, from two characters on, and its matches replace the groups, as one table with no
+heading. It does not look through what was said in a session. Beside it are three
+filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
+narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
+or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
+in the count: `62 sessions`, or `15 of 62 sessions` once something narrows the list. With
+no session yet the sections' place reads `No sessions yet.` with what the list shows, and
+`Start one from Home` where launcher is installed; a list that a filter leaves empty reads
+`No sessions match.`. With the `projects` extra, Project stands in Folder's place: the
 projects that hold a folder the sessions under the other filters ran in, each with when
 its newest session changed, which you can narrow by typing. When none is listed the menu
 says why: `No project matches.`, `No project holds a folder these sessions ran in.`, or
@@ -1454,48 +1534,56 @@ projects' own sentence when it could not be read. A folder no project holds can'
 picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
 
-**Running now.** With launcher installed, the sessions it runs now come first, under `N
-running`, in the order Home draws them: a session that waits on agents while nothing will
-keep its cache warm leads. A row is named by the launch's name, with where it runs beside
-it (`slot 3 · atlas-api`), its cache fact (`goes cold at 14:20`), what it waits on
-(`waiting on 2 agents`) and its newest message, or `launched` before it has one. A running
+**Running now.** With launcher installed, the sessions it runs now come first, under
+`Running` (noted `launched by Moxi`, its chip the number of rows), in the order Home draws
+them: a session that waits on agents while nothing will keep its cache warm leads, and the
+summary counts them (`3 running`). A row is named by the launch's name, with where it runs
+in the Project column (`slot 3 · atlas-api`), its cache fact in the Cache column (`goes
+cold at 14:20`), and in the Harness column the harness and the model, where launcher says
+it. Its State is a filled dot and what it waits on (`waiting on 2 agents`, heavier, as a
+need), else `launched` before it has a message, else `running`; Last message is the time
+of its newest message, or of its launch. A running
 session is drawn in this group only, not again under `Active recently` or its day, though
 `N more` still counts it. With a filter set the group keeps the launches whose session
 the narrowed list holds; under the find field there is no group. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
-has not learned has nothing to open. Each running row shows launcher's own `state`
-component for its session, where launcher offers it, at the right of its second line.
+has not learned has no chevron, so its State cell carries its newest message after the
+words (`You:` before one you typed). Each running row with a session shows launcher's own
+`state` component for it, where launcher offers it, in its Harness cell. The cell names
+the harness and, where launcher gives it, the model the launch runs at, but leaves the
+model out while the table is narrower than 1200 px, as the page's 1200 px column keeps
+it, so that State and Cache stay on one line in a wider fallback font. The opened row
+names the model on its `Session` line.
 Without launcher none of this is drawn and the list starts with `Active recently`.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
 each read of the list and follows comms' topic `roster`. A row whose session comms' live
-binding holds ends its second line in the mail waiting for that name, `1 held`. A read
+binding holds says the mail waiting for that name, `1 held`, on its problem line. A read
 that fails, and a session no live binding holds, draw nothing of it. Without comms, and
 through the phone gateway, comms is not read.
 
 **Live state.** With turns installed too, each running row says what turns says of its
-session, paired by session id as turns' Live sessions panel pairs them: `working` while a
-turn is open, and no state word while it is idle, since its time says since when; then
-what is busy (`1 subagent busy`, `2 teammates busy`, `3 shells running`, Codex's background
+session, paired by session id as turns' Live sessions panel pairs them, in its State
+cell: `working` while a turn is open, when the summary counts it (`1 working`), and the
+ring of `idle` with no state word of turns' while it is closed; then what is busy (`1 subagent busy`, `2 teammates busy`, `3 shells running`, Codex's background
 terminals among the shells). After a heavy `waiting on 2 subagents`, which counts
 subagents and teammates, neither is counted again; shells still are. A session turns
-can't read says so on a dim third line in turns' words (`Moxi can't read its live state:
+can't read says so on its problem line, under the row, in turns' words (`Moxi can't read its live state:
 …`), and so does every launch with a session id when turns' list can't be read. An opened running row adds turns' `Now` (`working on turn 9
 since 18:34`), `Agents` (each subagent, teammate and shell with its state) and `Prompt
 box` lines. A launch turns has no session for says nothing of it. Without turns, and
 through the phone gateway, none of this is drawn and turns is not read. With sessions
 installed, turns' `Live sessions` leaves the band of pages, and the list links it instead:
-`Live sessions`, worded with turns' page title, at the right of the filter line before the
-count, or alone at the right of its own line wherever no filter line is drawn. It is there
+`Live sessions`, worded with turns' page title, among the header's acts. It is there
 in every state of the page and opens `/m/turns/`. It is drawn only with turns installed,
 and not through the phone gateway.
 
 **Cache.** With cache installed, at the desk, the list reads cache's `/api/clocks` when it
 opens and when its tab is shown again, and follows cache's topic `clocks`. A row of
 `Active recently` whose session cache keeps a clock record for, matched by harness and
-session id, ends its first line in a dim `warm until 19:12`, or `cold` once that time has
+session id, says `warm until 19:12` in its Cache column, or `cold` once that time has
 passed on cache's clock; the list is drawn again at that time, so the row turns cold with
 no read. Opened, the row has a `Cache` line, `warm until 19:12` or `cold since 18:35` (with when cache last read it,
 where cache has not rewritten the record lately), and a `Cache` link to cache's page.
@@ -1508,12 +1596,18 @@ The rows of a day's group, of `Earlier` and of a find say nothing of cache, clos
 opened, whatever cache holds for them.
 Without cache, and through the phone gateway, none of this is drawn and cache is not read.
 
-A row opens in place, by its `Open` or by a click, Enter or Space on its line, and several
-can be open at once. The session is read when its row is opened. Opened, a row shows the
-newest message a person typed (`You`) and the model's newest message after it (`Reply`),
-each with its time and cut at 600 characters; up to eight of its subagents, the ones that
+A row opens in place, by its chevron (`Open <name>`, then `Close <name>`) or by a click on
+its line, and several can be open at once. The session is read when its row is opened.
+Opened, a row shows the newest message a person typed (`You`) and the model's newest
+message after it (`Reply`), each with its time and cut at 600 characters. The row's own
+message stands there from the start, while the read is on its way, when it fails and when
+it has no such message: a stored session's typed message as `You`, a running launch's
+newest one as `You` where you typed it, else as `Reply`. A session a program started
+has no message of its own. Then it shows up to eight of its subagents, the ones that
 changed last, each with what it was asked, its type, when it ran and the newest thing it
-said; the `Session` line (the harness, the model, from the start to the last change); the
+said; the `Session` line (the harness, the model, from the start to the last change; for
+a running launch the model launcher gives where the read names none, and with the read
+failed the harness and that model alone); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one (Pi's is `pi --session <id>`, run in the session's
 folder; a Pi session filed outside the folder Pi looks in for an id, such as one found only
@@ -2030,7 +2124,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -2051,8 +2145,8 @@ modules.
 
 `moxi`, Moxi's core, and nothing else. The optional extra `ui` adds `moxi-ui`, the browser
 UI shell, whose page-server base sessions' page server runs on. The optional extra
-`secrets` adds `moxi-secrets`, which `moxi sessions read` and the tools in the Claude
-apps redact with. The optional
+`secrets` adds `moxi-secrets`, which `moxi sessions read`, the tools in the Claude
+apps and sessions' descriptions redact with. The optional
 extra `turns` adds `moxi-turns`, which enforces the transcript-read guard. The optional
 extra `projects` adds `moxi-projects`, whose read API (interface 2, `for_paths`) says which
 project holds each folder, for the facts on the Projects page; a projects that doesn't
@@ -2063,7 +2157,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 19. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 22. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -2138,7 +2232,8 @@ records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can'
 for the sources `startup` and `cloud-cli` it records nothing and returns None while
 `cloud.enabled` is off),
 `cloud_sessions()` gives every entry of the list (one whose copy was placed also holds
-`folder` and `folder_looked_at`, see [Cloud sessions](#cloud-sessions)), and
+`folder` and `folder_looked_at`, and one a chat's `startup` named also holds `identity`,
+see [Cloud sessions](#cloud-sessions)), and
 `cloud_pull(session=None)` pulls one
 session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
 is stopped; a module that calls them loads sessions with
@@ -2183,6 +2278,10 @@ in `subagents()`, and `helpers=True` on `records` and `records_since`, which rea
 agent's lines of a Copilot file, each record naming its agent, and changes nothing for
 another harness. A module that reads any of these loads sessions with `interface=21`.
 
+Interface 22 is interface 21 plus one kept line for a session, `save_description` and
+`descriptions` (see [A session's description](#a-sessions-description)). A module that
+calls them loads sessions with `interface=22`.
+
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
 the prompt), `model` (the model's own turn or call), `peer` and `coordinator` (mail
@@ -2203,4 +2302,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.13/packages/sessions/LICENSE).

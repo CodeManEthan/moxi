@@ -1,6 +1,7 @@
 // The page's frame as the view places it: the first `Reading…`, the tab strip with its
 // meter, the band above it, the block that stands in for everything else while nothing
-// is counted, Cost, the status line at the foot and the dim lines over it. Worked out with
+// is counted, Cost, the status line at the foot, and over it the dim lines and the reads
+// that failed, grouped by cause. Worked out with
 // no DOM from the page's reads as they stand. Every piece is the words the page shows, or
 // null (or an empty list) when no read carries its fact: the view places what it is given
 // and decides nothing.
@@ -108,11 +109,32 @@ export interface Foot {
   act: string | null;
 }
 
-/** One dim line under the foot: something the page's figures leave out, or a read
- * that failed. */
+/** One dim line over the foot: something the page's figures leave out. A read that
+ * failed is in `FailedReads` instead. */
 export interface FootLine {
   key: string;
   text: string;
+}
+
+/** One read that failed, as a notice lists it: `what` names it (`The limits`), `text`
+ * is its whole line (`The limits can't be read: <why>.`). */
+export interface FailedRead {
+  key: string;
+  what: string;
+  text: string;
+}
+
+/** The reads that failed for one cause, told once as one failure notice: the bold
+ * summary, the cause, and with more than one read the fold's words over their names. */
+export interface FailedReads {
+  key: string;
+  /** `The limits can't be read` for one read, `3 reads failed` for more. */
+  summary: string;
+  /** The cause as the reads gave it: `usage's page server answered 500.` */
+  cause: string;
+  /** `Show the 3 reads`; null for one read, whose summary names it. */
+  more: string | null;
+  reads: FailedRead[];
 }
 
 export interface Frame {
@@ -134,6 +156,8 @@ export interface Frame {
   below: boolean;
   foot: Foot | null;
   lines: FootLine[];
+  /** The reads that failed, grouped by cause, in the order their first read comes. */
+  failures: FailedReads[];
   /** The newest day any answer carried, which every time is worded against. */
   today: string | null;
 }
@@ -298,10 +322,30 @@ function windowLines(limits: Limits | null, status: Status | null): FootLine[] {
   return out;
 }
 
-/** The line of a read that failed, was refused, or whose route is gone; null otherwise. */
-function readLine(what: string, read: Read<unknown>): string | null {
+/** Why a read failed, was refused, or has no route any more, with no full stop; null for
+ * a read that did none of those. */
+function readWhy(read: Read<unknown>): string | null {
   const why = read.refused ?? read.failure?.why ?? (read.gone ? "usage's page server has no such read" : null);
-  return why === null ? null : `${what} can't be read: ${why.replace(/\.$/, "")}.`;
+  return why === null ? null : why.replace(/\.$/, "");
+}
+
+/** The failed reads grouped by their cause, each cause once, in the order of its first
+ * read. */
+export function failedReads(reads: { key: string; what: string; why: string }[]): FailedReads[] {
+  const byWhy = new Map<string, FailedRead[]>();
+  for (const { key, what, why } of reads) {
+    const one = { key, what, text: `${what} can't be read: ${why}.` };
+    const held = byWhy.get(why);
+    if (held === undefined) byWhy.set(why, [one]);
+    else held.push(one);
+  }
+  return [...byWhy].map(([why, held], i) => ({
+    key: `failed:${i}`,
+    summary: held.length === 1 ? `${held[0].what} can't be read` : `${countWords(held.length, "read")} failed`,
+    cause: `${why}.`,
+    more: held.length === 1 ? null : `Show the ${held.length} reads`,
+    reads: held,
+  }));
 }
 
 // --- the leading window ----------------------------------------------------------------
@@ -354,6 +398,32 @@ export function windowWord(row: Pick<Window, "harness" | "limit_id" | "window_mi
   if (isMain(row) && row.window_minutes === WEEK) return "week";
   if (isMain(row) && row.window_minutes === FIVE_HOUR) return "5-hour";
   return inSentence(limitLabel(row));
+}
+
+/** The page's title, over its summary line. */
+export const USAGE_TITLE = "Usage";
+
+/** One piece of the header's summary: a heavy figure, if it has one, then its words. */
+export interface SummaryPiece {
+  key: "lead" | "cost" | "read";
+  strong: string | null;
+  text: string;
+}
+
+/** The header's summary line, its pieces in order: which window leads (`Codex's week
+ * leads`), this window's cost so far (`$412.80 this window`), and when the sessions were
+ * last read (`read today 3:50 PM`). A piece no read carries is left out. */
+export function headerSummary(facts: { lead: Window | null; cost: string | null; lastPass: number | null;
+                                       today: string | null }, clock: Clock): SummaryPiece[] {
+  const pieces: SummaryPiece[] = [];
+  if (facts.lead !== null) {
+    pieces.push({ key: "lead", strong: null, text: `${harnessName(facts.lead.harness)}'s ${windowWord(facts.lead)} leads` });
+  }
+  if (facts.cost !== null) pieces.push({ key: "cost", strong: facts.cost, text: " this window" });
+  if (facts.lastPass !== null) {
+    pieces.push({ key: "read", strong: null, text: `read ${whenWord(facts.lastPass, facts.today, clock)}` });
+  }
+  return pieces;
 }
 
 /** What is left of a window, as the page says it: 100 less the used percent the page
@@ -543,7 +613,7 @@ export function unpricedOf(report: Report<ModelRow> | null): string[] | null {
  * - The limits are drawn whenever their answer holds a row to draw, in every state.
  * - Until the status has answered nothing else is drawn. With no index this usage reads,
  *   or one with no request in it, the `Nothing counted yet` block stands in for Cost,
- *   the pieces under it and the foot's own line; the dim lines still show.
+ *   the pieces under it and the foot's own line; the dim lines and failed reads still show.
  * - A status that cannot be read hides nothing: Cost and the pieces under it are drawn
  *   from their own reads, and a line says the status could not be read.
  */
@@ -629,9 +699,10 @@ export function frameModel(facts: FrameFacts, clock: Clock ): Frame {
     { what: "Cost", read: daily, report: true },
     ...facts.others,
   ];
+  const failed: { key: string; what: string; why: string }[] = [];
   reads.forEach(({ what, read, report }, i) => {
-    const text = report && (none || state === null && status.loading) ? null : readLine(what, read);
-    if (text !== null) lines.push({ key: `read:${i}`, text });
+    const why = report && (none || state === null && status.loading) ? null : readWhy(read);
+    if (why !== null) failed.push({ key: `read:${i}`, what, why });
   });
   if (facts.unknownAddress) lines.push({ key: "address", text: NO_SUCH_VIEW });
 
@@ -650,6 +721,7 @@ export function frameModel(facts: FrameFacts, clock: Clock ): Frame {
     below: up,
     foot,
     lines,
+    failures: failedReads(failed),
     today,
   };
 }

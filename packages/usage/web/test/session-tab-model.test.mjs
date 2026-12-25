@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  agentLabel, agentLabels, agentsHead, cacheWord, modelWord, sessionHead, sessionModels, sessionsPageRoute, spanWords,
-  tabMap, wentTo,
+  agentLabel, agentLabels, agentsHead, cacheWord, LOWER_BOUND, lowerBound, modelWord, sessionHead, sessionModels,
+  sessionsPageRoute, spanWords, tabMap, wentTo,
 } from "../src/session-tab-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
@@ -130,4 +130,12 @@ test("cache's word: warm until its cold time, cold since it with the resume cost
 
 test("Open in Sessions goes to the Sessions page's route for the session", () => {
   assert.equal(sessionsPageRoute("claude", "a b/c"), "claude/a%20b%2Fc");
+});
+
+test("a cloud copy's tab says its figures are a lower bound in sessions' words; a local session's says nothing", () => {
+  const lacks = ["A cloud copy never holds a subagent's own turns, only the call that started it and its report."];
+  assert.deepEqual(lowerBound(report([agent("main", 1)], {}, { lower_bound: lacks })), [LOWER_BOUND, ...lacks]);
+  assert.deepEqual(lowerBound(report([agent("main", 1)], {}, { lower_bound: [] })), []);
+  // an older server's answer has no such field
+  assert.deepEqual(lowerBound(report([agent("main", 1)])), []);
 });

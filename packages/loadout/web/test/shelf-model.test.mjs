@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { keptView, shelf } from "../src/shelf-model.ts";
-import { fullView } from "./fixtures.mjs";
+import { placedView } from "../src/placed-model.ts";
+import { globalCells, keptView, rowCells, shelf, shelfTables, summaryOf } from "../src/shelf-model.ts";
+import { fullView, withRow } from "./fixtures.mjs";
 
 test("the shelf groups yours, module, project and stray items", () => {
   const data = fullView();
@@ -102,4 +103,65 @@ test("a kept line names the edit, the copy and the way back, and the harness it 
   const [outside] = keptView([{ target: "/home/me/my-loadout-old/x", copy: "/c", how: "copied", id: null,
     back: "cp /c /t" }], "/home/me", "/home/me/my-loadout");
   assert.match(outside.text, /^Your edit to /);
+});
+
+test("the shelf's tables: Yours with the global instructions, a group per module and per project, the strays", () => {
+  const data = fullView();
+  data.items.push({ ...data.items[0], name: "module-skill", module: "memory" });
+  data.items.push({ ...data.items[0], name: "other-skill", module: "comms" });
+  data.items.push({ ...data.items[0], name: "second", module: "memory" });
+  data.items.push({ ...data.items[0], scope: "beta", name: "held" });
+  const facts = { problem: null, items: [], strays: [{ harness: "codex", kind: "skill", name: "loose", path: "/x/loose",
+    description: "Loose.", description_chars: 6 }] };
+  const tables = shelfTables(shelf(data, facts));
+  const drawn = tables.map((table) => [table.key, table.label, table.count, table.global,
+    table.groups.map((group) => [group.key, group.name, group.rows.map((row) => row.name)])]);
+  assert.deepEqual(drawn, [
+    ["yours", "Yours", 8, true, [["yours", null, ["code-reviewer", "git-reads", "guard-rm", "release-checklist",
+                                                  "review-diff", "tidy-notes", "write-changelog"]]]],
+    ["modules", "From modules", 3, false, [["module:memory", "memory", ["module-skill", "second"]],
+                                           ["module:comms", "comms", ["other-skill"]]]],
+    ["projects", "Held by projects", 3, false, [["project:atlas-api", "atlas-api", ["api-lead", "release-checklist"]],
+                                                ["project:beta", "beta", ["held"]]]],
+    ["strays", "Loaded, but not in your loadout", 1, false, [["strays", null, ["loose"]]]],
+  ]);
+  // A find that matches nothing leaves Yours, with the global instructions alone.
+  assert.deepEqual(shelfTables(shelf(data, facts, { find: "nothing-matches" })).map((table) => [table.key, table.count]),
+                   [["yours", 1]]);
+});
+
+test("a row's cells for each kind: its name, its kind for a skill too, what it does, its note and its change", () => {
+  const data = fullView();
+  data.items[0].harnesses = ["claude"];
+  const facts = { problem: null, strays: [], items: data.items.map((item) => ({ scope: item.scope, kind: item.kind,
+    name: item.name, description: `What ${item.name} does, in a sentence.`, description_chars: 20,
+    changed_at: item.name === "tidy-notes" ? "2026-11-02T10:00:00Z" : null, uncommitted: item.name === "tidy-notes" })) };
+  const rows = shelf(data, facts).rows;
+  const cells = (name, kind) => rowCells(rows.find((row) => row.name === name && row.kind === kind));
+  assert.deepEqual(cells("tidy-notes", "skill"), { name: "tidy-notes", kind: "skill",
+    does: "What tidy-notes does, in a sentence.", note: "Claude Code only · Not committed yet", changed: "2026-11-02T10:00:00Z" });
+  assert.deepEqual(cells("code-reviewer", "agent"), { name: "code-reviewer", kind: "agent",
+    does: "What code-reviewer does, in a sentence.", note: "", changed: null });
+  assert.deepEqual([cells("guard-rm", "hook").kind, cells("git-reads", "permissions").kind], ["hook", "permission rule"]);
+  assert.equal(cells("write-changelog", "skill").note, "Off for Codex");
+  // A row with no description says nothing in its cell.
+  assert.equal(rowCells(shelf(data, null).rows.find((row) => row.name === "tidy-notes")).does, "");
+  assert.deepEqual(globalCells(data), { name: "Global instructions", kind: "", does: "3 harness forms", note: "",
+                                        changed: null });
+  assert.equal(globalCells({ global: { ...data.global, mode: "off" } }).does, "Off");
+});
+
+test("the header's summary: the items, the placements that need you and the items for Claude alone", () => {
+  const data = fullView();
+  const calm = placedView(data);
+  assert.equal(summaryOf(data, calm.problems.length, shelf(data, null).claude_only), "9 items");
+  data.items[0].harnesses = ["claude"];
+  const short = ["claude", "codex"].reduce((view, harness) => withRow(view, { name: "release-checklist", scope: "user",
+    harness }, { state: "missing" }), data);
+  const placed = placedView(short);
+  assert.equal(placed.problems.length > 0, true);
+  assert.equal(summaryOf(short, placed.problems.length, shelf(short, null).claude_only),
+               "9 items · 2 placements need you · 1 for Claude Code alone");
+  const one = withRow(fullView(), { name: "tidy-notes", scope: "user", harness: "codex" }, { state: "missing" });
+  assert.equal(summaryOf(one, placedView(one).problems.length, 0), "9 items · 1 placement needs you");
 });

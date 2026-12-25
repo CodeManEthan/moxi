@@ -755,7 +755,6 @@ def test_queued_mail_is_never_bounded_and_the_flagged_row_waits(rig):
     wait_until(lambda: not reviewer.replaying)
     wait_for_queue(reviewer, 60)
     assert queued_ids(reviewer) == [m.id for m in offline]
-    assert reviewer.replay_notice is None, "nothing was bounded"
     assert mid not in queued_ids(reviewer)
 
 

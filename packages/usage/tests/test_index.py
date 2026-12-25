@@ -326,7 +326,7 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
     write_config(f'[[claude.archive_roots]]\npath = {toml_string(archive)}\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 7 and row["held"] is None and result.read == 1
+    assert row["rank"] == index.ARCHIVE_RANK and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -470,8 +470,8 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
                  f'[[claude.archive_roots]]\npath = {toml_string(one)}\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 7,
-                                                              "archive:one": 8}
+    assert {row["lane"]: row["rank"] for row in files()} == {
+        "archive:two": index.ARCHIVE_RANK, "archive:one": index.ARCHIVE_RANK + 1}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 

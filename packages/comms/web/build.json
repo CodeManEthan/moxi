@@ -1,4 +1,5 @@
 {
   "entries": {"page.js": "src/page.ts", "roster.js": "src/roster.ts", "mail.js": "src/mail.ts",
-              "project-facts.js": "src/project-facts.ts", "send.js": "src/send.ts"}
+              "project-facts.js": "src/project-facts.ts", "send.js": "src/send.ts",
+              "session-facts.js": "src/session-facts.ts"}
 }

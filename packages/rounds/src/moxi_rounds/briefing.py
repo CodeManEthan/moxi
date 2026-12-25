@@ -247,10 +247,14 @@ def _open_build(target: str, stage_id: str, settings) -> _Build:
     build = builds.current(state, stage_id)
     if stage is None or stages.build_of(state, stage_id) != stages.BUILDING \
             or build is None:
+        from . import commissioning
+
         raise Refused([Unmet(f"{stage_id} of {found.name} has no open build, and a brief "
                              "is of an open build",
-                             f"moxi rounds commission {found.name} {stage_id} "
-                             "--builder NAME")])
+                             commissioning.with_kind(
+                                 f"moxi rounds commission {found.name} {stage_id} "
+                                 "--builder NAME",
+                                 state, settings=settings, stage=stage_id))])
     return _Build(found, stage, build, checking.commission_of(state, build), settings)
 
 
@@ -278,8 +282,7 @@ def _block_lines(it: _Build) -> list[str]:
         target=event["target"], worktree=Path(places.expand_home(event["worktree"])),
         scratch=Path(places.expand_home(event["scratch"])), settings=it.settings,
         brought=event.get("brought") or (), others=others_then,
-        level=None if event.get("kind") is None else {
-            key: event.get(key) for key in ("kind", "level", "rank", "as_set")})
+        level=commission_block.level_of(event))
     return list(made.lines)
 
 

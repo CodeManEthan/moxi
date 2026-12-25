@@ -1132,7 +1132,7 @@ def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 lande
             **({"member": list(member)} if member else {})}
 
 
-def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
+def test_the_same_text_for_another_member_is_another_unresolved_notice():
     events = [
         told_event("landed:a:coder", "a-builder", telling.REFUSED,
                    why="never-bound: comms has never seen a-builder bound"),
@@ -1141,20 +1141,11 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
         told_event("landed:b:coder", "b-builder", telling.REFUSED, why="never-bound: x",
                    member=(ROUND, "B2")),
     ]
-    found = telling.undelivered(queue_file.fold("proj-a", events))
-    assert [one["key"] for one in found] == ["landed:b:coder"]
+    found = telling.unresolved(queue_file.fold("proj-a", events))
+    assert [one["key"] for one in found] == [
+        "landed:a:coder", "landed:a:lead", "landed:b:coder"]
     assert "unresolved notices: 2" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
-
-
-def test_a_refusal_before_the_lander_s_last_successful_send_is_stale():
-    events = [
-        told_event("old:lead", "old-lead", telling.REFUSED,
-                   why="never-bound: comms has never seen old-lead bound"),
-        told_event("new:lead", "new-lead", "live", member=(ROUND, "B2")),
-    ]
-
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
 
 
 def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
@@ -1165,15 +1156,14 @@ def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
     ]
 
     found = queue_file.fold("proj-a", events)
-    assert [one["key"] for one in telling.undelivered(found)] == ["old:lead"]
+    assert [one["key"] for one in telling.unresolved(found)] == ["old:lead"]
     assert any("fix: name a lead who can receive" in line
                for line in queue_view.told_lines(found))
 
 
-def test_a_cold_held_notice_is_not_undelivered():
+def test_a_cold_held_notice_with_no_teller_key_is_unresolved():
     events = [told_event("cold:lead", "old-lead", "held-cold")]
 
-    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
     assert telling.unresolved(queue_file.fold("proj-a", events)) == events
 
 
@@ -1268,7 +1258,7 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
 
     assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
 
-    assert telling.undelivered(queue_file.read("proj-a")) == []
+    assert telling.unresolved(queue_file.read("proj-a")) == []
     records = queue_file.read("proj-a").told
     assert [one["delivery"] for one in records if one["key"] == "old:lead"] == [
         telling.REFUSED, telling.DROPPED]
@@ -1487,7 +1477,7 @@ def test_a_refusal_is_not_written_after_a_drop_by_hand(repo, raced):
 
         assert comms.act is None
         assert rows_of("landed:one:lead-a") == [telling.ERROR, telling.DROPPED]
-        assert telling.undelivered(queue()) == [] == telling.unresolved(queue())
+        assert telling.unresolved(queue()) == []
 
 
 def test_a_refusal_told_again_is_not_written_after_a_drop_by_hand(repo, comms):

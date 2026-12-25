@@ -62,7 +62,7 @@ def run(account_places, monkeypatch, capsys, machine_id, launcher_stand_in):
     for path in sorted(root.glob("*.json")) if root.is_dir() else []:
         record = lock.read_open(account_places, path.stem)
         if record is not None:
-            lock._end_recorded(record)
+            lock.end_recorded(record)
 
 
 @pytest.fixture
