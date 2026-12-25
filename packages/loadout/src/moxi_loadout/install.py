@@ -186,7 +186,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                 git_seconds: float | None = None) -> Status:
     """`status` with the plan and the entries run its outcome came from; the arguments
     are `status`'s."""
-    plan, run = _plan(loadout_dir, resolver, git_seconds)
+    plan, run = _plan(loadout_dir, resolver, git_seconds, scope)
     git = ignores.Git() if git is None else git
     notes = _check_placed(plan, git)
     for level, line in opencode_reads_claude(plan, run, after=False):
@@ -355,7 +355,8 @@ def _shown(scope: Scope, r: Row) -> bool:
     return scope.covers(r.scope, r.kind, r.name) if r.scope is not None else scope.whole
 
 
-def _plan(loadout_dir, resolver, git_seconds=None) -> tuple[planner.Plan, entries.Run]:
+def _plan(loadout_dir, resolver, git_seconds=None,
+          scope: Scope = Scope()) -> tuple[planner.Plan, entries.Run]:
     from moxi_loadout import manifest as manifest_mod
     from moxi_loadout import settings
 
@@ -366,7 +367,7 @@ def _plan(loadout_dir, resolver, git_seconds=None) -> tuple[planner.Plan, entrie
     data = ledger.read()
     plan = planner.build(found, machine, data, resolver=resolver)
     return (planner.run(plan, git_seconds=git_seconds),
-            entries.plan(found, machine.source, data))
+            entries.plan(found, machine.source, data, scope=scope))
 
 
 # -- the global file's preview -----------------------------------------------------------
@@ -566,7 +567,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     ran: list[entries.Run] = []
 
     def harness_entries() -> None:
-        run = entries.plan(found, machine.source, data, claims=claims)
+        run = entries.plan(found, machine.source, data, claims=claims, scope=scope)
         ran.append(run)
         said.extend(run.global_lines)
         # The entries and their records land together: an interrupt waits for the ledger

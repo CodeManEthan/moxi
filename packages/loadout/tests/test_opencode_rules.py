@@ -1,5 +1,5 @@
 """OpenCode's permission rules: the last rule that matches decides there, so loadout keeps
-its rules in an order in which none of its allows or asks undoes a deny."""
+its rules in an order in which the stricter of two rules for one command holds."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 
-from moxi_loadout import (entries, harness, install, ledger, manifest, preview, settings,
-                          stores, teardown)
+from moxi_loadout import (entries, harness, install, ledger, manifest, opencode_rules, preview,
+                          settings, stores, teardown)
 from moxi_loadout.planner import Scope
 
 
@@ -297,9 +297,9 @@ def test_a_scoped_install_orders_an_older_file_with_another_items_older_keys(lo)
 
 
 @pytest.mark.parametrize("mine, then", [
-    ({"*": "ask", "x": "allow", "y": "deny"}, ["*", "A", "K", "x", "y", "D"]),
-    ({"x": "allow", "*": "ask", "y": "deny"}, ["x", "*", "A", "K", "y", "D"]),
-    ({"x": "allow", "y": "deny"}, ["A", "K", "x", "y", "D"]),
+    ({"*": "ask", "x": "allow", "y": "deny"}, ["*", "A", "x", "y", "K", "D"]),
+    ({"x": "allow", "*": "ask", "y": "deny"}, ["x", "*", "A", "y", "K", "D"]),
+    ({"x": "allow", "y": "deny"}, ["A", "x", "y", "K", "D"]),
     ({"x": "allow", "*": "deny"}, ["x", "*", "A", "K", "D"]),
 ], ids=["star first", "star in the middle", "no star", "star last"])
 def test_the_persons_entries_keep_their_order_around_loadouts(lo, mine, then):
@@ -327,15 +327,21 @@ def test_the_persons_own_ask_holds_against_loadouts_allow(lo, before):
     assert decides("git push") == "ask" and decides("git status") == "allow"
 
 
-def test_a_deny_the_person_had_goes_last_and_stays_theirs(lo):
-    have({"bash": {"git push *": "deny", "git *": "ask"}})
-    items(lo, a=rule("deny", "git push"))
-    ok(install.install())
-    assert bash() == [("git *", "ask"), ("git push *", "deny")]
+@pytest.mark.parametrize("decision", ["ask", "deny"])
+def test_a_rule_the_person_had_stays_in_its_place_and_is_named(lo, decision):
+    mine = [("git push *", decision), ("git *", "allow")]
+    have({"bash": dict(mine)})
+    items(lo, a=rule(decision, "git push"))
+    for out in (install.install(), install.status()):
+        ok(out)
+        [note] = named(out)
+        assert f'"git push *": "{decision}" in bash' in note
+        assert 'your "git *": "allow" in bash' in note and str(path()) in note
+    assert bash() == mine
     assert [p for *_, p in records()] == [True]
     items(lo, "none", none="")
     ok(install.install())
-    assert bash() == [("git *", "ask"), ("git push *", "deny")]
+    assert bash() == mine
 
 
 @pytest.mark.parametrize("decision", ["allow", "ask"])
@@ -355,8 +361,8 @@ def test_dropping_an_item_leaves_the_others_and_the_order(lo):
     ok(install.install())
     items(lo, "a", "c", **tables)
     ok(install.install(Scope(item=("permissions", "b"))))
-    assert bash() == [("*", "ask"), ("ls *", "allow"), ("git tag *", "ask"),
-                      ("mine", "deny"), ("git push *", "deny")]
+    assert bash() == [("*", "ask"), ("ls *", "allow"), ("mine", "deny"),
+                      ("git tag *", "ask"), ("git push *", "deny")]
     ok(install.status())
 
 
@@ -462,7 +468,7 @@ def test_an_items_own_star_goes_before_bash_and_undoes_no_deny(lo):
     have({"webfetch": "deny", "bash": {"mine": "deny"}})
     items(lo, a=rule("deny", "git push"), b=native('"*" = "allow", edit = "ask"'))
     ok(install.install())
-    assert list(permission()) == ["*", "edit", "webfetch", "bash"]
+    assert list(permission()) == ["*", "webfetch", "bash", "edit"]
     assert decides("git push") == decides("mine") == decides("x", "webfetch") == "deny"
     data = json.loads(path().read_text())
     data["permission"]["*"] = data["permission"].pop("*")
@@ -472,16 +478,141 @@ def test_an_items_own_star_goes_before_bash_and_undoes_no_deny(lo):
     assert next(iter(permission())) == "*"
 
 
-def test_the_persons_star_after_bash_is_left_and_named(lo):
-    have({"bash": {"mine": "deny"}, "*": "allow"})
+# -- a rule that a later, laxer one overrules -----------------------------------------------------------
+
+def named(outcome) -> list[str]:
+    """The lines that name a rule which doesn't hold in full."""
+    return [n for n in outcome.notes if "doesn't hold in full" in n]
+
+
+@pytest.mark.parametrize("wide", ["*", "b*", "?ash"])
+def test_the_persons_wildcard_after_bash_is_left_and_named(lo, wide):
+    have({"bash": {"mine": "deny"}, wide: "allow"})
     items(lo, a=rule("deny", "git push"))
     for out in (install.install(), install.status()):
         ok(out)
-        [note] = [n for n in out.notes if '"*"' in n]
-        assert str(path()) in note and "bash" in note
-    assert list(permission()) == ["bash", "*"]
-    have({"*": "allow", "bash": {"mine": "deny"}})
-    assert not [n for n in install.install().notes if '"*"' in n]
+        [note] = named(out)
+        assert str(path()) in note and '"git push *": "deny" in bash' in note
+        assert f'your "{wide}": "allow"' in note
+    assert list(permission()) == ["bash", wide]
+    have({wide: "allow", "bash": {"mine": "deny"}})
+    assert not named(install.install())
+
+
+def test_a_rule_under_a_stricter_one_is_not_named(lo):
+    have({"bash": {"curl *": "deny"}, "b*": "ask"})
+    items(lo, a=rule("allow", "git") + rule("ask", "curl"), b=rule("deny", "git push"),
+          c=native('"*" = "ask"'))
+    out = install.install()
+    [note] = named(out)   # the deny, under the person's later ask
+    assert '"git push *": "deny"' in note
+
+
+@pytest.mark.parametrize("listed", [("a", "b"), ("b", "a")])
+def test_a_table_of_several_actions_under_another_items_wildcard_is_named(lo, listed):
+    items(lo, *listed, b=native('"web*" = "ask"'),
+          a=native('webfetch = { "*" = "allow", "https://evil*" = "deny" }'))
+    out = install.install()
+    ok(out)
+    assert decides("https://evil.example", "webfetch") == "deny"
+    [note] = named(out)
+    assert '"web*": "ask"' in note and '"*": "allow" in webfetch' in note
+    assert "your" not in note
+    assert named(install.status()) == [note]
+
+
+# -- the person's limits and allows -------------------------------------------------------------------
+
+def test_an_ask_holds_against_the_persons_wider_allow(lo):
+    have({"bash": {"git *": "allow", "git push *": "ask"}})
+    data = ledger.read()
+    data["entries"] = [
+        {"item": "permissions:a", "harness": "opencode", "file": str(path()),
+         "kind": "opencode-permission", "key": ["permission", "bash", "git push *"],
+         "written": "ask", "prior": False}]
+    ledger.write(data)
+    items(lo, a=rule("ask", "git push"))
+    before = path().read_bytes()
+    ok(install.status())
+    ok(install.install())
+    assert path().read_bytes() == before
+    assert decides("git push") == "ask" and decides("git status") == "allow"
+
+
+def test_an_ask_goes_between_the_persons_allow_and_deny(lo):
+    have({"bash": {"git *": "allow", "git push --force *": "deny", "x": "ask"}})
+    items(lo, a=rule("ask", "git push"))
+    out = install.install()
+    ok(out)
+    assert [k for k, _ in bash()] == ["git *", "git push *", "git push --force *", "x"]
+    assert not named(out)
+
+
+def test_an_ask_with_no_place_that_fits_lifts_nothing_and_is_named(lo):
+    have({"bash": {"git push --force *": "deny", "git *": "allow"}})
+    items(lo, a=rule("ask", "git push"))
+    out = install.install()
+    ok(out)
+    assert bash()[0] == ("git push *", "ask")
+    [note] = named(out)
+    assert '"git push *": "ask"' in note and 'your "git *": "allow"' in note
+
+
+@pytest.mark.parametrize("wide, decision", [("ba*", "deny"), ("*h", "ask")])
+def test_a_bash_loadout_adds_goes_before_the_persons_limit_on_it(lo, wide, decision):
+    have({"edit": "ask", wide: decision, "web*": "deny"})
+    items(lo, a=rule("allow", "git") + rule("deny", "curl"))
+    ok(install.install())
+    assert list(permission()) == ["edit", "bash", wide, "web*"]
+    assert decides("git status") == decision
+    ok(install.status())
+    data = json.loads(path().read_text())
+    data["permission"]["bash"] = data["permission"].pop("bash")
+    path().write_text(json.dumps(data))
+    assert states(install.status()) == {("a", "stale")}
+    ok(install.install())
+    assert list(permission()) == ["edit", "bash", wide, "web*"]
+    items(lo, "none", none="")
+    ok(install.install())
+    assert permission() == {"edit": "ask", wide: decision, "web*": "deny"}
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["new", "written by an older loadout"])
+def test_no_allow_goes_into_the_persons_bash_under_their_wildcard_deny(lo, there):
+    mine = {"ba*": "deny", "bash": {"ls *": "allow"}}
+    have(mine)
+    if there:
+        older({"a": {"git status *": "allow"}})
+        have({"ba*": "deny", "bash": {"ls *": "allow", "git status *": "allow"}})
+    items(lo, a=rule("allow", "git status"), b=rule("deny", "ls -R"))
+    out = install.install()
+    assert out.code == 3
+    [row] = [r for r in out.rows if r.state == "blocked"]
+    assert row.name == "a" and '"ba*": "deny"' in row.reason and not row.replaceable
+    assert permission() == {"ba*": "deny", "bash": {"ls *": "allow", "ls -R *": "deny"}}
+    assert decides("git status") == "deny"
+    assert {i for i, *_ in records()} == {"permissions:b"}
+    assert states(install.status()) == {("a", "blocked"), ("b", "ok")}
+    before = path().read_bytes()
+    install.install(replace=["permissions:a@opencode"])
+    assert path().read_bytes() == before
+
+
+def test_an_ask_already_under_the_persons_wildcard_deny_stays(lo):
+    older({"a": {"git push *": "ask"}})
+    have({"ba*": "deny", "bash": {"git *": "allow", "git push *": "ask"}})
+    items(lo, a=rule("ask", "git push"))
+    assert states(install.install()) == {("a", "blocked")}
+    assert decides("git push") == "ask"
+
+
+@pytest.mark.parametrize("one, other, meets", [
+    ("git *", "git push *", True), ("git *", "git", True), ("git *", "gitk", False),
+    ("*push*", "git *", True), ("g?t *", "git push", True), ("a*b", "b*a", False),
+    ("a*b", "ab*", True), ("*a", "b*", True), ("", "*", True), ("a", "?", True),
+    ("ab", "?", False), ("curl *", "wget *", False), ("a\\b *", "a/b c", True)])
+def test_two_patterns_overlap_when_some_text_matches_both(one, other, meets):
+    assert opencode_rules.overlap(one, other) is opencode_rules.overlap(other, one) is meets
 
 
 # -- what a preview shows ------------------------------------------------------------------------------
