@@ -120,8 +120,9 @@ class FakeUnits:
     #: can't be read.
     programs: dict = field(default_factory=dict)
     #: how `put_back` of (module, name) goes: `problem` (its text, after the copy),
-    #: `copy_fails` (nothing changed), `left` (files left, the program not back), each
-    #: as a key of the dict given; with none set, the recorded program is back.
+    #: `copy_fails` (nothing changed), `left` (files left, the program not back),
+    #: `restored` (the files it says it wrote, in place of the one it would), each as a
+    #: key of the dict given; with none set, the recorded program is back.
     put_backs: dict = field(default_factory=dict)
     #: the folders `put_back` was given its copies in, in order.
     kept: list = field(default_factory=list)
@@ -390,11 +391,11 @@ class FakeUnits:
         if "left" in how:
             return PutBack(module, name, self.supervisor, (copy,), (), tuple(how["left"]))
         self.programs[ref] = tuple(record.program)
-        if self.supervisor == "launchd":
-            # The whole plist is written as recorded: its other keys go too.
+        if self.supervisor != "systemd":
+            # The whole plist or task is written as recorded: its other edits go too.
             self.definitions.pop(ref, None)
-        return PutBack(module, name, self.supervisor, (copy,), (source,),
-                       problem=how.get("problem"))
+        return PutBack(module, name, self.supervisor, (copy,),
+                       tuple(how.get("restored", (source,))), problem=how.get("problem"))
 
     def hold(self, ref, *, runner=None):
         self.calls.append(("hold", ref))

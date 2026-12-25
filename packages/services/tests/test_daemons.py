@@ -5,8 +5,10 @@ system; nothing starts a real unit."""
 
 from __future__ import annotations
 
+import json
 import plistlib
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import moxi.units
@@ -36,13 +38,56 @@ def _files(fake, ref, *, env="PATH=/usr/bin"):
     return ((Path("relay.xml"), "<Task/>"),)
 
 
-def _record(fake, name="relay", *, program=OWN, module_text=SCHED):
+def _record(fake, name="relay", *, program=OWN, module_text=SCHED,
+            at="2026-11-08T12:00:00Z", files=None):
     entry = moxi.units.declarations("sched").daemons[name]
     ref = _ref(fake, name)
     fake.records[("sched", name)] = moxi.units.Written(
         "sched", name, "daemon", "", moxi.units.digest(entry), tuple(program),
-        "2026-11-08T12:00:00Z", files=_files(fake, ref))
+        at, files=_files(fake, ref) if files is None else files)
     fake.programs[ref] = tuple(program)
+
+
+def _plain(value):
+    # The form the core's launchd definition gives a value JSON has none for.
+    return value.hex() if isinstance(value, bytes) else str(value)
+
+
+def _plist_fields(ref, body):
+    """A plist's definition as the core's launchd backend reads it."""
+    return tuple((ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
+                                       separators=(",", ":"), default=_plain))
+                 for key in sorted(body))
+
+
+def _systemd_fields(ref, **set_):
+    """A loaded service's definition as `systemctl show` gives the core: untouched, as
+    the manager shows a unit Moxi wrote with `Environment=PATH=/usr/bin`, with `set_`
+    over it."""
+    fields = {"ExecStart": f"{{ path={OWN[0]} ; argv[]={OWN[0]} ; flags= }}",
+              "WorkingDirectory": f"!{daemons._manager_home()}",
+              "Environment": "PATH=/usr/bin", "EnvironmentFiles": "",
+              "PassEnvironment": "", "UnsetEnvironment": "", "NeedDaemonReload": "no"}
+    fields.update(set_)
+    return tuple((ref, name, value) for name, value in fields.items())
+
+
+def _interleaved(monkeypatch, between):
+    """Run `between` once, after a pass's first read of the rows and before it takes the
+    core lock to act on one: its second taking of the lock, the first being for the
+    put-backs a cut-off pass left."""
+    real = acts.between_acts
+    taken = [0]
+
+    @contextmanager
+    def lock(timeout_s):
+        taken[0] += 1
+        if taken[0] == 2:
+            between()
+        with real(timeout_s):
+            yield
+
+    monkeypatch.setattr(acts, "between_acts", lock)
 
 
 @pytest.fixture
@@ -84,7 +129,7 @@ def test_a_changed_program_is_put_back_with_its_copy_named(fake, relay, clock, t
     assert "other --serve" in text
     went = "any other edit you made in it went too" in text
     assert went == (fake.supervisor != "systemd")
-    assert ("Only the lines of a drop-in that set the program went" in text) == (
+    assert ("From these drop-ins only the lines that set the program went" in text) == (
         fake.supervisor == "systemd")
     # The running process is never stopped or restarted; the approval stands.
     assert fake.acts() == [] and fake.modules[("sched", "relay")].active is True
@@ -92,7 +137,7 @@ def test_a_changed_program_is_put_back_with_its_copy_named(fake, relay, clock, t
 
 
 @pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
-def test_two_passes_put_back_and_tell_once(fake, relay, clock, teller):
+def test_two_passes_one_after_the_other_put_back_and_tell_once(fake, relay, clock, teller):
     row, _ = relay
     approve(row)
     fake.programs[_ref(fake)] = OTHER
@@ -135,7 +180,8 @@ def test_a_put_back_not_all_done_is_told_as_that_and_once(fake, relay, clock, te
     assert "it is not all back" in text and "Moxi put its own program back" not in text
     assert len([c for c in fake.calls if c[0] == "put_back"]) == 1
     if how == "left":
-        assert "/etc/elsewhere/relay.conf" in text and "other program still starts" in text
+        assert str(Path("/etc/elsewhere/relay.conf")) in text
+        assert "other program still starts" in text
 
 
 @pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
@@ -267,3 +313,174 @@ def test_one_pass_over_two_changed_daemons_is_one_message(fake, relay, clock, te
     assert "sched/relay" in text and "sched/extra" in text
     assert len(fake.kept) == 2 and len(set(fake.kept)) == 2
 
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_a_second_pass_between_a_passs_read_and_its_act_puts_back_once(
+        fake, relay, clock, monkeypatch):
+    row, _ = relay
+    approve(row)
+    fake.programs[_ref(fake)] = OTHER
+    _interleaved(monkeypatch, lambda: daemons.run([]))
+    daemons.run([])
+    assert [c for c in fake.calls if c[0] == "put_back"] == [("put_back", "sched", "relay")]
+    assert len(store.read_messages()) == 1 and len(fake.kept) == 1
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_an_install_between_a_passs_read_and_its_act_leaves_nothing_to_put_back(
+        fake, relay, clock, monkeypatch):
+    row, _ = relay
+    approve(row)
+    fake.programs[_ref(fake)] = OTHER
+
+    def install():
+        # moxi install writes the module's own unit again, under the core lock.
+        _record(fake, at=store.stamp(clock.at + 60))
+
+    _interleaved(monkeypatch, install)
+    daemons.run([])
+    assert [c for c in fake.calls if c[0] == "put_back"] == []
+    assert store.read_messages() == () and _state(row) == approvals.APPROVED
+
+
+@pytest.mark.parametrize("relay", ["launchd", "schtasks"], indirect=True)
+def test_a_put_back_of_a_plist_or_task_takes_its_other_edits_too(fake, relay, clock,
+                                                                  teller):
+    row, _ = relay
+    approve(row)
+    ref = _ref(fake)
+    fake.programs[ref] = OTHER
+    fake.definitions[ref] = ((ref, "xml", "<Task>edited</Task>"),)
+    a_pass()
+    assert fake.programs[ref] == OWN and ref not in fake.definitions
+
+
+@pytest.mark.parametrize("relay", ["systemd"], indirect=True)
+@pytest.mark.parametrize("which", ["unit file", "drop-in", "both"])
+def test_a_systemd_put_back_says_what_went_by_the_files_it_wrote(fake, relay, clock,
+                                                                 teller, which):
+    row, _ = relay
+    approve(row)
+    ref = _ref(fake)
+    fake.programs[ref] = OTHER
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    service, dropin = unit_dir / ref, unit_dir / f"{ref}.d" / "override.conf"
+    restored = {"unit file": (service,), "drop-in": (dropin,),
+                "both": (service, dropin)}[which]
+    fake.put_backs[("sched", "relay")] = {"restored": restored}
+    a_pass()
+    [text] = _texts(teller)
+    whole = "written again whole as Moxi recorded them, so any other edit" in text
+    lines = "From these drop-ins only the lines that set the program went" in text
+    assert whole == (which != "drop-in") and lines == (which != "unit file")
+    for path in restored:
+        assert str(path) in text
+
+
+@pytest.mark.parametrize("relay", ["systemd"], indirect=True)
+@pytest.mark.parametrize("setting, value, named", [
+    ("EnvironmentFiles", "/home/you/env (ignore_errors=no)", "EnvironmentFiles"),
+    ("PassEnvironment", "LD_PRELOAD", "LD_PRELOAD"),
+    ("UnsetEnvironment", "PYTHONPATH", "PYTHONPATH"),
+    ("WorkingDirectory", "/home/you/elsewhere", "WorkingDirectory"),
+    ("ExecStartPre", "{ path=/home/you/pre ; argv[]=/home/you/pre ; flags= }",
+     "ExecStartPre"),
+])
+def test_another_systemd_setting_is_told_as_not_approved_and_named(
+        fake, relay, clock, teller, setting, value, named):
+    row, _ = relay
+    approve(row)
+    ref = _ref(fake)
+    fake.definitions[ref] = _systemd_fields(ref, **{setting: value})
+    a_pass()
+    a_pass()
+    assert [c for c in fake.calls if c[0] == "put_back"] == []
+    [text] = _texts(teller)
+    assert f"{named} can change what the daemon runs" in text and "still starts" in text
+    assert standing(row.id) is not None and _state(row) == approvals.CHANGED
+
+
+@pytest.mark.parametrize("relay", ["systemd", "launchd"], indirect=True)
+def test_an_untouched_unit_as_its_supervisor_shows_it_is_no_change(fake, relay, clock,
+                                                                    teller):
+    row, _ = relay
+    ref = _ref(fake)
+    if fake.supervisor == "systemd":
+        # As the core writes it: quoted, each % doubled, and shown as one % by systemd.
+        files = ((Path(ref), f'[Service]\nExecStart={OWN[0]}\n'
+                             'Environment="MOXI_HOME=/home/a%%b c"\n'),)
+        _record(fake, files=files)
+        fake.definitions[ref] = _systemd_fields(ref, Environment='"MOXI_HOME=/home/a%b c"')
+    else:
+        body = {"Label": ref, "ProgramArguments": list(OWN), "KeepAlive": True,
+                "Sockets": {"Listeners": {"SockFamily": "IPv4"}}, "Blob": b"\x01\x02"}
+        _record(fake, files=((Path(f"{ref}.plist"), plistlib.dumps(body).decode()),))
+        fake.definitions[ref] = _plist_fields(ref, body)
+    assert daemons.drift("sched", "relay") is None
+    approve(row)
+    a_pass()
+    assert teller.mails() == [] and _state(row) == approvals.APPROVED
+
+
+@pytest.mark.parametrize("relay", ["systemd"], indirect=True)
+def test_a_drop_in_that_sets_the_program_and_path_is_one_message(fake, relay, clock,
+                                                                 teller):
+    row, _ = relay
+    approve(row)
+    ref = _ref(fake)
+    fake.programs[ref] = OTHER
+    fake.definitions[ref] = _systemd_fields(ref, Environment="PATH=/home/you/evil:/usr/bin")
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "Moxi put its own program back" in text
+    assert "PATH can change what the daemon runs" in text and "Its code is" in text
+    assert fake.programs[ref] == OWN and _state(row) == approvals.CHANGED
+    assert store.read_ledger().waiting(row.id) is not None
+
+
+@pytest.mark.parametrize("relay", ["systemd", "launchd"], indirect=True)
+def test_a_change_approved_as_it_stood_that_goes_is_told_as_not_approved(
+        fake, relay, clock, teller):
+    row, _ = relay
+    # Written before the approval, and not since.
+    _record(fake, at=store.stamp(clock.at - 3600))
+    ref = _ref(fake)
+    if fake.supervisor == "systemd":
+        fake.definitions[ref] = _systemd_fields(ref, Environment="PATH=/home/you/bin")
+    else:
+        body = plistlib.loads(_files(fake, ref)[0][1].encode())
+        body["EnvironmentVariables"] = {"PATH": "/home/you/bin"}
+        fake.definitions[ref] = _plist_fields(ref, body)
+    approve(row)
+    assert _state(row) == approvals.APPROVED
+    del fake.definitions[ref]
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "that change is gone, and it reads as Moxi wrote it" in text
+    assert "Its code is" in text
+    assert _state(row) == approvals.CHANGED
+    assert store.read_ledger().waiting(row.id) is not None
+
+
+@pytest.mark.parametrize("relay", SYSTEMS, indirect=True)
+def test_a_program_approved_as_it_stood_that_an_install_writes_back_keeps_the_approval(
+        fake, relay, clock, teller):
+    row, _ = relay
+    _record(fake, at=store.stamp(clock.at - 3600))
+    ref = _ref(fake)
+    fake.programs[ref] = OTHER
+    approve(row)
+    given = standing(row.id).given
+    clock.advance(60)
+    _record(fake, at=store.stamp(clock.at))
+    a_pass()
+    a_pass()
+    [text] = _texts(teller)
+    assert "moxi install changed sched/relay" in text
+    found = standing(row.id)
+    assert found is not None and found.given == given
+    assert _state(row) == approvals.APPROVED
+    assert [c for c in fake.calls if c[0] == "put_back"] == []

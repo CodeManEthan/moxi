@@ -181,16 +181,23 @@ back, since it may carry the messages and the page. When the program its unit st
 read past Moxi's own gate, is no longer the one Moxi wrote (`moxi.units.written`), and
 the operator didn't approve it as it stood, the approval watch puts Moxi's back
 (`moxi.units.put_back`) and tells them, naming the copy of each file it changed: the
-whole old file, kept in its own folder under `put-back` in services' state. On systemd
-only a drop-in's program lines go and its other lines stay; on launchd and Task
-Scheduler the whole plist or task is written again as recorded, so any other edit in it
-goes too, and the message says so. The process that runs is not stopped; what was put
-back starts next. A put-back that didn't finish, or left a file that still sets another
-program, is told as that, once, and not tried again until something changes. Any other
-change, such as an environment line, stays: the row reads changed since approved, they
-are told once of it (naming `PATH`, `PYTHONPATH`, `LD_PRELOAD` and the like), and
-approving it covers it. A change `moxi install` wrote keeps the approval when every unit
-of the switch is the one its declaration asks for, and they are told; a daemon new in an
+whole old file, kept in its own folder under `put-back` in services' state. The message
+says what went by the files that were put back: from a systemd drop-in only its program
+lines go and its other lines stay; a systemd unit file or socket, a plist or a task is
+written again whole as recorded, so any other edit in it goes too. The process that runs
+is not stopped; what was put back starts next. A put-back that didn't finish, or left a
+file that still sets another program, is told as that, once, and not tried again until
+something changes. Any other change stays, as the core's `moxi.units.definition` reads
+it: on systemd the environment wherever it is set (`Environment`, `EnvironmentFile`,
+`PassEnvironment`, `UnsetEnvironment`), the working directory and the other commands;
+on launchd any other plist key. The row reads changed since approved, they are told once
+of it (naming `PATH`, `PYTHONPATH`, `LD_PRELOAD`, an environment file, another command
+and the like), and approving it covers it. A put-back that leaves such a change tells of
+both in one message. On Task Scheduler only the program is compared, since the task
+Windows gives back holds more than Moxi wrote. A change approved as it stood that goes
+again is told the same way, as a version not approved, unless `moxi install` wrote the
+unit since. A change `moxi install` wrote keeps the approval when every unit of the
+switch is the one its declaration asks for, and they are told; a daemon new in an
 upgrade needs an approval of its own. Each pass tells one message of each kind, and the
 delivery joins what is owed into one. They are told too
 when an approved row is turned off outside Moxi (not by them, and not by an agent's

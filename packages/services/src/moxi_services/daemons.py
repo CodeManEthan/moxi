@@ -8,12 +8,17 @@ whose approval stands against the core's record of what it wrote (`moxi.units.wr
   the recorded one and the operator didn't approve it as it stood, Moxi's is put back
   (`moxi.units.put_back`), the whole of each file it changes copied first into a folder
   of its own in services' state. The process that runs is never stopped; what was put
-  back is what starts next. On systemd only a drop-in's `ExecStart` lines go; on launchd
-  and Task Scheduler the whole plist or task is written again as recorded, and the
-  message says that any other edit in it went too;
-- **any other change** (`drift`): an environment line, or on launchd another key of the
-  plist. It stays and the daemon still starts. The row reads changed since approved, the
-  operator is told once of that version, and approving it covers it;
+  back is what starts next. The message says what went by the files put back: from a
+  systemd drop-in only its `ExecStart` lines; a unit file, a socket, a plist or a task
+  written again whole, with any other edit in it;
+- **any other change** (`drift`), read from the core's definition of the unit
+  (`moxi.units.definition`): on systemd its environment, wherever it is set
+  (`Environment`, `EnvironmentFiles`, `PassEnvironment`, `UnsetEnvironment`), its working
+  directory and its other commands; on launchd any other key of the plist. It stays and
+  the daemon still starts. The row reads changed since approved, the operator is told
+  once of that version, and approving it covers it. A put-back that leaves such a change
+  tells of both in its one message. A change the operator approved as it stood that goes
+  again is told the same way, unless `moxi install` wrote the unit since;
 - **a change `moxi install` wrote**: every unit of the switch is the one its declaration
   asks for and nothing else changed, so the approval goes on covering the new version,
   and the operator is told.
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import shlex
@@ -56,7 +62,26 @@ CHANGED_HEAD = "daemon-changed:"
 RUNS_NAMES = frozenset({"DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH",
                         "LD_PRELOAD", "NODE_OPTIONS", "PATH", "PERL5LIB", "PYTHONHOME",
                         "PYTHONPATH", "PYTHONSTARTUP", "RUBYLIB"})
+#: The settings of a unit, beside its environment, that can change what it runs.
+RUNS_SETTINGS = frozenset({
+    # keep-sorted start
+    "EnvironmentFiles",
+    "ExecCondition",
+    "ExecStartPost",
+    "ExecStartPre",
+    "ExecStop",
+    "ExecStopPost",
+    "Program",
+    "WorkingDirectory",
+    # keep-sorted end
+})
+#: The settings that name environment variables: one of `RUNS_NAMES` among them can
+#: change what runs.
+_NAMING = ("PassEnvironment", "UnsetEnvironment")
 _LAUNCHD_SKIP = ("ProgramArguments", "EnvironmentVariables")
+#: What the systemd definition holds that isn't compared as another change: the program,
+#: which `program` reads, and whether the manager is behind its files.
+_SYSTEMD_SKIP = ("ExecStart", "NeedDaemonReload")
 
 
 # --- what changed -------------------------------------------------------------------------
@@ -65,7 +90,8 @@ _LAUNCHD_SKIP = ("ProgramArguments", "EnvironmentVariables")
 class Drift:
     """How module daemon `ident`'s unit differs from what Moxi last wrote of it. `program`
     is what it starts now, when that isn't `recorded`; `env` each environment name set
-    otherwise, with its value now (None: unset); `keys` the other plist keys changed."""
+    otherwise, with its value now (None: unset); `settings` each other setting or plist
+    key that changed, with its value now (None: no longer set)."""
 
     ident: str
     ref: str
@@ -73,12 +99,18 @@ class Drift:
     recorded: tuple[str, ...]
     program: tuple[str, ...] | None = None
     env: tuple[tuple[str, str | None], ...] = ()
-    keys: tuple[str, ...] = ()
+    settings: tuple[tuple[str, str | None], ...] = ()
+
+    @property
+    def other(self) -> bool:
+        """Whether it changed in another way than its program."""
+        return bool(self.env or self.settings)
 
     def body(self) -> dict:
         """What the row's digest holds of it."""
         return {"program": None if self.program is None else list(self.program),
-                "env": [list(pair) for pair in self.env], "keys": list(self.keys)}
+                "env": [list(pair) for pair in self.env],
+                "settings": [list(pair) for pair in self.settings]}
 
     def lines(self) -> list[str]:
         """The block's lines of it."""
@@ -90,13 +122,22 @@ class Drift:
             shown = (f"{approvals.escape(name)} unset" if value is None
                      else approvals.escape(f"{name}={value}"))
             out.append(f"  its environment now: {shown}")
-        if self.keys:
-            out.append(f"  its plist now also changes: {', '.join(self.keys)}")
+        what = "plist" if self.backend == "launchd" else "unit"
+        for name, value in self.settings:
+            shown = (f"no longer sets {approvals.escape(name)}" if value is None
+                     else f"now sets {approvals.escape(f'{name}={value}')}")
+            out.append(f"  its {what} {shown}")
         return out
 
-    def env_names(self) -> list[str]:
+    def runs_names(self) -> list[str]:
         """The changed names that can change what the daemon runs."""
-        return [name for name, _value in self.env if name in RUNS_NAMES]
+        out = [name for name, _value in self.env if name in RUNS_NAMES]
+        for name, value in self.settings:
+            if name in RUNS_SETTINGS:
+                out.append(name)
+            elif name in _NAMING and value is not None:
+                out += [word for word in value.split() if word in RUNS_NAMES]
+        return list(dict.fromkeys(out))
 
 
 def _ref(module: str, name: str) -> str | None:
@@ -104,7 +145,10 @@ def _ref(module: str, name: str) -> str | None:
     return refs[-1] if refs else None
 
 
-def _assignments(values: Sequence[str]) -> dict[str, str]:
+def _assignments(values: Sequence[str], *, specifiers: bool = False) -> dict[str, str]:
+    """The `NAME=value` words of systemd environment values, unquoted as a shell would.
+    With `specifiers`, from a unit file's own lines: there `%%` is one `%`, which is how
+    the core writes every `%` and how `systemctl show` prints it."""
     out: dict[str, str] = {}
     for value in values:
         try:
@@ -112,6 +156,8 @@ def _assignments(values: Sequence[str]) -> dict[str, str]:
         except ValueError:
             words = value.split()
         for word in words:
+            if specifiers:
+                word = word.replace("%%", "%")
             key, eq, rest = word.partition("=")
             if eq and key:
                 out[key] = rest
@@ -123,12 +169,49 @@ def _env_changes(now: dict[str, str], then: dict[str, str]) -> tuple:
                  if now.get(name) != then.get(name))
 
 
+def _manager_home() -> str:
+    """The home folder of this account as the user's service manager has it: the
+    working directory of a unit that sets none."""
+    try:
+        import pwd
+
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError, AttributeError):
+        return str(Path.home())
+
+
 def _systemd_other(found, record) -> tuple[tuple, tuple]:
-    now = _assignments([value for _source, name, value in found.fields
-                        if name == "Environment"])
+    """The environment and the other settings of the loaded service `found` (the core's
+    definition) that differ from the service file Moxi wrote (`record`). Moxi writes no
+    environment file, passed or unset name, and no command but `ExecStart`, so any of those
+    loaded is a change; a working directory is the recorded one, or with none recorded
+    the manager's own default, the account's home (`!` before it: it may be missing)."""
+    shown: dict[str, list[str]] = {}
+    for _source, name, value in found.fields:
+        if name not in _SYSTEMD_SKIP and value.strip():
+            shown.setdefault(name, []).append(value)
     text = next((t for p, t in record.files if p.suffix == ".service"), record.text)
-    then = _assignments(re.findall(r"(?m)^Environment=(.*)$", text))
-    return _env_changes(now, then), ()
+
+    def written(name: str) -> list[str]:
+        return re.findall(rf"(?m)^{name}=(.*)$", text)
+
+    env = _env_changes(_assignments(shown.pop("Environment", [])),
+                       _assignments(written("Environment"), specifiers=True))
+    settings = []
+    for name in sorted(shown):
+        then: list[str] = []
+        if name == "WorkingDirectory":
+            then = ([v.replace("%%", "%") for v in written(name)]
+                    or [f"!{_manager_home()}"])
+        if shown[name] != then:
+            settings.append((name, " ".join(shown[name])))
+    return env, tuple(settings)
+
+
+def _plain(value) -> str:
+    """A plist value JSON has no form for, as the core's definition gives it: data as hex,
+    a date or a UID as its text."""
+    return value.hex() if isinstance(value, bytes) else str(value)
 
 
 def _launchd_other(found, record) -> tuple[tuple, tuple] | None:
@@ -145,25 +228,27 @@ def _launchd_other(found, record) -> tuple[tuple, tuple] | None:
         return None
     now = {name: value for _source, name, value in found.fields}
     shown = {key: json.dumps(value, sort_keys=True, ensure_ascii=False,
-                             separators=(",", ":"), default=str)
+                             separators=(",", ":"), default=_plain)
              for key, value in then.items()}
-    keys = tuple(sorted(key for key in set(now) | set(shown)
-                        if key not in _LAUNCHD_SKIP and now.get(key) != shown.get(key)))
+    settings = tuple((key, now.get(key)) for key in sorted(set(now) | set(shown))
+                     if key not in _LAUNCHD_SKIP and now.get(key) != shown.get(key))
     try:
         env_now = json.loads(now.get("EnvironmentVariables", "{}"))
     except ValueError:
         env_now = {}
     env_then = then.get("EnvironmentVariables") or {}
     if not isinstance(env_now, dict) or not isinstance(env_then, dict):
-        return (), keys
+        return (), settings
     return _env_changes({k: str(v) for k, v in env_now.items()},
-                        {k: str(v) for k, v in env_then.items()}), keys
+                        {k: str(v) for k, v in env_then.items()}), settings
 
 
 def drift(module: str, name: str) -> Drift | None:
     """How module daemon `module/name` differs now from what Moxi last wrote of it, or
     None when nothing does. A unit with no write record, no supervisor and a program read
-    that fails are None too: nothing is known to differ."""
+    that fails are None too: nothing is known to differ. On Task Scheduler only the
+    program is read: the task Windows gives back holds more than Moxi wrote, so its other
+    settings can't be told from Moxi's own."""
     try:
         if units.backend() is None:
             return None
@@ -178,7 +263,7 @@ def drift(module: str, name: str) -> Drift | None:
             return None
         program = tuple(found.argv)
         env: tuple = ()
-        keys: tuple = ()
+        settings: tuple = ()
         backend = units.backend()
         if backend in ("systemd", "launchd"):
             # A definition that can't be read shows no other change; the program read
@@ -187,14 +272,14 @@ def drift(module: str, name: str) -> Drift | None:
             if getattr(defined, "ok", False):
                 other = (_systemd_other(defined, record) if backend == "systemd"
                          else _launchd_other(defined, record))
-                env, keys = other if other is not None else ((), ())
+                env, settings = other if other is not None else ((), ())
     except Exception:  # noqa: BLE001 - a read that fails is no change
         return None
     changed = None if program == tuple(record.program) else program
-    if changed is None and not env and not keys:
+    if changed is None and not env and not settings:
         return None
     return Drift(rows.row_id(module, name), ref, backend, tuple(record.program), changed,
-                 env, keys)
+                 env, settings)
 
 
 def drifts(row: ModuleRow) -> list[Drift]:
@@ -236,15 +321,6 @@ def _left_key(ident: str, record, program: Sequence[str]) -> str:
 
 # --- the texts ----------------------------------------------------------------------------
 
-def _how(backend: str | None) -> str:
-    if backend == "systemd":
-        return ("Only the lines of a drop-in that set the program went; every other line "
-                "of it stays.")
-    what = "plist" if backend == "launchd" else "task"
-    return (f"The whole {what} was written again as Moxi recorded it, so any other edit "
-            f"you made in it went too; the copy is the whole old {what}.")
-
-
 @dataclass(frozen=True)
 class Put:
     """One put-back as a message tells it."""
@@ -265,8 +341,33 @@ class Put:
         return self.problem is None and not self.left
 
 
-def put_text(puts: Sequence[Put]) -> tuple[str, str]:
-    """One message for every put-back of a pass."""
+def _how(put: Put) -> list[str]:
+    """What went by what was put back: on systemd a unit file or a socket is written again
+    whole and a drop-in loses its program lines alone; a plist or a task is whole."""
+    if not put.restored:
+        return []
+    if put.backend != "systemd":
+        what = "plist" if put.backend == "launchd" else "task"
+        return [f"The whole {what} was written again as Moxi recorded it, so any other "
+                f"edit you made in it went too; the copy is the whole old {what}."]
+    whole = [p for p in put.restored if p.suffix in (".service", ".socket")]
+    dropins = [p for p in put.restored if p not in whole]
+    out = []
+    if whole:
+        out += ["These were written again whole as Moxi recorded them, so any other edit "
+                "you made in them went too; the copy of each is the whole old file:",
+                told._indented([str(p) for p in whole])]
+    if dropins:
+        out += ["From these drop-ins only the lines that set the program went; every "
+                "other line in them stays, and one with no setting left was removed:",
+                told._indented([str(p) for p in dropins])]
+    return out
+
+
+def put_text(puts: Sequence[Put], also: dict[str, list[str]] | None = None
+             ) -> tuple[str, str]:
+    """One message for every put-back of a pass; `also`, by id, the lines of another
+    change a put-back left."""
     parts = []
     for put in puts:
         head = (f"{put.ident}, a daemon you approved on {told._moment(put.given)}, started "
@@ -283,8 +384,7 @@ def put_text(puts: Sequence[Put]) -> tuple[str, str]:
         if put.copies:
             part.append("The whole of each file it changed is kept first, at:")
             part.append(told._indented([str(p) for p in put.copies]))
-        if put.restored:
-            part.append(_how(put.backend))
+        part += _how(put)
         if put.left:
             part.append("These files still set another program and were left as they "
                         "are, so the other program still starts:")
@@ -296,6 +396,7 @@ def put_text(puts: Sequence[Put]) -> tuple[str, str]:
         if not put.done:
             part.append(f"`{told.SHOW_WITH} {put.ident}` shows it. Moxi "
                         "doesn't try again until it changes.")
+        part += (also or {}).get(put.ident, [])
         parts.append("\n".join(part))
     subject = (f"Moxi put back the program of {puts[0].ident}" if len(puts) == 1
                else f"Moxi put back the programs of {len(puts)} daemons")
@@ -321,19 +422,45 @@ def kept_text(items: Sequence[tuple[str, str | None, Sequence[str], Sequence[str
     return subject, told._finish("\n\n".join(parts))
 
 
-def changed_text(ident: str, *, given: str | None, found: Drift, block: Sequence[str],
-                 code: str | None) -> tuple[str, str]:
-    """A daemon the operator approved changed in some other way than its program."""
-    arg = ident
-    lines = [f"{ident}, a daemon you approved on {told._moment(given)}, changed. The change "
-             "stays and the daemon still starts, but it is not approved:",
-             told._indented([line.strip() for line in found.lines()])]
-    names = found.env_names()
+def _other_lines(found: Drift) -> list[str]:
+    """A change other than the program, by its lines, with any name that can change what
+    runs."""
+    lines = [told._indented([line.strip() for line in found.lines()
+                             if not line.lstrip().startswith("starts now:")])]
+    names = found.runs_names()
     if names:
         lines.append(f"{', '.join(names)} can change what the daemon runs.")
-    lines += ["It runs now:", told._indented(block),
-              f"You can approve it as it is {told.approve_way(arg)}, or undo the change "
-              "by hand.", told.code_line(code, arg)]
+    return lines
+
+
+def _approve_lines(ident: str, block: Sequence[str], code: str | None, *,
+                   undo: str = "undo the change by hand") -> list[str]:
+    return ["It runs now:", told._indented(block),
+            f"You can approve it as it is {told.approve_way(ident)}, or {undo}.",
+            told.code_line(code, ident)]
+
+
+def _also_lines(found: Drift, block: Sequence[str], code: str | None) -> list[str]:
+    """The part of a put-back's message for another change it left."""
+    return ["It changed in another way too, which stays; the daemon still starts with it, "
+            "but it is not approved:", *_other_lines(found),
+            *_approve_lines(found.ident, block, code)]
+
+
+def changed_text(ident: str, *, given: str | None, found: Drift | None,
+                 block: Sequence[str], code: str | None) -> tuple[str, str]:
+    """A daemon the operator approved changed in some other way than its program; with
+    no `found`, the change the operator approved in it as it stood went again."""
+    moment = told._moment(given)
+    if found is None:
+        lines = [f"{ident}, a daemon you approved on {moment} with a change of its own, "
+                 "changed: that change is gone, and it reads as Moxi wrote it. The daemon "
+                 "still starts, but this version is not approved.",
+                 *_approve_lines(ident, block, code, undo="make the change again by hand")]
+    else:
+        lines = [f"{ident}, a daemon you approved on {moment}, changed. The change stays "
+                 "and the daemon still starts, but it is not approved:",
+                 *_other_lines(found), *_approve_lines(ident, block, code)]
     return f"{ident} changed and is not approved", told._finish(*lines)
 
 
@@ -372,16 +499,28 @@ def _recover(lines: list[str]) -> list[tuple[Put, str]]:
     return out
 
 
-def _record_puts(puts: Sequence[Put], keys: Sequence[str], left: Sequence[str]) -> None:
+def _record_puts(puts: Sequence[Put], keys: Sequence[str], left: Sequence[str],
+                 other: tuple | None = None) -> None:
     """One message owed for `puts`, with each key recorded as told by it, in one
-    transaction."""
+    transaction; `other`, `(row, drift, digest)`, another change a put-back left, told in
+    the same message and asked for as a changed version is."""
     if not puts:
         return
-    subject, text = put_text(puts)
 
     def change(conn):
+        also: dict[str, list[str]] = {}
+        told_keys = [*keys, *left]
+        if other is not None:
+            row, again, digest = other
+            key = f"{CHANGED_HEAD}{row.id}:{digest.value}"
+            if key not in store.told_of(conn):
+                request = approvals._ask(conn, row, digest, asked_by=approvals.BY_CHANGE,
+                                         asker=store.ASKER_SERVICES)
+                also[row.id] = _also_lines(again, list(digest.block), request.code)
+                told_keys.append(key)
+        subject, text = put_text(puts, also)
         ident = told.owe(conn, subject, text, sorted({p.ident for p in puts}))
-        for key in [*keys, *left]:
+        for key in told_keys:
             store.set_told(conn, key, ident)
     store.write(change)
 
@@ -408,7 +547,12 @@ def _put_back(row: ModuleRow, standing, found: Drift, lines: list[str]) -> None:
     # The folder is the record that a put-back began, for a pass cut off before its
     # message: it is made even when no copy was.
     keep.mkdir(parents=True, exist_ok=True)
-    _record_puts([put], [_key(keep)], [] if put.done else [left_key])
+    other = None
+    if again is not None and again.program is None and again.other:
+        digest = approvals.read_digest(row)
+        if digest.value is not None and digest.value != standing.digest:
+            other = (row, again, digest)
+    _record_puts([put], [_key(keep)], [] if put.done else [left_key], other)
     lines.append(f"{row.id}: its program was put back" if put.done
                  else f"{row.id}: its program is not all back")
 
@@ -455,43 +599,64 @@ def _one(row: ModuleRow, lines: list[str]) -> None:
         return
     if found is None:
         store.write(lambda conn: store.forget_told(conn, f"{LEFT_HEAD}{row.id}:"))
-    if found is None and not drifts(row) and _install_wrote(row, standing):
-        before = approvals.approved_lines(ledger, standing)
-        subject, text = kept_text([(row.id, standing.given, before, list(digest.block))])
+        if drifts(row):
+            # Another daemon of the switch differs: its own row tells of it.
+            return
+        how = _how_changed(row, standing)
+        if how is None:
+            return
+        if how == INSTALL:
+            before = approvals.approved_lines(ledger, standing)
+            subject, text = kept_text([(row.id, standing.given, before,
+                                        list(digest.block))])
 
-        def keep(conn):
-            for ident in approvals.covered(row):
-                store.keep_approval(conn, ident, digest=digest.value,
-                                    block="\n".join(digest.block),
-                                    units=approvals.unit_digests(row))
-            told.owe(conn, subject, text, [row.id])
-        store.write(keep)
-        lines.append(f"{row.id}: an install's change keeps its approval")
-        return
-    if found is not None:
-        _tell_changed(row, standing, found, digest)
+            def keep(conn):
+                for ident in approvals.covered(row):
+                    store.keep_approval(conn, ident, digest=digest.value,
+                                        block="\n".join(digest.block),
+                                        units=approvals.unit_digests(row))
+                told.owe(conn, subject, text, [row.id])
+            store.write(keep)
+            lines.append(f"{row.id}: an install's change keeps its approval")
+            return
+    _tell_changed(row, standing, found, digest)
 
 
-def _install_wrote(row: ModuleRow, standing) -> bool:
-    """Whether every unit of row `row`'s switch is the one its declaration asks for, as
-    the core last wrote it, and some unit's declaration differs from what `standing`
-    covered: a change `moxi install` wrote."""
+#: How a daemon that no longer differs from what Moxi wrote came to differ from its
+#: approval: `moxi install` wrote it, or a change approved as it stood went again.
+INSTALL = "install"
+WENT = "went"
+
+
+def _how_changed(row: ModuleRow, standing) -> str | None:
+    """With every unit of row `row`'s switch the one its declaration asks for, as the core
+    last wrote it: `INSTALL` when a declaration differs from what `standing` covered or a
+    unit was written after it was given, which is `moxi install`'s change; else `WENT`,
+    since then only a change `standing` covered as it stood can differ. None when a unit
+    isn't so written (an install that held it back: nothing that runs changed) or when
+    `standing` names no units."""
     recorded = standing.unit_digests()
     if recorded is None:
-        return False
+        return None
     now: dict[str, str] = {}
+    latest = ""
     for ident, _kind, entry in approvals._module_units(row):
         record = approvals._written(*rows.parse_id(ident))
         digest = units.digest(entry)
         if record is None or record.digest != digest:
-            return False
+            return None
         now[ident] = digest
-    return bool(now) and now != recorded and row.id in now
+        latest = max(latest, record.at or "")
+    if not now or row.id not in now:
+        return None
+    if now != recorded or (standing.given is not None and latest > standing.given):
+        return INSTALL
+    return WENT
 
 
-def _tell_changed(row: ModuleRow, standing, found: Drift, digest) -> None:
+def _tell_changed(row: ModuleRow, standing, found: Drift | None, digest) -> None:
     """Tell once of a version of row `row` that changed in another way than its
-    program."""
+    program, or that lost a change approved as it stood (no `found`)."""
     key = f"{CHANGED_HEAD}{row.id}:{digest.value}"
     if key in store.read_told():
         return
@@ -513,10 +678,13 @@ __all__ = [
     "CHANGED_HEAD",
     "COPIES",
     "Drift",
+    "INSTALL",
     "LEFT_HEAD",
     "PUT_BACK_HEAD",
     "Put",
     "RUNS_NAMES",
+    "RUNS_SETTINGS",
+    "WENT",
     "changed_text",
     "copies_dir",
     "drift",
