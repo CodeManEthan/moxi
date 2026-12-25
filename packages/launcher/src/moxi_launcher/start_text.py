@@ -15,8 +15,8 @@ no harm, so what can't be left out is a warning (`warnings`):
   comms' wrappers write it, and goes on with what continues it;
 - a name that is neither on the start list nor an installed module leaves nothing out.
 
-A preview says what is off (`line`), or that this launch gets no start text at all
-(`reached`).
+A preview says what is off (`line`), which leaves out a text that stays, or that this
+launch gets no start text at all (`reached`).
 """
 
 from __future__ import annotations
@@ -78,6 +78,13 @@ def turns_takes_it() -> bool:
     return modules.load("turns", interface=TURNS_INTERFACE).ok
 
 
+def comms_too_old() -> bool:
+    """Whether the comms here can't leave its own text out. False with no comms, which has
+    no text to leave out."""
+    comms = modules.load("comms")
+    return comms.ok and not hasattr(comms.api, COMMS_NAME)
+
+
 def stamp_value(values: Mapping[str, object]) -> str | None:
     """What a launch of `values` stamps under turns' `START_TEXT_OFF_ENV`: its names as a
     JSON list, or None when it names none."""
@@ -98,10 +105,8 @@ def warnings(values: Mapping[str, object], *,
     turns = modules.load("turns")
     if turns.ok and not turns_takes_it():
         lines.append(OLD_TURNS)
-    if "comms" in found:
-        comms = modules.load("comms")
-        if comms.ok and not hasattr(comms.api, COMMS_NAME):
-            lines.append(OLD_COMMS)
+    if "comms" in found and comms_too_old():
+        lines.append(OLD_COMMS)
     listed = _start_list(turns.api, env) if turns.ok else None
     if listed is not None:
         lines += [UNKNOWN.format(name=name) for name in found
@@ -109,16 +114,32 @@ def warnings(values: Mapping[str, object], *,
     return tuple(lines)
 
 
+def _hosted(composition) -> bool:
+    """Whether the session runs over ACP, under turns' Codex or OpenCode host, or behind
+    comms' terminal wrapper."""
+    from . import named_terminal
+
+    return (composition.mode in ("acp", "host")
+            or named_terminal.runs_named(composition.harness, composition.values))
+
+
+def _comms_wrapper_writes(composition) -> bool:
+    """Whether comms' own wrapper writes comms' text for the session: a hosted launch with
+    an identity. Claude Code's comes through turns over ACP too, and turns drops it."""
+    from . import compose
+
+    return (_hosted(composition) and catalog.is_set(composition.values.get("identity"))
+            and composition.harness not in compose.ADDITIONS)
+
+
 def reached(composition) -> bool:
     """Whether start text reaches the session `composition` starts, read from how it is
     composed: over ACP or under turns' Codex or OpenCode host, behind comms' terminal
     wrapper, or as a Claude Code or Pi launch that loads turns, which stamps turns'
     `COMMANDS_ENV`. Any other launch runs the tool by itself."""
-    from . import compose, named_terminal
+    from . import compose
 
-    if composition.mode in ("acp", "host"):
-        return True
-    if named_terminal.runs_named(composition.harness, composition.values):
+    if _hosted(composition):
         return True
     turns = modules.load("turns")
     return (composition.harness in compose.ADDITIONS and turns.ok
@@ -127,14 +148,20 @@ def reached(composition) -> bool:
 
 def line(composition) -> str | None:
     """What a preview of `composition` says of the start texts it goes without: the names
-    as the row has them, or `NOTHING` where no start text reaches the session. None when
-    the row names none, and with a turns that gives every text, which `warnings` says."""
+    as the row has them, or `NOTHING` where no start text reaches the session. A text that
+    stays is not named, since `warnings` tells of it: every text with a turns too old, and
+    comms' with a comms too old where its own wrapper writes it. None when that leaves no
+    name, and when the row names none."""
     found = names(composition.values)
     if not found:
         return None
     if not reached(composition):
         return NOTHING
-    return OFF.format(names=", ".join(found)) if turns_takes_it() else None
+    if not turns_takes_it():
+        return None
+    if "comms" in found and _comms_wrapper_writes(composition) and comms_too_old():
+        found = tuple(name for name in found if name != "comms")
+    return OFF.format(names=", ".join(found)) if found else None
 
 
 def _start_list(turns, env: Mapping[str, str] | None) -> frozenset[str] | None:
@@ -158,6 +185,7 @@ __all__ = [
     "TURNS_INTERFACE",
     "UNKNOWN",
     "LauncherText",
+    "comms_too_old",
     "line",
     "names",
     "reached",

@@ -848,7 +848,8 @@ launch would set, starting nothing. For a launch whose children set
 `parent_instructions`, it also prints the session's start context as turns would share
 it: the total for the harness, then each start entry's room, the launcher's kept
 instructions first (`start_plan` in `--json`). For a launch that sets `start_text_off`
-(Start texts left out, below) it prints a `start text off:` line.
+(Start texts left out, below) it prints a `start text off:` line, unless every text the
+launch names stays.
 
 ### On a memory snapshot
 
@@ -1300,7 +1301,8 @@ launch runs the tool by itself, so that no start text reaches it:
 What can't be left out never stops a launch; the launch and its preview warn instead: of a
 turns too old to know the list (every start text stays), of a comms too old to leave its
 own text out, when `comms` is named, and of a name that is neither on the start list nor
-an installed module.
+an installed module. The preview's line leaves out a text that stays for either of the
+first two reasons.
 
 ### Run limits
 

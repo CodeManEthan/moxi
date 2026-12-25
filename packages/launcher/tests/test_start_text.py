@@ -343,6 +343,63 @@ def test_with_an_older_turns_only_the_warning_speaks_of_what_stays(
     assert previewed(monkeypatch, capsys, got) == []
 
 
+def wrapped(harness: str, cwd: Path, off: list[str]):
+    """A named launch of `harness` whose comms text comms' own wrapper writes, or, for
+    Claude Code, one that gets it through turns."""
+    asked = {"harness": harness, "identity": "ann-tool", "cwd": str(cwd), ROW: off}
+    both = frozenset({"turns", "comms"})
+    if harness == "claude":
+        return claude.compose(asked, ctx(modules=both))
+    if harness == "codex":
+        return codex.compose(asked, ctx(session_id=None, modules=both, mode="host",
+                                        host="/env/bin/moxi-turns-codex-host"))
+    if harness == "opencode":
+        return opencode.compose({"target": "terminal", **asked}, ctx(
+            session_id=None, modules=both, mode="host", skills_dir="/state/skills",
+            comms_wrapper=True, host="/env/bin/moxi-turns-opencode-host"))
+    return plain.compose({"target": "terminal", **asked},
+                         ctx(session_id=None, modules=both, comms_wrapper=True))
+
+
+def over_acp(harness: str, cwd: Path, off: list[str], **fields):
+    return acp.compose({"harness": harness, "target": "acp", "cwd": str(cwd), ROW: off,
+                        **fields},
+                       ctx(session_id=None, acp_host="/env/bin/moxi-turns-acp-host",
+                           modules=frozenset({"turns", "comms"}),
+                           comms_acp=frozenset({"--mode", "--instructions-file"})))
+
+
+@pytest.mark.parametrize("comms", ["old", "new", "absent"])
+@pytest.mark.parametrize("harness", ["codex", "opencode", "grok", "muse", "grok over ACP"])
+def test_comms_text_is_named_off_behind_its_own_wrapper_only_when_it_can_be(
+        monkeypatch, capsys, tmp_path, harness, comms):
+    stand_in(monkeypatch, comms=comms, listed=THREE)
+
+    def said(off):
+        got = (over_acp("grok", tmp_path, off, identity="ann-tool")
+               if harness == "grok over ACP" else wrapped(harness, tmp_path, off))
+        return previewed(monkeypatch, capsys, got)
+
+    stays = comms == "old"
+    assert said(["comms"]) == ([] if stays else ["start text off: comms"])
+    assert said(["comms", "memory"]) == [
+        "start text off: memory" if stays else "start text off: comms, memory"]
+
+
+@pytest.mark.parametrize("comms", ["old", "new"])
+def test_comms_text_is_named_off_where_turns_drops_it_or_nothing_writes_it(
+        monkeypatch, capsys, tmp_path, comms):
+    stand_in(monkeypatch, comms=comms, listed=THREE)
+    modules.load("turns").api.COMMANDS_ENV = "MOXI_TURNS_COMMANDS"
+    for off, line in ((["comms"], "start text off: comms"),
+                      (["comms", "memory"], "start text off: comms, memory")):
+        for got in (wrapped("claude", tmp_path, off),
+                    over_acp("claude", tmp_path, off, identity="ann-tool"),
+                    # With no comms name there is no wrapper to write it.
+                    over_acp("grok", tmp_path, off)):
+            assert previewed(monkeypatch, capsys, got) == [line], (got.harness, got.mode)
+
+
 def test_a_preview_inside_a_session_uses_the_new_launchs_own_list(
         monkeypatch, tmp_path, capsys):
     monkeypatch.setenv(OFF_ENV, '["notes"]')
