@@ -2,22 +2,20 @@
 
 ## Unreleased
 
-- Fixed: in OpenCode an allow or ask could undo a deny. OpenCode obeys the last rule that
-  matches, and loadout added new rules at the end, so a second item's wider allow, or an
-  allow added later, won over a deny written before it. loadout now keeps its allows and
-  asks before your own entries and its denies last, and an item's own `"*"` first. A file
-  in the wrong order reads `stale`, and the next `moxi loadout install`, of any item, puts
-  it right; your own entries keep their order. A note names your `"*"` where it stands
-  after `bash`, since OpenCode then goes by it for shell commands.
+- Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
+  deny written before it. loadout now places its rules so that the stricter of two rules
+  for one command holds, yours or another item's; your own entries keep their order. Rules
+  in the wrong order read `stale`, and the next `moxi loadout install`, of any item, puts
+  them right. Where a later, laxer rule still wins, `status` and `install` name both.
+- Fixed: a rule for `curl` in OpenCode also held for `curlish`. loadout now writes
+  `curl *`, and the next install rewrites the older form; one you edited waits for
+  `--replace`.
 - Fixed: an item's own `bash` table under its `opencode` key replaced the shell rules of
-  every other item. Its patterns now stand beside them, in the same order: allows, asks,
-  denies.
-- Of two items that decide one OpenCode command differently, the stricter rule is written
-  and the other reads `blocked`; before, the item listed first won.
-- Fixed: a permission rule for OpenCode also matched longer words, so a rule for `curl`
-  held for `curlish` as well. loadout now writes `curl *`, which OpenCode reads as `curl`
-  alone or with arguments. A rule an older loadout wrote reads `stale`, and the next
-  `moxi loadout install` rewrites it; one you edited stays as it is until `--replace`.
+  every other item. Its patterns now stand beside them.
+- An OpenCode rule you had before loadout is changed only by `--replace`, also when the
+  item that lists it changes. Of two items that decide one command differently, the
+  stricter rule is written and the other item reads `blocked`; before, the item listed
+  first won.
 - The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
   and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
   a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
