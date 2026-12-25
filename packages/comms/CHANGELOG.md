@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.4 (2026-12-24)
+
 - The first version of comms on PyPI. The dated versions below were never published there;
   this one holds their changes too. `moxi install comms` by name needs moxi 0.1.17 or
   later; the README has the commands for an older one.

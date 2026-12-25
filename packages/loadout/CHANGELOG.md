@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.7 (2026-12-24)
+
 - The push asks each push address of its remote which branches and tags it has, and scans
   every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
   question may ask you to sign in a second time. An address that doesn't answer within 90 s

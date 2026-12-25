@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
 - The README's table of `startup` sections names memory's `Recent sessions`.
 - The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
   are served like every session.

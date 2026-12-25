@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-24)
+
 - Stop a run before it unpacks its tree when the far disk would keep less free than the
   new `run.min_free_gib` (default 1 GiB, 0 turns the look off), with exit 125 and words
   that say what is free, what is needed and what to do.

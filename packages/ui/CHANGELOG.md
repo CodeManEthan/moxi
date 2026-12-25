@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.10 (2026-12-24)
+
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and

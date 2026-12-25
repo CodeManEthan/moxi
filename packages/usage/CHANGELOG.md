@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.3 (2026-12-24)
+
 - The worker ceiling covers Grok Build's and Muse Code's subagents. A Grok subagent is
   read from its own session, found by its own id over turns' ACP host and through turns'
   hook in Grok's own folder alike, and its context is the size Grok writes on each tool

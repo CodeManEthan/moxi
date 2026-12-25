@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-24)
+
 - A backup pass after a turn or on the timer now runs the command only on the root the
   last backup that worked was taken of, while it holds that backup's marker file. With no
   such backup on this machine (a first backup, a new machine), a changed root or a state

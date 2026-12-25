@@ -592,4 +592,4 @@ the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.4/packages/services/LICENSE).

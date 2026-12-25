@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.7 (2026-12-24)
+
 - **A check in a cloud session that rounds starts itself (`cloud_check.start`) needs a
   moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
   rounds refuses such a check, says what is missing and sends nothing;

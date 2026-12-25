@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-24)
+
 - A pulled cloud copy whose lines carry a folder gets its project label from it, so
   `search --project`, the project's start list and the export take it as a local session.
   Its label follows its folder: while the folder exists, a read that finds another label

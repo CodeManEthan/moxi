@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-24)
+
 - On Linux and macOS a session from `ssh_argv` starts ssh with SIGHUP ignored, so a
   session through a ProxyCommand jump closes on the far machine when ssh ends. The jump
   gets a bounded grace and is ended if it stays stuck; a timeout or terminal interrupt

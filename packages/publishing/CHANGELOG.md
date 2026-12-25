@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-24)
+
 - The push piece asks the address the push goes to which branches and tags it has, at each
   push. Having no tracking refs for the remote, as in a push to a bare URL, is no longer a
   refusal by itself; deleting a branch, moving one whose remote tip isn't here, and pushing

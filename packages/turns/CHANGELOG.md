@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.13 (2026-12-24)
+
 - On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`
   names and when nobody reads its leg, settles a held report at `/report/session-end`, and
   sweeps once after it starts. Endpoints there hold their life lock too, and a sweep

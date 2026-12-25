@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.13 (2026-12-24)
+
 - A stored copy of a cloud session is placed in the folder its repository is checked out
   in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
   `entrypoint`, so the copy lists in the recent group and under its project, and memory

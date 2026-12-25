@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-24)
+
 - `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
   variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
   the root stayed without one. A `git init` that fails is quoted with all its words, up

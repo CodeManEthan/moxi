@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.4 (2026-12-24)
+
 - The store moves to schema version 10, which adds requests, approvals, declines and the
   messages owed to the operator. `moxi install services` migrates it, and an older services
   refuses it.

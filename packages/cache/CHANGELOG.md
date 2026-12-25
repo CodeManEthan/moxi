@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.9 (2026-12-24)
+
 - A Codex session with memories off reads its clock: the `memory_mode` key on its line 1
   no longer makes it `unknown`, `not-whole`.
 - A Claude clock's `response_s` runs from the newest stamped input before the clock

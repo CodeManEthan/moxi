@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
 - The push gate asks the push address which branches and tags it has, and judges every
   commit it lacks, 200 at a time, saying how far it is on a long push. The question may ask
   you to sign in a second time. An address that doesn't answer within 90 s refuses the push,

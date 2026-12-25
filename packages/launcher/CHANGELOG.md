@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-24)
+
 - One job that faults no longer stops the run queue: the tick keeps the fault on that job,
   under the name of the part of the work it was raised in, and goes on with the rest. The
   README names the parts ("A fault in a tick"). A job whose holds can't be read is passed

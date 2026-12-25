@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.16 (2026-12-24)
+
 - On Windows, a program named without a folder is looked up on `PATH`, as on Linux and
   macOS. A program of yours that imports a Moxi package finds programs as it did before;
   the README says which programs are Moxi's own.
