@@ -356,7 +356,7 @@ def test_clicking_a_tile_whose_project_has_gone_since_opens_the_list_with_a_note
     assert desk_page.url.endswith("/m/projects/")
 
 
-def test_add_project_from_home_fills_name_from_folder_and_updates_the_row(desk_shell, desk_page):
+def test_add_project_from_home_fills_name_from_dir_and_updates_the_row(desk_shell, desk_page):
     section = _row_section(desk_page)
     section.get_by_role("button", name="Add project").click()
     dialog = section.locator('[data-part="add-dialog"]')
@@ -365,21 +365,21 @@ def test_add_project_from_home_fills_name_from_folder_and_updates_the_row(desk_s
     expect(dialog.get_by_role("button", name=re.compile("Browse", re.I))).to_have_count(0)
 
     add = dialog.locator("moxi-projects-add")
-    folder = add.get_by_label("Its folder", exact=True)
+    dir_field = add.get_by_label("Its folder", exact=True)
     name = add.get_by_label("Name", exact=True)
-    expect(folder).to_be_focused()
+    expect(dir_field).to_be_focused()
 
     # Switching to a real folder fills the name from /api/folder while untouched.
     where = kit.home(desk_shell) / "code" / "fresh-home"
     where.mkdir(parents=True, exist_ok=True)
-    folder.fill(str(where))
+    dir_field.fill(str(where))
     expect(name).to_have_value("fresh-home")
 
     # Typing a custom name locks it permanently for this form.
     name.fill("home-added")
-    folder.fill(str(kit.home(desk_shell) / "code" / "other-place"))
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "other-place"))
     expect(name).to_have_value("home-added")
-    folder.fill(str(where))
+    dir_field.fill(str(where))
     expect(name).to_have_value("home-added")
 
     add.get_by_role("button", name="Add project").click()
@@ -501,27 +501,27 @@ def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk
     expect(count).not_to_contain_text("couldn't read")
 
 
-def test_add_dialog_uses_api_folder_for_invalid_names_taken_key_and_late_answer(
+def test_add_dialog_uses_the_dir_answer_for_invalid_names_taken_key_and_late_answer(
         desk_shell, desk_page):
     section = _row_section(desk_page)
     section.get_by_role("button", name="Add project").click()
     add = section.locator("moxi-projects-add")
-    folder = add.get_by_label("Its folder", exact=True)
+    dir_field = add.get_by_label("Its folder", exact=True)
     name = add.get_by_label("Name", exact=True)
 
     # First fill a valid folder so we also prove an invalid folder clears the auto-filled name.
     good = kit.home(desk_shell) / "code" / "valid-one"
-    folder.fill(str(good))
+    dir_field.fill(str(good))
     expect(name).to_have_value("valid-one")
 
     # Folders whose last segment fails rules.check_key leave Name blank.
-    folder.fill(str(kit.home(desk_shell) / "code" / "My Project"))
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "My Project"))
     expect(name).to_have_value("")
-    folder.fill(str(kit.home(desk_shell) / ".config"))
+    dir_field.fill(str(kit.home(desk_shell) / ".config"))
     expect(name).to_have_value("")
 
     # A folder whose key is already taken says so.
-    folder.fill(str(kit.home(desk_shell) / "code" / "delta.web"))
+    dir_field.fill(str(kit.home(desk_shell) / "code" / "delta.web"))
     expect(name).to_have_value("delta.web")
     expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
 
@@ -541,10 +541,10 @@ def test_add_dialog_uses_api_folder_for_invalid_names_taken_key_and_late_answer(
         expect(section.locator('[data-part="add-dialog"]')).to_have_count(0)
         section.get_by_role("button", name="Add project").click()
         add = section.locator("moxi-projects-add")
-        folder = add.get_by_label("Its folder", exact=True)
+        dir_field = add.get_by_label("Its folder", exact=True)
         name = add.get_by_label("Name", exact=True)
 
-        folder.fill(str(kit.home(desk_shell) / "code" / "slow-folder"))
+        dir_field.fill(str(kit.home(desk_shell) / "code" / "slow-folder"))
         deadline = time.monotonic() + 10
         while not held and time.monotonic() < deadline:
             desk_page.wait_for_timeout(50)

@@ -247,33 +247,33 @@ def test_the_add_form_hides_create_for_a_refuse_kind(seeded, ui_page, ui_compone
         "Leave it empty when the kind's module gives one.")
 
 
-def test_the_add_form_fills_the_name_from_the_folder_until_typed_in(seeded, ui_shell, ui_page,
-                                                                    ui_component_check):
+def test_the_add_form_fills_the_name_from_its_dir_until_typed_in(seeded, ui_shell, ui_page,
+                                                                 ui_component_check):
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
     expect(add.locator("form")).to_have_attribute("data-state", "up")
-    folder = add.get_by_label("Its folder", exact=True)
+    dir_field = add.get_by_label("Its folder", exact=True)
     name = add.get_by_label("Name", exact=True)
-    folder.fill(root(ui_shell, "recipe-box") + "/")
+    dir_field.fill(root(ui_shell, "recipe-box") + "/")
     expect(name).to_have_value("recipe-box")
     expect(add.locator('[data-line="name"]')).to_have_text(
         "Taken from the folder. Change it if you like.")
     # A folder whose name fails rules.check_key leaves Name blank.
-    folder.fill(root(ui_shell, "My Project"))
+    dir_field.fill(root(ui_shell, "My Project"))
     expect(name).to_have_value("")
-    folder.fill(root(ui_shell, ".config"))
+    dir_field.fill(root(ui_shell, ".config"))
     expect(name).to_have_value("")
     # A folder whose key is already taken says so.
-    folder.fill(seeded["alpha"])
+    dir_field.fill(seeded["alpha"])
     expect(name).to_have_value("alpha")
     expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
     # Typing a custom name locks it permanently for this form.
     name.fill("my-custom")
     expect(add.locator('[data-line="name"]')).to_have_count(0)
-    folder.fill(root(ui_shell, "other-box"))
+    dir_field.fill(root(ui_shell, "other-box"))
     expect(name).to_have_value("my-custom")
     # Even once cleared, the folder never overwrites the name again.
     name.fill("")
-    folder.fill(root(ui_shell, "third-box"))
+    dir_field.fill(root(ui_shell, "third-box"))
     expect(name).to_have_value("")
 
 
