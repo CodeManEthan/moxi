@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi import modules
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_sessions import api as sessions
 from moxi_usage import mark, stop, thresholds
 
@@ -2168,13 +2169,20 @@ def test_a_latch_that_cannot_be_written_leaves_the_stop_as_it_is(where, monkeypa
 # --- through turns' runner, as the user's machine has it -------------------------------------
 
 def _through_runner(where, made, caplog, env=None):
-    """`made` asked of usage.stop through turns' own runner, with turns' log caught."""
+    """`made` asked of usage.stop through turns' own runner, with turns' log caught.
+
+    These tests hold what the runner makes of a judge that raises, not how soon it does. So
+    the judge gets the time a test gives a process, and a slow machine's first read isn't
+    taken for one that ran over its bound; a judge that hangs still ends the ask."""
     run = importlib.import_module("moxi_turns.guards.run")
     runner = run.GuardRunner("claude", env=stamps(where) if env is None else env,
                              settings=lambda: ([], 3000),
                              record=lambda *a: None, clear=lambda *a: None)
     try:
-        runner.reload()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(turns.Guard, "deadline",
+                          lambda guard, max_wait_ms=0: int(PROC_WAIT_S * 1000))
+            runner.reload()
         with caplog.at_level(logging.WARNING, logger="moxi.turns.guards"):
             return runner.ask(made, ["usage.stop"])
     finally:
