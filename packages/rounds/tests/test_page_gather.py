@@ -29,13 +29,6 @@ OTHER = "kestrel/archive"
 BASE = "0" * 40
 
 
-@pytest.fixture(autouse=True)
-def _fresh_cards():
-    ph._cards.clear()
-    yield
-    ph._cards.clear()
-
-
 class Clock:
     def __init__(self):
         self.now_s = 1000.0

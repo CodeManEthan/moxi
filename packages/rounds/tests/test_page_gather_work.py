@@ -57,10 +57,8 @@ def fresh(monkeypatch):
         return "[]"
 
     monkeypatch.setattr(switches, "_show_module", show)
-    ph._cards.clear()
     gitreads._MEMO.clear()
     yield shows
-    ph._cards.clear()
     gitreads._MEMO.clear()
 
 

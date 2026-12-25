@@ -80,10 +80,15 @@ at exit; a close that meets a running gather leaves the files to that gather's e
 
 **The record route** answers from the last gather's rows and never gathers: the
 round's part is made when asked from its log and its row's `seen`, so git is not asked
-again; before the first whole board it answers `reading`. A gather replaces the rows
-whole when it finishes, so a record never waits on one in flight. **The name route**
-answers from the last whole board, waiting for a newer one as the board route does,
-and before the first whole board at once in `state` `error`.
+again, and kept under that row (`Keep`): `RECORDS_MAX` rounds at most, closed ones
+too, each let go `RECORDS_FOR_S` seconds after its last use. Before the first whole
+board it answers `reading`. A gather replaces the rows whole when it finishes, so a
+record never waits on one in flight. **The name route** answers from the last whole
+board, waiting for a newer one as the board route does, and before the first whole
+board at once in `state` `error`. It makes no part and reads no log of an open round:
+each row keeps what the name read needs of its round (`by_name.facts`), and a closed
+round that ended in the span gives its facts from its log alone, kept under the log's
+stat and its project's lead until its folder is gone.
 **The step** a round is at is the one `next` reads, with git and its design read. On a
 round whose `design.md` changed since its version was frozen, `moxi rounds list` keeps
 the step its log alone gives; the board follows `next`, as its here marks and its
@@ -153,6 +158,10 @@ STILL_READING = "rounds is still reading its rounds"
 TEXT_MAX_CHARS = 2000
 #: The longest passage of a question's design a record carries.
 PASSAGE_MAX_CHARS = 4000
+#: How many whole rounds the records keep at most (`Keep`).
+RECORDS_MAX = 8
+#: The seconds a whole round for the records is kept after its last use.
+RECORDS_FOR_S = 60.0
 
 _logger = logging.getLogger("moxi.rounds.page")
 
@@ -303,6 +312,57 @@ class Held:
     known: workers.Workers | None = None
 
 
+class Keep:
+    """The whole rounds the records are made from, closed ones too, by round: each under
+    the key it was made for, `RECORDS_MAX` at most, the one used longest ago let go
+    first, and each let go `RECORDS_FOR_S` seconds after its last use. A key is the
+    round's kept row, compared by identity, or a tuple, compared by value."""
+
+    def __init__(self, clock: Callable[[], float]):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.kept: dict[str, tuple[Any, Any, float]] = {}
+
+    def get(self, name: str, key: Any, make: Callable[[], Any]) -> Any:
+        """The round `name`'s value kept under `key`, else `make()`'s, kept when it is
+        not None."""
+        now = self.clock()
+        with self.lock:
+            self._prune(now)
+            found = self.kept.pop(name, None)
+            if found is not None and _same_key(found[0], key):
+                self.kept[name] = (key, found[1], now)
+                return found[1]
+        made = make()
+        if made is None:
+            return None
+        with self.lock:
+            self.kept.pop(name, None)
+            self.kept[name] = (key, made, self.clock())
+            while len(self.kept) > RECORDS_MAX:
+                self.kept.pop(next(iter(self.kept)))
+        return made
+
+    def prune(self) -> None:
+        """Let go of each round not used for `RECORDS_FOR_S` seconds."""
+        with self.lock:
+            self._prune(self.clock())
+
+    def _prune(self, now: float) -> None:
+        for name in [name for name, (_key, _value, used) in self.kept.items()
+                     if now - used >= RECORDS_FOR_S]:
+            del self.kept[name]
+
+    def __len__(self) -> int:
+        with self.lock:
+            return len(self.kept)
+
+
+def _same_key(one: Any, other: Any) -> bool:
+    return one is other or (isinstance(one, tuple) and isinstance(other, tuple)
+                            and one == other)
+
+
 class _Run:
     """One gather and the askers that wait for it: its token and whether it is a git
     pass, both set as it starts; whether it is done, its value or the exception that
@@ -357,6 +417,12 @@ class Board:
         self.rows: dict[str, kept_rows.Row] = {}
         self.closed: dict[str, Closed] = {}
         self.held = Held()
+        #: The whole rounds the records were made from (`Keep`).
+        self.records = Keep(clock)
+        #: Each closed round's facts for the name read (`by_name.facts`), by round, under
+        #: its log's stat and its project's lead; dropped when its folder is gone.
+        self.ended: dict[str, tuple[tuple, by_name.Facts]] = {}
+        self.ended_lock = threading.Lock()
         #: How many gathers have run: a poller that published an older one asks again.
         self.gathers = 0
         #: The queue files this board keeps (`queue_file.kept`), each held open by its
@@ -673,6 +739,7 @@ class Board:
     def due(self) -> bool:
         """Whether a gather is due: the token changed or the git pass is due. False
         while a gather runs, since that gather is the one the asker would get."""
+        self.records.prune()
         if not self.lock.acquire(blocking=False):
             return False
         try:
@@ -839,6 +906,10 @@ class Board:
             usual=_usual(given, by_round))
         self.rows = rows
         self.closed = closed
+        with self.ended_lock:
+            for gone in [name for name in self.ended if name not in round_dirs]:
+                del self.ended[gone]
+        self.records.prune()
         self.held = Held(
             rows={**closed, **rows}, on_closed=on_closed,
             reading=by_round, waiting=waiting, round_dirs=round_dirs, settings=settings,
@@ -907,10 +978,10 @@ class Board:
             round_dir = held.round_dirs.get(name)
             return cut(board.item_record(what, entry, round_dir=round_dir,
                                          max_chars=PASSAGE_MAX_CHARS))
-        part_ = _part(held, name)
+        part_ = _part(self.records, held, name)
         if what == board.CARD:
             if part_ is None:
-                part_ = _closed_card(name, held.settings)
+                part_ = _closed_card(self.records, name, held.settings)
                 if part_ is None:
                     return None
             items = board.items_of(held.waiting, name)
@@ -929,7 +1000,7 @@ class Board:
         with the ruling that put it there. None when neither holds it."""
         held = self.held
         entry = _item(held.waiting, board.QUESTION, name, item_id)
-        found = _question_of(held, name, item_id)
+        found = _question_of(self.records, held, name, item_id)
         if entry is None and found is None:
             return None
         if entry is None:
@@ -943,7 +1014,7 @@ class Board:
     def _ruling(self, name: str, item_id: str | None) -> dict | None:
         """A ruling's record from its log, with the newest ruling that replaces it.
         None when the round or project can't be read or has no such ruling."""
-        found = _log_of(self.held, name) if item_id else None
+        found = _log_of(self.records, self.held, name) if item_id else None
         if found is None:
             return None
         logged, _on_closed = found
@@ -953,27 +1024,32 @@ class Board:
         return cut(board.ruling_record(name, ruling, logged))
 
 
-def _log_of(held: Held, name: str):
+def _log_of(keep: Keep, held: Held, name: str):
     """The log of the round or project `name` as it reads now, with `on_closed`, or
-    None. A round's comes from its part made now (`_part`), else from the same
+    None. A round's comes from its part in `keep` (`_part`), else from the same
     log-backed part its card uses; a project's is read now."""
-    part_ = _part(held, name)
+    part_ = _part(keep, held, name)
     if part_ is not None:
         return part_.state, part_.found.on_closed
     if "/" in name:
-        part_ = _closed_card(name, held.settings)
+        part_ = _closed_card(keep, name, held.settings)
         return None if part_ is None else (part_.state, part_.found.on_closed)
     register = _register(name, held.settings)
     return None if register is None else (register, None)
 
 
-def _part(held: Held, name: str) -> board.Part | None:
-    """The part of a round the last gather held a row of, made now from its log, with
-    what that gather read of its builds (its row's `seen`) and its `on_closed`, so no
-    git is asked; None for another round or one whose log can't be read now."""
+def _part(keep: Keep, held: Held, name: str) -> board.Part | None:
+    """The part of a round the last gather held a row of, kept in `keep` under that
+    row, else made now from its log with what that gather read of its builds (its
+    row's `seen`) and its `on_closed`, so no git is asked; None for another round or
+    one whose log can't be read now."""
     row = held.rows.get(name)
     if row is None:
         return None
+    return keep.get(name, row, lambda: _part_of(held, name, row))
+
+
+def _part_of(held: Held, name: str, row) -> board.Part | None:
     try:
         found = showing.show(name, settings=held.settings, refresh=False)
     except RoundsError:
@@ -984,10 +1060,10 @@ def _part(held: Held, name: str) -> board.Part | None:
     return board.part(found, row.seen, models=held.settings["models"])
 
 
-def _question_of(held: Held, name: str, item_id: str | None):
+def _question_of(keep: Keep, held: Held, name: str, item_id: str | None):
     """The question `item_id` of the round or project `name` as its log gives it:
     `(question, the log's state, on_closed)`, or None."""
-    found = _log_of(held, name) if item_id else None
+    found = _log_of(keep, held, name) if item_id else None
     if found is None:
         return None
     logged, on_closed = found
@@ -1054,32 +1130,51 @@ def _make(name: str, settings, on_closed, *, read: Mapping) -> board.Part:
     return board.part(found, seen, models=settings["models"])
 
 
-_cards: dict[str, tuple[Stat, board.Part]] = {}
-_cards_lock = threading.Lock()
-
-
-def _closed_card(name: str, settings) -> board.Part | None:
-    """A closed round's part for its card, read from its log alone and kept under the
-    log's stat; None for a round that can't be found or read."""
+def _closed_card(keep: Keep, name: str, settings) -> board.Part | None:
+    """A closed round's part for its card, read from its log alone and kept in `keep`
+    under the log's stat, its project's lead and the settings; None for a round that
+    can't be found or read."""
     try:
         project, slug = folders.split(name)
         home = folders.home(project, settings)
     except RoundsError:
         return None
-    stat = _stat(log.round_log(home.round_dir(slug)))
-    with _cards_lock:
-        kept = _cards.get(name)
-        if kept is not None and kept[0] == stat:
-            return kept[1]
+    key = (_stat(log.round_log(home.round_dir(slug))), home.lead, settings)
+    return keep.get(name, key, lambda: _log_part(name, settings))
+
+
+def _log_part(name: str, settings) -> board.Part | None:
+    """A round's part from its log alone, with nothing read of its builds; None for a
+    round that can't be read."""
     try:
         found = showing.show(name, settings=settings, refresh=False)
     except RoundsError:
         return None
     if found.unreadable is not None:
         return None
-    made = board.part(found, {}, models=None if settings is None else settings["models"])
-    with _cards_lock:
-        _cards[name] = (stat, made)
+    return board.part(found, {}, models=None if settings is None else settings["models"])
+
+
+def _ended_facts(board_: Board, held: Held, name: str) -> by_name.Facts | None:
+    """A closed round's facts for the name read, kept under its log's stat and its
+    project's lead, else made from its log alone; None for a round that can't be found
+    or read."""
+    try:
+        project, slug = folders.split(name)
+        home = folders.home(project, held.settings)
+    except RoundsError:
+        return None
+    key = (_stat(log.round_log(home.round_dir(slug))), home.lead)
+    with board_.ended_lock:
+        found = board_.ended.get(name)
+        if found is not None and found[0] == key:
+            return found[1]
+    part_ = _log_part(name, held.settings)
+    if part_ is None:
+        return None
+    made = by_name.facts(part_)
+    with board_.ended_lock:
+        board_.ended[name] = (key, made)
     return made
 
 
@@ -1287,15 +1382,19 @@ async def name(call: Any) -> dict:
 
 
 def _named(made: dict, who: str, span: by_name.Span, value: dict) -> dict:
+    """The name read from the facts kept beside each open round's row, and each closed
+    round's that ended in the span (`_ended_facts`): no part is made and no log read of
+    an open round."""
     held = BOARD.held
-    parts = [part_ for part_ in (_part(held, one["name"])
-                                 for one in value.get("rounds", ())) if part_ is not None]
+    facts = [row.facts for row in (held.rows.get(one["name"])
+                                   for one in value.get("rounds", ()))
+             if isinstance(row, kept_rows.Row) and row.facts is not None]
     for one in value.get("closed", ()):
         if span.after_start(one.get("ended_at")):
-            part_ = _part(held, one["name"]) or _closed_card(one["name"], held.settings)
-            if part_ is not None:
-                parts.append(part_)
-    return cut({**made, **by_name.named(who, span, parts, held.waiting)})
+            found = _ended_facts(BOARD, held, one["name"])
+            if found is not None:
+                facts.append(found)
+    return cut({**made, **by_name.named(who, span, facts, held.waiting)})
 
 
 #: The receipts of this server's acts, by act id, kept for the life of the process.

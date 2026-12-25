@@ -152,7 +152,6 @@ def two_queues(add_project, write_config, tmp_path, monkeypatch):
                     "build": "0123456789abcdef"}, by="lead")
         _write(repo, [_join(name, "t1"), _told(f"{repo}:k1", "refused")])
     monkeypatch.setattr(ph, "_logged", set())
-    ph._cards.clear()
     boards: list = []
 
     def board_():
@@ -162,7 +161,6 @@ def two_queues(add_project, write_config, tmp_path, monkeypatch):
     yield board_
     for one in boards:
         one.close()
-    ph._cards.clear()
 
 
 def _repos(value: dict) -> list[str]:

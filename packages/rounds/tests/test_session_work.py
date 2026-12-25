@@ -115,7 +115,7 @@ def wren(add_project, tmp_path) -> Path:
 
 def column(name: str, stage: str) -> str:
     """The step the round's open build of `stage` is on, as the page's strip has it."""
-    part = ph._part(ph.BOARD.held, name)
+    part = ph._part(ph.BOARD.records, ph.BOARD.held, name)
     return board.build_on(part, builds.current(part.state, stage))["step"]
 
 

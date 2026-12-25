@@ -17,7 +17,8 @@ import pytest
 from page_kit import append
 from test_page_gather_work import NEEDING, TALLY, Clock, fresh, rich  # noqa: F401
 
-from moxi_rounds import folders, kept_rows, log, opening, switches
+from moxi_rounds import (board, by_name, checking, folders, kept_rows, leads, log,
+                         opening, step_workers, switches)
 from moxi_rounds import state as states
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -264,3 +265,148 @@ def test_no_fold_of_a_log_is_alive_after_a_gather(kit, monkeypatch):
     gc.collect()
     assert folds
     assert [one for one in folds if one() is not None] == []
+
+
+def test_the_records_keep_eight_rounds_closed_ones_too_each_for_a_minute(kit, monkeypatch):
+    clock = Clock()
+    board_ = ph.Board(clock=clock)
+    value = board_.current()
+    names = [one["name"] for one in value["rounds"]][:6] + [
+        one["name"] for one in value["closed"]][:4]
+    assert len(names) == 10
+    folds: list[weakref.ref] = []
+    made: list[str] = []
+    real_fold, real_part = states.fold, board.part
+
+    def fold(*args, **kwargs):
+        found = real_fold(*args, **kwargs)
+        folds.append(weakref.ref(found))
+        return found
+
+    def part(found, *args, **kwargs):
+        made.append(found.name)
+        return real_part(found, *args, **kwargs)
+
+    monkeypatch.setattr(states, "fold", fold)
+    monkeypatch.setattr(board, "part", part)
+    for name in names:
+        assert board_.record(board.CARD, name) is not None, name
+    assert made == names
+    assert len(board_.records) == ph.RECORDS_MAX
+    # A second look at any of the last eight costs nothing.
+    made.clear()
+    for name in names[-ph.RECORDS_MAX:]:
+        assert board_.record(board.CARD, name) is not None
+    assert made == []
+    clock.now_s += ph.RECORDS_FOR_S - 1
+    board_.record(board.CARD, names[-1])
+    clock.now_s += 1
+    board_.due()
+    assert len(board_.records) == 1
+    clock.now_s += ph.RECORDS_FOR_S
+    board_.due()
+    assert len(board_.records) == 0
+    gc.collect()
+    assert folds
+    assert [one for one in folds if one() is not None] == []
+
+
+# -- the name read -----------------------------------------------------------------------
+
+LEAD = "every-lead@kestrel"
+LONG_AGO = "2000-01-01T00:00:00Z"
+
+
+def _today_named(name, span, parts, waiting) -> dict:
+    """The name read as a walk over each round's part gave it, kept here."""
+    rounds, found_events, led = [], [], set()
+    for part_ in parts:
+        state = part_.state
+        lead = part_.lead
+        leads_it = lead is not None and lead.get("name") == name
+        stages = []
+        for act in board.acts(part_):
+            build = act["build"]
+            commission = checking.commission_of(state, build)
+            builder = step_workers.build_worker(state, build).builder
+            if builder != name or not span.started_by_end(commission.get("at")):
+                continue
+            if build.ended is None or span.after_start(act["event"].get("at")):
+                if build.stage not in stages:
+                    stages.append(build.stage)
+        if not leads_it and not stages:
+            continue
+        if leads_it:
+            led.add(part_.name)
+        ended = state.ended
+        rounds.append({"round": part_.name, "project": part_.found.project,
+                       "leads": leads_it, "stages": stages, "step": board.step_of(part_),
+                       "ended": None if ended is None else {"how": ended.how,
+                                                            "at": ended.at}})
+        for event in state.history:
+            step, stage = board.event_step(event)
+            if span.holds(event.get("at")) and (
+                    leads_it or stage in stages or event.get("stage") in stages):
+                found_events.append({
+                    "round": part_.name,
+                    "stage": stage if stage is not None else event.get("stage"),
+                    "step": step, "n": event.get("n"), "at": event.get("at"),
+                    "words": board.act_words(event)})
+    found_events.sort(key=lambda one: (by_name.when(one["at"]), one["round"], one["n"] or 0))
+    older = max(0, len(found_events) - by_name.EVENTS_MAX)
+    asked = [dict(one) for one in waiting.get("questions", ())
+             if span.holds(one.get("at"))
+             and (one.get("by") == name or one.get("holder") in led)]
+    asked.sort(key=lambda one: (by_name.when(one["at"]), one.get("holder") or "",
+                                one.get("id") or ""))
+    rounds.sort(key=lambda one: one["round"])
+    return {"rounds": rounds, "events": found_events[older:], "older": older,
+            "questions": asked}
+
+
+def test_the_name_read_makes_no_part_and_reads_no_open_round_s_log(kit, monkeypatch):
+    opening.open_round("kestrel/shelf", description="a shelf", by="planner", lead=LEAD)
+    append(kit / "shelf", "round.closed")
+    board_ = ph.Board(clock=Clock())
+    monkeypatch.setattr(ph, "BOARD", board_)
+    for one in board_.current()["rounds"]:
+        leads.mark(one["name"], LEAD, by="planner")
+    value = board_.current()
+    held = board_.held
+    open_names = [one["name"] for one in value["rounds"]]
+    span = by_name.Span(by_name.when(LONG_AGO), None)
+    parts = [ph._part_of(held, name, held.rows[name]) for name in open_names]
+    parts += [ph._log_part(one["name"], held.settings) for one in value["closed"]
+              if span.after_start(one["ended_at"])]
+    today = ph.cut(_today_named(LEAD, span, [one for one in parts if one is not None],
+                                held.waiting))
+    made: list[str] = []
+    opened: list[str] = []
+    watching = threading.Event()
+    real_part = board.part
+
+    def part(found, *args, **kwargs):
+        made.append(found.name)
+        return real_part(found, *args, **kwargs)
+
+    def hook(event, args):
+        if watching.is_set() and event == "open" and args \
+                and isinstance(args[0], (str, os.PathLike)):
+            opened.append(os.path.abspath(os.fspath(args[0])))
+
+    sys.addaudithook(hook)
+    monkeypatch.setattr(board, "part", part)
+    open_logs = {str(log.round_log(held.round_dirs[name])) for name in open_names}
+    watching.set()
+    try:
+        got = ph._named({}, LEAD, span, value)
+    finally:
+        watching.clear()
+    assert [name for name in made if name in open_names] == []
+    assert open_logs and not open_logs & set(opened)
+    assert got == today
+    assert {one["round"] for one in got["rounds"]} >= {*open_names, "kestrel/shelf"}
+    # A closed round's facts are read once and kept under its log's stat.
+    made.clear()
+    assert ph._named({}, LEAD, span, value) == got
+    assert made == []

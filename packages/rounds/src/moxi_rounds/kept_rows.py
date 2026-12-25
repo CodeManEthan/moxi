@@ -381,7 +381,7 @@ class Row:
     its flow's `steps`, for the board's columns; its history cut to what the workers
     read (`claims`, `workers.READS`); its strip entries (`acts`,
     `board.strip_entries`); its `work` (`session_work.of_part`); what was read of its
-    open builds (`seen`)."""
+    open builds (`seen`); what the name read needs of it (`facts`, `by_name.facts`)."""
 
     name: str
     answers: tuple[Answer, ...]
@@ -391,6 +391,7 @@ class Row:
     acts: tuple
     work: Any
     seen: Mapping
+    facts: Any = None
 
 
 class Workers:
@@ -416,11 +417,13 @@ class Made:
     """A round's part made under its own recording, waiting for what the gather hands
     every row (`row`). It holds the round's fold until then."""
 
-    def __init__(self, part: Any, recorder: Recorder, *, work: Any, acts: tuple) -> None:
+    def __init__(self, part: Any, recorder: Recorder, *, work: Any, acts: tuple,
+                 facts: Any = None) -> None:
         self.part = part
         self.recorder = recorder
         self.work = work
         self.acts = acts
+        self.facts = facts
         self.steps = tuple(part.state.steps)
         from . import workers
 
@@ -444,7 +447,7 @@ class Made:
         finally:
             _CURRENT.reset(token)
         return Row(self.part.name, self.recorder.answers(), value, self.steps,
-                   self.claims, self.acts, self.work, self.part.seen)
+                   self.claims, self.acts, self.work, self.part.seen, self.facts)
 
 
 def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
@@ -452,10 +455,11 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
          config_stat: tuple[int, int] | None) -> Made:
     """The round `name`'s row up to what the gather hands it, made under a recording of
     its own: its part as `part(on_closed)` makes it, with `read` the gather's reading
-    of its open builds (`BUILDS`), its work and its strip entries. Each question whether
+    of its open builds (`BUILDS`), its work, its strip entries and its facts for the name
+    read (`by_name.facts`). Each question whether
     another round is closed is recorded (`CLOSED`), and the config file at the stat its
     settings were read at. Raises what making the part raises."""
-    from . import board, session_work
+    from . import board, by_name, session_work
 
     def asked(other: str) -> bool:
         found = bool(on_closed(other))
@@ -468,7 +472,8 @@ def make(name: str, part: Callable[[Callable[[str], bool]], Any], *,
         made_part = part(asked)
         work = session_work.of_part(made_part)
         acts = tuple(board.strip_entries(made_part))
-    return Made(made_part, made, work=work, acts=acts)
+        facts = by_name.facts(made_part)
+    return Made(made_part, made, work=work, acts=acts, facts=facts)
 
 
 __all__ = [

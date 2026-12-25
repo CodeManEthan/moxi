@@ -230,7 +230,7 @@ ALLOWED = {
     ("export.py", "write", "expanduser"): (1, "the export folder the user names"),
     ("settings.py", "_check_dir", "expanduser"): (1, "a project's `dir` setting"),
     ("settings.py", "_check_rounds_dirs_apart", "expanduser"): (1, "the same setting"),
-    ("folders.py", "root", "expanduser"): (1, "the root a project's record names"),
+    ("folders.py", "_root", "expanduser"): (1, "the root a project's record names"),
     ("folders.py", "roots", "expanduser"): (1, "the same, for every project"),
     ("folders.py", "project_root_at", "expanduser"): (1, "the same, for a written file"),
     ("folders.py", "_rounds_dir", "expanduser"): (1, "a project's `dir` setting"),
