@@ -80,18 +80,19 @@ cheap import check) or `load` where it needs it, and is off when the answer is n
 `extensions(group)` reads the behaviour one module offers another, an entry-point group
 named `moxi.<module>` or `moxi.<module>.<part>`, from every distribution;
 `extensions(group, module=name)` reads it from the distribution `moxi-<name>` alone, found
-as `load` finds it. `session_env()` collects every present
-module's `SESSION_ENV`; `scrub_claude(env)` removes the other half of a session's stamps,
-every `CLAUDE*` name but the user's own Claude Code configuration and sign-in
-(`CLAUDE_KEEP`), and `AI_AGENT`. `setup_ran(module)` says whether the core records that the
-module's `SETUP` has run in this home. A `TEARDOWN` raises `Refused` to stop an uninstall.
+as `load` finds it. `session_env()` collects every present module's `SESSION_ENV`;
+`scrub_claude(env)` removes the other half of a session's stamps, every `CLAUDE*` name but
+the user's own Claude Code configuration and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`.
+`setup_ran(module)` says whether the core records that the module's `SETUP` has run in this
+home. A `TEARDOWN` raises `Refused` to stop an uninstall.
 
 A hook may import this module and call `available`, `announced`, `load` and, for one
-module, `extensions(group, module=name)`: neither they nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
-`json` (beyond what the announcement's own package imports). So the record types are plain
-frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
-functions off that path. The patterns that check an announcement's names compile on their
-first match, not at import, so a hook that loads an absent module compiles none of them.
+module, `extensions(group, module=name)`: neither they nor the import load
+`importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or `json` (beyond what
+the announcement's own package imports). So the record types are plain frozen classes, not
+dataclasses, and `importlib.metadata` is imported only inside the functions off that path.
+The patterns that check an announcement's names compile on their first match, not at
+import, so a hook that loads an absent module compiles none of them.
 """
 
 from __future__ import annotations

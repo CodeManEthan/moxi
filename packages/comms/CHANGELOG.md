@@ -5,7 +5,8 @@
 - comms offers memory the caller's own name and the session behind a name in a small module
   of their own, `moxi_comms.session_names`, through the extension group
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of
-  comms. `moxi_comms.api` has the same names as before.
+  comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
+  memory with comms: `moxi install comms --with memory`.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.

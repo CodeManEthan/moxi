@@ -203,6 +203,18 @@ def test_comms_offers_memory_its_session_names():
         assert getattr(api, name) is getattr(session_names, name), name
 
 
+def test_every_group_comms_registers_in_has_an_owner_it_requires_or_offers_as_an_extra():
+    """`moxi doctor` warns of an entry whose group's owner isn't installed, and reads it
+    `off` where the offering module has an extra named for that owner."""
+    project = PYPROJECT["project"]
+    cores = {"moxi.modules", "moxi.installs"}
+    owners = {group.split(".")[1] for group in project["entry-points"] if group not in cores}
+    assert {"memory", "connector"} <= owners
+    assert owners - {"comms", "turns"} <= set(module.OPTIONAL)
+    assert [_name_and_ceiling(d) for d in project["optional-dependencies"]["memory"]] == \
+        ["moxi-memory<0.2"]
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]
