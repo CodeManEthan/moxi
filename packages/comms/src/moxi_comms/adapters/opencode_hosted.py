@@ -183,7 +183,11 @@ class OpenCodeHostedAdapter(HostedAdapter):
             path_class=self.comms_path_class)}
 
     def _record_write(self, session_id: str, born_with: dict) -> None:
-        opencode_record.update_record(self.agent.session_file, session_id=session_id,
+        # The file outlives a launch, so an earlier launch's hash goes when this one gave
+        # its session no layer one.
+        gone = () if "layer_one" in born_with else ("layer_one",)
+        opencode_record.update_record(self.agent.session_file, remove=gone,
+                                      session_id=session_id,
                                       identity=self.agent.qualified,
                                       cwd=str(self.agent.cwd), launch=self.launch,
                                       **born_with)

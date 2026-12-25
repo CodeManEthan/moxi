@@ -41,6 +41,11 @@ instead, with no path line. `layer_one_form` picks the form from the launch's
 environment, and `layer_one` lays it out, for all three harnesses: Claude's start
 context (`adapters/shim_roster`), and the layer one the Codex and OpenCode wrappers
 write. Without the pair, layer one is the CLI form, unchanged.
+
+**A launch that goes without it.** `leaves_start_text_out` says whether a launch's start
+texts leave comms' out, by turns' stamp. The wrappers then write no layer one, and comms'
+listener gives no roster changes at a prompt. Everything else comms does for the session
+stays.
 """
 
 import os
@@ -104,6 +109,20 @@ def layer_one_form(env) -> str | None:
     if env is None or not carries(env):
         return None
     return TOOLS_ONLY if env.get(SHELL_REACH_ENV) == SHELL_REACH_OFF else TOOLS
+
+
+#: comms' own entry on turns' start list, the name a launch leaves its text out by.
+START_ENTRY = "comms"
+
+
+def leaves_start_text_out(env) -> bool:
+    """Whether the session with this launch environment goes without comms' start text:
+    its launch names comms among the start texts it leaves out, as turns reads them
+    (`moxi_turns.start_text_off`). False beside a turns too old to read them."""
+    import moxi_turns
+
+    read = getattr(moxi_turns, "start_text_off", None)
+    return read is not None and START_ENTRY in read(env)
 
 
 def layer_one_block(directors=(), form: str | None = None) -> str:

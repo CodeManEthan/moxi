@@ -67,9 +67,10 @@ def read_outcome(path: Path) -> tuple:
     return RECORDED, session_id
 
 
-def update_record(path: Path, **fields) -> dict:
-    """Set `fields` in the record at `path`, stamp `updated_at`, and write it whole."""
-    record = read_record(path)
+def update_record(path: Path, *, remove=(), **fields) -> dict:
+    """Take the keys in `remove` out of the record at `path`, set `fields`, stamp
+    `updated_at`, and write it whole."""
+    record = {k: v for k, v in read_record(path).items() if k not in remove}
     record.update(fields)
     record["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     write_record(path, record)

@@ -44,7 +44,9 @@ host's own words and exit code, after the bind; the adapter then lets the name g
 Layer one is written to a private instructions file (`0600`) for every harness but
 Claude Code on `acp`, which receives layer one and per-prompt roster deltas from comms'
 turns listener (`moxi_comms.listener:answer`). Any caller `--instructions-file` is joined
-after layer one so a seat's text never hides it.
+after layer one so a seat's text never hides it. A launch that goes without comms' start
+text (`context.leaves_start_text_out`) gets no such file: the host is given the caller's
+own file as it is, or none.
 """
 
 from __future__ import annotations
@@ -68,7 +70,8 @@ from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
 from ..constants import ACP_READY_WAIT_S, ACP_WRAPPER_FLAGS
-from ..context import BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form, own_comms
+from ..context import (BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form,
+                       leaves_start_text_out, own_comms)
 from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import acp as acp_mod
@@ -132,8 +135,6 @@ class Launch(hosted_wrapper.HostedLaunch):
 
     #: The caller's own instructions text, joined after layer one; None for none.
     caller_instructions: str | None = None
-    #: The caller's instructions file path, kept when layer one is not written here.
-    caller_instructions_path: str | None = None
     #: The host the launch runs behind.
     host: Host = ACP
     #: The tool's own command line, passed to the terminal host after `--` untouched.
@@ -149,16 +150,14 @@ class Launch(hosted_wrapper.HostedLaunch):
     @property
     def writes_layer_one(self) -> bool:
         """Claude Code sessions on the ACP host receive layer one through comms' turns
-        listener; every other session receives it in the host's instructions file."""
-        return self.host.tail or self.agent.harness != "claude"
+        listener; every other session receives it in the host's instructions file, unless
+        the launch goes without it."""
+        return super().writes_layer_one and (
+            self.host.tail or self.agent.harness != "claude")
 
     def host_argv(self, host) -> list[str]:
         argv = [str(host), "--harness", self.agent.harness, "--cwd", self.cwd,
-                *self.flags]
-        if self.writes_layer_one:
-            argv += ["--instructions-file", str(self.instructions)]
-        elif self.caller_instructions_path is not None:
-            argv += ["--instructions-file", self.caller_instructions_path]
+                *self.flags, *self.instructions_args]
         if self.host.tail:
             argv += ["--", *self.tail]
         return argv
@@ -390,6 +389,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         window=False, comms_path=comms_path, tools_url=tools_url,
         tools_why=tools_why, resume=resume,
         caller_instructions=caller_text, caller_instructions_path=caller_path,
+        start_text_off=leaves_start_text_out(os.environ),
         host=host, tail=list(getattr(args, "command", None) or ()) if host.tail else [],
     )
 
@@ -417,6 +417,8 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
     plan_head(agent, SimpleNamespace(source=item.source), say,
               record=f"  {item.host.kind:<10} {agent.harness} ({session_note})")
     plan_comms(item.comms_path, say)
+    if item.start_text_off:
+        say(hosted_wrapper.START_TEXT_OFF_LINE)
     if item.tools_url is not None:
         say(f"  tools      {item.tools_url} (token in {TOKEN_ENV}, minted at launch)")
     if item.shell_reach_off:
@@ -431,7 +433,8 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
 
 def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> dict:
     """What the Windows adapter needs, as JSON with no environment or secrets. A
-    terminal launch's spec says so (`terminal`); an ACP launch's has no such key."""
+    terminal launch's spec says so (`terminal`), and so does one that goes without comms'
+    start text (`start_text_off`); any other launch's has no such key."""
     spec_agent = dataclasses.asdict(agent)
     spec_agent.pop("base_env", None)
     spec = {
@@ -444,6 +447,8 @@ def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> 
     }
     if item.host.tail:
         spec["terminal"] = True
+    if item.start_text_off:
+        spec["start_text_off"] = True
     return spec
 
 
@@ -452,6 +457,17 @@ def agent_of_spec(spec: dict, env: dict) -> AcpAgent:
     data = dict(spec["agent"])
     data["base_env"] = dict(env)
     return AcpAgent(**data)
+
+
+def launch_of(spec: dict, env: dict) -> Launch:
+    """The launch `adapter_spec` wrote, as far as its adapter reads it."""
+    agent = agent_of_spec(spec, env)
+    return Launch(agent=agent, source="cli", cwd=agent.cwd, flags=[], options={},
+                  window=False, comms_path=spec.get("comms_path"),
+                  comms_path_class=spec.get("comms_path_class"),
+                  key=spec["key"], resume=agent.resume,
+                  host=TERMINAL if spec.get("terminal") else ACP,
+                  start_text_off=bool(spec.get("start_text_off")))
 
 
 def make_adapter(item: Launch, agent: AcpAgent, harness_pid: int, *, launched=None):
@@ -514,12 +530,7 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     ctypes.WinDLL("kernel32").FreeConsole()
     ready_fd = os.dup(1)
     env = dict(os.environ)
-    agent = agent_of_spec(spec, env)
-    item = Launch(agent=agent, source="cli", cwd=agent.cwd, flags=[], options={},
-                  window=False, comms_path=spec.get("comms_path"),
-                  comms_path_class=spec.get("comms_path_class"),
-                  key=spec["key"], resume=agent.resume,
-                  host=TERMINAL if spec.get("terminal") else ACP)
+    item = launch_of(spec, env)
     line = LaunchedLine(0)
     pid, started = int(spec["root"][0]), spec["root"][1]
     try:
@@ -527,7 +538,7 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     except (OSError, ValueError) as exc:
         teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
         return moxi_exit.ERROR
-    return _adapter_process(item, agent, env, pid, RootWatch(handle, line), ready_fd,
+    return _adapter_process(item, item.agent, env, pid, RootWatch(handle, line), ready_fd,
                             launched=line.launched, stdin_lifeline=True)
 
 
@@ -697,6 +708,7 @@ __all__ = [
     "agent_of_spec",
     "build_parser",
     "build_terminal_parser",
+    "launch_of",
     "main",
     "make_adapter",
     "plan",
