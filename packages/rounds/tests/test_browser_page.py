@@ -1434,7 +1434,7 @@ def test_a_parked_stage_is_shown_with_what_parks_it_and_its_pointer(
             page_kit.append(rounds_dir / "billing-export", "hold.marked", stage=stage,
                             state="held", record="comms:4")
     said = ["B1 parked (level parked, record comms:9)",
-            "B3, B4 parked (stage's mark, record comms:4)"]
+            "B3, B4 parked (own mark, record comms:4)"]
 
     held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
     expect(held).to_have_text(said)
