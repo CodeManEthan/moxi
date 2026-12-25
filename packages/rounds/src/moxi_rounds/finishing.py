@@ -268,8 +268,8 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                 env) -> tuple:
     """Run the driver after a finish that appended `finish.done`: the self-start, then
     the driver's rows for each round it read (`driving.after_finish`). The finish stands
-    whatever happens here: what fails is left to the next pass of the round notice timer
-    and the driver's sweep."""
+    whatever happens here: what fails is said on stderr, as the driver, and left to the
+    next pass of the round notice timer and the driver's sweep."""
     if not written.events:
         return ()
     from . import driving
@@ -279,7 +279,10 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
                                           env=env))
     except UnfencedTest:
         raise
-    except Exception:  # the notice timer's next pass starts what this one did not
+    except Exception as exc:  # the notice timer's next pass starts what this one did not
+        driving._say(f"{name} {stage}: the driver did not run after the finish "
+                     f"({type(exc).__name__}: {driving._words(exc)}); the notice "
+                     "timer's next pass takes it up")
         return ()
 
 
