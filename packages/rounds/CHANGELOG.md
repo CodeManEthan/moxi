@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every git call of rounds that reaches a remote goes through one function,
+  `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
+  reads and fetches of a cloud result, and the listing and removal of CI's refs. The
+  merge, a rebuilt merge's commit and a lane's own git go through `moxi.git` too. The time
+  limits, the environment and the words stay as they were, but for two on a lane: a git
+  past its time limit or ended from outside gave no answer, where it `could not run` or
+  `failed`, and a commit git gives no answer about is no longer told as one that was not
+  sent. Output that is not UTF-8 no longer stops a push, a merge, a commit or a listing of
+  CI's refs with a decoding error.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round

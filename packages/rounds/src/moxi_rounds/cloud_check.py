@@ -101,14 +101,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import proc
+from moxi import git as core_git
 
 from . import builds, checking, folders, gitreads, places, quiet, write
 from . import settings as own
@@ -395,18 +394,16 @@ class ReadFailed(Exception):
 
 def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,),
          timeout_s: float = FETCH_TIMEOUT_S) -> tuple[int, str]:
-    # Read as bytes: a result file holds what a session wrote, UTF-8 or not.
-    try:
-        done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
-                        stdin_data=b"")
-    except subprocess.TimeoutExpired:
-        raise ReadFailed(argv, f"gave no answer in {timeout_s:g} s") from None
-    except OSError as exc:
-        raise ReadFailed(argv, f"could not run: {exc}") from None
-    if done.returncode not in ok:
-        said = " ".join((done.stderr or b"").decode(errors="replace").split())[:300]
-        raise ReadFailed(argv, said or f"exited {done.returncode}")
-    return done.returncode, (done.stdout or b"").decode(errors="replace")
+    answer = gitreads.entered(cwd, gitreads.remote(cwd, *argv[1:], timeout_s=timeout_s))
+    if answer.state == core_git.TIMED_OUT:
+        raise ReadFailed(argv, f"gave no answer in {timeout_s:g} s")
+    if answer.state == core_git.NOT_RUN:
+        raise ReadFailed(argv, f"could not run: {answer.error}")
+    if answer.code not in ok:
+        said = " ".join(answer.err.decode(errors="replace").split())[:300]
+        raise ReadFailed(argv, said or f"exited {answer.code}")
+    # A result file holds what a session wrote, UTF-8 or not.
+    return answer.code, answer.shown
 
 
 def storable(value):
