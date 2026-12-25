@@ -150,7 +150,9 @@ SEGMENT = "moxi_usage.segment"
 #: usage's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_usage.page:PAGE"
 #: What usage offers the browser UI shell: its panel, two blocks for the Modules page, and
-#: its row on Home, which reads `/api/summary`.
+#: its row on Home, which reads `/api/summary`. `session-facts` draws nothing: it tells Home
+#: how full each recent session's context is, by session claim, for the rows that draw
+#: sessions.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Usage", "contract": 1, "place": "page",
              "group": "daily", "order": 30,
@@ -170,6 +172,10 @@ COMPONENTS = {
                                                   "doc": "the projects the page holds, JSON"},
                                      "open": {"type": "string",
                                               "doc": "the key of the opened project"}}},
+    "session-facts": {"script": "session-facts.js", "title": "Usage",
+                      "doc": "How full each recent session's context is, by session, for Home",
+                      "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 40},
 }
 # The announcement's version, and the optional names it declares.
 ANNOUNCES = 1
