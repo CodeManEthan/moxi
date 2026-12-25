@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- memory indexes GitHub Copilot CLI sessions (`copilot`, last in `harnesses` and its
+  default), through a sessions that offers interface 21. A session's file is read whole at
+  each change, once per agent: with `index.include_subagents` on, each helper, a helper's
+  helpers included, is filed under the session's id with its own agent id and its own
+  source key (`<path>#<agent id>`), so each agent's read replaces its own rows alone, and
+  a helper no longer in the file leaves the index. A helper whose read fails leaves the
+  file to be read again at the next walk; one whose parent can't be told is not indexed.
+  A Grok helper is filed under its topmost parent's id, with its own id as the agent, by
+  every read: the walk, a reindex, and a read of the parent's or the helper's own id.
+  Grok helpers indexed as sessions of their own, or under their own id, move under their
+  parent at the next walk and leave the session table, or leave the index while
+  `index.include_subagents` is off. A helper filed under its parent stays there while its
+  tie can't be read.
+
 ## 0.1.2 (2026-12-24)
 
 - A pulled cloud copy's row in the session table takes its identity from the entry of

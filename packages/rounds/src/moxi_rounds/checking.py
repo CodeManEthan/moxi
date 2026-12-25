@@ -261,6 +261,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from moxi import exit as exits
+from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
@@ -3719,19 +3720,6 @@ class CiChecked:
                 and self.reading.get("reading") == ci.GREEN)
 
 
-def _git_out(found: _Look, argv: list[str]) -> str | None:
-    """`argv`'s output, run in the worktree under the push time limit, or None when it
-    fails or runs past the limit."""
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        cwd=found.worktree)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if done.returncode != 0:
-        return None
-    return (done.stdout or b"").decode(errors="replace")
-
-
 #: The way on for a push of rounds' own that ran past its time limit.
 BY_HAND = "push it once by hand, which has no time limit"
 
@@ -3791,14 +3779,18 @@ def _at_tip(found: _Look, remote: str, name: str) -> bool:
     `git ls-remote`, under the push time limit. A read that fails, a remote with no
     URL listed, or a URL that lists no branch of exactly that name reads as not at the
     tip, so the push goes ahead and says what is wrong."""
-    said = _git_out(found, ["git", "remote", "get-url", "--push", "--all", remote])
-    urls = [] if said is None else [url for url in said.splitlines() if url.strip()]
+    answer = gitreads.remote(found.worktree, "remote", "get-url", "--push", "--all", remote,
+                             timeout_s=PUSH_TIMEOUT_S)
+    urls = [url for url in answer.text.splitlines() if url.strip()] if answer.ok else []
     return bool(urls) and all(_url_at_tip(found, url, name) for url in urls)
 
 
 def _url_at_tip(found: _Look, url: str, name: str) -> bool:
-    said = _git_out(found, ["git", "ls-remote", "--heads", url, f"refs/heads/{name}"])
-    for line in (said or "").splitlines():
+    answer = gitreads.remote(found.worktree, "ls-remote", "--heads", url,
+                             f"refs/heads/{name}", timeout_s=PUSH_TIMEOUT_S)
+    if not answer.ok:
+        return False
+    for line in answer.shown.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1] == f"refs/heads/{name}":
             return parts[0] == found.tip
@@ -3813,7 +3805,8 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
     URLs: then nothing is pushed, since git would run the pre-push hook with no ref to
     push, which a guard may refuse. The name `full_ref` gives is never pushed here.
     The push runs through the repo's hooks. Raises `Refused` with git's message, and
-    the hooks', when the push is refused."""
+    the hooks', when the push is refused, and the `OSError` behind a git that could not
+    start."""
     from . import ci
 
     remote, branch, template = found.ci.remote, found.build.branch, found.ci.ref
@@ -3822,18 +3815,19 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
         return ref, True
     argv = (["git", "push", remote, f"+{found.tip}:refs/heads/{ref}"] if ref is not None
             else ["git", "push", remote, f"{found.tip}:refs/heads/{branch}"])
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        cwd=found.worktree)
-    except subprocess.TimeoutExpired:
+    answer = gitreads.entered(found.worktree, gitreads.remote(
+        found.worktree, *argv[1:], timeout_s=PUSH_TIMEOUT_S))
+    if answer.state == core_git.TIMED_OUT:
         raise Refused([Unmet(f"{shlex.join(argv)} ran past {PUSH_TIMEOUT_S:g} s, so CI "
                              "was not read and nothing is recorded",
-                             f"{by_hand(found.worktree, argv)}; then {again}")]) from None
-    if done.returncode == 0:
+                             f"{by_hand(found.worktree, argv)}; then {again}")])
+    if answer.state == core_git.NOT_RUN:
+        raise answer.error
+    if answer.ok:
         return ref, False
-    said = (done.stderr or b"").decode(errors="replace").strip()
+    said = answer.err.decode(errors="replace").strip()
     said = f"{shlex.join(argv)} was refused, so nothing is recorded: " + (
-        said or f"exit {done.returncode}")
+        said or f"exit {answer.code}")
     if ref is None:
         # git's words are shown, not read: the way on names both cases.
         raise Refused([Unmet(
@@ -4527,17 +4521,10 @@ def merges_since(root: str | os.PathLike, key: str, since: str, tip: str, base: 
 def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[str, ...]]]:
     """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
     its parents, the first first."""
-    argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
-            f"^{since}", f"^{base}"]  # noqa: MX7 -- since is a commit id
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    if done.returncode != 0:
-        raise GitError(argv, f"exited {done.returncode}")
+    _code, out = git._run("rev-list", "--merges", "--parents", tip,
+                          f"^{since}", f"^{base}")  # noqa: MX7 -- since is a commit id
     found = []
-    for line in _said(done.stdout).splitlines():
+    for line in out.splitlines():
         words = line.split()
         if words:
             found.append((words[0], tuple(words[1:])))

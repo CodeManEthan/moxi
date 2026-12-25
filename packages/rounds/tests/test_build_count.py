@@ -672,7 +672,8 @@ def test_the_since_line_follows_the_clock_setting(world, capsys, clock, shown):
 
 KEYS = {"repo", "since", "not_completed", "rounds", "rounds_started", "started",
         "not_completed_at_since", "adds_up", "steps", "not_started", "new", "landed",
-        "dropped", "started_since", "started_by", "started_in_fix_rounds", "unread"}
+        "dropped", "started_since", "started_by", "started_in_fix_rounds", "unread",
+        "hold", "members", "out"}
 STEP_KEYS = {"building", "being_fixed", "in_checks", "waiting_to_land", "quiet"}
 BUILD_KEYS = {write.ROUND, "stage", "flow", "commissioned_at", "ended_at", "added_by"}
 

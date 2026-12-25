@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `start_text_off` (`--start-text-off NAME`, once for each) names the start texts an agent
+  goes without, each as turns' start list writes it. The module or program still does its
+  work at the start; only its text stays out. It is empty by default, works in presets and
+  on every harness, and refuses `launcher`. `moxi launcher preview` prints what is off, and
+  a launch warns of what it can't leave out: with a turns or a comms too old for it, or a
+  name nothing answers to. It needs the moxi-turns released with it.
+- The launcher's `work` section of the connector's `startup` needs a connector with
+  provider interface 8, which the released connector 0.1.2 is the first to offer. Beside
+  an older one, a connector installed from the repository before mid-December, the section
+  is gone from the chat app and `moxi connector status` shows a failed `launcher` row. Such
+  a connector may give its version as 0.1.2 too. The cure is to install connector 0.1.2 or
+  later from its release.
+- New agent on Home's Agents row offers `Its own folder`, picked while projects' agents
+  folder is set and can be used: one press makes a folder with the agent's name in the
+  agents folder, a project of kind `agent` at it and the seat preset that starts there,
+  and leaves none of the three when one fails (`GET /api/agents-dir`,
+  `POST /api/new-agent`). While the agents folder can't be used the form says why, with
+  `Open Settings`. Needs the moxi-projects released with it (interface 4).
+
 ## 0.1.6 (2026-12-24)
 
 - One job that faults no longer stops the run queue: the tick keeps the fault on that job,
@@ -26,6 +45,36 @@
   `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
   while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
   with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
+  starts as before when git gives no answer; a slow `git status` can cost it the count of
+  uncommitted paths and a build job's progress, but not its branch and HEAD. A run with no
+  starting HEAD asks git nothing at its settle. A tick in which git ran out of time
+  settles no other ended run and picks no job (after a start, starts no other agent job):
+  the next tick does. A git that can't be started takes no time and holds back nothing,
+  nor does a job whose settle failed in the tick before. The tender is told once when a
+  folder whose branch git didn't read at a run's end is on another branch at the next
+  start. A message about a run whose commits git didn't list says what wasn't checked, and
+  `queue show` names those runs (`commits_not_known` in its data).
+- A queue run whose progress git gave no answer about counts nothing: it adds nothing to
+  the hand-off loop, which steps over it and names the three hand-offs it counted, and a
+  build or fix job's context end spends nothing of `queue.context_handoffs`. The third
+  such run in a row that would go on by its hand-off or its context stop fails the job
+  `git-unread`, told why git was silent and the row's hand-offs.
+- A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
+  paths; one second try, 40 seconds of git's own time in all). What git gives no answer
+  for is not known: the run records it as `git_unread`, a job whose branch git didn't
+  read settles by its hand-off, no commit count is told from commits git didn't list, and
+  a build job's `progress` is null for a tree git didn't give, one it was ended in the
+  middle of included: a second try at a work tree works on a new index, not on the one a
+  killed git left locked. Reading a work tree no longer rewrites its submodules' indexes.
+  A branch git read as another one is still off-branch, and a folder git can't read fails
+  with git's own words.
+- The launcher's git calls (the trust root and the shared git folder, a fork base's
+  folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
+  tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
+  git's own variables from the caller's shell dropped, a time limit on every call.
+  `queue add --pre-merge` in a folder git gives no answer about is refused
+  `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first

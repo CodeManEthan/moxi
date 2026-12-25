@@ -103,11 +103,17 @@ def clock_pattern(times) -> str:
     return r"\d{1,2}:\d\d [AP]M" if times.clock == "12-hour" else r"\d\d:\d\d"
 
 
+def days_since(moment: datetime) -> int:
+    """How many days before today `moment`, in the shell's zone, fell. Today is read now,
+    as the page reads it, since midnight may have passed since `DAYS` was anchored."""
+    return (datetime.now(ZoneInfo(ZONE)).date() - moment.date()).days
+
+
 def near_words(at: float, times) -> str:
     """A moment of the past week as the page words one beside today, in the shell's zone
     and the arrangement's clock: `today 6:45 PM`, `yesterday 23:10`."""
     moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
-    return f"{day_words((DAYS.today() - moment.date()).days)} {clock_words(times, moment.hour, moment.minute)}"
+    return f"{day_words(days_since(moment))} {clock_words(times, moment.hour, moment.minute)}"
 
 
 def noon_words(times) -> str:
@@ -333,13 +339,17 @@ def test_a_row_is_one_line_of_six_cells_whether_or_not_it_has_a_typed_message(se
     expect(one.locator('[slot="acts"]')).to_have_count(0)
     for absent in ("where", "lead", "time", "said-by", "rest", "fact"):
         expect(one).not_to_have_attribute(absent, re.compile(""))
-    # One line at the kit's row height.
-    assert one.bounding_box()["height"] <= 41
+    # One line at the kit's row height; just after midnight its name says yesterday and may take two.
+    assert one.evaluate_all(WRAPPED_ROWS) == []
+    if "yesterday" not in one.locator(".name").inner_text():
+        assert one.bounding_box()["height"] <= 41
     ui_times.check(view)
 
 
 #: Each session row whose cells' words take more than one line: a cell's words are one
-#: line while their box is less than one and a half lines high. For each such row, its key
+#: line while their box is less than one and a half lines high. A cell whose time is
+#: yesterday's may take two, since the day makes it longer: just after midnight that is a
+#: session of the last hour. For each row with more, its key
 #: and, for each of its cells, its class, its width, the width its words would take on one
 #: line and how high they stand.
 WRAPPED_ROWS = """(rows) => rows.map((row) => {
@@ -353,7 +363,8 @@ WRAPPED_ROWS = """(rows) => rows.map((row) => {
     cell.style.whiteSpace = 'nowrap';
     const words = Math.ceil(range.getBoundingClientRect().width);
     cell.style.whiteSpace = was;
-    return { wrapped: high >= line * 1.5,
+    const most = cell.textContent.includes('yesterday') ? 2 : 1;
+    return { wrapped: high >= line * (most + 0.5),
              says: `${cell.className}: ${Math.round(cell.getBoundingClientRect().width)} px, words ${words} px, `
                + `${Math.round(high)} px high` };
   });

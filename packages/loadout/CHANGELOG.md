@@ -9,6 +9,22 @@
   question may ask you to sign in a second time. An address that doesn't answer within 90 s
   fails the push, with git's reason and the command that shows what git says. It needs
   repo's interface 4.
+- Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
+  deny written before it. loadout now places its rules so that the stricter of two rules
+  for one command holds, yours or another item's; your own entries keep their order. Rules
+  in the wrong order read `stale`, and the next `moxi loadout install` puts them right.
+  Where a later, laxer rule still wins, `status` and `install` name both. An allow that
+  can't be written without lifting a deny or ask, because of a wildcard such as
+  `"ba*": "ask"`, is left out and its item reads `blocked`.
+- Fixed: a rule for `curl` in OpenCode also held for `curlish`. loadout now writes
+  `curl *`, and the next install rewrites the older form; one you edited waits for
+  `--replace`.
+- Fixed: an item's own `bash` table under its `opencode` key replaced the shell rules of
+  every other item. Its patterns now stand beside them.
+- An OpenCode rule you had before loadout is changed only by `--replace`, also when the
+  item that lists it changes. Of two items that decide one command differently, the
+  stricter rule is written and the other item reads `blocked`; before, the item listed
+  first won.
 - The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
   and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
   a toolbar over the shelf; and each shelf section one table of the kit's rows, with a

@@ -7,6 +7,10 @@
   `moxi.memory.session_names`, so memory can ask for them without loading the rest of
   comms. `moxi_comms.api` has the same names as before. The new `memory` extra brings
   memory with comms: `moxi install comms --with memory`.
+- The README and the reason for the missing Windows classifier no longer say that turns'
+  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
+  Code sessions there, but mail into them isn't proved yet, so the status table still says
+  not yet.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.
@@ -20,6 +24,17 @@
 - The first version of comms on PyPI. The dated versions below were never published there;
   this one holds their changes too. `moxi install comms` by name needs moxi 0.1.17 or
   later; the README has the commands for an older one.
+- Inside comms, `sender.post_as_operator`, which nothing called, is gone. The operator's
+  post goes through the daemon as before. What comms does is unchanged.
+- Inside comms, the adapters' base no longer has the hooks no adapter filled in: a delivery
+  that asks to go back in the queue, one delivery at a time, a supervision pass of the
+  adapter's own, a step after the daemon connection closes, and more words on the
+  `registered as` log line. `docs/adapters.md` describes the hooks that are left. What
+  comms does is unchanged.
+- Inside comms, the adapters' base no longer has what no adapter used: the start attempts'
+  reads of the thread or session record, the turn ledger, the owed unhandled ids and
+  registering again in place. The two record modules' `read_outcome` goes with them. What
+  comms does is unchanged.
 - Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
   `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
   A post that fails is said as before.
@@ -53,6 +68,12 @@
   later is installed from its release. Such a connector can give its own version as 0.1.2
   too, so go by the failed row, not the number. The listed names' wait under it and its
   refusal, `needs-interface-6`, are gone.
+- A session's `history` tool says `waiting` for a message the daemon hasn't routed yet.
+  For a moment after a send, longer on a busy machine, it said `delivered` before
+  anyone had the message.
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
 - `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
   ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
   started before and its adapter waited for the name, so a headless launch's brief went

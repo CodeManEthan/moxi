@@ -14,7 +14,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from conftest import WrapperHandle, clock_reads_warm, wait_until
+from conftest import WrapperHandle, clock_reads_warm, reregister, wait_until
 
 from fake_app_server import FakeAppServer
 from fake_turns import CODEX, CODEX_RELOAD, FakeSession, fake_find
@@ -156,7 +156,7 @@ def test_a_shim_names_its_claim_on_every_bind(rig):
 def test_a_codex_adapter_names_its_claim_on_every_bind(rig, launch):
     adapter = launch()
     assert rig.daemon.bindings[PLANNER].claim_key == adapter.claims.key
-    adapter.reregister()
+    reregister(adapter)
     assert rig.daemon.bindings[PLANNER].claim_key == adapter.claims.key
 
 
@@ -224,7 +224,7 @@ def test_a_launch_without_a_token_registers_nothing(rig, launch):
 def test_a_rebind_registers_the_same_token_for_the_new_binding(rig, launch):
     adapter = launch()
     first = row_of(rig).binding_id
-    adapter.reregister()
+    reregister(adapter)
     assert wait_until(lambda: row_of(rig).binding_id not in (None, first))
     assert len(rig.daemon.mcp_tokens.active()) == 1
 
@@ -327,7 +327,7 @@ def test_each_served_rebind_reloads_again(rig, launch):
     rig.daemon.mcp_served = True
     adapter = launch()
     assert wait_until(lambda: len(adapter.fake.reload_calls) == 1)
-    adapter.reregister()
+    reregister(adapter)
     assert wait_until(lambda: len(adapter.fake.reload_calls) == 2)
 
 
@@ -353,7 +353,7 @@ def test_a_rebind_after_a_daemon_restart_registers_and_reloads(rig, launch):
 def test_no_reload_when_the_daemon_serves_no_tools(rig, launch):
     rig.daemon.mcp_served = False
     adapter = launch()
-    adapter.reregister()
+    reregister(adapter)
     assert row_of(rig) is not None, "registered all the same"
     assert adapter.reloads == [] and adapter.fake.reload_calls == []
 

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- A session can go without the text of some start entries: a launcher stamps their names in
+  `MOXI_TURNS_START_TEXT_OFF` (`START_TEXT_OFF_ENV`, read by `start_text_off(env)`), and
+  turns drops their answers at each start, resume, clear and compaction, before the room is
+  shared. The entries are still asked, run and waited for. `start_plan` takes the names as
+  `off` and lists them under `skipped`. This is interface 15; without the stamp nothing
+  changes.
+
+- The Live sessions panel is drawn in ui's kit: a header with the title, a summary line of
+  the groups' counts and `Settings › turns`, then one table with the columns Session,
+  Where, State, News and Harness, each group a heading row with its count. A row's
+  chevron opens it in place, in place of `Open` and `Close`; a narrow table drops Harness,
+  then Where, and at 720 px and under a row is a stacked card. A row's state carries a
+  mark, and a problem row's problems stand on a line under it. A busy agent's own
+  description is no longer on the row, only in the opened row's `Agents` line, and the
+  opened row adds `Where` for a launch. A failed read or scan is a failure notice, and no
+  session is ui's empty state. What the panel reads is unchanged.
+- On Windows the Claude Code runner, 0.3.20, starts the endpoint, so turns works in
+  Claude Code sessions there. It takes an absolute command in Windows' form (a drive letter
+  with a slash of either kind, or two backslashes first), names Claude Code's process with
+  `--claude-pid`, waits up to 12 s for the endpoint's first line where it waits 2 s
+  elsewhere, and up to 6 s for the first start text of the endpoint's life where it
+  waits `listen.wait_ms` (a `listen.wait_ms` you set stands there too), and at a
+  session's end asks the endpoint to settle a report it holds, within
+  the hook's limit, but not at a clear, a resume or an unload. Linux and macOS keep their
+  behaviour. On Windows `moxi doctor turns` adds `claude session socket`, a fail with the
+  reason when a trial listen through the endpoint's code fails, and `claude guards`, a
+  warn: the guards run there but haven't been proved yet.
+
 ## 0.2.13 (2026-12-24)
 
 - On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`
@@ -12,6 +40,14 @@
 - turns' `session-facts` gives each session's fact for Home a `since`, an ISO time: the
   open turn's start while it works, the end of its last turn while idle. A session with
   neither known has no `since`. It needs the moxi-ui released with it, which reads the field.
+- `moxi-turns-ping --guards-only` starts faster: it reads whether a guard runs only for the
+  guards that could cover the call, and loads a Codex host's code only when its environment
+  names a host. It imports the judges the call needs before their time starts. A module's
+  guard file may name, in `LOADS_FIRST` beside `GUARDS`, a function that imports what a
+  guard's judge imports as it judges. The imports have until shortly before the check's
+  answer is due; then every guard the call needs is asked, one whose modules are still
+  loading breaks at its own bound and its `on_error` decides, the others judge the call, and
+  the log names the guard that was still loading.
 - On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
   line, that OpenCode's own work may go on and that Release ends the turn: `session/cancel`
   ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The

@@ -1,22 +1,30 @@
 // <moxi-turns-page route="...">: turns' panel, the live list of the sessions turns can
-// reach. Under the shell's top line, from top to bottom:
+// reach, in the kit's frame (`kitStyles`): the page's column, `.moxi-page`, and from top
+// to bottom:
 //
-// - The first row, while the route fails (`Moxi can't read the live sessions`, what it
+// - The header: the title, `Live sessions`; under it the summary line, each drawn group's
+//   count (`1 problem · 2 waiting · 3 idle · 1 working`), each number in the text colour;
+//   `Settings › turns` at its right as a quiet link.
+// - `Reading…` while the first read is out, past its first 400 ms.
+// - A failure notice while the route fails (`Moxi can't read the live sessions`, what it
 //   answered, and when it was last read) or the page server's last scan failed (`Moxi
 //   couldn't look for sessions` and why).
-// - The groups, each under its dim label at the left: `1 problem`, `<n> idle`, `<n>
-//   working`. A session is a `<moxi-ui-row>` whose words come from `rows-model.ts`, with
-//   `Open` (`Close` while open) in its `acts-one` slot. While the route fails the last
-//   rows read stay, dim, with no acts, and none opens.
-// - The empty state's line, with the reach line under it.
-// - The foot: the reach line and `Settings › turns` at its right, then a dim line for each
-//   of its notes (an address whose session isn't running).
+// - One box holding one table, `Live sessions`: its column labels (Session, Where, State,
+//   News, Harness), then each group as a heading row with its name and count, its rows
+//   under it in order. A session is a `<moxi-ui-row layout="table">` whose cells and
+//   problem line come from `rows-model.ts`; its chevron opens and closes it. A box under
+//   960 px drops Harness, then Where; the opened row says both. At 720 px and under each
+//   row is a stacked card. While the route fails the last rows read stay, dim, with no
+//   chevron, and none opens.
+// - With no session, `<moxi-ui-empty>` in the table's place.
+// - The reach line, dim, then a dim line for each of its notes (an address whose session
+//   isn't running).
 //
-// It places what `frame-model.ts` and `rows-model.ts` return and decides nothing about
-// what is shown; every word comes from there and goes into the page as text. One row is
-// open at a time, and the page writes what is open into its address (`session/<key>`), in
-// place of the entry it is on, so Back leaves the page. It only reads: nothing on it acts
-// on a session.
+// It places what `frame-model.ts`, `rows-model.ts` and `opened-model.ts` return and
+// decides nothing about what is shown; every word comes from there and goes into the page
+// as text. One row is open at a time, and the page writes what is open into its address
+// (`session/<key>`), in place of the entry it is on, so Back leaves the page. It only
+// reads: nothing on it acts on a session.
 //
 // It reads `/api/sessions`, then follows the topic `sessions`, which carries the whole list
 // at each change, and reads the route again when its tab is shown again. With launcher
@@ -30,12 +38,14 @@ import type { TemplateResult } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, setAddress, subscribe, times, WaitClock } from "/m/ui/client.js";
+import {
+  api, gateway, installed, kitStyles, navigate, setAddress, subscribe, times, WaitClock,
+} from "/m/ui/client.js";
 
 import { Feed, parseList } from "./feed.ts";
 import type { Session, SessionList } from "./feed.ts";
 import {
-  addressRoute, CLOSE, COPIED, COPIED_MS, COPY, frameOf, OPEN, parseAddress, READING_AFTER_MS, readingLine, REDRAW_MS,
+  addressRoute, COPIED, COPIED_MS, COPY, frameOf, parseAddress, READING_AFTER_MS, readingLine, REDRAW_MS,
   SETTINGS_LINK, SETTINGS_ROUTE,
 } from "./frame-model.ts";
 import type { Address, Alert, Frame, ReachLine } from "./frame-model.ts";
@@ -43,10 +53,12 @@ import { launchesOf, parseRunning } from "./launch-model.ts";
 import type { Running } from "./launch-model.ts";
 import { COPY_ID, LABELS, openedOf } from "./opened-model.ts";
 import type { AgentsLines } from "./opened-model.ts";
-import { rowLines } from "./rows-model.ts";
-import type { Group, Launch, RowLines } from "./rows-model.ts";
+import { COLUMNS, DOT, GROUP_ICONS, GROUP_NAMES, rowCells, summaryOf } from "./rows-model.ts";
+import type { Group, GroupView, Launch } from "./rows-model.ts";
 
 const TAG = "moxi-turns-page";
+/** The page's title, and the name of its table. */
+const TITLE = "Live sessions";
 
 /** Sets each attribute of a map on the element it is bound to, and removes each one whose
  * value is null. */
@@ -70,79 +82,79 @@ class Attributes extends Directive {
 }
 const attributes = directive(Attributes);
 
-/** A row's attributes for its lines; `acts` is false for the last rows kept while the
- * route fails, which neither open nor toggle. */
-function rowAttributes(lines: RowLines, open: boolean, acts: boolean): Record<string, string | null> {
+/** A row's attributes: its name for the chevron's, its problem line, and whether it opens;
+ * `acts` is false for the last rows kept while the route fails, which neither open nor
+ * toggle. */
+function rowAttributes(name: string, note: string | null, open: boolean, acts: boolean): Record<string, string | null> {
   const flag = (on: boolean): string | null => (on ? "" : null);
-  return {
-    name: lines.name, where: lines.where, fact: lines.fact,
-    lead: lines.lead, "lead-heavy": flag(lines.leadHeavy), rest: lines.rest, "rest-strong": flag(lines.restStrong),
-    tail: lines.tail, note: lines.note, toggles: flag(acts), open: flag(open && acts),
-  };
+  return { name, note, toggles: flag(acts), open: flag(open && acts) };
 }
 
-// The Sessions page's two-line rows under a dim label at the left, at its width. Text
-// tokens only: the accent is the focus ring alone, and there is no warning colour.
+// What the kit leaves to the page: the table's columns and the ones a narrow box drops,
+// the opened row's labelled lines, the reach line and its notes. Colour from the theme's
+// tokens alone; the accent is the focus ring alone.
 const STYLES = css`
-  :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
-          color: var(--moxi-text); font-family: var(--moxi-font-sans); font-size: 14px; line-height: 20px; }
+  :host { display: block; min-width: 0; line-height: 20px; }
   * { box-sizing: border-box; outline-color: var(--moxi-accent); }
   p { margin: 0; }
-  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
-           text-align: left; }
-  a { color: inherit; text-decoration: none; }
-  :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
+  a { color: inherit; }
   code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); overflow-wrap: anywhere; }
 
-  .waiting { padding: 12px 2px 0; color: var(--moxi-text-dim); }
-  .alert { padding: 12px 2px 0; overflow-wrap: anywhere; }
-  .alert .l1 { font-weight: 600; }
-  .alert .l2 { font-size: 13px; line-height: 18px; }
-  .alert .l3 { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px minmax(0, 1fr); border-bottom: 1px solid var(--moxi-border);
-         padding: 5px 2px; }
-  .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
-  .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
-  .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+  .reading { margin-bottom: var(--moxi-space-5); color: var(--moxi-text-dim); }
+  moxi-ui-notice { display: block; margin-bottom: var(--moxi-space-5); }
+  .moxi-section { margin-bottom: 0; }
+
+  .sessions { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.0fr) 128px; }
+  .time { white-space: nowrap; }
+  /* A narrow box drops Harness, then Where; above 720 px only, as the card shows every cell. */
+  @media (min-width: 721px) {
+    @container (max-width: 959px) {
+      .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr); }
+      .sessions .c-harness { display: none; }
+    }
+    @container (max-width: 799px) {
+      .sessions { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1.6fr) minmax(0, 2.1fr); }
+      .sessions .c-where { display: none; }
+    }
+  }
+  .grp + .grp > .moxi-group { border-top: 1px solid var(--moxi-border); }
+  .moxi-group .moxi-chip { margin-left: var(--moxi-space-1); }
   /* The last rows read while the route fails: every word dim. */
   .stale moxi-ui-row { --moxi-text: var(--moxi-text-dim); }
 
-  .quietline { font-size: 22px; line-height: 32px; text-align: center; letter-spacing: -0.005em; padding: 150px 0 14px; }
-  .first { color: var(--moxi-text-dim); line-height: 1.6; text-align: center; overflow-wrap: anywhere; }
-  .first p { max-width: 520px; margin: 0 auto; }
+  .foot { margin-top: var(--moxi-space-3); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim);
+          overflow-wrap: anywhere; }
+  .note { padding-top: var(--moxi-space-1); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim);
+          overflow-wrap: anywhere; }
 
-  .foot { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 12px 2px 0;
-          font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .foot .reach { min-width: 0; overflow-wrap: anywhere; }
-  .foot a { flex: none; margin-left: auto; }
-  .reach button, .first button { color: var(--moxi-text); }
   /* The opened row: one line each, its dim label at the left. A busy agent's state is in
      the text colour, the rest of the agents' states dim. */
-  .det { margin: 9px 0 3px; padding: 8px 0 0; border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px;
-         cursor: auto; }
+  .det { padding-top: var(--moxi-space-2); border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px;
+         color: var(--moxi-text); cursor: auto; }
   .det .r { display: grid; grid-template-columns: 92px minmax(0, 1fr); padding: 3px 0; align-items: baseline; }
   .det .k, .det .d { color: var(--moxi-text-dim); }
   .det .f { min-width: 0; overflow-wrap: anywhere; }
-  .det .f p { margin: 0; }
-  .det .foot { padding: 9px 0 0 92px; }
-  .det .foot button { color: var(--moxi-text); }
-  .note { font-size: 13px; line-height: 18px; padding: 4px 2px 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .det .acts { padding: var(--moxi-space-2) 0 0 92px; }
 
   @media (max-width: 720px) {
-    :host { padding-top: 10px; }
-    .grp { display: block; padding: 4px 0 6px; }
-    .grp .gk { padding-top: 9px; font-size: 13px; }
-    .quietline { padding-top: 60px; }
-    .foot { flex-wrap: wrap; }
+    /* The label row is not drawn: the first heading row takes the box's top corners. */
+    .moxi-labels + .grp > .moxi-group { border-radius: var(--moxi-radius-lg) var(--moxi-radius-lg) 0 0; }
     .det .r { grid-template-columns: minmax(0, 1fr); }
-    .det .foot { padding-left: 0; }
+    .det .acts { padding-left: 0; }
   }
 `;
 
+/** A 12-hour time in worded text: `8:15 PM`. */
+const HALF_DAY_TIME = /(\d{1,2}:\d{2} [AP]M)/;
+
+/** `words` with each 12-hour time in one piece, so that a line never breaks before its AM
+ * or PM. */
+function wholeTimes(words: string): unknown[] {
+  return words.split(HALF_DAY_TIME).map((part, i) => i % 2 === 1 ? html`<span class="time">${part}</span>` : part);
+}
+
 export class TurnsPage extends LitElement {
-  static styles = STYLES;
+  static styles = [kitStyles, STYLES];
 
   static properties = {
     route: { type: String },
@@ -280,12 +292,12 @@ export class TurnsPage extends LitElement {
   }
 
   #copyButton(what: string, text: string, label: string = COPY) {
-    return html`<button type="button" data-action=${`copy-${what}`}
+    return html`<button type="button" class="moxi-button moxi-small" data-action=${`copy-${what}`}
       @click=${() => void this.#copy(what, text)}>${this.#copied === what ? COPIED : label}</button>`;
   }
 
   #link(module: string, route: string, text: string, action: string) {
-    return html`<a href=${`/m/${module}/${route}`} data-action=${action}
+    return html`<a class="moxi-button moxi-quiet" href=${`/m/${module}/${route}`} data-action=${action}
       @click=${(event: MouseEvent) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -307,34 +319,66 @@ export class TurnsPage extends LitElement {
     if (frame === null || frame.state === "gone") return nothing;
     const reading = readingLine(frame, this.#waited.waitedMs());
     const now = Date.now() / 1000;
-    const failed = frame.state === "failed";
     const home = this.#feed?.value?.home ?? null;
     const launches = launchesOf(this.#readsLauncher() ? this.#running : null, this.#feed?.value?.sessions ?? []);
-    return html`<div data-state=${frame.state}>
-      ${reading !== null ? html`<p class="waiting" data-line="reading" role="status">${reading}</p>` : nothing}
+    return html`<div class="moxi-page" data-state=${frame.state}>
+      ${this.#header(frame)}
+      ${reading !== null ? html`<p class="reading" data-line="reading" role="status">${reading}</p>` : nothing}
       ${frame.alert !== null ? this.#alert(frame.alert) : nothing}
-      ${frame.groups.length > 0 ? html`<div class=${failed ? "grps stale" : "grps"} data-part="sessions">${
-        repeat(frame.groups, (group) => group.group, (group) => html`<section class="grp" data-group=${group.group}>
-          <div class="gk" data-line="label">${group.label}</div>
-          <div class="gl">${repeat(group.sessions, (session) => session.key,
-                                   (session) => this.#row(session, group.group, frame.open, !failed, now,
-                                                          home, launches.get(session.key) ?? null))}</div>
-        </section>`)}</div>` : nothing}
-      ${frame.empty !== null ? html`<div class="quietline" data-line="empty">${frame.empty}</div>
-        ${frame.reach !== null ? html`<div class="first" data-part="reach"><p>${this.#reach(frame.reach)}</p></div>`
-          : nothing}` : nothing}
-      ${frame.state === "loading" ? nothing : html`<div class="foot" data-part="foot">${frame.reach !== null
-        && frame.empty === null ? html`<span class="reach" data-line="reach">${this.#reach(frame.reach)}</span>` : nothing}${
-        this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, "settings")}</div>`}
+      ${frame.groups.length > 0 ? this.#table(frame, now, home, launches) : nothing}
+      ${frame.empty !== null ? html`<moxi-ui-empty icon="session" line=${frame.empty} data-line="empty"></moxi-ui-empty>` : nothing}
+      ${frame.reach !== null ? html`<p class="foot" data-part="foot"><span data-line="reach">${
+        this.#reach(frame.reach)}</span></p>` : nothing}
       ${frame.notes.map((line) => html`<p class="note" data-line="note" role="status">${line}</p>`)}
     </div>`;
   }
 
+  /** The title, the summary line of the groups' counts, and `Settings › turns`, which the
+   * loading state leaves out. */
+  #header(frame: Frame) {
+    const counts = summaryOf(frame.groups);
+    return html`<div class="moxi-header" data-part="header">
+      <div>
+        <h1 class="moxi-title">${TITLE}</h1>
+        ${counts.length > 0 ? html`<p class="moxi-summary" data-line="summary">${counts.map((count, i) =>
+          html`${i > 0 ? DOT : nothing}<b>${count.count}</b> ${count.words}`)}</p>` : nothing}
+      </div>
+      ${frame.state === "loading" ? nothing : html`<div class="moxi-header-acts">${
+        this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, "settings")}</div>`}
+    </div>`;
+  }
+
   #alert(alert: Alert) {
-    return html`<div class="alert" data-part="alert" role="status">
-      <p class="l1" data-line="lead">${alert.lead}</p>
-      <p class="l2" data-line="rest">${alert.rest}</p>
-      ${alert.lastRead !== null ? html`<p class="l3" data-line="last-read">${alert.lastRead}</p>` : nothing}
+    const cause = alert.lastRead === null ? alert.rest : `${alert.rest} ${alert.lastRead}`;
+    return html`<moxi-ui-notice kind="failure" data-part="alert" role="status" summary=${alert.lead}
+      cause=${cause}></moxi-ui-notice>`;
+  }
+
+  /** The one table: its column labels, then each group's heading row and rows. */
+  #table(frame: Frame, now: number, home: string | null, launches: Map<string, Launch>) {
+    const failed = frame.state === "failed";
+    return html`<section class="moxi-section" data-part="sessions">
+      <div class="moxi-box">
+        <div class=${failed ? "moxi-table sessions stale" : "moxi-table sessions"} role="table" aria-label=${TITLE}>
+          <div class="moxi-labels" role="row">${COLUMNS.map((column) =>
+            html`<div role="columnheader" class=${`c-${column.key}`}>${column.label}</div>`)}<div
+            role="columnheader"><span class="moxi-visually-hidden">Open</span></div></div>
+          ${repeat(frame.groups, (group) => group.group, (group) => this.#group(group, frame.open, !failed, now,
+                                                                                home, launches))}
+        </div>
+      </div>
+    </section>`;
+  }
+
+  #group(group: GroupView, openKey: string | null, acts: boolean, now: number, home: string | null,
+         launches: Map<string, Launch>) {
+    return html`<div class="grp" role="rowgroup" data-group=${group.group}>
+      <div class="moxi-group" role="row"><div role="cell"><moxi-ui-icon name=${GROUP_ICONS[group.group]}></moxi-ui-icon><span
+        data-line="group">${GROUP_NAMES[group.group]}</span><span class="moxi-chip moxi-count"
+        data-line="count">${group.sessions.length}</span></div></div>
+      ${repeat(group.sessions, (session) => session.key,
+               (session) => this.#row(session, group.group, openKey, acts, now, home,
+                                      launches.get(session.key) ?? null))}
     </div>`;
   }
 
@@ -347,20 +391,25 @@ export class TurnsPage extends LitElement {
   #row(session: Session, group: Group, openKey: string | null, acts: boolean, now: number, home: string | null,
        launch: Launch | null) {
     const open = acts && session.key === openKey;
-    const lines = rowLines(session, group, now, times, launch);
+    const cells = rowCells(session, group, now, times, launch);
     const toggle = (): void => this.#open(open ? null : session.key);
-    return html`<moxi-ui-row data-key=${session.key} ${attributes(rowAttributes(lines, open, acts))}
-        @moxi-row-toggle=${toggle}>
-      ${acts ? html`<button type="button" slot="acts-one" class="do" data-action="open"
-        aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? CLOSE : OPEN}</button>` : nothing}
-      ${open ? this.#opened(session, home, now) /* noqa: MX7 -- now passed on */ : nothing}
+    return html`<moxi-ui-row layout="table" data-key=${session.key}
+        ${attributes(rowAttributes(cells.name, cells.note, open, acts))} @moxi-row-toggle=${toggle}>
+      <div slot="cell" role="cell" class="c-session" data-col="session">${wholeTimes(cells.name)}</div>
+      <div slot="cell" role="cell" class="c-where" data-col="where" data-label="Where">${cells.where ?? nothing}</div>
+      <div slot="cell" role="cell" class="c-state" data-col="state"><span class="moxi-state"><moxi-ui-mark plain
+        state=${cells.state.mark}></moxi-ui-mark><span class=${cells.state.need ? "moxi-need" : ""}>${
+        wholeTimes(cells.state.words)}</span></span></div>
+      <div slot="cell" role="cell" class="c-news" data-col="news">${cells.news ?? nothing}</div>
+      <div slot="cell" role="cell" class="c-harness" data-col="harness" data-label="Harness">${cells.harness}</div>
+      ${open ? this.#opened(session, home, now, launch) /* noqa: MX7 -- now passed on */ : nothing}
     </moxi-ui-row>`;
   }
 
   /** The opened row's lines, each under its label and only when its fact is there, then
    * `Copy id` while the session has an id. */
-  #opened(session: Session, home: string | null, now: number) {
-    const opened = openedOf(session, home, now, times);
+  #opened(session: Session, home: string | null, now: number, launch: Launch | null) {
+    const opened = openedOf(session, home, now, times, launch);
     const line = (key: keyof typeof LABELS, body: unknown) => html`<div class="r" data-line=${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}>
       <span class="k">${LABELS[key]}</span><div class="f">${body}</div></div>`;
     return html`<div class="det" data-part="opened">
@@ -368,8 +417,9 @@ export class TurnsPage extends LitElement {
       ${opened.agents !== null ? line("agents", this.#agents(opened.agents)) : nothing}
       ${opened.promptBox !== null ? line("promptBox", opened.promptBox) : nothing}
       ${line("session", opened.session)}
+      ${opened.where !== null ? line("where", opened.where) : nothing}
       ${opened.details !== "" ? line("details", opened.details) : nothing}
-      ${opened.copyId !== null ? html`<div class="foot">${this.#copyButton("id", opened.copyId, COPY_ID)}</div>`
+      ${opened.copyId !== null ? html`<div class="acts">${this.#copyButton("id", opened.copyId, COPY_ID)}</div>`
         : nothing}
     </div>`;
   }
