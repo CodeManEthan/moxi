@@ -478,12 +478,6 @@ def short_verb(command: Sequence[str]) -> str | None:
     return SHORT_VERBS.get((str(command[1]), str(command[2])))
 
 
-def is_check(command: Sequence[str]) -> bool:
-    """Whether a command job's argv runs `moxi rounds check`, whose run the check line
-    admits."""
-    return short_verb(command) == "check"
-
-
 def need_mib(job, *, settings: Mapping[str, Any], gate_need: int) -> int | None:
     """The gate's room a queue launch of `job` needs: None for a short moxi command job
     (`short_verb`), else `memory.job_max_mib` when set, else `gate_need`
@@ -567,7 +561,6 @@ __all__ = [
     "command_scope",
     "described",
     "figures",
-    "is_check",
     "job_limit_ended",
     "keep_peak",
     "lives",

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Names nothing called are gone from the Python modules: `children.check_child_keys`,
+  `children.codex_hook_bounds` and the `hook_bounds` parameter of `children.check_child`
+  and `check_child_problems`, `queue_store.last_once` and `BASE_STATES`, and
+  `jobcap.is_check`. A child on Codex is refused as before.
 - `start_text_off` (`--start-text-off NAME`, once for each) names the start texts an agent
   goes without, each as turns' start list writes it. The module or program still does its
   work at the start; only its text stays out. It is empty by default, works in presets and

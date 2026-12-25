@@ -1,7 +1,7 @@
 """A launch's children fired at its prompts and ended: the child rows turns calls, the
 detached firing process against a stand-in turns, the one path that ends a child, the
-child mark in park, restore and crash discovery, and the check against Codex's hook
-limit."""
+child mark in park, restore and crash discovery, and the refusal of a Codex child
+whatever its hold."""
 
 from __future__ import annotations
 
@@ -1649,7 +1649,7 @@ def test_a_child_launch_is_marked_and_no_other(conn):
     assert fork.child_launch(None) is False
 
 
-# -- Codex's hook limit -------------------------------------------------------------------
+# -- a Codex child's hold -----------------------------------------------------------------
 
 
 def _check(harness, **over):
@@ -1657,22 +1657,16 @@ def _check(harness, **over):
               "delivery": "with-prompt",
               "target": ["slot"], "brief": "look", "report": {"to": "parent"}, **over}
     return children.check_child("sub", values, harness, available=lambda m: True,
-                                conditions=lambda n: True,
-                                hook_bounds=lambda: (10.0, 600.0))
+                                conditions=lambda n: True)
 
 
-def test_a_codex_child_is_refused_before_its_hold_limit_matters(monkeypatch):
+def test_a_codex_child_is_refused_whatever_its_hold(monkeypatch):
     monkeypatch.setattr(children, "_check_tools", lambda *a: None)
     with pytest.raises(children.ChildRefused) as caught:
         _check("codex", hold_cap_s=588)
     assert caught.value.code == "child-needs"
     assert "Codex" in caught.value.problem
     assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
-
-
-def test_the_hook_bounds_come_from_turns():
-    bounds = children.codex_hook_bounds()
-    assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
 
 
 # -- fresh children and the subagent route ------------------------------------------------
