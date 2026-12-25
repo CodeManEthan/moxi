@@ -727,6 +727,8 @@ class _State:
     count: int = 0
     #: When the current candidate was held (`time.time()`).
     held_at: float = 0.0
+    #: The invocation's end has been told or kept, its row written (`wait_settled`).
+    finished: bool = False
     #: The current candidate's verdict and how long its check took, once it landed.
     verdict: Verdict | None = None
     #: A held copy was written for this invocation: later writes only replace it, so
@@ -1203,6 +1205,26 @@ class Reporter:
             self._kept("child-gone", reason, None)
             return
         self._tell("report.ended", "child-gone", reason)
+        self._finish()
+
+    def wait_settled(self, timeout_s: float) -> bool:
+        """After `gone`: wait up to `timeout_s` for the settling of the invocation, this
+        call's or one another thread already runs, to have told its end or kept it for
+        the caller. True once it has, or when the duty has moved on."""
+        deadline = time.monotonic() + timeout_s
+        with self._state_cond:
+            held = self._s
+            while held is self._s and held.state != "open" and not held.finished:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._state_cond.wait(left)
+            return held is not self._s or held.finished
+
+    def _finish(self) -> None:
+        with self._s.lock:
+            self._s.finished = True
+            self._state_cond.notify_all()
 
     def has_candidate_open(self) -> bool:
         """Whether a candidate is held with the invocation still open: one a Stop has
@@ -1289,6 +1311,7 @@ class Reporter:
             log.info("report.%s session=%s invocation=%s reason=%s: the parent answered "
                      "%s; its row is the parent's", end, self._session(),
                      self.duty.invocation, reason, answer)
+            self._finish()
 
     def _kept(self, end: str, reason: str | None, text: str | None) -> None:
         """A caller's invocation ends here: its end, and an accepted report's text, are
@@ -1514,10 +1537,14 @@ class Reporter:
             tries, check_ms = self._s.stops, self._s.check_ms
         log.info("report.%s session=%s invocation=%s tries=%d reason=%s", outcome,
                  self._session(), self.duty.invocation, tries, reason)
-        record({"at": time.time(), "parent": self.duty.parent, "child": self.duty.child,
-                "target": self.duty.target, "session": self._session(),
-                "invocation": self.duty.invocation, "outcome": outcome, "tries": tries,
-                "reason": reason, "by": BY_CHILD, "check_ms": check_ms}, self._env)
+        try:
+            record({"at": time.time(), "parent": self.duty.parent, "child": self.duty.child,
+                    "target": self.duty.target, "session": self._session(),
+                    "invocation": self.duty.invocation, "outcome": outcome,
+                    "tries": tries, "reason": reason, "by": BY_CHILD,
+                    "check_ms": check_ms}, self._env)
+        finally:
+            self._finish()
 
 
 __all__ = [
