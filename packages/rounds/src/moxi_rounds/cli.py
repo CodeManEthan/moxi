@@ -651,7 +651,10 @@ def _declare_rule(verbs) -> None:
             "declared; a rejected one is a waiting item until its fix is marked done. "
             "N<n>=on or N<n>=off answers a switch: on approves turning it on at "
             "landing, off keeps it off. "
-            "The ruling is printed as it was recorded, to show the operator. With "
+            "In a round with a stage not yet commissioned, a plain ruling needs "
+            "--build-kind while the round has no kind. "
+            "The ruling is printed as it was recorded, to show the operator, ending "
+            "with the level the round's work goes in at. With "
             "--answered-by, a question is closed by an earlier ruling that answers it. "
             "A question's asker is told when it is ruled by someone else.")
     parser = verbs.add_parser("rule", help=said, description=said)
@@ -741,7 +744,9 @@ def _declare_rule(verbs) -> None:
                              "the operator's that ask for haste, beside a kind at the "
                              "plain level or lower, put a question whether the work "
                              "goes first. The newest such ruling that stands is the "
-                             "round's kind")
+                             "round's kind. A plain ruling needs it in a round with a "
+                             "stage not yet commissioned while the round has no kind; "
+                             "an answer to a question never needs it")
     _writes(parser)
 
 
@@ -754,7 +759,7 @@ def _rule(args, out) -> int:
                         until=args.until, chose=args.chose,
                         supersedes=args.supersedes, said=args.said,
                         answered_by=args.answered_by, tags=args.tags,
-                        build_kind=args.build_kind)
+                        build_kind=args.build_kind, asks_kind=True)
     for line in _recorded(ruled):
         print(line, file=out)
     _tell_asker(ruled, _actor(args), out)
@@ -815,8 +820,9 @@ def _recorded(ruled) -> list[str]:
     words kept with it, marked when whoever recorded it typed them, a line break in
     them indented under its label; the sentence
     of the question or decision it answers, and the option it chose; its tags, or
-    `tags: none` for a ruling of substance that carries none; and what else the
-    ruling changed."""
+    `tags: none` for a ruling of substance that carries none; what else the
+    ruling changed; and last, where the ruling has one, the line that says the level
+    the round's work goes in at (`Ruled.goes_in_at`)."""
     from . import answering, ruling, stages, tagging
 
     lines = [f"Recorded as {ruled.id}: "
@@ -847,7 +853,8 @@ def _recorded(ruled) -> list[str]:
         stage, _equals, waited = rules[len(stages.UNAFTER):].partition("=")
         lines.append(f"{stage} waits for {waited} no longer; anyone adds the wait "
                      f"again: moxi rounds mark {ruled.name} {stage} --after {waited}")
-    return lines + _kind_lines(ruled)
+    goes = [] if ruled.goes_in_at is None else [ruled.goes_in_at]
+    return lines + _kind_lines(ruled) + goes
 
 
 def _kind_lines(ruled) -> list[str]:
