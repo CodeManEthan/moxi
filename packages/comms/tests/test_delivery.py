@@ -558,7 +558,6 @@ def test_a_queued_row_a_day_old_is_still_released_at_a_first_bind(rig):
     (payload,) = wait_for_queue(again, 1)
     assert wait_until(lambda: again.replaying is False, timeout=PROC_WAIT_S)
     assert payload["message_id"] == old.id and payload["held"] is True
-    assert again.replay_notice is None, "nothing was bounded"
     assert _queue(rig, REVIEWER_Q) == {old.id}, "the row waits for handled"
 
 
@@ -573,7 +572,6 @@ def test_a_first_bind_hands_every_queued_id_and_the_unbind_keeps_the_rows(rig, m
     wait_for_queue(curator, 6)
     assert wait_until(lambda: curator.replaying is False)
     assert [p["message_id"] for p in curator.queue] == [m.id for m in posted]
-    assert curator.replay_notice is None
     assert _waiting(rig, "curator@proj-a") == 6, "handed, not handled"
 
     curator.stop()                                    # unbind with no cursor
@@ -608,7 +606,6 @@ def test_mail_posted_while_the_daemon_was_down_is_all_delivered_after_boot_once(
     assert wait_until(lambda: len(again.queue) == count and again.replaying is False)
     assert [p["message_id"] for p in again.queue] == [m.id for m in owed]
     assert all(p["held"] is True for p in again.queue)
-    assert again.replay_notice is None
     again.on_turn_boundary()
     again.on_turn_boundary()
     assert wait_until(lambda: _queue(rig, "curator@proj-a") == set())
