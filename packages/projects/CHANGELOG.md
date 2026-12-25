@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
+  where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
+  `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
+  folder and a project of kind `agent` at it together (no `git init`, no questions put),
+  leaving nothing when it fails, and `take_back(made)`, which undoes one, returning a
+  sentence for each thing that stays.
 - The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
   `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
   twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,

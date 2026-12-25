@@ -14,6 +14,12 @@
   is gone from the chat app and `moxi connector status` shows a failed `launcher` row. Such
   a connector may give its version as 0.1.2 too. The cure is to install connector 0.1.2 or
   later from its release.
+- New agent on Home's Agents row offers `Its own folder`, picked while projects' agents
+  folder is set and can be used: one press makes a folder with the agent's name in the
+  agents folder, a project of kind `agent` at it and the seat preset that starts there,
+  and leaves none of the three when one fails (`GET /api/agents-dir`,
+  `POST /api/new-agent`). While the agents folder can't be used the form says why, with
+  `Open Settings`. Needs the moxi-projects released with it (interface 4).
 
 ## 0.1.6 (2026-12-24)
 
