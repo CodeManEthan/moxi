@@ -136,7 +136,21 @@ machine, where sessions found one: its label, its place in `--project` and the p
 start list, and the export follow from that folder as a local session's do. A local
 session keeps the label it first got, since it ran there; a copy's folder can change, so
 while its folder exists its label is made from it at each read, and a stored one that
-differs is replaced (`table.relabel`, only then). A copy with no folder has no label. It
+differs is replaced (`table.relabel`, only then). A copy with no folder has no label.
+
+**A cloud copy's name.** The row of a session read from the cloud store takes its identity
+from the entry of sessions' list of cloud sessions with its store id: the identifier the
+chat whose `startup` gave the id last named (`cloud_names`, read through sessions'
+`CLOUD_INTERFACE` once in a run, and only when the run reads `claude`). So the copy is in
+that agent's start list (`table.agent_sessions`) and named in its project's. A copy that
+isn't read again (it hasn't changed) is named too: each walk first writes the names the
+list holds on the rows the table already has, and a rebuild, which reads every copy,
+names each as it reads it. Either way a name is
+written only where it differs from the row's (`table.write_identity` moves the row's
+`written`), an entry without a name writes and clears nothing, and an entry with no row
+makes none. A local session's identity comes from its start listener alone. Where the
+sessions installed doesn't offer `CLOUD_INTERFACE`, or its list can't be read (one warning
+in the log), there are no names and the walk goes on. It
 asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
@@ -170,6 +184,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 import time
@@ -286,6 +301,11 @@ class Role:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
+#: The sessions interface whose `cloud_sessions()` gives the list of cloud sessions, each
+#: entry with its `store_id` and, once a `startup` named it, its `identity`.
+CLOUD_INTERFACE = 18
+#: The harness of the copies in sessions' cloud store.
+CLOUD_HARNESS = "claude"
 #: The `held_in` kinds whose sessions get no project label: a Cowork session.
 UNLABELLED = (roots.COWORK,)
 #: The harnesses whose files are read whole (the module's "Files read whole"), each with
@@ -303,6 +323,34 @@ def _api():
         raise RuntimeError(f"memory reads sessions at interface {SESSIONS_INTERFACE}: "
                            f"{found.reason or found.state}")
     return found.api
+
+
+_log = logging.getLogger("moxi.memory")
+
+
+def cloud_names() -> dict[str, str]:
+    """Each cloud copy's identity by its store id, from sessions' list of cloud sessions;
+    an entry without a name gives none. Empty where the sessions installed doesn't offer
+    `CLOUD_INTERFACE`, and where the list can't be read, which logs one warning."""
+    from moxi import modules
+
+    found = modules.load("sessions", interface=CLOUD_INTERFACE)
+    if found.api is None:
+        return {}
+    try:
+        listed = list(found.api.cloud_sessions())
+    except Exception as exc:  # noqa: BLE001 - a list that can't be read names no copy
+        _log.warning("memory: the list of cloud sessions can't be read, so no cloud copy "
+                     "is named in this run: %s", exc)
+        return {}
+    names = {}
+    for entry in listed:
+        if not isinstance(entry, Mapping):
+            continue
+        sid, name = _text(entry.get("store_id")), entry.get("identity")
+        if sid is not None and isinstance(name, str) and name.strip():
+            names[sid] = name
+    return names
 
 
 def reader_is_right(harness: str) -> bool:
@@ -456,6 +504,8 @@ class Ingest:
         self.report = Report(mode)
         self._forks: frozenset[tuple[str, str]] | None = None
         self._headless: frozenset[tuple[str, str]] | None = None
+        #: The cloud copies' names by store id (`cloud_names`), read at the first need.
+        self._cloud_names: dict[str, str] | None = None
         #: When the recall log was last read for `_forks`, or None before the first read.
         self._forks_at: float | None = None
 
@@ -537,7 +587,29 @@ class Ingest:
                          label=label, kind=kind, settled=settled, cwd=_text(cwd),
                          main_cwd=labels.main_tree_cwd(_text(cwd)),
                          is_cloud=held_in == roots.CLOUD)
+        if held_in == roots.CLOUD and harness == CLOUD_HARNESS:
+            name = self.cloud_names().get(main)
+            if name is not None:
+                self._name(main, name)
         self.report.sessions += 1
+
+    def cloud_names(self) -> dict[str, str]:
+        """The cloud copies' names by store id, read once in this run, and only when it
+        reads `claude`."""
+        if self._cloud_names is None:
+            self._cloud_names = cloud_names() if CLOUD_HARNESS in self.harnesses else {}
+        return self._cloud_names
+
+    def name_cloud_rows(self) -> None:
+        """Write the names sessions' list holds on the cloud copies' rows the table has,
+        each only where it differs."""
+        for sid, name in self.cloud_names().items():
+            self._name(sid, name)
+
+    def _name(self, sid: str, name: str) -> None:
+        row = table.row(self.sc, CLOUD_HARNESS, sid)
+        if row is not None and row.is_cloud and row.identity != name:
+            table.write_identity(self.sc, CLOUD_HARNESS, sid, name)
 
     # -- errors, and finding a session ------------------------------------------------
 
@@ -967,8 +1039,13 @@ class Ingest:
         read again from its start each source waiting on a folder this run listed (not
         in a rebuild, which reads every source), then test the folders again and record
         each one's answer (`moxi_memory.roots`) and, outside a rebuild, which sources
-        wait on a folder now (`state.Waiting`).
+        wait on a folder now (`state.Waiting`). Before it lists, a walk names the cloud
+        copies' rows the table has (`name_cloud_rows`); a rebuild reads every copy, so
+        each copy's row is named as it is read, and the row of a copy that is gone is
+        not written to keep it.
         """
+        if not self.rebuilding:
+            self.name_cloud_rows()
         for harness in self.harnesses:
             self._walk_harness(harness, full=full or self.fresh)
         if not self.rebuilding:
