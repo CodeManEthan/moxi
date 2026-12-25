@@ -125,6 +125,18 @@ test("Copy id copies the session id, and is absent while there is none", () => {
 });
 
 test("the opened row's labels and its copy act", () => {
-  assert.deepEqual(Object.values(LABELS), ["Now", "Agents", "Prompt box", "Session", "Details"]);
+  assert.deepEqual(Object.values(LABELS), ["Now", "Agents", "Prompt box", "Session", "Where", "Details"]);
   assert.equal(COPY_ID, "Copy id");
+});
+
+test("the opened row says where a paired launch runs, and keeps a busy agent's description", () => {
+  const busy = session({ agents: { entries: [{ id: "a1", kind: "subagent", state: "running", final: false,
+                                               description: "Check the plan", parent_id: null }], complete: true } });
+  const launch = { name: "kestrel-builder", where: "slot 2 · kestrel-web" };
+  const opened = openedOf(busy, "/home/u", NOW, UTC, launch);
+  assert.equal(opened.where, "slot 2 · kestrel-web");
+  assert.deepEqual(opened.agents.entries.map((entry) => [entry.text, entry.busy]),
+                   [["Check the plan · subagent", true]]);
+  assert.equal(openedOf(busy, "/home/u", NOW, UTC).where, null);
+  assert.equal(openedOf(busy, "/home/u", NOW, UTC, { name: "x", where: null }).where, null);
 });

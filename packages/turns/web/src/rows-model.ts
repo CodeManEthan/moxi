@@ -1,6 +1,7 @@
 // What each session's row says on turns' panel, worked out with no DOM so the Node tests
 // can read it: the group it goes in, the order inside a group, its name, its since-time,
-// its problems and its news, and where each goes on the row's lines. Every word here is
+// its problems and its news, each row's cells in the panel's table and its problem line,
+// and the counts of the summary line under the page's title. Every word here is
 // true in each case the wire value it reads can mean. Every string goes into the page as
 // text, never as markup. A time is worded by ui's shared formatter in the shown zone and
 // clock, against `now`: the time alone today, else `yesterday`, `tomorrow`, a weekday
@@ -27,7 +28,7 @@ export function isWatchAlone(session: Session): boolean {
   return session.read_error !== null && session.unread_since === null;
 }
 
-/** A row's dim line while only its watch is down: what shows comes from the page server's
+/** A row's news while only its watch is down: what shows comes from the page server's
  * timer, which reads every session again within 30 s. */
 export const READ_ON_TIMER = "read every 30 s";
 
@@ -130,18 +131,35 @@ export function ordered(sessions: readonly Session[]): Session[] {
     || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** One drawn group: its kind, its dim label and its rows in order. */
+/** One drawn group: its kind, its count's words and its rows in order. */
 export interface GroupView {
   group: Group;
   label: string;
   sessions: Session[];
 }
 
+/** What a group's count says after its number: `problem` or `problems`, else the group's
+ * own word (`waiting`, `idle`, `working`). */
+export function groupWord(group: Group, n: number): string {
+  if (group === "problem") return n === 1 ? "problem" : "problems";
+  return group;
+}
+
 /** The label of a group of `n` rows: `1 problem`, `2 problems`, `3 idle`, `1 working`. */
 export function groupLabel(group: Group, n: number): string {
-  if (group === "problem") return n === 1 ? "1 problem" : `${n} problems`;
-  return `${n} ${group}`;
+  return `${n} ${groupWord(group, n)}`;
 }
+
+/** Each group's name on its heading row, before its count. */
+export const GROUP_NAMES: Readonly<Record<Group, string>> = {
+  problem: "Problems", waiting: "Waiting", idle: "Idle", working: "Working",
+};
+
+/** Each group's icon on its heading row: the problem glyph for problems, the session glyph
+ * for the rest. */
+export const GROUP_ICONS: Readonly<Record<Group, string>> = {
+  problem: "problem", waiting: "session", idle: "session", working: "session",
+};
 
 /** The groups that have a row, in the panel's order; a session that waits is left out. */
 export function groupsOf(sessions: readonly Session[]): GroupView[] {
@@ -153,7 +171,23 @@ export function groupsOf(sessions: readonly Session[]): GroupView[] {
   return views;
 }
 
-// --- the name and the fact ------------------------------------------------------------------
+/** One count of the summary line under the page's title: its number, set in the text
+ * colour, and the words after it. */
+export interface Count {
+  count: number;
+  words: string;
+}
+
+/** The phrases of the summary line are joined with this. */
+export const DOT = " · ";
+
+/** The summary line: each drawn group's count in the groups' order, which reads `1 problem
+ * · 2 waiting · 3 idle · 1 working`; empty with no group. */
+export function summaryOf(groups: readonly GroupView[]): Count[] {
+  return groups.map((view) => ({ count: view.sessions.length, words: groupWord(view.group, view.sessions.length) }));
+}
+
+// --- the name -------------------------------------------------------------------------------
 
 /** The last segment of a folder: `kestrel-web` of `/work/kestrel-web/`. */
 export function lastSegment(cwd: string): string {
@@ -172,80 +206,6 @@ export function folderName(session: Session, now: number, times: Times): string 
   return session.started === null ? segment : `${segment} · started ${times.near(session.started, { now, sayToday: true, words: true })}`;
 }
 
-/** Line one's fact. On a problem row its state: `idle since 17:35`, `working since 18:52`,
- * `idle` without a since-time, nothing without facts. On another row `since 18:52`, or
- * nothing, since the group label says the state. */
-export function factOf(session: Session, group: Group, now: number, times: Times): string | null {
-  const since = sinceOf(session);
-  const when = since === null ? null : `since ${times.near(since, { now, words: true })}`;
-  if (group !== "problem") return when;
-  const state = stateOf(session);
-  if (state === null) return null;
-  return when === null ? state : `${state} ${when}`;
-}
-
-// --- the news -------------------------------------------------------------------------------
-
-/** turns' own busy rule: no final notice yet, and a state that is still going. */
-export function isBusy(agent: Agent): boolean {
-  return agent.final !== true && ["pending", "running", "waiting"].includes(agent.state);
-}
-
-/** One dim phrase of news, with the description of its one entry when it has one. */
-export interface News {
-  text: string;
-  description: string | null;
-}
-
-/** The news, and the `Prompt box` line, for a draft in the box. */
-export const DRAFT_NOT_SENT = "draft not sent";
-
-const KINDS: readonly { kind: string; one: string; many: string }[] = [
-  { kind: "subagent", one: "subagent busy", many: "subagents busy" },
-  { kind: "teammate", one: "teammate busy", many: "teammates busy" },
-  { kind: "shell", one: "shell running", many: "shells running" },
-];
-
-/** The session's news, each only when true, in the panel's order: busy subagents,
- * teammates, running shells, the busy count when there is no list, and `draft not sent`
- * when turns reads its box and read a draft in it. A box that was not read (`draft` null)
- * is no news here; the opened row says it. */
-export function newsOf(session: Session): News[] {
-  const news: News[] = [];
-  const facts = session.facts;
-  if (session.agents !== null) {
-    for (const { kind, one, many } of KINDS) {
-      const busy = session.agents.entries.filter((agent) => agent.kind === kind && isBusy(agent));
-      if (busy.length === 1) news.push({ text: `1 ${one}`, description: busy[0].description || null });
-      else if (busy.length > 1) news.push({ text: `${busy.length} ${many}`, description: null });
-    }
-  } else if (facts !== null && facts.agents !== null && facts.agents > 0) {
-    news.push({ text: `${facts.agents} agents busy`, description: null });
-  }
-  if (session.has_box && facts?.draft === true) news.push({ text: DRAFT_NOT_SENT, description: null });
-  return news;
-}
-
-/** A phrase with its description after it: `1 subagent busy · Check the plan`. */
-export function newsText(news: News): string {
-  return news.description === null ? news.text : `${news.text} · ${news.description}`;
-}
-
-// --- the row's lines ------------------------------------------------------------------------
-
-/** The text attributes of a session's `<moxi-ui-row>`; null leaves one unset. */
-export interface RowLines {
-  name: string;
-  where: string | null;
-  fact: string | null;
-  lead: string | null;
-  leadHeavy: boolean;
-  rest: string | null;
-  restStrong: boolean;
-  tail: string | null;
-  note: string | null;
-}
-
 /** A launch's name and where, when launcher's entry pairs with the row. */
 export interface Launch {
   name: string;
@@ -258,39 +218,128 @@ export function nameOf(session: Session, now: number, times: Times, launch: Laun
   return session.typed_name || launch?.name || folderName(session, now, times);
 }
 
-/**
- * The row's lines. A problem row: line two is the first problem's lead (heavy) and its
- * reason in the text colour; line three is a second problem's lead and reason, then the
- * news. Another row: line two leads with the first news phrase, its description as the
- * rest, the other phrases as the tail; a row with no news is one line. While only the
- * session's watch is down, line three ends with `read every 30 s`.
- */
-export function rowLines(session: Session, group: Group, now: number, times: Times,
-                         launch: Launch | null = null): RowLines {
-  const lines: RowLines = {
+// --- the state ------------------------------------------------------------------------------
+
+/** The State cell: the state of its plain mark, the words after it, and whether those
+ * words are set at 600, as a row's that waits on the person are. */
+export interface StateCell {
+  mark: "running" | "idle" | "yours" | "failed";
+  words: string;
+  need: boolean;
+}
+
+/** The State cell's words on a problem row whose state can't be read. */
+export const STATE_NOT_KNOWN = "not known";
+
+const MARKS: Readonly<Record<Group, StateCell["mark"]>> = {
+  problem: "failed", waiting: "yours", idle: "idle", working: "running",
+};
+
+/** `since 18:52`, the since-time worded, or null without one. */
+export function sinceWords(session: Session, now: number, times: Times): string | null {
+  const since = sinceOf(session);
+  return since === null ? null : `since ${times.near(since, { now, words: true })}`;
+}
+
+/** The State cell. Working, idle or waiting: its mark (running, idle, the `yours`
+ * diamond) and `working since 18:52`, `idle since 17:35` or `waiting since 18:52`, the
+ * word alone without a since-time; a waiting row's words at 600. A problem row: the failed
+ * mark and the state it has (`idle since 17:35`, `working`), or `not known` without
+ * facts. */
+export function stateCell(session: Session, group: Group, now: number, times: Times): StateCell {
+  const when = sinceWords(session, now, times);
+  const worded = (word: string): string => (when === null ? word : `${word} ${when}`);
+  if (group === "problem") {
+    const state = stateOf(session);
+    return { mark: MARKS.problem, words: state === null ? STATE_NOT_KNOWN : worded(state), need: false };
+  }
+  return { mark: MARKS[group], words: worded(group), need: group === "waiting" };
+}
+
+// --- the news -------------------------------------------------------------------------------
+
+/** turns' own busy rule: no final notice yet, and a state that is still going. */
+export function isBusy(agent: Agent): boolean {
+  return agent.final !== true && ["pending", "running", "waiting"].includes(agent.state);
+}
+
+/** The news, and the `Prompt box` line, for a draft in the box. */
+export const DRAFT_NOT_SENT = "draft not sent";
+
+const KINDS: readonly { kind: string; one: string; many: string }[] = [
+  { kind: "subagent", one: "subagent busy", many: "subagents busy" },
+  { kind: "teammate", one: "teammate busy", many: "teammates busy" },
+  { kind: "shell", one: "shell running", many: "shells running" },
+];
+
+/** The session's news, each phrase only when true, in the panel's order: busy subagents,
+ * teammates, running shells, the busy count when there is no list, and `draft not sent`
+ * when turns reads its box and read a draft in it. A box that was not read (`draft` null)
+ * is no news here; the opened row says it. No phrase carries an agent's description,
+ * which is the agent's own free text: the opened row's `Agents` line has it. */
+export function newsOf(session: Session): string[] {
+  const news: string[] = [];
+  const facts = session.facts;
+  if (session.agents !== null) {
+    for (const { kind, one, many } of KINDS) {
+      const busy = session.agents.entries.filter((agent) => agent.kind === kind && isBusy(agent)).length;
+      if (busy === 1) news.push(`1 ${one}`);
+      else if (busy > 1) news.push(`${busy} ${many}`);
+    }
+  } else if (facts !== null && facts.agents !== null && facts.agents > 0) {
+    news.push(`${facts.agents} agents busy`);
+  }
+  if (session.has_box && facts?.draft === true) news.push(DRAFT_NOT_SENT);
+  return news;
+}
+
+/** The News cell: the news, then `read every 30 s` while only the session's watch is
+ * down, joined with ` · `; null with none. */
+export function newsCell(session: Session): string | null {
+  const phrases = [...newsOf(session), ...(isWatchAlone(session) ? [READ_ON_TIMER] : [])];
+  return phrases.length > 0 ? phrases.join(DOT) : null;
+}
+
+// --- the row's cells ------------------------------------------------------------------------
+
+/** The table's columns, in order: each one's key and label. Where the box is narrow the
+ * page drops Harness first, then Where; the opened row says both. */
+export const COLUMNS: readonly { key: "session" | "where" | "state" | "news" | "harness"; label: string }[] = [
+  { key: "session", label: "Session" },
+  { key: "where", label: "Where" },
+  { key: "state", label: "State" },
+  { key: "news", label: "News" },
+  { key: "harness", label: "Harness" },
+];
+
+/** The row's problem line: each problem's lead and its reason, joined with ` · `; null for
+ * a row with none. */
+export function problemLine(session: Session): string | null {
+  const problems = problemsOf(session);
+  return problems.length > 0 ? problems.map((problem) => `${problem.lead}${DOT}${problem.reason}`).join(DOT) : null;
+}
+
+/** What a session's row of the table shows: its name, the launch's where, its state, its
+ * news and its harness, each a cell, and its problem line. Null leaves a cell empty or the
+ * problem line out. */
+export interface RowCells {
+  name: string;
+  where: string | null;
+  state: StateCell;
+  news: string | null;
+  harness: string;
+  note: string | null;
+}
+
+/** The row's cells and problem line. */
+export function rowCells(session: Session, group: Group, now: number, times: Times,
+                         launch: Launch | null = null): RowCells {
+  return {
     name: nameOf(session, now, times, launch),
     where: launch?.where || null,
-    fact: factOf(session, group, now, times),
-    lead: null, leadHeavy: false, rest: null, restStrong: false, tail: null, note: null,
+    state: stateCell(session, group, now, times),
+    news: newsCell(session),
+    harness: harnessName(session.harness),
+    note: problemLine(session),
   };
-  const news = newsOf(session);
-  const timer = isWatchAlone(session) ? [READ_ON_TIMER] : [];
-  if (group === "problem") {
-    const [first, ...others] = problemsOf(session);
-    if (first !== undefined) {
-      Object.assign(lines, { lead: first.lead, leadHeavy: true, rest: first.reason, restStrong: true });
-    }
-    const note = [...others.map((problem) => `${problem.lead} · ${problem.reason}`), ...news.map(newsText),
-                  ...timer];
-    lines.note = note.length > 0 ? note.join(" · ") : null;
-    return lines;
-  }
-  const [first, ...others] = news;
-  if (first !== undefined) {
-    lines.lead = first.text;
-    lines.rest = first.description;
-    lines.tail = others.length > 0 ? others.map(newsText).join(" · ") : null;
-  }
-  lines.note = timer[0] ?? null;
-  return lines;
 }

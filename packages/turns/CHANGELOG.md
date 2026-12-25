@@ -9,6 +9,15 @@
   `off` and lists them under `skipped`. This is interface 15; without the stamp nothing
   changes.
 
+- The Live sessions panel is drawn in ui's kit: a header with the title, a summary line of
+  the groups' counts and `Settings › turns`, then one table with the columns Session,
+  Where, State, News and Harness, each group a heading row with its count. A row's
+  chevron opens it in place, in place of `Open` and `Close`; a narrow table drops Harness,
+  then Where, and at 720 px and under a row is a stacked card. A row's state carries a
+  mark, and a problem row's problems stand on a line under it. A busy agent's own
+  description is no longer on the row, only in the opened row's `Agents` line, and the
+  opened row adds `Where` for a launch. A failed read or scan is a failure notice, and no
+  session is ui's empty state. What the panel reads is unchanged.
 ## 0.2.13 (2026-12-24)
 
 - On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`
