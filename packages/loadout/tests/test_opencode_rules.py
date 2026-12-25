@@ -699,6 +699,15 @@ def test_an_ask_stands_after_the_persons_wildcard_deny_they_lift_again(lo, decis
     assert decides("rm x") == decision and decides("ls") == "ask" and not named(out)
 
 
+def test_a_deny_under_the_persons_own_star_is_no_limit_for_a_wildcard(lo):
+    mine = {"*push*": "deny", "*": "ask", "curl *": "allow"}
+    have({"bash": mine})
+    items(lo, a=native('"?ash" = "ask"'))
+    ok(install.install())
+    assert list(permission()) == ["bash", "?ash"] and bash() == list(mine.items())
+    assert decides("curl") == decides("git push") == "ask"
+
+
 def before_the_wildcard(lo) -> dict[str, str]:
     """The file as an earlier loadout left it: `bash` moved up by its allow."""
     tables = {"a": rule("deny", "rm"), "b": rule("allow", "ls")}

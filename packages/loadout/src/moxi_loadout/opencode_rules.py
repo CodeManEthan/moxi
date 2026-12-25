@@ -125,6 +125,12 @@ def undoes(later: Rule, earlier: Rule) -> bool:
             and overlap(later.pattern, earlier.pattern))
 
 
+def _deciding(one: list[Rule]) -> list[Rule]:
+    """The rules of `one` entry that can decide: its `"*"` decides over all before it."""
+    stars = [i for i, r in enumerate(one) if r.pattern == "*"]
+    return one[stars[-1]:] if stars else one
+
+
 def _lifts(rule: Rule, before: list[Rule], own: set) -> Rule | None:
     """The limit `rule` lifts when it stands after `before`: the nearest one. One that a
     later rule of the person's for the whole tool decides over already is no limit."""
@@ -148,7 +154,7 @@ def _ordered(node: dict, own: set, *, shell: bool, after=frozenset()) -> list:
     if "*" in own:
         order.insert(0, "*")
     start = order.index("*") + 1 if "*" in order else 0
-    limits = [read(k) for k in order]
+    limits = [_deciding(read(k)) for k in order]
     if not shell and BASH[-1] in own:   # the latest place where it lifts nothing
         mine = read(BASH[-1])
         spot = next(i for i in range(len(order), start - 1, -1) if i == start or not any(
