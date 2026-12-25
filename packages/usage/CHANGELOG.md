@@ -6,6 +6,17 @@
   that names a usage command no longer fails, where turns is installed but the part of it
   that answers which commands a session is refused can't be loaded: nothing is refused
   then, as where turns lacks it.
+- usage counts GitHub Copilot CLI's sessions. `copilot` joins usage's harness list, last,
+  so the index gains a `copilot` lane after `pi` and every archive lane ranks one on
+  (from 8); the reports, `context`, the marks and the page take `copilot`. A session's one
+  file is read once for all its agents, so a helper's tokens are in the session's sums
+  once, however the file is read, and the `session`, `terms` and `requests` reports show
+  them as the helper's (kind `subagent`, in `subagent_cost`). The session's context fill,
+  cold resume, restart point, turns and compactions are its main agent's alone; a helper's
+  compaction shows on no agent. A Copilot usage line with no `usageId` is a place in one
+  file, a helper's (`<agent>:line:<n>`) too. Every other harness's rows and keys read as
+  before. The allowlist reads a Copilot call by its own fields (`Bash` by `command`, the
+  file tools by `path`), but the worker ceiling still names no Copilot call.
 
 ## 0.2.3 (2026-12-24)
 
