@@ -111,11 +111,15 @@ test("a month is named over the column where it changes, and the open column is 
   for (let k = 1; k < heads.length; k++) assert.ok(heads[k] === null || heads[k - 1] === null, `columns ${k - 1} and ${k}`);
 });
 
-test("a month's name that would touch the one before it is left out", () => {
+test("a month's name that would touch the one before it is left out, but the first column's gives way", () => {
   // The first column is the last week of Sep, the next opens Oct: Oct would print into Sep.
+  // The first column's month gives way, so the whole month after it keeps its name.
   assert.deepEqual(spacedHeads(["Sep", "Oct", null, null, null, "Nov", null]),
-                   ["Sep", null, null, null, null, "Nov", null]);
+                   [null, "Oct", null, null, null, "Nov", null]);
   assert.deepEqual(spacedHeads(["Sep", null, "Oct"]), ["Sep", null, "Oct"]);
+  // Any later name that would touch the one before it is the one left out.
+  assert.deepEqual(spacedHeads(["Aug", null, null, "Sep", "Oct", null]), ["Aug", null, null, "Sep", null, null]);
+  assert.deepEqual(spacedHeads([null, "Oct", "Nov", null]), [null, "Oct", null, null]);
   assert.equal(HEAD_COLUMNS, 2);
   const later = Date.parse("2026-10-01T23:00:00Z") / 1000;
   const shifted = periods({ periods: periods().periods.map((one, k) => ({

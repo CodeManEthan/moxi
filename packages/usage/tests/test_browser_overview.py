@@ -3,12 +3,12 @@ real page server: the page's title and summary over the band; its order (the lim
 warning, the cost figure, what needs a look, what the rest of the window buys, then the
 history) with no tokens headline; the leading window's tile and each other window's, a
 fill time on each exactly when its row has one and no state's tone on any; the cost
-figure; the unpriced model under `Needs a look`; the working of what the rest buys; the
+figure; the unpriced model under `Needs a look`, one notice with `Price it` under it; the working of what the rest buys; the
 daily chart's switches; Token kinds' line, its count at the line's end however long its
 figures; the calendar of the last windows, drawn as the Windows tab draws it, its month
 names clear of each other; the pace chart's end labels clear of its lines; the window's
 dearest sessions, each opening its own tab; and the render test of Overview and the
-Windows tab.
+Windows tab, and the same clipped-text check with their charts shown as tables.
 
 The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
 so the tests hold under pytest-xdist in any order.
@@ -256,13 +256,24 @@ def test_the_cost_figure_gives_this_windows_cost_its_trend_and_spark(page):
     expect(cost.locator("moxi-ui-spark")).to_be_visible()
 
 
-def test_needs_a_look_names_the_model_with_no_price(page):
+def test_needs_a_look_tells_the_model_with_no_price_as_one_notice_with_price_it_under_it(page):
     panel = overview(page)
     looks = view_of(panel).locator("[data-group=looks]")
     expect(looks.locator(".gk")).to_have_text("Needs a look")
-    look = looks.locator('[data-look="unpriced:acme-large-1"]')
-    expect(look.locator("b")).to_have_text("acme-large-1")
-    expect(look).to_have_text(re.compile(r"^acme-large-1 has no price: [\d.]+k tokens in the last 30 days count as \$0"))
+    notice = looks.locator("moxi-ui-notice[data-notice=unpriced]")
+    expect(notice).to_have_count(1)
+    expect(notice).to_have_attribute("kind", "waiting")
+    expect(notice).to_have_attribute("summary", "acme-large-1 has no price")
+    expect(notice).to_have_attribute(
+        "cause", re.compile(r'^[\d.]+k tokens in the last 30 days count as \$0, so 30-day totals read "at least"\.$'))
+    # No running session is past its mark, so there is no box of rows, and the model is no row.
+    expect(looks.locator(".gl")).to_have_count(0)
+    expect(looks.locator("[data-look]")).to_have_count(0)
+    # Price it stands directly under the notice, not folded into it.
+    price = looks.locator('[data-unpriced="acme-large-1"]')
+    expect(price.get_by_role("button", name="Price it")).to_be_visible()
+    assert notice.evaluate("el => el.nextElementSibling.dataset.unpriced") == "acme-large-1"
+    assert notice.bounding_box()["y"] + notice.bounding_box()["height"] <= price.bounding_box()["y"]
 
 
 def test_what_the_rest_buys_opens_its_working_and_closes_it(page):
@@ -460,6 +471,33 @@ def test_overview_and_windows_cut_off_no_text_at_any_width(shell, ui_contexts, u
         ui_render(page, module="usage", route=route)
         return
     read = read_clipped(page, module="usage", route=route)
+    assert len(read) == 16
+    cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]
+           if not any(box in found for box in SCROLL_BOXES)]
+    assert cut == []
+
+
+@pytest.mark.timeout(600, method="thread")
+@pytest.mark.parametrize("route", ["", "windows"])
+def test_overview_and_windows_tables_cut_off_no_text_at_any_width(shell, ui_contexts, route):
+    """Overview and the Windows tab with every chart shown as its table, in the kit's table
+    look: the clipped-text check at each width with the band of pages shown and hidden finds
+    nothing cut but what lies past the shown edge of a box that scrolls by design."""
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_tab(page, route)
+    view = view_of(panel)
+    expect(view).to_have_attribute("data-tab", route or "overview")
+    expect(view.locator("svg.cal").first).to_be_visible()
+    toggles = view.locator("[data-part=table-toggle]", has_text="Table")
+    expect(toggles.first).to_be_visible()
+    while toggles.count() > 0:
+        press(toggles.first)
+    calendar = view.locator("button", has_text="Table")
+    while calendar.count() > 0:
+        press(calendar.first)
+    expect(view.locator("table.moxi-table").first).to_be_visible()
+    assert view.locator("table.moxi-table").count() >= 2
+    read = read_clipped(page)
     assert len(read) == 16
     cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]
            if not any(box in found for box in SCROLL_BOXES)]

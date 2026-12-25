@@ -160,7 +160,7 @@ import { CALENDAR_STYLES } from "./calendar.ts";
 import { calendarModel, calendarPath, dayClock } from "./calendar-model.ts";
 import {
   buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
-  PROJECT_MARKS, pastLook, pastSession, projectReport, resetMarks, unpricedLooks,
+  PROJECT_MARKS, pastLook, pastSession, projectReport, resetMarks, unpricedNotice,
 } from "./overview-model.ts";
 import type { Look, PastSession } from "./overview-model.ts";
 import { runningReads } from "./sessions-tab-model.ts";
@@ -1370,9 +1370,9 @@ export class UsagePage extends LitElement {
     for (const one of running) read(`${RUNNING_READ}${one.key}`, one.path, parseReport);
   }
 
-  /** What needs a look: the running sessions past their 2× mark first, as the row that
-   * asks for an act, then each model with no price. Cache's word on a session, cold and
-   * its resume cost, comes only with cache installed. */
+  /** What needs a look: the row for the running sessions past their 2× mark, as the row
+   * that asks for an act. Cache's word on a session, cold and its resume cost, comes only
+   * with cache installed. The models with no price are `unpricedNotice`'s. */
   #looks(today: string): Look[] {
     const launched = this.#running();
     const records = installed("cache") ? this.#records() : null;
@@ -1389,7 +1389,7 @@ export class UsagePage extends LitElement {
       if (session !== null) past.push(session);
     }
     const row = pastLook(past);
-    return [...(row === null ? [] : [row]), ...unpricedLooks(this.#unpriced?.value ?? null)];
+    return row === null ? [] : [row];
   }
 
   /** One of Overview's reads by its name: asked when its path changes, again when `fresh`,
@@ -1486,6 +1486,7 @@ export class UsagePage extends LitElement {
     };
     const folders = this.#folders();
     const looks = this.#looks(today);
+    const unpriced = unpricedNotice(this.#unpriced?.value ?? null);
     const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today, times);
     const dearest = dearestModel(this.#ov<Report<SessionRow>>("dearest"),
                                  (row) => sessionName(row, today, times, launchOf(this.#running(), row)).name);
@@ -1515,7 +1516,8 @@ export class UsagePage extends LitElement {
     const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
                               (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
     return html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">
-      ${looks.length === 0 ? nothing : looksView(looks, acts, actsHere() ? (model) => this.#priceIt(model) : null)}
+      ${looks.length === 0 && unpriced === null ? nothing
+        : looksView(looks, unpriced, acts, actsHere() ? (model) => this.#priceIt(model) : null)}
       ${buys === null ? nothing : buysView(buys, acts)}
       ${group !== null ? this.#chartGroup(group, { top, marks, key }) : measure === "cost" && split === "project"
         ? html`<section class="grp" data-group="chart"><div class="gk">${EACH_DAY}</div>
@@ -2314,10 +2316,10 @@ export class UsagePage extends LitElement {
   }
 
   #table(table: Table) {
-    return html`<div class="scroll"><table class="tbl" data-part="table">
-      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "n" : ""}>${column.label}</th>`)}</tr></thead>
+    return html`<div class="scroll"><table class="moxi-table" data-part="table">
+      <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "moxi-num" : ""}>${column.label}</th>`)}</tr></thead>
       <tbody>${table.rows.map((row) => html`<tr data-row=${row.key}>${row.cells.map((cell, i) =>
-        html`<td class=${table.columns[i]?.num ? "n" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
+        html`<td class=${table.columns[i]?.num ? "moxi-num" : ""}>${cell}${i === table.markAt ? this.#notWhole(row.why) : nothing}</td>`)}</tr>`)}</tbody>
     </table></div>`;
   }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Overview tells the models with no price as one notice under `Needs a look`, with `Price
+  it` under it (a line a model when there are several); Overview's and Windows' tables take
+  the kit's table look; and where the 13-window grid's first column's month name would
+  touch the next, the first gives way.
 - The page tells reads that failed for one cause once: one failure notice per cause, with the
   reads' names folded behind `Show the N reads`, over the dim lines, in place of a line for each read.
 - The page opens with a header over its tabs: the title `Usage` and one line saying which

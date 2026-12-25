@@ -169,10 +169,10 @@ function pickKey(event: KeyboardEvent, opened: string, acts: WindowsActs): void 
 }
 
 function table(model: Table) {
-  return html`<div class="scroll"><table class="tbl" data-part="table">
-    <thead><tr>${model.columns.map((column) => html`<th class=${column.num ? "n" : ""}>${column.label}</th>`)}</tr></thead>
+  return html`<div class="scroll"><table class="moxi-table" data-part="table">
+    <thead><tr>${model.columns.map((column) => html`<th class=${column.num ? "moxi-num" : ""}>${column.label}</th>`)}</tr></thead>
     <tbody>${model.rows.map((row) => html`<tr data-row=${row.key}>${row.cells.map((cell, i) =>
-      html`<td class=${model.columns[i]?.num ? "n" : ""}>${cell}</td>`)}</tr>`)}</tbody>
+      html`<td class=${model.columns[i]?.num ? "moxi-num" : ""}>${cell}</td>`)}</tr>`)}</tbody>
   </table></div>`;
 }
 

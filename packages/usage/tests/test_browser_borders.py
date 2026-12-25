@@ -5,7 +5,8 @@ Each surface with an edge is read from its computed style inside the page's shad
 the width, a solid style, and a colour equal to a probe in the same root painted with the
 listed theme token. Non-surfaces (lines inside one row, menu and popover choices, popover
 layout, charts and small marks) read no edge. Every table draws a line under its header row
-and under each body row but the last; Token kinds' rows are divided the same way; the
+and under each body row but the last, and Overview's and Windows' tables are drawn in the
+kit's table look; Token kinds' rows are divided the same way; the
 Prices tab's unpriced line is edged on three sides beside its warning bar; and every
 section divider, notice band, range menu, input, select, button, badge and status line
 keeps its edge. The sessions table's sticky header and the bill's sticky Model column are
@@ -99,23 +100,30 @@ READ_EDGES = """(el, tokens) => {
 #: whether the row is its section's last, and the border token probed in the table's root.
 READ_TABLE = """(table) => {
   const root = table.getRootNode();
-  const node = document.createElement("span");
-  node.style.color = "var(--moxi-border)";
-  root.append(node);
-  const border = getComputedStyle(node).color;
-  node.remove();
+  const paint = (token) => {
+    const node = document.createElement("span");
+    node.style.color = `var(${token})`;
+    root.append(node);
+    const colour = getComputedStyle(node).color;
+    node.remove();
+    return colour;
+  };
+  const tokens = Object.fromEntries(["--moxi-border", "--moxi-border-strong", "--moxi-text", "--moxi-text-dim"]
+    .map((token) => [token.slice(7), paint(token)]));
   const rowsOf = (section) => section === null ? [] : [...section.rows].filter((row) => row.cells.length > 0)
     .map((row) => ({
       last: row === row.parentElement.lastElementChild,
       cells: [...row.cells].map((cell) => {
         const cs = getComputedStyle(cell);
-        return { bottom: [cs.borderBottomWidth, cs.borderBottomStyle, cs.borderBottomColor],
+        return { bottom: [cs.borderBottomWidth, cs.borderBottomStyle, cs.borderBottomColor], color: cs.color,
+                 classes: [...cell.classList], align: cs.textAlign,
                  others: ["top", "left", "right"].filter((side) =>
                    cs.getPropertyValue(`border-${side}-style`) !== "none"
                    && cs.getPropertyValue(`border-${side}-width`) !== "0px") };
       }),
     }));
-  return { border, head: rowsOf(table.tHead), body: rowsOf(table.tBodies[0] ?? null) };
+  return { border: tokens["border"], tokens, classes: [...table.classList], head: rowsOf(table.tHead),
+           body: rowsOf(table.tBodies[0] ?? null) };
 }"""
 
 SET_THEME = """([theme, mode]) => {
@@ -199,15 +207,19 @@ def all_round(token: str, width: str = "1px") -> dict[str, tuple[str, str]]:
     return {side: (width, token) for side in SIDES}
 
 
-def assert_table(table, *, label: str, rows: int = 1, ends: bool = True) -> None:
-    """A line in `border` under every header cell and under each body row's cells but the
-    last row's, and no other edge on any cell. `rows` is the fewest body rows the table must
-    show; with `ends`, its last body row drawn must be its last, so the read covers it."""
+def assert_table(table, *, label: str, rows: int = 1, ends: bool = True) -> dict:
+    """A line under every header cell, in `border-strong` for a table in the kit's look
+    (`table.moxi-table`) and in `border` for one of the page's own, a line in `border` under
+    each body row's cells but the last row's, and no other edge on any cell. `rows` is the
+    fewest body rows the table must show; with `ends`, its last body row drawn must be its
+    last, so the read covers it. Returns the read."""
     read = table.evaluate(READ_TABLE)
     line = ["1px", "solid", read["border"]]
+    head_token = "border-strong" if "moxi-table" in read["classes"] else "border"
+    head_line = ["1px", "solid", read["tokens"][head_token]]
     assert read["head"], f"{label}: no header row"
     for cell in read["head"][-1]["cells"]:
-        assert cell["bottom"] == line, f"{label} header: {cell['bottom']}, want {line}"
+        assert cell["bottom"] == head_line, f"{label} header: {cell['bottom']}, want {head_line}"
     body = read["body"]
     assert len(body) >= rows, f"{label}: {len(body)} body rows, want at least {rows}"
     assert not ends or body[-1]["last"], f"{label}: the last body row is not drawn"
@@ -219,11 +231,32 @@ def assert_table(table, *, label: str, rows: int = 1, ends: bool = True) -> None
                     f"{label} last row {at}: want no line, got {cell['bottom']}"
             else:
                 assert cell["bottom"] == line, f"{label} row {at}: {cell['bottom']}, want {line}"
+    return read
+
+
+def assert_kit_table(table, *, label: str, rows: int = 1) -> None:
+    """`assert_table` on a table drawn in the kit's look: `moxi-table` in place of the
+    page's own `tbl`, numbers right-aligned by `moxi-num` in place of `n`, the header dim,
+    and the first column's words in the text colour and the others' dim."""
+    read = assert_table(table, label=label, rows=rows)
+    assert "moxi-table" in read["classes"] and "tbl" not in read["classes"], f"{label}: classes {read['classes']}"
+    tokens = read["tokens"]
+    for cell in read["head"][-1]["cells"]:
+        assert cell["color"] == tokens["text-dim"], f"{label} header: {cell['color']}"
+    for at, row in enumerate(read["body"]):
+        for k, cell in enumerate(row["cells"]):
+            assert "n" not in cell["classes"], f"{label} row {at} cell {k}: classes {cell['classes']}"
+            if "moxi-num" in cell["classes"]:
+                assert cell["align"] == "right", f"{label} row {at} cell {k}: aligned {cell['align']}"
+            want = tokens["text"] if k == 0 else tokens["text-dim"]
+            assert cell["color"] == want, f"{label} row {at} cell {k}: {cell['color']}, want {want}"
+    assert any("moxi-num" in cell["classes"] for cell in read["body"][0]["cells"]), f"{label}: no number cell"
 
 
 def assert_tables(view, *, label: str) -> int:
-    """`assert_table` on every table of the page's own in `view`; how many there were."""
-    tables = view.locator("table.tbl")
+    """`assert_table` on every table of the page's own in `view` and every one in the kit's
+    look; how many there were."""
+    tables = view.locator("table.tbl, table.moxi-table")
     count = tables.count()
     for at in range(count):
         assert_table(tables.nth(at), label=f"{label} table {at}")
@@ -331,9 +364,9 @@ def test_overview_tables_kinds_rows_and_groups(page):
         show(page, theme, mode, width)
         label = f"{name}@{width}"
         assert assert_tables(view, label=f"overview {label}") >= 2
-        assert_table(calendar.locator("table[data-part=calendar-table]"), label=f"calendar {label}", rows=3)
-        assert_table(view.locator("[data-group=chart] table[data-part=table]").first,
-                     label=f"daily table {label}", rows=3)
+        assert_kit_table(calendar.locator("table[data-part=calendar-table]"), label=f"calendar {label}", rows=3)
+        assert_kit_table(view.locator("[data-group=chart] table[data-part=table]").first,
+                         label=f"daily table {label}", rows=3)
         count = kinds.count()
         assert count >= 3, f"kinds {label}: {count} rows"
         assert_edges(kinds.nth(0), {}, label=f"kinds[0] {label}")
@@ -367,9 +400,9 @@ def test_windows_table(page):
     for theme, mode, name, width in views():
         show(page, theme, mode, width)
         label = f"windows {name}@{width}"
-        assert_table(table, label=f"{label} periods", rows=3)
-        assert_table(cal_table, label=f"{label} calendar", rows=3)
-        assert_table(heat_table, label=f"{label} heat", rows=3)
+        assert_kit_table(table, label=f"{label} periods", rows=3)
+        assert_kit_table(cal_table, label=f"{label} calendar", rows=3)
+        assert_kit_table(heat_table, label=f"{label} heat", rows=3)
 
 
 def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):

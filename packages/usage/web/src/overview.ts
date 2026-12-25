@@ -16,8 +16,9 @@
 //                               cost to that point
 //
 //   section[data-group=looks]   what needs a look: the running sessions past their 2×
-//                               mark (`Compare them` for two), a model with no price and
-//                               `Price it` where the page offers acts
+//                               mark (`Compare them` for two) in a box, then the models
+//                               with no price as one notice (moxi-ui-notice[data-notice=
+//                               unpriced]), `Price it` under it where the page offers acts
 //   section[data-group=buys]    what the rest of the window buys, `how this is worked out`
 //                               opening its working (ul[data-part=working])
 //   div[data-part=history-top]  over the daily chart: the dearest session since the
@@ -49,6 +50,7 @@ import {
 } from "./overview-model.ts";
 import type {
   Basis, Buys, CostFigure, CurveDraw, Dearest, Head, historySwitches, HistorySplit, Look, OtherLine, PaceWords,
+  UnpricedModel, UnpricedNotice,
 } from "./overview-model.ts";
 
 /** Overview's own state, held for the document's life as the filters are. */
@@ -133,6 +135,10 @@ export const OVERVIEW_STYLES = css`
   .ov-look + .ov-look { margin-top: 8px; }
   .ov-look b, .ov-buys b { font-weight: 600; }
   .ov-look .btn { margin-left: 10px; }
+  [data-group=looks] .gl + moxi-ui-notice { margin-top: 12px; }
+  .ov-unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 0; }
+  .ov-unpriced b { font-weight: 600; overflow-wrap: anywhere; }
+  .ov-unpriced .tk { color: var(--moxi-text-dim); }
   .ov-work { margin: 6px 0 0; padding-left: 18px; color: var(--moxi-text-dim); }
   .ov-note { margin: 6px 0 0; color: var(--moxi-text-faint); }
   .ov-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px;
@@ -272,20 +278,34 @@ export function costFigureView(cost: CostFigure, notWhole: (why: string | null) 
   </section>`;
 }
 
-/** What needs a look: each row's heavy start and the rest of its sentence, and `Compare
- * them` where a row pairs two sessions or `Price it` on an unpriced model. */
-export function looksView(looks: Look[], acts: OverviewActs, priceIt: ((model: string) => void) | null) {
+/** What needs a look: each row's heavy start and the rest of its sentence in one box, with
+ * `Compare them` where a row pairs two sessions, then the models with no price as one
+ * waiting notice. `Price it` stands under the notice, never folded into it: alone for one
+ * model, else on each model's line with its name and tokens. A model that can't be priced,
+ * or a page that offers no acts, draws no button. */
+export function looksView(looks: Look[], unpriced: UnpricedNotice | null, acts: OverviewActs,
+                          priceIt: ((model: string) => void) | null) {
   const row = (look: Look) => {
     const target = look.compare ? compareAddress({ a: look.compare[0], b: look.compare[1] }) : null;
     return html`<p class="ov-look" data-look=${look.key}><b>${look.lead}</b>${look.rest}${target === null ? nothing
       : html`<a class="ov-act" data-part="compare-them" href=${addressPath(target)}
-        @click=${(event: MouseEvent) => acts.follow(event, target)}>${COMPARE_THEM}</a>`}${
-      look.price == null || priceIt === null ? nothing : html`<button type="button" class="btn" data-act="price-it"
-        @click=${() => priceIt(look.price as string)}>${PRICE_IT}</button>`}</p>`;
+        @click=${(event: MouseEvent) => acts.follow(event, target)}>${COMPARE_THEM}</a>`}</p>`;
   };
+  const canPrice = (model: UnpricedModel) => model.price !== null && priceIt !== null;
+  const button = (model: UnpricedModel) => !canPrice(model) ? nothing
+    : html`<button type="button" class="btn" data-act="price-it" @click=${() => priceIt?.(model.price as string)}>${
+      PRICE_IT}</button>`;
+  const line = (model: UnpricedModel, named: boolean) => html`<p class="ov-unpriced" data-unpriced=${model.model}>${
+    named ? html`<b>${model.model}</b>${model.tokens === null ? nothing : html`<span class="tk">${model.tokens}</span>`}`
+      : nothing}${button(model)}</p>`;
+  const models = unpriced?.models ?? [];
+  const lines = models.length === 1 ? (canPrice(models[0]) ? line(models[0], false) : nothing)
+    : models.map((model) => line(model, true));
   return html`<section class="grp" data-group="looks">
     <div class="gk">${NEEDS_LOOK}</div>
-    <div class="gl">${looks.map(row)}</div>
+    ${looks.length === 0 ? nothing : html`<div class="gl">${looks.map(row)}</div>`}
+    ${unpriced === null ? nothing : html`<moxi-ui-notice kind="waiting" data-notice="unpriced"
+      summary=${unpriced.summary} cause=${unpriced.cause}></moxi-ui-notice>${lines}`}
   </section>`;
 }
 

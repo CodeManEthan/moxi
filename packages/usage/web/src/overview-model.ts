@@ -543,8 +543,6 @@ export interface Look {
   key: string;
   lead: string;
   rest: string;
-  /** The model `Price it` opens the price form for; absent or null on another row. */
-  price?: string | null;
   compare?: [SessionKey, SessionKey] | null;
 }
 
@@ -614,17 +612,42 @@ export function pastLook(given: readonly PastSession[]): Look | null {
   };
 }
 
-/** A row for each model of the last 30 days that has tokens and no price, each with
- * `Price it` but the model of requests that named none. */
-export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
-  if (models === null) return [];
-  return models.unpriced_models.map((model) => {
+/** One model with tokens and no price, as the unpriced notice lists it. */
+export interface UnpricedModel {
+  model: string;
+  /** `1.20M tokens`; null when the answer gives no count of them. */
+  tokens: string | null;
+  /** The model `Price it` opens the price form for; null for the one of requests that
+   * named none, which can't be priced. */
+  price: string | null;
+}
+
+/** The models of the last 30 days with tokens and no price, told once: the notice's
+ * summary and cause, and each model with its `Price it`. */
+export interface UnpricedNotice {
+  /** `acme-large-1 has no price`, or `3 models have no price`. */
+  summary: string;
+  /** What those tokens do to the totals, said once. */
+  cause: string;
+  models: UnpricedModel[];
+}
+
+/** One notice for the models of the last 30 days that have tokens and no price; null with
+ * none or no answer. With one model the cause counts its tokens; with several it says
+ * once what theirs do, and each model's line counts its own. */
+export function unpricedNotice(models: Report<ModelRow> | null): UnpricedNotice | null {
+  if (models === null || models.unpriced_models.length === 0) return null;
+  const listed = models.unpriced_models.map((model): UnpricedModel => {
     const row = models.rows.find((one) => one.model === model);
-    const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
-    return { key: `unpriced:${model}`, lead: model,
-             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".`,
-             price: priceable(model) ? model : null };
+    const tokens = row === undefined || row.unpriced_tokens <= 0 ? null : `${fmtTokens(row.unpriced_tokens)} tokens`;
+    return { model, tokens, price: priceable(model) ? model : null };
   });
+  const totals = `in the last 30 days count as $0, so 30-day totals read "at least".`;
+  if (listed.length === 1) {
+    const [one] = listed;
+    return { summary: `${one.model} has no price`, cause: `${one.tokens ?? "Its tokens"} ${totals}`, models: listed };
+  }
+  return { summary: `${listed.length} models have no price`, cause: `Their tokens ${totals}`, models: listed };
 }
 
 // --- what the rest buys -----------------------------------------------------------------

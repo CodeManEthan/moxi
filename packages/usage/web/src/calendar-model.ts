@@ -71,11 +71,14 @@ export interface CalendarCell {
 export const HEAD_COLUMNS = 2;
 
 /** The heads with each one left out that comes closer than `HEAD_COLUMNS` columns after
- * the last one kept. */
+ * the last one kept, but the first column's: a month that starts there gives way to the
+ * next one when that comes too close, so the next, whole month keeps its name. */
 export function spacedHeads(heads: (string | null)[]): (string | null)[] {
+  const next = heads.findIndex((head, k) => k > 0 && head !== null);
+  const yields = heads[0] !== null && next > 0 && next < HEAD_COLUMNS;
   let last = -Infinity;
   return heads.map((head, k) => {
-    if (head === null || k - last < HEAD_COLUMNS) return null;
+    if (head === null || (k === 0 && yields) || k - last < HEAD_COLUMNS) return null;
     last = k;
     return head;
   });
@@ -87,7 +90,8 @@ export interface CalendarColumn {
   opened: string;
   /** The month over the column where it changes (the first column's always); else null.
    * A month's name that would touch the one before it, closer than `HEAD_COLUMNS`
-   * columns, is left out. */
+   * columns, is left out, but where the first column's would touch the next, the first
+   * is left out. */
   head: string | null;
   /** The open period's column, which has `now` under it. */
   open: boolean;

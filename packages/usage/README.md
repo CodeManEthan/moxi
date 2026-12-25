@@ -1566,9 +1566,12 @@ limits' own pieces.
   so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`); a cold
   session with no price is named as having none (`Resuming builder-1 costs $3.25; planner
   has no price.`), so one session's figure never reads as the others'. For exactly two,
-  `Compare them` opens them side by side. Then a model with tokens and no price in the
-  last 30 days, and what that does to the totals, with `Price it`, which opens Prices with
-  the price form open for it.
+  `Compare them` opens them side by side. Then the models with tokens and no price in the
+  last 30 days, as one notice under the box (`acme-large-1 has no price`, or `3 models
+  have no price`) that says once what that does to the totals; under it `Price it`, which
+  opens Prices with the price form open for its model, or with several a line for each
+  model with its tokens and its own `Price it`. A model of requests that named none has
+  no `Price it`.
 - `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
   this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
   worked out`, which lists the window's sums and each climb. It is drawn once the window
@@ -1593,9 +1596,12 @@ read, with any window read shown above as a row; the history follows.
 13 periods: a column a window and a cell a day, each day in
 the column of the window that holds its local noon, so a day the reset cuts in two sits
 in one column. Each row names its weekday, each month is named over the column where it
-starts, unless its name would touch the one before it, `now` sits under the open column, and today is outlined. `Table` lists every day
+starts, unless its name would touch the one before it (where the first column's would
+touch the next, the first's is the one left out, so a whole month keeps its name), `now`
+sits under the open column, and today is outlined. `Table` lists every day
 to today, oldest first, with its window (`Nov 14 to Nov 20`) and estimated cost. On
-Windows a column picks its window.
+Windows a column picks its window. On Overview and Windows the tables are drawn in the
+kit's table look.
 
 **Windows** cuts time at a weekly window: the leading harness's, else the next one read
 whose start is known. Its heading names the cut, `Weekly windows, Saturday to
@@ -1768,9 +1774,9 @@ its newest end.
 `midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
 accent marks only what a click or key acts on: buttons and links, the selected tab and
 switch segment, and focus. Bad news (the strip's meter while its window fills early, a model
-with no price, a cold cache) takes the theme's warning colours; the band and Overview's
-tiles take none, which in `plain` are the
-text colour and a grey, so there it is told by its place and its words. Cost classes and
+with no price, a cold cache) takes the theme's warning colours, which in `plain` are the
+text colour and a grey, so there it is told by its place and its words; the band and
+Overview's tiles take none. Cost classes and
 models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
 Fields, selects and check boxes take the theme's colours too.
 
