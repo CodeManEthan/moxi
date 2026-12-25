@@ -57,7 +57,7 @@ usage without its stop's hand-in (interface 11) holds nothing. Nothing is record
 Stop is held. A later turn's Stop is a new Stop and is held again while the file still
 names no state.
 
-**The line about the session** (`describe`): a `ready`, `turn` and `gone` row. At the end of
+**The line about the session** (`describe`): a `ready`, `load`, `turn` and `gone` row. At the end of
 each main-loop turn, and as the endpoint ends, it looks for a handoff this session wrote
 (`_new_handoff`), and hands the handoff's line about the session (`handoffs.about_session`)
 to sessions, which cleans, redacts and keeps it (`save_description`). A line that changed
@@ -76,11 +76,14 @@ holds the text.
   `<date>-lead-2.md` is that seat's first handoff and not `lead`'s second.
 - **Whether this session wrote it.** The file was last written after the session began, and
   no pick names it. A launched session began when its launch first knew its id
-  (`store.seen_at`), or at the last `ready` of source `resume` or `clear` this endpoint
-  heard for the id, whichever is later; so a session somebody returns to leaves the handoff
-  of the one that ran in between alone. A session started by hand began at the last
-  `startup`, `resume` or `clear` heard for its id. Where neither is known it stops: no
-  transcript is read for it.
+  (`store.seen_at`), or when this endpoint last heard a return to the id, whichever is
+  later; so a session somebody returns to leaves the handoff of the one that ran in between
+  alone. A return is a `ready` of source `resume` or `clear`, or the endpoint's `load`: an
+  endpoint that replaced another, as after a plugin reload, can't know what the one before
+  it heard, so a handoff last written before it started gives it nothing. A session started
+  by hand began at the last `startup` or return heard for its id; one started as a fork
+  stops until its next return. Where neither is known it stops: no transcript is read for
+  it.
 
 The file's time and the session's are both this computer's clock: when it is set back between a
 handoff and the seat's next start, that next session can count as the writer until the
@@ -121,9 +124,12 @@ SESSIONS_INTERFACE = 22
 Session = tuple[str, str]
 
 #: When this endpoint heard each session start (`ready` of source `startup`), and when it
-#: last heard it resumed or cleared, in seconds since the epoch.
+#: last heard a return to it (`ready` of source `resume` or `clear`, or `load`), in seconds
+#: since the epoch.
 _started: dict[Session, float] = {}
 _returned: dict[Session, float] = {}
+#: The sessions this endpoint heard start as a fork and not return since.
+_forks: set[Session] = set()
 #: Each session's files newer than itself as the last look found them, each with its time.
 _looked_at: dict[Session, tuple[tuple[str, int], ...]] = {}
 #: Held through one look at a turn's end.
@@ -209,8 +215,8 @@ def start_skipped(env) -> bool:
 
 
 def describe(event) -> None:
-    """Remember when a session starts, resumes or is cleared, and keep the line about it
-    from the handoff it wrote when a main-loop turn or the endpoint ends (module doc).
+    """Remember when a session starts or somebody returns to it, and keep the line about
+    it from the handoff it wrote when a main-loop turn or the endpoint ends (module doc).
     Answers nothing and never raises."""
     session_id = getattr(event, "session_id", None)
     if not session_id:
@@ -218,6 +224,9 @@ def describe(event) -> None:
     session = (event.harness, session_id)
     if event.event == "ready":
         _hear_ready(session, getattr(event, "source", None))
+    elif event.event == "load":
+        # Each row has its own thread, so the first `ready` may be here already.
+        _returned.setdefault(session, time.time())
     elif event.event in ("turn", "gone"):
         try:
             with _looking:
@@ -253,6 +262,9 @@ def _hear_ready(session: Session, source: str | None) -> None:
         _started[session] = time.time()
     elif source in SOURCES:
         _returned[session] = time.time()
+        _forks.discard(session)
+    elif source == "fork":
+        _forks.add(session)
 
 
 def _new_handoff(event, session: Session) -> handoffs.Handoff | None:
@@ -308,8 +320,8 @@ def _launched_seat(conn, request_id: str, session: Session):
 
 def _by_hand_seat(event, env, session: Session):
     """`_launched_seat` for a session the launcher did not start, which this endpoint
-    heard start, resume or be cleared."""
-    key = handoffs.key_of_env(env)
+    heard start or return."""
+    key = handoffs.key_of_env(env) if session not in _forks else None
     if key is None:
         return None
     try:

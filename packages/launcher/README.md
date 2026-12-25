@@ -2107,8 +2107,9 @@ bold marks, within the first 64 KiB of the file; the first such line is the one 
   file, or leaving it blank, keeps the one there was.
 - A headless launch, a fork, a session started from inside a launched one, and a launch
   with neither a comms name nor a seat give no line. A session the launcher didn't start
-  gives one under its comms name, once turns has told of its start, resume or clear; one
-  whose plugins were reloaded gives none until it is next resumed or cleared.
+  gives one under its comms name, once turns has told of its start, resume or clear.
+- After its plugins are reloaded, a session, a fork started by hand included, gives a line
+  only for a handoff last written since the reload. A line already kept stays.
 - `2026-10-29-lead-2.md` can be seat `lead`'s second handoff of the day or seat `lead-2`'s
   first. For this line it is `lead-2`'s once the launch log holds a launch of `lead-2`, and
   `lead` is read from its next newest.

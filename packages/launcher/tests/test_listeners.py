@@ -215,7 +215,7 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("start",), "moxi_launcher.listen_codex:answer"),
         (("start",), "moxi_launcher.listen_handoff:answer"),
         (("stop",), "moxi_launcher.listen_handoff:hold"),
-        (("ready", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
+        (("ready", "load", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
         (("start",), "moxi_launcher.listen_children:start"),
         (("prompt",), "moxi_launcher.listen_children:prompt",
          {"wait_ms": "moxi_launcher.listen_children:wait_ms",

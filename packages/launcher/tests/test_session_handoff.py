@@ -45,9 +45,7 @@ def alone(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: name != "notes" and real(name))
     monkeypatch.setattr(listeners, "endpoint_id", lambda: HERE)
     monkeypatch.setattr(listeners, "endpoint_parent", lambda: None)
-    for name in ("_started", "_returned", "_looked_at"):
-        monkeypatch.setattr(listen_handoff, name, {})
-    monkeypatch.setattr(listen_handoff, "_fault_logged", False)
+    reloaded(monkeypatch)
 
 
 @pytest.fixture
@@ -93,8 +91,16 @@ def by_hand(kind, session_id=FIRST, name="planner", **more):
     return Event(kind, session_id, env, **more)
 
 
+def reloaded(monkeypatch) -> None:
+    """The plugins were reloaded: a new endpoint, which has heard nothing yet."""
+    for name in ("_started", "_returned", "_looked_at"):
+        monkeypatch.setattr(listen_handoff, name, {})
+    monkeypatch.setattr(listen_handoff, "_forks", set())
+    monkeypatch.setattr(listen_handoff, "_fault_logged", False)
+
+
 def heard(event, *, ago_s: float) -> None:
-    """Tell the row of a `ready` as if it came `ago_s` seconds ago."""
+    """Tell the row of a `ready` or a `load` as if it came `ago_s` seconds ago."""
     assert listen_handoff.describe(event) is None
     session = (event.harness, event.session_id)
     for times in (listen_handoff._started, listen_handoff._returned):
@@ -167,6 +173,27 @@ def test_a_session_somebody_returns_to_leaves_the_handoff_written_in_between(con
     assert looked(stamped("turn")) is None
     newer = write(count=2, ago_s=10)
     assert looked(stamped("turn")) == newer
+
+
+def test_a_reload_after_a_resume_leaves_the_handoff_written_in_between(conn, monkeypatch):
+    launched(conn)
+    store.learn_session(conn, "r1", SECOND, "clear", at=at(500))
+    write(ago_s=100)
+    heard(stamped("ready", source="resume"), ago_s=50)
+    assert looked(stamped("turn")) is None
+    reloaded(monkeypatch)
+    heard(stamped("load"), ago_s=30)
+    assert looked(stamped("turn")) is None
+    newer = write(count=2, ago_s=10)
+    assert looked(stamped("turn")) == newer
+
+
+def test_a_load_told_after_the_first_ready_does_not_move_the_beginning(conn):
+    launched(conn)
+    heard(stamped("ready", source="resume"), ago_s=50)
+    mine = write(ago_s=10)
+    heard(stamped("load"), ago_s=0)
+    assert looked(stamped("turn")) == mine
 
 
 @pytest.mark.parametrize("source", ["startup", "compact"])
@@ -259,6 +286,27 @@ def test_a_session_by_hand_this_endpoint_heard_no_start_of_has_none():
     heard(by_hand("ready", source="compact"), ago_s=50)
     heard(by_hand("ready", source="fork"), ago_s=50)
     assert looked(by_hand("turn")) is None
+
+
+def test_a_session_by_hand_gives_a_handoff_written_after_a_reload(monkeypatch):
+    heard(by_hand("ready", source="startup"), ago_s=100)
+    write("planner", ago_s=50)
+    reloaded(monkeypatch)
+    heard(by_hand("load"), ago_s=30)
+    assert looked(by_hand("turn")) is None
+    mine = write("planner", 2, ago_s=10)
+    assert looked(by_hand("turn")) == mine
+
+
+@pytest.mark.parametrize("kinds", [("load", "ready"), ("ready", "load")])
+def test_a_fork_by_hand_has_none_until_somebody_returns_to_it(kinds):
+    for kind in kinds:
+        heard(by_hand(kind, source="fork" if kind == "ready" else None), ago_s=50)
+    write("planner", ago_s=30)
+    assert looked(by_hand("turn")) is None
+    heard(by_hand("ready", source="resume"), ago_s=20)
+    mine = write("planner", 2, ago_s=10)
+    assert looked(by_hand("turn")) == mine
 
 
 def test_a_session_by_hand_with_no_name_has_none():
