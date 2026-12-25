@@ -6,8 +6,8 @@
   runner, as on Linux and macOS. Programs start with the environment the command was
   given: a git hook piece's `ctx.git` gives git a copy of it.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
-  with the same arguments, results and exceptions. A git in the current folder is never
-  started on Windows, and a background process opens no console window for each one there.
+  with the same arguments, results and exceptions. Git is looked up on `PATH` on every
+  system, and a background process opens no console window for each one on Windows.
   The read of `core.sshCommand` before a command that reaches a remote now counts toward
   that command's time limit, and when git doesn't answer it the command isn't started,
   where before it went on in ssh's batch mode without the repo's own ssh. The committer
