@@ -5999,7 +5999,7 @@ command. Its routes, none open to the phone gateway:
 
 | Route | Gives |
 |---|---|
-| `GET /api/rounds` | the whole board, with the server's clock |
+| `GET /api/rounds` | the whole board, with what of the operator's is counted (`counted`) and what each session and lead works on (`work`), with the server's clock |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
 | `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
@@ -6076,24 +6076,72 @@ the phone's gateway it draws nothing.
 ### The Questions row on Home
 
 rounds takes a row on Home, `Questions`, through its `questions` component (`home_as:
-"row"`, `order` 150). While a question waits on the operator it reports, by ui's row
-contract (ui's `docs/home.md`):
+"row"`, `order` 150). It counts what `moxi rounds list --waiting --summary` counts, as
+the board's `counted` gives it: each open question and each decision put to the operator,
+by holder and id, and how many jobs and switches. It reports, by ui's row contract (ui's
+`docs/home.md`):
 
-- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them;
-- `needs` 20, something that waits for the user;
-- one figure, `open questions`, the count;
-- one item, key `questions`, for every open question: its title the count, its words
-  `3 questions wait on you`, and its detail the first two questions, each after the name
-  of the round that holds it and cut at a word to 120 characters, then `and 1 more` when
-  there are more.
+- the line: `3 questions` (heavy), then `wait on you` and the rounds that hold them, with
+  one figure, `open questions`, the count; both speak of questions only;
+- one item for every counted question, then one for every counted decision: its key its
+  address on this page (`question/kestrel/billing-export/Q1`), linked there; its title the
+  item's text on one line, cut at a word to 120 characters; its words `waits for your
+  answer` or `waits for your ruling`; its detail the round that holds it;
+- `needs` 20, something that waits for the user, while there is an item;
+- `also`, what is held and not counted, linked to this page: `125 jobs and 66 switches
+  also wait on the Rounds page`, `1 job also waits on the Rounds page`.
 
-A round is named by its slug while the open rounds and the questions' holders are of one
-project, and as `<project>/<slug>` once they are of more than one; a project's own question
-shows the project's name, and counts that project even when none of its rounds is open. Parked questions are not counted. With no open question, or when rounds
-can't read its rounds, it reports nothing and the row is not on Home. The row sends no
-`href`, so it links to this page. It reads `/api/rounds` and follows the topic `rounds`.
-It sends only question texts, round names and counts. On the phone, which reaches no
-route of rounds', it reports nothing.
+A round is named by its slug while the open rounds and the holders are of one project, and
+as `<project>/<slug>` once they are of more than one; a project's own question shows the
+project's name, and counts that project even when none of its rounds is open. The line
+counts the questions' holders, the items the decisions' too. Parked questions, decisions
+not put to the operator and the fixes a rejected decision owes are not counted.
+
+Which layout Home is in comes from ui's topic `modules`: the desk layout while a present
+module declares a `tools` component, else the rows.
+
+- **On the desk layout** the row reports while it has a line, an item or an `also`: with
+  only jobs or switches, `also` alone. A read that fails, or a board rounds couldn't read
+  (`state` `error`), gives the last good report with `unread`, or `unread` alone when
+  there was none, until the next good read. A board that names some rounds it couldn't
+  read is not `unread`: this page names those.
+- **On the rows** the row reports only while a question waits, with the line, `needs` 20
+  and the figure, and never `unread`, since that Home draws a line for every report. With
+  no open question, or when rounds can't read its rounds, it reports nothing and the row
+  is not on Home; a read that fails keeps the last report.
+
+A route that answers 404 reports nothing. The row's own `href` is absent, so it links to
+this page. It reads `/api/rounds` and follows the topic `rounds`. It sends only item
+texts, round names and counts. On the phone, which reaches no route of rounds', it
+reports nothing.
+
+### The session facts on Home
+
+rounds' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)
+draws nothing. It tells Home, as facts by key, what a session works on, from the board's
+`work`, for the rows that draw sessions:
+
+- **A session that holds an open build**, by its claim, `<harness>/<session id>`: the
+  build's claims that have not ended and name a harness and a session, made by the
+  session's main loop or by an agent not known (a subagent's claim is not its session's
+  work). Its line is `billing-export B3 · building`: the round's slug, the stage and its
+  step, as `moxi rounds queue` files it (`building`, `being fixed`, `in checks`, `waiting
+  to land` or `quiet`), linked to that step on this page. A session with several such
+  claims shows the newest.
+- **A lead**, by `@<name>`, the round's lead or else its project's, as recorded:
+  `billing-export · 2 builds`, the builds of the round that have not ended and are not
+  quiet, linked to the round; with none, the slug alone. A name that leads several open
+  rounds is one fact: of its rounds, those with such a build, or all of them when none
+  has one; more than one reads `3 rounds · 5 builds` (or `3 rounds`), linked to this
+  page.
+
+A claim never starts with `@`, so the two kinds never meet; a reader that draws a session
+looks its claim up first. A round whose log has a time that doesn't read gives no fact.
+The component reads `/api/rounds` and follows the topic `rounds`; it reports only a change,
+and always once after its first read. A read that fails, a 404 and a board in `state`
+`error` report nothing. While the page is followed the server gathers at least once a
+minute, so a build that turns quiet shows within that minute. On the phone it reads and
+reports nothing.
 
 ### Acting from the page
 
