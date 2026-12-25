@@ -7,7 +7,8 @@ harness's folder, Claude Desktop's folders or an archive folder, and keeps only 
 its own: one bounded state file holding an ended Claude Code shell's output tail, copied
 because Claude Code can clean that temporary output file before its transcript; the
 upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
-and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+one short line for each session another module describes (see
+[A session's description](#a-sessions-description)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
 [Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
@@ -585,6 +586,56 @@ sessions in the reading process's memory, for as long as the file's size and mti
 stand, and no other text of the turn. A session a list has already read is named with
 no further read. A list reads the last turn of a session that was only named, so a row
 loses nothing to this cheaper read.
+
+## A session's description
+
+A session can have one short line that says what it was about, written by its own agent.
+sessions keeps the lines and gives them back; it never makes one up, and most sessions may
+have none. Both calls are in interface 22:
+
+```python
+from moxi import modules
+
+sessions = modules.load("sessions", interface=22).api
+key = ("claude", "0190b000-0000-7000-8000-000000000001")
+sessions.save_description(*key, "Moved the checkout form to the new layout; tests pass.")
+# True
+sessions.descriptions([key, ("codex", "0190c000-0000-7000-8000-000000000002")],
+                      timeout_s=0.25)
+# {("claude", "0190b000-0000-7000-8000-000000000001"):
+#      "Moved the checkout form to the new layout; tests pass."}
+```
+
+`save_description(harness, session_id, text)` makes one line of the text: line breaks
+and tabs become spaces, control and format characters go, and the line, redacted as said
+below, is cut at 120 characters between two words, with `…`. Chinese, Japanese and Korean
+text is cut between two of its characters, never beside a Latin letter or a digit. A line
+never ends inside a word, since half a credential can't be told from a word, so text whose
+first word alone is longer gives no line. A new line replaces the old one, and the same
+one again writes nothing. The answer is True when the
+store holds the line. It is False, and an earlier line stays, when the text gives none or
+the store can't be written; a failure leaves one line in the log, without the text. The
+call waits about a second at the most for another process that holds the store. The
+redaction before that has no limit: it takes milliseconds with secrets' `re2` extra, and
+can take some seconds without it.
+
+`descriptions(keys, *, timeout_s)` gives the lines of the `(harness, session_id)` pairs
+asked for, by pair, and leaves out a session with none. The call ends at `timeout_s`, and
+answers `{}` when the lines aren't there by then, whether the store, loading secrets or the
+redaction took the time; what is left of the work ends on a thread of its own and changes
+nothing. It also answers `{}` when there is no store, when a newer sessions wrote it, when
+it is broken, and while sessions' config names a [cut list](#the-cut-list), since a line
+may be newer than the moment the list was cut for. Neither call raises for any of these.
+
+**Redaction.** With secrets installed, the text as given and the line made of it each pass
+through the sets `moxi sessions read` uses, and only what both leave standing is kept. The
+line passes through them again each time it is given, so one kept before secrets was
+installed comes out redacted. A line secrets can't redact, or can't scan in its time, is
+not kept, so an earlier one stays, and isn't given. Without secrets a line is kept as written.
+
+The store is `descriptions.db` in sessions' state folder, private to your account, and
+made by the first line kept. Nothing rebuilds it, so `moxi uninstall sessions --purge` is
+what removes it.
 
 ## How long transcripts last
 
@@ -2094,8 +2145,8 @@ modules.
 
 `moxi`, Moxi's core, and nothing else. The optional extra `ui` adds `moxi-ui`, the browser
 UI shell, whose page-server base sessions' page server runs on. The optional extra
-`secrets` adds `moxi-secrets`, which `moxi sessions read` and the tools in the Claude
-apps redact with. The optional
+`secrets` adds `moxi-secrets`, which `moxi sessions read`, the tools in the Claude
+apps and sessions' descriptions redact with. The optional
 extra `turns` adds `moxi-turns`, which enforces the transcript-read guard. The optional
 extra `projects` adds `moxi-projects`, whose read API (interface 2, `for_paths`) says which
 project holds each folder, for the facts on the Projects page; a projects that doesn't
@@ -2106,7 +2157,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 19. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 22. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -2226,6 +2277,10 @@ lines read as the helper's source (the session's file and its `agent_id`), its h
 in `subagents()`, and `helpers=True` on `records` and `records_since`, which reads every
 agent's lines of a Copilot file, each record naming its agent, and changes nothing for
 another harness. A module that reads any of these loads sessions with `interface=21`.
+
+Interface 22 is interface 21 plus one kept line for a session, `save_description` and
+`descriptions` (see [A session's description](#a-sessions-description)). A module that
+calls them loads sessions with `interface=22`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
