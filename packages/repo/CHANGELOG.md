@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inside repo, `gitconf.check_shims`, which nothing used, is gone. `add` still refuses a
+  shim it can't place, and `refresh` and `enable` still name it, in the same words.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
   with the same arguments, results and exceptions. A git in the current folder is never
   started on Windows, and a background process opens no console window for each one there.
