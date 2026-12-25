@@ -53,12 +53,11 @@ from __future__ import annotations
 
 import tomllib
 import os
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files, harnesses as harness_table
+from moxi import files, git, harnesses as harness_table
 from moxi.config import ConfigError
 
 from . import accounts, catalog, presets
@@ -560,16 +559,9 @@ def ref_commit(repo: str, ref: str) -> str | None:
     """The commit `ref` names in the repository at `repo`, or None."""
     if ref.startswith("-"):
         return None
-    try:
-        found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet",
-                                f"{ref}^{{commit}}"], capture_output=True,
-                               stdin=subprocess.DEVNULL, text=True, timeout=REF_WAIT_S,
-                               check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if found.returncode != 0:
-        return None
-    return found.stdout.strip() or None
+    found = git.run(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}",
+                    timeout_s=REF_WAIT_S)
+    return found.shown.strip() or None if found.ok else None
 
 
 def preset_run_limits(found: presets.Presets | None,

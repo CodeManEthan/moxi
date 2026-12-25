@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The launcher's git calls (the trust root and the shared git folder, a fork base's
+  folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
+  tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
+  git's own variables from the caller's shell dropped, a time limit on every call.
+  `queue add --pre-merge` in a folder git gives no answer about is refused
+  `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first

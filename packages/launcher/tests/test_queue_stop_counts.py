@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
+from moxi import proc
 
 from moxi_launcher import queue, queue_store, store, tick, waiter
 from test_queue_marks import commit, fire, fix_brief, git, write_handoff
@@ -379,22 +380,22 @@ def test_a_work_tree_read_that_fails_or_outlasts_is_no_progress_by_itself(
     _staged_and_untracked(work)
     if committed:
         real(work, "a")
-    real_run = subprocess.run
+    real_run = proc.run
     waits: list[float] = []
 
     def run(argv, *args, **kwargs):
         if isinstance(argv, list) and "write-tree" in argv:
-            waits.append(kwargs.get("timeout"))
+            waits.append(kwargs.get("timeout_s"))
             if failure == "outlasts":
-                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
-            return subprocess.CompletedProcess(argv, 128, "", "fatal: bad object")
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout_s") or 0)
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: bad object")
         return real_run(argv, *args, **kwargs)
 
-    monkeypatch.setattr(tick.subprocess, "run", run)
+    monkeypatch.setattr(proc, "run", run)
     write_handoff(job, "state: left")
     end_row(job.request_id, 0)
     settle()
-    monkeypatch.setattr(tick.subprocess, "run", real_run)
+    monkeypatch.setattr(proc, "run", real_run)
     settled = find("j").runs[0]
     assert settled["progress"] is committed
     assert "end_work_tree" not in settled
@@ -435,22 +436,22 @@ def test_a_tree_read_that_fails_or_outlasts_its_bound_spends(
     work = work_dir(tmp_path)
     fire(monkeypatch, notice=1.0)
     real(work, "a")
-    real_run = subprocess.run
+    real_run = proc.run
     waits: list[float] = []
 
     def run(argv, *args, **kwargs):
         if isinstance(argv, list) and argv and str(argv[-1]).endswith("^{tree}"):
-            waits.append(kwargs.get("timeout"))
+            waits.append(kwargs.get("timeout_s"))
             if failure == "outlasts":
-                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
-            return subprocess.CompletedProcess(argv, 128, "", "fatal: bad object")
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout_s") or 0)
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: bad object")
         return real_run(argv, *args, **kwargs)
 
-    monkeypatch.setattr(tick.subprocess, "run", run)
+    monkeypatch.setattr(proc, "run", run)
     write_handoff(job, "state: left")
     end_row(job.request_id, 0)
     settle()
-    monkeypatch.setattr(tick.subprocess, "run", real_run)
+    monkeypatch.setattr(proc, "run", real_run)
     job = find("j")
     settled = job.runs[0]
     assert settled["progress"] is False

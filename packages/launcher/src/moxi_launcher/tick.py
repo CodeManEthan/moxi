@@ -388,12 +388,13 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
-from moxi import files, times
+from moxi import files, git, times
 from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
@@ -538,8 +539,12 @@ TREE_WAIT_S = 2.0
 #: How long a pre-merge's `git merge` may run before it is stopped and aborted: a merge in
 #: a large repository, or one a virus scanner slows, takes far longer than a read.
 MERGE_WAIT_S = 900.0
-#: How long a stopped merge is given to exit, once asked and once ended.
+#: How long a stopped merge is given to exit once asked, before it is ended.
 MERGE_STOP_S = 10.0
+#: How long all the git reads of one settle may take together (`GitReads`).
+SETTLE_GIT_S = 40.0
+#: How long all the git reads of one start may take together, its pre-merge apart.
+START_GIT_S = 20.0
 #: comms' interface that offers the shared teller and queue owner. None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
 TELLER_INTERFACE: int | None = 5
@@ -3672,29 +3677,133 @@ def _stall_words(reason: str) -> str:
     return reason
 
 
-def git_at(work_dir: str) -> dict[str, str]:
-    """The branch and HEAD of `work_dir`'s git repository, or nothing outside one."""
-    branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
-    head = _git(work_dir, "rev-parse", "HEAD")
-    return {"branch": branch, "head": head} if branch and head else {}
+class GitReads:
+    """All the git reads of one settle or one start, in one folder, in the order they are
+    asked: a read gets its own limit, cut to what is left of `budget_s` for them all. The
+    first read git gives no answer for (not `answered`) is asked once more; when that
+    fails too, or the budget is spent, git is silent: every later read is not known at
+    once (None), and `said` says why. `at` is `start` or `end`, for `unread`."""
 
+    def __init__(self, work_dir: str, *, budget_s: float, at: str) -> None:
+        self.work_dir, self.budget_s, self.at = work_dir, budget_s, at
+        self._deadline = time.monotonic() + budget_s
+        self._asked_again = False
+        #: Why git is silent, once it is: None while it answers.
+        self.said: str | None = None
+        #: Which of `UNREAD_PARTS` the reads left open.
+        self.open: list[str] = []
 
-def uncommitted(work_dir: str) -> tuple[int, list[str]] | None:
-    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
-    five, as `git --no-optional-locks status --porcelain` lists them; None outside a git
-    worktree or when git fails. Git prints the paths as raw bytes, read as UTF-8 with
-    any byte that isn't replaced, so no path name can make the read fail."""
-    try:
-        found = subprocess.run(
-            ["git", "--no-optional-locks", "-C", work_dir, "status", "--porcelain", "-z"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_WAIT_S,
-            check=False, env=dict(os.environ))
-    except (OSError, subprocess.SubprocessError):
+    @property
+    def silent(self) -> bool:
+        return self.said is not None
+
+    def ask(self, *args: str, wait_s: float = GIT_WAIT_S,
+            extra_env: Mapping[str, str] | None = None,
+            tell_no_repo: bool = False) -> git.Answer | None:
+        """git's answer to `git -C <work_dir> <args>`, or None once git is silent."""
+        found: git.Answer | None = None
+        while self.said is None:
+            left_s = self._deadline - time.monotonic()
+            if left_s <= 0:
+                self.said = f"its git reads used their {self.budget_s:g} seconds"
+                break
+            found = git.run(self.work_dir, *args, timeout_s=min(wait_s, left_s),
+                            extra_env=extra_env, tell_no_repo=tell_no_repo)
+            if found.answered:
+                return found
+            if self._asked_again:
+                self.said = found.said
+                break
+            self._asked_again = True
         return None
-    if found.returncode != 0:
+
+    def silence(self, said: str) -> None:
+        """Make git silent from here on, for a read made of several that ran out of its
+        own time between them."""
+        if self.said is None:
+            self.said = said
+
+    def leave_open(self, part: str) -> None:
+        if part not in self.open:
+            self.open.append(part)
+
+    def unread(self) -> dict[str, Any] | None:
+        """The run's `git_unread` record: when git was silent (`at`), which of
+        `UNREAD_PARTS` it left open, in that order, and `said`; None while git answered."""
+        if self.said is None:
+            return None
+        return {"at": self.at, "open": [one for one in UNREAD_PARTS if one in self.open],
+                "said": self.said}
+
+
+#: What a run's `git_unread` can leave open, in the order the record names them.
+UNREAD_PARTS = ("branch", "commits", "progress")
+
+
+@dataclass(frozen=True)
+class Where:
+    """Where a folder's git repository stands: its `branch` and `head` when git named
+    both; else `refused`, git's answer that named none, with `no_repo` for a folder in
+    no repository or one that is gone; or neither when git gave no answer (`known`
+    false)."""
+
+    branch: str | None = None
+    head: str | None = None
+    refused: git.Answer | None = None
+    no_repo: bool = False
+
+    @property
+    def known(self) -> bool:
+        return self.head is not None or self.refused is not None
+
+    def record(self) -> dict[str, str]:
+        return ({"branch": self.branch, "head": self.head}
+                if self.branch and self.head else {})
+
+    def why(self) -> str:
+        """Why it names no HEAD, for a person."""
+        if self.refused is None:
+            return "git gave no answer"
+        if self.no_repo:
+            return "the folder is in no git repository"
+        return f"git can't read the folder: {self.refused.said}"
+
+
+def where(work_dir: str, reads: GitReads | None = None) -> Where:
+    """The branch and HEAD of `work_dir`'s git repository, through `reads` (a reader of
+    its own when None, at `GIT_WAIT_S` a read)."""
+    reads = reads or GitReads(work_dir, budget_s=2 * GIT_WAIT_S, at="end")
+    found = []
+    for args in (("rev-parse", "--abbrev-ref", "HEAD"), ("rev-parse", "HEAD")):
+        answer = reads.ask(*args, tell_no_repo=True)
+        if answer is None:
+            return Where()
+        if not answer.ok or not answer.shown.strip():
+            return Where(refused=answer, no_repo=answer.state == git.NO_REPO
+                         or not os.path.isdir(work_dir))
+        found.append(answer.shown.strip())
+    return Where(branch=found[0], head=found[1])
+
+
+def git_at(work_dir: str, reads: GitReads | None = None) -> dict[str, str]:
+    """The branch and HEAD of `work_dir`'s git repository (`where`), or nothing outside
+    one or when git doesn't name them."""
+    return where(work_dir, reads).record()
+
+
+def uncommitted(work_dir: str,
+                reads: GitReads | None = None) -> tuple[int, list[str]] | None:
+    """How many paths `work_dir`'s git worktree holds changed or untracked, and the first
+    five, as `git --no-optional-locks status --porcelain` lists them, through `reads`
+    when given; None outside a git worktree, when git fails, or when it gives no answer.
+    The paths are `shown`, so no path name can make the read fail."""
+    found = (reads.ask if reads is not None else partial(
+        git.run, work_dir, timeout_s=GIT_WAIT_S))(
+            "--no-optional-locks", "status", "--porcelain", "-z")
+    if found is None or not found.ok:
         return None
     paths: list[str] = []
-    fields = iter(found.stdout.decode("utf-8", "replace").split("\0"))
+    fields = iter(found.shown.split("\0"))
     for entry in fields:
         if len(entry) < 4:
             continue
@@ -3731,37 +3840,19 @@ def pre_merge(work_dir: str, refs: Sequence[str], *,
     if left and left == _commits(work_dir, refs):
         _git(work_dir, "merge", "--abort", wait_s=wait_s)
     began = time.time()
-    try:
-        merging = subprocess.Popen(
-            ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", "--", *refs],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, env=dict(os.environ))
-    except OSError as exc:
-        return str(exc)
-    try:
-        out, err = merging.communicate(timeout=wait_s)
-    except subprocess.TimeoutExpired:
-        _stop(merging)
+    # A merge may fetch by itself (a partial clone), and a person may answer what it asks.
+    merging = git.run(work_dir, "merge", "--no-ff", "--no-commit", "--", *refs,
+                      timeout_s=wait_s, grace_s=MERGE_STOP_S, asks=True)
+    if merging.state == git.TIMED_OUT:
         _abort_cut_merge(work_dir, began)
         return (f"git merge was still running after {wait_s:g} s; it was stopped and "
                 "aborted")
-    if merging.returncode == 0 or _git(work_dir, "ls-files", "-u"):
+    if not merging.answered:
+        return merging.said
+    if merging.ok or _git(work_dir, "ls-files", "-u"):
         return None
-    return (err.strip() or out.strip() or f"git merge exited {merging.returncode}")
-
-
-def _stop(process: subprocess.Popen) -> None:
-    """Ask `process` to stop, then end it after `MERGE_STOP_S`, and reap it."""
-    process.terminate()
-    try:
-        process.communicate(timeout=MERGE_STOP_S)
-        return
-    except subprocess.TimeoutExpired:
-        process.kill()
-    try:
-        process.communicate(timeout=MERGE_STOP_S)
-    except subprocess.TimeoutExpired:
-        pass
+    return (merging.err.decode("utf-8", "replace").strip() or merging.shown.strip()
+            or f"git merge exited {merging.code}")
 
 
 def _abort_cut_merge(work_dir: str, began: float) -> None:
@@ -3801,15 +3892,11 @@ def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
             for ref in refs]
 
 
-def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S,
-         env: Mapping[str, str] | None = None) -> str | None:
-    try:
-        found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               stdin=subprocess.DEVNULL, text=True, timeout=wait_s,
-                               check=False, env=dict(os.environ if env is None else env))
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return found.stdout.strip() if found.returncode == 0 else None
+def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
+    """What `git -C <work_dir> <args>` printed (`text`, stripped) when it exited 0, else
+    None: for the reads no run is judged by."""
+    found = git.run(work_dir, *args, timeout_s=wait_s)
+    return found.text.strip() if found.ok else None
 
 
 def began_on(runs: Sequence[Mapping[str, Any]]) -> str | None:
@@ -4879,7 +4966,7 @@ def start_work_tree(job: queue_store.Job, work_dir: str) -> dict[str, str]:
     return {"start_work_tree": found} if found else {}
 
 
-def work_tree(work_dir: str) -> str | None:
+def work_tree(work_dir: str, reads: GitReads | None = None) -> str | None:
     """The tree of what `work_dir`'s git work tree holds, by content: every tracked file
     as it is on disk, deleted ones left out, and every untracked file that isn't ignored.
     A clean work tree reads as its HEAD's tree.
@@ -4889,32 +4976,36 @@ def work_tree(work_dir: str) -> str | None:
     and `git write-tree`: the work tree's index, refs and files stay as they were. What
     it leaves is objects: the blobs of files that differ from HEAD and the trees, loose
     in the repository's object store, reachable from no ref, for git's own `gc` to prune.
-    None outside git, or when a step fails or the whole read outlasts `TREE_WAIT_S`."""
+    The second index is named to git in `extra_env`, never through its folder's own.
+    None outside git, or when a step fails or the whole read outlasts `TREE_WAIT_S`;
+    through `reads` when given, which is then silent when git gave no answer in time."""
+    reads = reads or GitReads(work_dir, budget_s=TREE_WAIT_S, at="end")
     deadline = time.monotonic() + TREE_WAIT_S
-    git_dir = _git(work_dir, "rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
-    if not git_dir:
+    found = reads.ask("rev-parse", "--absolute-git-dir", wait_s=TREE_WAIT_S)
+    if found is None or not found.ok or not found.line.strip():
         return None
+    git_dir = found.line.strip()
     quiet = ("-c", "core.fsmonitor=false", "-c", "index.splitIndex=false",
              "-c", "gc.auto=0")
     with tempfile.TemporaryDirectory(prefix="moxi-work-tree-",
                                      ignore_cleanup_errors=True) as temp_dir:
         index = Path(temp_dir) / "index"
-        env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+        second = {"GIT_INDEX_FILE": str(index)}
         try:
             shutil.copyfile(Path(git_dir) / "index", index)
             steps: list[tuple[str, ...]] = []
         except OSError:
             steps = [("read-tree", "HEAD")]
         steps += [("add", "--all"), ("write-tree",)]
-        found = None
         for step in steps:
             left_s = deadline - time.monotonic()
             if left_s <= 0:
+                reads.silence(f"git gave no answer in {TREE_WAIT_S:g} seconds")
                 return None
-            found = _git(work_dir, *quiet, *step, wait_s=left_s, env=env)
-            if found is None:
+            found = reads.ask(*quiet, *step, wait_s=left_s, extra_env=second)
+            if found is None or not found.ok:
                 return None
-        return found or None
+        return found.shown.strip() or None
 
 
 def job_commits(runs: Sequence[Mapping[str, Any]]) -> list[str]:

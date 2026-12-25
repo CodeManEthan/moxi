@@ -1,28 +1,32 @@
 """The git calls the launcher's page server reaches start git with its stdin closed. On
 Windows a child that shares the page server's stdin, the pipe one of its threads reads,
-may never come back, so a preview or a queue listing that runs git would hang there."""
+may never come back, so a preview or a queue listing that runs git would hang there.
+Each goes through the core's git call, which starts git by `moxi.proc.run` with stdin
+closed unless it is given data to feed."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
 
+from moxi import proc
 from moxi_launcher import brief_text, forkbase, queue, rotation, seed, tick
 
 
 @pytest.fixture
 def git_calls(monkeypatch):
-    """Each git call's keyword arguments, the call itself run as it was asked."""
+    """Each git start's keyword arguments, the start itself run as it was asked."""
     calls: list[dict] = []
-    real = subprocess.run
+    real = proc.run
 
     def spy(argv, *args, **kwargs):
-        if argv and argv[0] == "git":
+        if argv and os.path.basename(str(argv[0])).lower() in ("git", "git.exe"):
             calls.append(kwargs)
         return real(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setattr(proc, "run", spy)
     return calls
 
 
@@ -34,7 +38,7 @@ def repo(tmp_path):
 
 def _all_closed(calls: list[dict]) -> None:
     assert calls
-    assert all(kwargs.get("stdin") is subprocess.DEVNULL for kwargs in calls), calls
+    assert all(kwargs.get("stdin_data") is None for kwargs in calls), calls
 
 
 def test_a_previews_git_tree_starts_git_with_stdin_closed(repo, git_calls):
@@ -63,7 +67,7 @@ def test_a_trust_readings_common_dir_starts_git_with_stdin_closed(repo, git_call
 
 
 def test_the_queues_worktree_question_starts_git_with_stdin_closed(repo, git_calls):
-    assert queue._in_git(str(repo))
+    assert queue._in_git(str(repo)).line == "true"
     _all_closed(git_calls)
 
 
