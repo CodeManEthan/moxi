@@ -450,7 +450,7 @@ function wordsOf(kind: Case, addresses: readonly Address[], lead: Address, lined
     case "owed": {
       const oldest = Math.min(...addresses.flatMap((address) => address.owed.map((entry) => entry.at)));
       return { fact: { text: "waiting for your reply", heavy: true },
-               line: { lead: `wrote to you ${when(oldest)}, wants one reply`, heavy: false, more: null } };
+               line: { lead: `wrote to you ${when(oldest)}`, heavy: false, more: null } };
     }
     case "mail": {
       const meeting = addresses.filter((address) => unboundMail(address) > 0);
@@ -491,10 +491,11 @@ function wordsOf(kind: Case, addresses: readonly Address[], lead: Address, lined
                line: { lead: `waiting on ${name}'s reply${ask !== null ? ` since ${when(ask.at)}` : ""}`, heavy: false,
                        more: ask?.read === false ? `${name} hasn't read it yet` : null } };
     }
-    default:
-      return { fact: cacheFact(),
-               line: { lead: "no mail waiting", heavy: false,
-                       more: lead.last !== null ? `last message ${when(lead.last)}` : null } };
+    default: {
+      // Beside the last message's time the shorter words say it: there is no mail.
+      const more = lead.last !== null ? `last message ${when(lead.last)}` : null;
+      return { fact: cacheFact(), line: { lead: more !== null ? "no mail" : "no mail waiting", heavy: false, more } };
+    }
   }
 }
 

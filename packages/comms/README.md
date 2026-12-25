@@ -625,12 +625,12 @@ claude`); else nothing. Line two says what kind of waiting it is:
 
 | case | fact | line two | acts |
 |---|---|---|---|
-| it asked you for one reply | `waiting for your reply` | `wrote to you <time>, wants one reply` | `Reply`, `Message` |
+| it asked you for one reply | `waiting for your reply` | `wrote to you <time>` | `Reply`, `Message` |
 | mail no session takes | `3 messages waiting` | `not running · since <time>, from <names>` | `Message` |
 | with launcher: warm, waiting on other agents (or subagents, or open holds), nothing keeping it warm | `goes cold at <time>` | `waiting on <n> agents` (`subagents`, `open holds`) | `Message` |
 | running, mail held for its next turn | the cache fact | `2 messages held until its next turn · from <names> <time>` | `Message` |
 | running, waiting on another's reply | the cache fact | `waiting on <name>'s reply since <time> · <name> hasn't read it yet` | `Message` |
-| running, nothing waiting | the cache fact | `no mail waiting · last message <time>` | `Message` |
+| running, nothing waiting | the cache fact | `no mail · last message <time>`, or `no mail waiting` with no message today | `Message` |
 
 The cache fact is `warm until <time>` or `cold`, and with launcher launcher's own words
 (`kept warm while 2 agents work`, `kept warm while 1 hold is open`). When a name meets two cases, the higher gives the fact

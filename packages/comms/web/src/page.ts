@@ -142,10 +142,11 @@ const STYLES = css`
   .notices li { overflow-wrap: anywhere; }
   /* The roster's columns: Name, State, Where, Mail and cache, the acts. Where goes first under
      960 px; at 720 px and under each row is a card. The shares are the room each one's words of
-     today take, so on the full page a row is one line; only a day beside a time wraps it. */
-  .agents { --moxi-row-columns: minmax(0, 1.6fr) minmax(0, 3.1fr) minmax(0, 2.3fr) minmax(0, 1.7fr) 160px; }
+     today take in a wide font as well as a narrow one, so from 1024 px a row is one line; only a
+     day beside a time, or a rarer state's longer words, wraps it. */
+  .agents { --moxi-row-columns: minmax(0, 1.54fr) minmax(0, 2.72fr) minmax(0, 2.42fr) minmax(0, 2.06fr) 160px; }
   @container (max-width: 959px) {
-    .agents { --moxi-row-columns: minmax(0, 1.3fr) minmax(0, 3fr) minmax(0, 1.7fr) 160px; }
+    .agents { --moxi-row-columns: minmax(0, 1.4fr) minmax(0, 2.7fr) minmax(0, 2fr) 160px; }
     .agents .c-where { display: none; }
   }
   .agents [slot="cell"] { min-width: 0; overflow-wrap: anywhere; }

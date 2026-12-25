@@ -348,9 +348,9 @@ LINES = """(at) => {
   const middles = [...words.getClientRects()].filter((box) => box.width > 0).map((box) => box.top + box.height / 2);
   return middles.sort((a, b) => a - b).filter((y, i) => i === 0 || y - middles[i - 1] > 10).length;
 }"""
-#: The lines of each of a row's cells that shows words, its acts left out.
+#: The lines of each of a row's shown cells that shows words, its acts left out.
 CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c-acts)')]
-  .filter((cell) => cell.textContent.trim() !== "").map(%s)""" % LINES
+  .filter((cell) => cell.checkVisibility() && cell.textContent.trim() !== "").map(%s)""" % LINES
 
 
 # The Comms page's render test: with `--ui-shots` it shoots the page for the render judge.
@@ -378,7 +378,10 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shel
     # The name that wants your reply waits on you: the diamond and heavier words.
     expect(critic.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
     expect(critic.locator(".c-fact .moxi-need")).to_have_text("waiting for your reply")
+    expect(critic.locator(".c-state")).to_have_text(re.compile(rf"^wrote to you {T}$"))
     expect(critic.locator(".c-acts button")).to_have_text(["Reply", "Message"])
+    # Beside the last message's time a name with nothing waiting says no mail.
+    expect(agent(root, R).locator(".c-state")).to_have_text(re.compile(rf"^no mail · last message {T}$"))
     # A name a session holds with nothing waiting is idle.
     expect(agent(root, R).locator("moxi-ui-mark")).to_have_attribute("state", "idle")
     # The chevron opens the row in place; its act stays a small button in its cell.
@@ -387,12 +390,19 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shel
     chevron.click()
     expect(critic.get_by_role("button", name="Close critic")).to_have_attribute("aria-expanded", "true")
     expect(critic.locator('[data-part="opened"]')).to_have_count(1)
+    # Which kind of reply it wants is in the opened row's mail.
+    critic.locator('[data-action="all-mail"]').click()
+    expect(critic.locator(".tm .h")).to_have_text([re.compile(rf"^critic · {T} · wants one reply$")])
     critic.get_by_role("button", name="Close critic").click()
     expect(critic.locator('[data-part="opened"]')).to_have_count(0)
     expect(root.locator('[data-group="expiry-notices"] moxi-ui-notice')).to_have_count(2)
-    # On the full page each row is one line; on a phone the foot keeps its time whole.
-    page.set_viewport_size({"width": 1280, "height": 900})
+    # From 1024 px each row is one line, Where gone and shown; on a phone the foot keeps its
+    # time whole.
     rows = table.locator("moxi-ui-row")
+    page.set_viewport_size({"width": 1024, "height": 900})
+    expect(agent(root, P).locator(".c-where")).to_be_hidden()
+    assert [rows.nth(at).evaluate(CELL_LINES) for at in range(3)] == [[1, 1, 1], [1, 1, 1], [1, 1, 1]]
+    page.set_viewport_size({"width": 1280, "height": 900})
     for name in (P, R):
         expect(agent(root, name).locator(".c-where")).to_contain_text("started")
     assert [rows.nth(at).evaluate(CELL_LINES) for at in range(3)] == [[1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]]
@@ -710,7 +720,7 @@ def test_who_owes_a_reply_to_him_and_between_agents(page_shell, rig, ui_contexts
     expect(rows.first).to_have_attribute("data-name", "critic")
     critic = agent(root, "critic")
     expect(critic).to_have_attribute("fact", "waiting for your reply")
-    expect(critic).to_have_attribute("lead", re.compile(rf"^wrote to you {T}, wants one reply$"))
+    expect(critic).to_have_attribute("lead", re.compile(rf"^wrote to you {T}$"))
     expect(critic.locator("button.do")).to_have_text(["Reply", "Message"])
     # Between agents: the asker's row says whom it waits on, and its opened row the thread.
     planner = agent(root, P)
