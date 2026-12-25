@@ -1752,56 +1752,68 @@ With `moxi-sessions` installed, the Sessions page shows each running session's s
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens
 the panel.
 
+- **The page.** It stands in the kit's frame: the title `Live sessions`, under it a
+  summary line of each group's count (`1 problem · 2 waiting · 3 idle · 1 working`), and
+  `Settings › turns` at the right. Under it one table, `Live sessions`, with the columns
+  Session, Where, State, News and Harness, a chevron at each row's end. Where the table is
+  narrower than 960 px it drops Harness, then Where, and the opened row says both; at
+  720 px and under each row is a card, a cell a line, its Where and Harness labelled.
 - **Groups and order.** A session is in the first group that holds: `problem` (its link to
-  Moxi has trouble, or Moxi can't read its live state), `idle` (read, no turn open) or
-  `working` (read, a turn open). The labels are `1 problem` or `<n> problems`, `<n> idle`
-  and `<n> working`; a group with no row isn't drawn. Within a group the latest change
-  comes first. A session with no first read yet isn't drawn until it has one.
-- **A row.** Line one is the session's name, a dim `where`, and at the right when it
-  came into its state (`since 09:40`, with a day word when it isn't today); a problem
-  row says its state there too (`idle since 09:40`). An idle session's time is when its
-  last turn ended, as its endpoint keeps it, so a session found already idle has one too.
-  The name is the one typed for the session in Claude Code (`--name` at start, or
-  `/rename`), else the working directory's last segment and when the session started
-  (`parser · started today 08:20`); a session with no directory is `Claude Code session`
-  or its harness's name. Line two is what is busy: `1 subagent busy` and `1 teammate
-  busy` with the entry's description, `<n> shells running`, `draft not sent` for a Claude
-  Code session with text in its prompt box. A problem row says its lead and reason
-  instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
-  such as `the session did not answer in time`). A row with nothing to say is one line.
+  Moxi has trouble, or Moxi can't read its live state), `waiting` (an interaction waits on
+  you), `idle` (read, no turn open) or `working` (read, a turn open). Each group is a
+  heading row in the table, `Problems`, `Waiting`, `Idle` or `Working`, with its count; a
+  group with no row isn't drawn. Within a group the latest change comes first. A session
+  with no first read yet isn't drawn until it has one.
+- **A row.** Session is the session's name. The name is the one typed for the session in
+  Claude Code (`--name` at start, or `/rename`), else the working directory's last segment
+  and when the session started (`parser · started today 08:20`); a session with no
+  directory is `Claude Code session` or its harness's name. State is a mark and when the
+  session came into its state: `working since 09:40`, `idle since 09:40`, `waiting since
+  09:40` (the amber diamond, its words heavier), with a day word when it isn't today, or
+  the word alone without a time. An idle session's time is when its last turn ended, as
+  its endpoint keeps it, so a session found already idle has one too. A problem row takes
+  the failed mark and keeps its state (`idle since 09:40`, or `not known` when it can't be
+  read), and its problems stand on a line under it, each lead with its reason (`Its link
+  to Moxi has trouble · the host is loading the thread`, `Moxi can't read its live state ·
+  the session did not answer in time`). News is what is busy: `1 subagent busy`, `1
+  teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
+  text in its prompt box. An agent's own description is not on the row; the opened row's
+  `Agents` line has it. Harness is the harness's name (`Claude Code`).
 - **Times.** Every time on the panel is in the core's time zone and clock (`moxi config
   set moxi time.zone ...`, `time.clock`), through ui's shared formatter: `09:40` or
   `9:40 AM` today, `yesterday`, `tomorrow` or a weekday within six days either side, else
   the date (`Nov 3 09:40`, or `2025-11-03 09:40` in another year).
-- **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
-  address, so a link opens that row and Back leaves the page; the address survives a
+- **The opened row.** The chevron, or a click on the row's line, opens one row at a time
+  in place and writes `session/<key>` to the address, so a link opens that row and Back leaves the page; the address survives a
   `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
   `Agents` (each subagent, teammate and shell with its state, busy ones in the text
   colour, and `not known` when the list could not be read whole), `Prompt box` (`draft
-  not sent`, `empty`, or `not known` when the box could not be read), `Session` (harness, start, working directory) and `Details`
+  not sent`, `empty`, or `not known` when the box could not be read), `Session` (harness,
+  start, working directory), `Where` (where its launch runs, with launcher) and `Details`
   (process id, ready time and source, turns' version and the runner's), and `Copy id`,
   which copies the session id.
-- **The reach line.** Under the list, one dim line says which sessions show here and
+- **The reach line.** Under the table, one dim line says which sessions show here and
   which don't, from what turns finds: an interactive Claude Code session shows from its
   start once its plugins are installed, a Claude Code session started by hand before
   `moxi install turns` can't show yet, and a Codex or OpenCode session shows only when
   Moxi launched it in a terminal or a slot, a Codex one only with turns' Codex host
   installed (the `codex` extra). With Claude Code missing it says to run
   `moxi install turns` once it is installed. Where the line names the command it carries
-  `Copy`. `Settings › turns` sits at its right.
+  `Copy`.
 - **Launcher's join.** With `moxi-launcher` installed, a session Moxi launched in a
   terminal or a slot takes its launch's name (`kestrel-builder`) and its `where`
   (`slot 2 · kestrel-web`), paired by session id. A launch with no session id, or an id
   two rows share, names nothing.
 - **States.** A read still out after 400 ms shows `Reading…`. When the page server stops
-  answering, the first row says `Moxi can't read the live sessions` and what it answered,
-  with when the list was last read, and the last rows stay dim with no `Open`. A scan that
-  fails says `Moxi couldn't look for sessions` over the rows last read. With no session,
-  `No session is running.` and the reach line; with Claude Code missing and no launcher,
-  `No session can show here yet.` An address that names no listed session opens the list
-  with `That session isn't running now.` While a session's watch is down but its reads
-  answer, its row keeps its group and says `read every 30 s` on a dim line of its own:
-  the page server reads every session again within 30 s.
+  answering, a failure notice says `Moxi can't read the live sessions`, what it answered
+  and when the list was last read, and the last rows stay under it, dim, with no chevron,
+  and none opens. A scan that fails is a notice, `Moxi couldn't look for sessions`, over
+  the rows last read. With no session, `No session is running.` stands in the table's
+  place, with the reach line under it; with Claude Code missing and no launcher, `No
+  session can show here yet.` An address that names no listed session opens the list with
+  `That session isn't running now.` While a session's watch is down but its reads answer,
+  its row keeps its group and its News ends with `read every 30 s`: the page server reads
+  every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
   A Claude Code run with no window (headless) has a caller socket too and is listed.

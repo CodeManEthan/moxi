@@ -4,9 +4,10 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  DRAFT_NOT_SENT, factOf, folderName, groupOf, groupsOf, harnessName, isBusy, isWaiting,
-  isWatchAlone, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveReason, nameOf, newsOf, NO_ANSWER_IN_TIME, ordered,
-  problemsOf, READ_ON_TIMER, rowLines, sinceOf, TROUBLE_LEAD, UNREAD_LEAD,
+  COLUMNS, DRAFT_NOT_SENT, folderName, GROUP_ICONS, GROUP_NAMES, groupOf, groupsOf, harnessName, isBusy,
+  isWaiting, isWatchAlone, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveReason, nameOf, newsCell, newsOf,
+  NO_ANSWER_IN_TIME, ordered, problemLine, problemsOf, READ_ON_TIMER, rowCells, sinceOf, STATE_NOT_KNOWN,
+  stateCell, summaryOf, TROUBLE_LEAD, UNREAD_LEAD,
 } from "../src/rows-model.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
@@ -46,9 +47,10 @@ test("day words each side of midnight, the weekday within six days, and the date
   assert.equal(started("09:00", "2026-11-13"), "kestrel-web · started Fri 09:00");
   assert.equal(started("09:00", "2026-11-11"), "kestrel-web · started Nov 11 09:00");
   assert.equal(started("09:00", "2025-11-18"), "kestrel-web · started 2025-11-18 09:00");
-  const since = (hhmm, day) => factOf(session({ ended_at: at(hhmm, day), facts: facts({ ready: null }) }), "idle", NOW, UTC);
-  assert.equal(since("00:01"), "since 00:01");
-  assert.equal(since("23:59", "2026-11-17"), "since yesterday 23:59");
+  const since = (hhmm, day) => stateCell(session({ ended_at: at(hhmm, day), facts: facts({ ready: null }) }), "idle", NOW,
+                                         UTC).words;
+  assert.equal(since("00:01"), "idle since 00:01");
+  assert.equal(since("23:59", "2026-11-17"), "idle since yesterday 23:59");
 });
 
 test("the day and the time are the formatter's zone and clock, not the process's", () => {
@@ -58,8 +60,8 @@ test("the day and the time are the formatter's zone and clock, not the process's
   assert.equal(late, "kestrel-web · started today 12:30 AM");
   assert.equal(folderName(session({ started: at("18:00", "2026-11-17") }), NOW, kolkata),
                "kestrel-web · started yesterday 11:30 PM");
-  const fact = factOf(session({ ended_at: at("10:05") }), "idle", NOW, kolkata);
-  assert.equal(fact, "since 3:35 PM");
+  const fact = stateCell(session({ ended_at: at("10:05") }), "idle", NOW, kolkata).words;
+  assert.equal(fact, "idle since 3:35 PM");
   for (const text of [late, fact]) noRawTimes(text, "12-hour");
 });
 
@@ -140,8 +142,7 @@ test("the live part that did not read says why: no answer in time, a read that f
   assert.equal(liveReason("something new"), LIST_NOT_WHOLE);
   const late = session({ facts: facts({ agents: null, draft: null, live_error: "timeout" }), unread_since: 1 });
   assert.deepEqual(problemsOf(late), [{ lead: UNREAD_LEAD, reason: NO_ANSWER_IN_TIME }]);
-  const lines = rowLines(late, "problem", NOW, UTC);
-  assert.deepEqual([lines.lead, lines.rest], [UNREAD_LEAD, "the session did not answer in time"]);
+  assert.equal(problemLine(late), `${UNREAD_LEAD} · the session did not answer in time`);
   const failed = session({ facts: facts({ agents: null, draft: null, live_error: "failed" }), unread_since: 1 });
   assert.deepEqual(problemsOf(failed), [{ lead: UNREAD_LEAD, reason: LIVE_READ_FAILED }]);
 });
@@ -153,8 +154,8 @@ test("the name: typed in the harness first, then the launch's, then the folder a
   assert.equal(nameOf(session(), NOW, UTC, launch), "planner-Nov-08-2026 12:45");
   assert.equal(nameOf(session(), NOW, UTC), "kestrel-web · started today 08:20");
   assert.equal(nameOf(session({ typed_name: "" }), NOW, UTC), "kestrel-web · started today 08:20");
-  const lines = rowLines(session({ typed_name: "orders-skeleton" }), "idle", NOW, UTC, launch);
-  assert.deepEqual([lines.name, lines.where], ["orders-skeleton", "slot 3 · atlas-api"]);
+  const cells = rowCells(session({ typed_name: "orders-skeleton" }), "idle", NOW, UTC, launch);
+  assert.deepEqual([cells.name, cells.where], ["orders-skeleton", "slot 3 · atlas-api"]);
 });
 
 test("since for working, idle with ended_at, turn 0 with a ready of this id or another, and neither", () => {
@@ -215,17 +216,50 @@ test("groups carry their labels, come problem, waiting, idle, working, and leave
   assert.equal(groupsOf([session(), session({ key: "k2" })])[0].label, "2 idle");
 });
 
-test("the fact: since on an idle or working row, the state on a problem row", () => {
-  assert.equal(factOf(session({ ended_at: at("17:35") }), "idle", NOW, UTC), "since 17:35");
-  assert.equal(factOf(session(), "idle", NOW, UTC), null);
-  assert.equal(factOf(session({ ended_at: at("23:10", "2026-11-17"), facts: facts({ ready: null }) }), "idle", NOW, UTC), "since yesterday 23:10");
+test("the header's summary: each group's count in the groups' order and words, none without a group", () => {
+  const views = groupsOf([
+    session({ key: "w", facts: facts({ turn_open: true }) }),
+    session({ key: "i1" }), session({ key: "i2" }), session({ key: "i3" }),
+    session({ key: "p", trouble: "t" }),
+    session({ key: "q1", facts: facts({ interactions: 1 }) }), session({ key: "q2", facts: facts({ interactions: 2 }) }),
+  ]);
+  const counts = summaryOf(views);
+  assert.deepEqual(counts, [{ count: 1, words: "problem" }, { count: 2, words: "waiting" },
+                            { count: 3, words: "idle" }, { count: 1, words: "working" }]);
+  assert.equal(counts.map((c) => `${c.count} ${c.words}`).join(" · "), "1 problem · 2 waiting · 3 idle · 1 working");
+  assert.deepEqual(summaryOf(groupsOf([session({ trouble: "a" }), session({ key: "b", trouble: "b" })])),
+                   [{ count: 2, words: "problems" }]);
+  assert.deepEqual(summaryOf([]), []);
+  // Each group's heading row: its name and icon.
+  assert.deepEqual(views.map((v) => [GROUP_NAMES[v.group], GROUP_ICONS[v.group]]),
+                   [["Problems", "problem"], ["Waiting", "session"], ["Idle", "session"], ["Working", "session"]]);
+});
+
+test("the state cell: each group's mark and words, with and without a since-time", () => {
+  const cell = (extra, group) => stateCell(session(extra), group, NOW, UTC);
+  const working = facts({ turn_open: true, turn_started_at: at("18:52") });
+  assert.deepEqual(cell({ facts: working }, "working"), { mark: "running", words: "working since 18:52", need: false });
+  assert.deepEqual(cell({ facts: facts({ turn_open: true }) }, "working"), { mark: "running", words: "working", need: false });
+  assert.deepEqual(cell({ ended_at: at("17:35") }, "idle"), { mark: "idle", words: "idle since 17:35", need: false });
+  assert.deepEqual(cell({}, "idle"), { mark: "idle", words: "idle", need: false });
+  assert.equal(cell({ ended_at: at("23:10", "2026-11-17"), facts: facts({ ready: null }) }, "idle").words,
+               "idle since yesterday 23:10");
+  // Waiting on the person: the amber diamond, its words at 600.
+  assert.deepEqual(cell({ facts: facts({ turn_open: true, turn_started_at: at("18:52"), interactions: 1 }) }, "waiting"),
+                   { mark: "yours", words: "waiting since 18:52", need: true });
+  assert.deepEqual(cell({ facts: facts({ interactions: 1 }) }, "waiting"), { mark: "yours", words: "waiting", need: true });
+});
+
+test("a problem row's state cell: the failed mark and the state it has, or not known", () => {
   const trouble = { trouble: "t" };
-  assert.equal(factOf(session({ ...trouble, ended_at: at("17:35") }), "problem", NOW, UTC), "idle since 17:35");
-  assert.equal(factOf(session({ ...trouble, facts: facts({ turn_open: true, turn_started_at: at("18:52") }) }),
-                      "problem", NOW, UTC), "working since 18:52");
-  assert.equal(factOf(session(trouble), "problem", NOW, UTC), "idle");
-  assert.equal(factOf(session({ ...trouble, facts: facts({ turn_open: true }) }), "problem", NOW, UTC), "working");
-  assert.equal(factOf(session({ ...trouble, facts: null }), "problem", NOW, UTC), null);
+  const cell = (extra) => stateCell(session({ ...trouble, ...extra }), "problem", NOW, UTC);
+  assert.deepEqual(cell({ ended_at: at("17:35") }), { mark: "failed", words: "idle since 17:35", need: false });
+  assert.deepEqual(cell({ facts: facts({ turn_open: true, turn_started_at: at("18:52") }) }),
+                   { mark: "failed", words: "working since 18:52", need: false });
+  assert.equal(cell({}).words, "idle");
+  assert.equal(cell({ facts: facts({ turn_open: true }) }).words, "working");
+  assert.equal(STATE_NOT_KNOWN, "not known");
+  assert.deepEqual(cell({ facts: null }), { mark: "failed", words: "not known", need: false });
 });
 
 test("busy is turns' rule: final not true, and a state still going", () => {
@@ -237,22 +271,20 @@ test("busy is turns' rule: final not true, and a state still going", () => {
   assert.equal(isBusy(agent({ state: "completed" })), false);
 });
 
-test("each news phrase, one entry's description, and the busy count without a list", () => {
+test("each news phrase and the busy count without a list, with no agent's description", () => {
   const list = (entries) => session({ agents: { entries, complete: true } });
-  assert.deepEqual(newsOf(list([agent({ description: "Check the plan" })])),
-                   [{ text: "1 subagent busy", description: "Check the plan" }]);
+  assert.deepEqual(newsOf(list([agent({ description: "Check the plan" })])), ["1 subagent busy"]);
   assert.deepEqual(newsOf(list([agent({ id: "1" }), agent({ id: "2", final: null, description: "x" })])),
-                   [{ text: "2 subagents busy", description: null }]);
+                   ["2 subagents busy"]);
   assert.deepEqual(newsOf(list([
     agent({ id: "s", kind: "shell", description: "npm test" }),
     agent({ id: "t", kind: "teammate" }), agent({ id: "u", kind: "teammate" }),
     agent({ id: "d", final: true }),
-  ])), [{ text: "2 teammates busy", description: null }, { text: "1 shell running", description: "npm test" }]);
+  ])), ["2 teammates busy", "1 shell running"]);
   assert.deepEqual(newsOf(list([agent({ kind: "shell", id: "1" }), agent({ kind: "shell", id: "2" })])),
-                   [{ text: "2 shells running", description: null }]);
+                   ["2 shells running"]);
   // No list: the count stands in, only above 0.
-  assert.deepEqual(newsOf(session({ agents: null, facts: facts({ agents: 3 }) })),
-                   [{ text: "3 agents busy", description: null }]);
+  assert.deepEqual(newsOf(session({ agents: null, facts: facts({ agents: 3 }) })), ["3 agents busy"]);
   assert.deepEqual(newsOf(session({ agents: null, facts: facts({ agents: 0 }) })), []);
   assert.deepEqual(newsOf(session({ agents: null, facts: facts({ agents: null }) })), []);
 });
@@ -267,9 +299,8 @@ test("the draft cases on the wire: `draft not sent` for a draft read, nothing fo
     ["late", facts({ draft: null, agents: null, live_error: "timeout" }), false],
   ];
   for (const [name, read, shown] of cases) {
-    const words = newsOf(session({ facts: read })).map((n) => n.text);
-    assert.deepEqual(words, shown ? [DRAFT_NOT_SENT] : [], name);
-    const all = JSON.stringify(rowLines(session({ facts: read }), groupOf(session({ facts: read })), NOW, UTC));
+    assert.deepEqual(newsOf(session({ facts: read })), shown ? [DRAFT_NOT_SENT] : [], name);
+    const all = JSON.stringify(rowCells(session({ facts: read }), groupOf(session({ facts: read })), NOW, UTC));
     assert.doesNotMatch(all, /box|not known|may hold/, name);
   }
   assert.equal(DRAFT_NOT_SENT, "draft not sent");
@@ -277,62 +308,64 @@ test("the draft cases on the wire: `draft not sent` for a draft read, nothing fo
   assert.deepEqual(newsOf(session({ has_box: false, facts: facts({ draft: true }) })), []);
 });
 
-test("line two and three on a problem row: lead heavy, reason in the text colour, the rest after", () => {
+test("the columns: Session, Where, State, News and Harness, in order", () => {
+  assert.deepEqual(COLUMNS.map((c) => [c.key, c.label]), [["session", "Session"], ["where", "Where"], ["state", "State"],
+                                                          ["news", "News"], ["harness", "Harness"]]);
+});
+
+test("a problem row's cells: its state, its news, and each problem on its problem line", () => {
   const two = session({ trouble: "the runner is old", facts: facts({ agents: null }), unread_since: 1,
                         agents: { entries: [agent({ description: "Review" })], complete: false },
                         ended_at: at("17:35") });
-  const lines = rowLines(two, "problem", NOW, UTC);
-  assert.equal(lines.name, "kestrel-web · started today 08:20");
-  assert.equal(lines.fact, "idle since 17:35");
-  assert.equal(lines.lead, TROUBLE_LEAD);
-  assert.equal(lines.leadHeavy, true);
-  assert.equal(lines.rest, "the runner is old");
-  assert.equal(lines.restStrong, true);
-  assert.equal(lines.tail, null);
-  assert.equal(lines.note, `${UNREAD_LEAD} · ${LIST_NOT_WHOLE} · 1 subagent busy · Review`);
-  const one = rowLines(session({ trouble: "t" }), "problem", NOW, UTC);
-  assert.equal(one.note, null);
+  const cells = rowCells(two, "problem", NOW, UTC);
+  assert.deepEqual(cells, {
+    name: "kestrel-web · started today 08:20", where: null,
+    state: { mark: "failed", words: "idle since 17:35", need: false },
+    news: "1 subagent busy", harness: "Claude Code",
+    note: `${TROUBLE_LEAD} · the runner is old · ${UNREAD_LEAD} · ${LIST_NOT_WHOLE}`,
+  });
+  assert.doesNotMatch(JSON.stringify(cells), /Review/);
+  const one = rowCells(session({ trouble: "t" }), "problem", NOW, UTC);
+  assert.deepEqual([one.note, one.news], [`${TROUBLE_LEAD} · t`, null]);
 });
 
-test("line two on another row: the first phrase leads, its description is the rest, the others the tail", () => {
+test("another row's cells: the news joined, no description, no problem line", () => {
   const busy = session({ facts: facts({ turn_open: true, turn_started_at: at("18:52"), draft: true }),
                          agents: { entries: [agent({ description: "Check the plan" }),
                                              agent({ id: "s", kind: "shell", description: "npm test" })],
                                    complete: true } });
-  const lines = rowLines(busy, "working", NOW, UTC);
-  assert.equal(lines.fact, "since 18:52");
-  assert.equal(lines.lead, "1 subagent busy");
-  assert.equal(lines.leadHeavy, false);
-  assert.equal(lines.rest, "Check the plan");
-  assert.equal(lines.restStrong, false);
-  assert.equal(lines.tail, "1 shell running · npm test · draft not sent");
-  assert.equal(lines.note, null);
-  const quiet = rowLines(session(), "idle", NOW, UTC);
-  assert.deepEqual([quiet.lead, quiet.rest, quiet.tail, quiet.note], [null, null, null, null]);
+  const cells = rowCells(busy, "working", NOW, UTC);
+  assert.deepEqual(cells.state, { mark: "running", words: "working since 18:52", need: false });
+  assert.equal(cells.news, "1 subagent busy · 1 shell running · draft not sent");
+  assert.equal(cells.note, null);
+  assert.equal(cells.harness, "Claude Code");
+  // An agent's own description is its free text: no cell carries it.
+  assert.doesNotMatch(JSON.stringify(cells), /Check the plan|npm test/);
+  const quiet = rowCells(session(), "idle", NOW, UTC);
+  assert.deepEqual([quiet.news, quiet.note, quiet.where], [null, null, null]);
+  assert.equal(rowCells(session({ harness: "" }), "idle", NOW, UTC).harness, "unknown harness");
 });
 
-test("a row whose watch alone is down keeps its lines and says on line three it is read every 30 s", () => {
+test("a row whose watch alone is down keeps its group and says in its news it is read every 30 s", () => {
   const late = { read_error: "Moxi can't watch it, so what shows is read every 30 s and may be up to 30 s old" };
   assert.equal(READ_ON_TIMER, "read every 30 s");
-  const idle = rowLines(session(late), "idle", NOW, UTC);
-  assert.deepEqual([idle.lead, idle.tail, idle.note], [null, null, "read every 30 s"]);
+  const idle = rowCells(session(late), "idle", NOW, UTC);
+  assert.deepEqual([idle.news, idle.note], ["read every 30 s", null]);
   const busy = session({ ...late, facts: facts({ turn_open: true, turn_started_at: at("18:52") }),
                          agents: { entries: [agent({ description: "Check the plan" })], complete: true } });
   assert.equal(groupOf(busy), "working");
-  const working = rowLines(busy, "working", NOW, UTC);
-  assert.deepEqual([working.fact, working.lead, working.rest, working.note],
-                   ["since 18:52", "1 subagent busy", "Check the plan", "read every 30 s"]);
-  // On a problem row it comes after the problems and the news.
-  const trouble = rowLines(session({ ...late, trouble: "t" }), "problem", NOW, UTC);
-  assert.equal(trouble.note, "read every 30 s");
-  // A watch down with a read: a problem, and no timer line.
+  assert.equal(newsCell(busy), "1 subagent busy · read every 30 s");
+  // On a problem row it comes after the news too, apart from the problem line.
+  const trouble = rowCells(session({ ...late, trouble: "t" }), "problem", NOW, UTC);
+  assert.deepEqual([trouble.news, trouble.note], ["read every 30 s", `${TROUBLE_LEAD} · t`]);
+  // A watch down with a read: a problem, and no timer in the news.
   const both = session({ read_error: "Moxi can't watch it or read its turn, and tries again", unread_since: at("19:09") });
-  assert.equal(rowLines(both, "problem", NOW, UTC).note, null);
+  assert.equal(newsCell(both), null);
 });
 
 test("a launch's name and where take the folder's place", () => {
-  const lines = rowLines(session(), "idle", NOW, UTC, { name: "planner-Nov-08-2026 12:45", where: "slot 3 · atlas-api" });
-  assert.equal(lines.name, "planner-Nov-08-2026 12:45");
-  assert.equal(lines.where, "slot 3 · atlas-api");
-  assert.equal(rowLines(session(), "idle", NOW, UTC).where, null);
+  const cells = rowCells(session(), "idle", NOW, UTC, { name: "planner-Nov-08-2026 12:45", where: "slot 3 · atlas-api" });
+  assert.equal(cells.name, "planner-Nov-08-2026 12:45");
+  assert.equal(cells.where, "slot 3 · atlas-api");
+  assert.equal(rowCells(session(), "idle", NOW, UTC).where, null);
 });

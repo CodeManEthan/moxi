@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The Live sessions panel is drawn in ui's kit: a header with the title, a summary line of
+  the groups' counts and `Settings › turns`, then one table with the columns Session,
+  Where, State, News and Harness, each group a heading row with its count. A row's
+  chevron opens it in place, in place of `Open` and `Close`; a narrow table drops Harness,
+  then Where, and at 720 px and under a row is a stacked card. A row's state carries a
+  mark, and a problem row's problems stand on a line under it. A busy agent's own
+  description is no longer on the row, only in the opened row's `Agents` line, and the
+  opened row adds `Where` for a launch. A failed read or scan is a failure notice, and no
+  session is ui's empty state. What the panel reads is unchanged.
 - On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
   line, that OpenCode's own work may go on and that Release ends the turn: `session/cancel`
   ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The
