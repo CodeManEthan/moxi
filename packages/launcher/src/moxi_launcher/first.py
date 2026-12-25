@@ -87,6 +87,10 @@ def comms_name_env() -> str | None:
 BRIEF_HEADER = "Brief from launcher, launched by {actor}"
 #: The first line of a first turn that carries a handoff, with or without a brief.
 HANDOFF_HEADER = "Handoff from launcher, launched by {actor}: {path}"
+#: The line a queued run's first turn carries in place of its hand-off's text when the
+#: launch with the text is past a size limit.
+HANDOFF_BY_PATH = ("The hand-off is too long to carry on this launch's command line: "
+                   "read {path} first.")
 #: The first line of a relaunch's first turn, which carries its handoff alone.
 RELAUNCH_HEADER = "Handoff from launcher, relaunched by {actor}: {path}"
 #: The line after a director's relaunch's header when the call read the old session's
@@ -706,7 +710,8 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
     return outcome.exit_code
 
 
-__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
+__all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_BY_PATH",
+           "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "OUTSIDE_MESSAGE", "RELAUNCH_HEADER",
            "SESSIONS_READ", "SESSIONS_READ_COMMAND", "TURNS_INTERFACE", "TURNS_ENV",
            "TURN_END_RETRY_S",

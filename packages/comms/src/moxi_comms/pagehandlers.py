@@ -6,7 +6,7 @@ the daemon for `agents` once; such a handler cuts each row to the route's declar
 adds to each live row the harness its adapter kind is a session of (from comms' kinds,
 read once per process), adds every name in the roster's `waiting`, and on the read adds
 the server's `now` and local date. The mail read, Home's Comms row, answers from one `api.roster()`: the names
-in its `waiting` that no live session holds. Each turns a failure into a `state`:
+in its `waiting` that no live session holds, leaving out the operator's names. Each turns a failure into a `state`:
 
 - `DaemonOffline` is `offline` with no detail, since its text names the daemon's socket;
 - `DaemonError` is `error` with a fixed sentence naming its class;
@@ -35,14 +35,18 @@ import datetime as dt
 import functools
 import logging
 import math
+import sqlite3
 import threading
 import time
+from collections.abc import Collection
 from typing import Any
 
 from moxi import modules
 
-from . import api, kinds
+from . import api, directory, kinds, store
 from .page import MAIL, ROSTER, ROW
+from .paths import comms_db
+from .scoping import OPERATOR_NAME
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -181,14 +185,38 @@ def _queued(found: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _waiting(found: api.Roster) -> list[dict[str, Any]]:
+def _operator_names() -> frozenset[str]:
+    """The operator's addresses (`operator` and any name the directory gives the
+    operator); `{OPERATOR_NAME}` when the store is absent or can't be read."""
+    path = comms_db()
+    if not path.exists():
+        return frozenset({OPERATOR_NAME})
+    try:
+        conn = store.open_read(path)
+    except Exception:  # noqa: BLE001 -- fall back to the default operator name
+        return frozenset({OPERATOR_NAME})
+    try:
+        return directory.operator_names(conn)
+    except sqlite3.Error:
+        return frozenset({OPERATOR_NAME})
+    finally:
+        conn.close()
+
+
+def _waiting(found: api.Roster, *,
+             exclude: Collection[str] | None = None) -> list[dict[str, Any]]:
     # A bound name is left out: its mail waits on a session that runs, not on someone to
-    # start one. A name is shown by the part before `@`, unless another name here
-    # shares it.
+    # start one. The operator's names are left out too: nobody runs the operator, and asks
+    # to the operator come from `/api/mail-state`. A name is shown by the part before `@`,
+    # unless another name here shares it.
     bound = {agent.qualified for agent in found.bound}
+    unbound = [w for w in found.waiting if w.qualified not in bound]
+    if not unbound:
+        return []
+    skip = set(_operator_names() if exclude is None else exclude)
     rows = [{"qualified": row["qualified"], "name": None, "count": row["count"],
              "since": row["since"]}
-            for row in _queued(w for w in found.waiting if w.qualified not in bound)]
+            for row in _queued(w for w in unbound if w.qualified not in skip)]
     short = [api.split_tag(row["qualified"])[0] for row in rows]
     for row, name in zip(rows, short, strict=True):
         row["name"] = name if short.count(name) == 1 else row["qualified"]
@@ -197,8 +225,8 @@ def _waiting(found: api.Roster) -> list[dict[str, Any]]:
 
 def mail(call: Any) -> dict[str, Any]:
     """`GET /api/mail`: `state`, `detail`, and the names with mail waiting that no live
-    session holds, oldest `since` first, from one daemon call. A failure is a 200 with
-    `state` `offline` or `error`, never a 500."""
+    session holds (leaving out the operator's names), oldest `since` first, from one
+    daemon call. A failure is a 200 with `state` `offline` or `error`, never a 500."""
     try:
         waiting = _waiting(api.roster(timeout_s=DEADLINE))
     except api.DaemonOffline:

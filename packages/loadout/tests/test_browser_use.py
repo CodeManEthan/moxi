@@ -80,8 +80,7 @@ def page(shell, ui_contexts):
 
 
 def shelf_row(panel, name: str, section: str = "yours"):
-    return panel.locator(f'[data-shelf-section="{section}"]').get_by_role(
-        "button", name=re.compile(rf"^{re.escape(name)}\s"))
+    return kit.shelf_row(panel.locator(f'[data-shelf-section="{section}"]'), name)
 
 
 def use_of(panel, name: str):
@@ -109,7 +108,7 @@ def test_the_shelf_counts_each_skills_loads_and_names_the_unused(page):
     expect(use_of(panel, "tidy-notes")).to_have_text(re.compile(r"^\s*2 loads in 30 days$"))
     expect(use_of(panel, "tidy-notes").locator("moxi-ui-spark")).to_be_visible()
     expect(use_of(panel, "review-diff")).to_have_text("unused in 30 days")
-    expect(panel.locator(".shelf-row", has_text="code-reviewer").locator('[data-part="use"]')).to_have_count(0)
+    expect(kit.shelf_row(panel, "code-reviewer").locator('[data-part="use"]')).to_have_count(0)
     expect(panel.locator('[data-line="use-legend"]')).to_contain_text(
         "Unused in 30 days means no harness did. A skill only ever opened by its path is drawn unused.")
     expect(panel.locator('[data-line="use-gaps"]')).to_have_text(PI_GAP)
@@ -117,7 +116,8 @@ def test_the_shelf_counts_each_skills_loads_and_names_the_unused(page):
     expect(outside).to_contain_text("Also loaded in the last 30 days, from outside your loadout")
     expect(outside.locator("li")).to_have_text(["slides:deck 1"])
     panel.get_by_label("Sort").select_option("used")
-    expect(panel.locator('[data-shelf-section="yours"] .row-name').nth(1)).to_have_text("tidy-notes")
+    expect(panel.locator('[data-shelf-section="yours"] moxi-ui-row[data-shelf-row]').nth(1)).to_have_attribute(
+        "name", "tidy-notes")
 
 
 def test_the_unused_filter_has_an_address_and_turns_off_again(page):

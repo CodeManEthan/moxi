@@ -14,6 +14,10 @@
   was found) and `folder_looked_at`. Copies stored before are written again once, at the
   next run. A copy now reads as a person's session, also one a program started. Needs the
   core version that has `moxi.github`.
+- Inside sessions, `claude.find_for_session`, `claude.search_roots`' `archives` option,
+  `catalog.GATHERERS` and `SUBAGENT_ENDS`, `antigravity.tracking_files` and
+  `strictread.simple_commands`, which nothing used, are gone. None was in the API's
+  list of names; `claude.probe_root` finds a session's transcript.
 - GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
   sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
   or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,

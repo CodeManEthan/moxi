@@ -304,7 +304,7 @@ def recover(places: Places, name: str, store_dir: str | os.PathLike, who, *,
     record, refused = examine(places, name)
     if refused is not None:
         raise refused
-    ended = [] if record is None else _end_recorded(record)
+    ended = [] if record is None else end_recorded(record)
     store = Path(store_dir)
     removed = _free_store(store)
     if record is None and not removed:
@@ -365,7 +365,10 @@ def _in_use(record: OpenRecord) -> Refused | None:
     return None
 
 
-def _end_recorded(record: OpenRecord) -> list[str]:
+def end_recorded(record: OpenRecord) -> list[str]:
+    """End each process `record` names (its supervisor, browser and display) whose
+    identity still matches, and return their pids. Raises `Refused` when one outlives
+    `CLEANUP_S`. Changes no record and writes no line."""
     procs = [one for one in (record.supervisor, record.browser,
                              record.display.proc if record.display else None)
              if one is not None and proc.alive(one)]
@@ -513,6 +516,7 @@ __all__ = [
     "UNCERTAIN",
     "WINDOWS_LOCKFILE",
     "audit_mutex",
+    "end_recorded",
     "examine",
     "holding",
     "mutex_path",

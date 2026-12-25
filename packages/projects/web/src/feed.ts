@@ -44,6 +44,11 @@ export interface One {
   project: Project;
 }
 
+/** `/api/github`: the GitHub repo (`owner/name`) a project's root names, or null. */
+export interface Github {
+  github: string | null;
+}
+
 /** How `add --create` makes a kind's root: `git` (a directory and `git init`), `dir` (a
  * directory only) or `refuse` (create is refused for that kind). */
 export type Mint = "git" | "dir" | "refuse";
@@ -225,6 +230,17 @@ export function parseListing(data: unknown): Listing | null {
 export function parseOne(data: unknown): One | null {
   if (!isObj(data) || !isProject(data.project)) return null;
   return { project: project(data.project) };
+}
+
+/** A GitHub `owner/name`, as the core's `moxi.github` writes one. */
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** `/api/github`'s value, or null when it isn't one; a `github` that is no `owner/name`
+ * isn't one either, so no other text becomes a link. */
+export function parseGithub(data: unknown): Github | null {
+  if (!isObj(data) || !isStrOrNull(data.github)) return null;
+  if (data.github !== null && (!GITHUB_REPO.test(data.github) || /^[^/]*\/\.\.?$/.test(data.github))) return null;
+  return { github: data.github };
 }
 
 /** `/api/kinds`'s value, or null when it isn't one. */

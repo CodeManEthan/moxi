@@ -33,6 +33,9 @@ export interface OpenedRow {
   link: Link | null;
   /** `Change folder` at the right, on the `Folder` row of a missing folder. */
   changeFolder: boolean;
+  /** An address off the shell: the row's line is drawn as a link to it, opened in a new
+   * tab. */
+  href?: string;
 }
 
 /** What the opened project is drawn from, beside the project. */
@@ -43,6 +46,9 @@ export interface OpenedFacts {
   reports: readonly Report[];
   /** The modules installed now, for links. */
   installed: ReadonlySet<string>;
+  /** The GitHub repo (`owner/name`) the project's root names, once `/api/github` has
+   * answered it for this project; null or absent for none. */
+  github?: string | null;
 }
 
 /** The route that opens Home's box on `key`. Launcher owns the address; this is the path
@@ -107,6 +113,13 @@ export function folderRow(project: Listed, home: string | null): OpenedRow {
                      { ...line(MISSING_SAYS), dim: true }] };
   }
   return { label: "Folder", lines: [line(root, kindPhrase(project.kind))], link: null, changeFolder: false };
+}
+
+/** The `GitHub` row: the repo, a link to it on github.com; null for none. */
+export function githubRow(repo: string | null | undefined): OpenedRow | null {
+  if (repo === null || repo === undefined) return null;
+  return { label: "GitHub", lines: [line(repo)], link: null, changeFolder: false,
+           href: `https://github.com/${repo}` };
 }
 
 interface Merged {
@@ -174,19 +187,20 @@ export function mergedSections(reports: readonly Report[], key: string,
 
 /**
  * The opened project's rows, each only when it has something: the ranked sections, lowest
- * rank first; `Folder`; `Agents`; the other sections by the lowest order among each
+ * rank first; `Folder`; `GitHub`; `Agents`; the other sections by the lowest order among each
  * label's reporters, a tie in the order listed; `Notes` while notes is installed and the
  * project has a notes folder.
  */
 export function openedRows(project: Listed, facts: OpenedFacts): OpenedRow[] {
-  const { home, notesInstalled, reports, installed } = facts;
+  const { home, notesInstalled, reports, installed, github } = facts;
   const sections = mergedSections(reports, project.key, installed);
   const row = (merged: Merged): OpenedRow =>
     ({ label: merged.label, lines: merged.lines, link: merged.link, changeFolder: false });
   const ranked = sections.filter((merged) => merged.rank !== null)
     .sort((a, b) => (a.rank as number) - (b.rank as number) || a.order - b.order || a.seq - b.seq);
   const rest = sections.filter((merged) => merged.rank === null).sort((a, b) => a.order - b.order || a.seq - b.seq);
-  const rows = [...ranked.map(row), folderRow(project, home),
+  const repo = githubRow(github);
+  const rows = [...ranked.map(row), folderRow(project, home), ...(repo === null ? [] : [repo]),
                 { label: "Agents", lines: [agentsLine(project, reports)], link: null, changeFolder: false },
                 ...rest.map(row)];
   if (notesInstalled && project.notes_root !== null) {

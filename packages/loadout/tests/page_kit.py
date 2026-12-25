@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -219,6 +220,16 @@ def open_page(page, route: str = ""):
     panel = page.locator("#moxi-panel > moxi-loadout-page")
     expect(panel.locator(".shelf-list")).to_be_visible()
     return panel
+
+
+def shelf_row(within, name: str):
+    """The shelf's row of the item `name`, inside `within`: a kit row in its section's table."""
+    return within.locator(f'moxi-ui-row[data-shelf-row][name="{name}"]')
+
+
+def chevron(row):
+    """A shelf row's one open control, `Open <name>` or `Close <name>`."""
+    return row.get_by_role("button", name=re.compile(r"^(?:Open|Close) "))
 
 
 def item_key(kind: str, name: str, scope: str = "user") -> str:
