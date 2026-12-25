@@ -623,8 +623,8 @@ def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():
     assert all(r.name != "chat address" for r in built.status())
 
 
-def test_interface_falls_back_from_9_to_3_to_2_then_1(monkeypatch):
-    offered = {3: object(), 2: object(), 1: object()}
+def test_interface_falls_back_from_11_to_9_to_8_and_no_further(monkeypatch):
+    offered = {n: object() for n in (11, 9, 8, 7, 3, 2, 1)}
 
     def load(name, interface=None):
         api = offered.get(interface)
@@ -634,11 +634,8 @@ def test_interface_falls_back_from_9_to_3_to_2_then_1(monkeypatch):
         return SimpleNamespace(ok=True, api=api, state="present", reason=None)
 
     monkeypatch.setattr(connector.modules, "load", load)
-    assert connector._interface() is offered[3]
-    del offered[3]
-    assert connector._interface() is offered[2]
-    del offered[2]
-    assert connector._interface() is offered[1]
-    del offered[1]
-    with pytest.raises(ImportError, match="interface 9, 3, 2 or 1"):
+    for interface in (11, 9, 8):
+        assert connector._load() == (offered[interface], interface)
+        del offered[interface]
+    with pytest.raises(ImportError, match="interface 11, 9 or 8: the caller speaks 8"):
         connector._interface()

@@ -9,12 +9,9 @@ point:
 Only the host loads this package, and nothing else in comms imports it. It uses nothing
 of the host but its provider interface, `moxi_connector.provider`, what a provider builds
 on. The host comes with the `connector` extra, an optional module, so this package reaches
-it only through `moxi.modules.load("connector", interface=11)` (`_load`), else interface
-9, and no import statement in comms names the host's package. A host that offers only
-interface 2
-is loaded at 2, and the provider takes no session id and gives no note; one that offers
-only interface 1 is loaded at 1, and the provider serves its tools without a section
-either. When no load works, importing this package raises `ImportError` with the reason.
+it only through `moxi.modules.load("connector", interface=11)` (`_load`), else interface 9
+or 8, and no import statement in comms names the host's package. When no load works,
+importing this package raises `ImportError` with the reason.
 
 * `start(env)` reads `[connector]` from comms' config and makes one link per name it
   lists (`ConnectorConfig.names`: `identity`, then `identities`). Each link provisions
@@ -104,13 +101,11 @@ from .link import Link
 
 log = logging.getLogger("comms.connector")
 
-#: The host's module name, the interface this provider is written against, and the older
-#: ones it falls back to: 3 has no host-added reply line, 2 has no session hand-off or
-#: note, 1 no sections either. Whether the host keys sections and takes the identified
-#: hand-off (interface 6) comes from its `Provider` (`identifies`), whatever was loaded.
+#: The host's module name, the interface this provider is written against, and the oldest
+#: it falls back to: 8 has no host-added reply line.
 MODULE = "connector"
 INTERFACE = 9
-OLDER_INTERFACES = (3, 2, 1)
+OLDEST_INTERFACE = 8
 #: The interface whose host hands a sign-in's identity and its identifier both, the one
 #: on which comms declares `identity` (`declares`). It is tried first.
 IDENTITY_INTERFACE = 11
@@ -124,20 +119,16 @@ RENDERS = tools_mod.RENDERS
 
 def _load():
     """`(api, interface)`: the host's provider interface and the number it was loaded at,
-    `moxi.modules.load("connector", interface=11)`, else 9's, 3's, 2's or 1's, the newest
-    the host offers. Only the host loads this package, so the host is installed whenever
-    this runs; a host that is missing, broken or offers none of them raises
-    `ImportError`."""
-    found = None
-    for interface in (IDENTITY_INTERFACE, INTERFACE, *OLDER_INTERFACES):
+    `moxi.modules.load("connector", interface=11)`, else 9's or 8's, the newest the host
+    offers. Only the host loads this package, so the host is installed whenever this
+    runs; a host that is missing, broken or offers none of them raises `ImportError`."""
+    for interface in (IDENTITY_INTERFACE, INTERFACE, OLDEST_INTERFACE):
         got = modules.load(MODULE, interface=interface)
         if got.ok and got.api is not None:
             return got.api, interface
-        if interface == INTERFACE:
-            found = got
     raise ImportError(f"comms' connector provider needs the connector module, "
-                      f"interface {IDENTITY_INTERFACE}, or interface {INTERFACE}, 3, 2 "
-                      f"or 1: {found.reason or found.state}")
+                      f"interface {IDENTITY_INTERFACE}, {INTERFACE} or "
+                      f"{OLDEST_INTERFACE}: {got.reason or got.state}")
 
 
 def _interface():
@@ -649,7 +640,7 @@ __all__ = [
     "NOT_IN_SET",
     "NOT_ONE_OF_OURS",
     "NO_INTERFACE_11",
-    "OLDER_INTERFACES",
+    "OLDEST_INTERFACE",
     "PROVIDER",
     "REFUSALS",
     "RENDERS",

@@ -746,19 +746,6 @@ def test_with_only_interface_1_the_provider_serves_its_tools_without_a_section(r
     assert all(r.name != "mail section" for r in provider.status())
 
 
-def test_interface_falls_back_to_1_when_the_host_offers_no_2(monkeypatch):
-    sentinel = object()
-
-    def load(name, interface=None):
-        if interface == 2:
-            return SimpleNamespace(ok=False, api=None, state="broken",
-                                   reason="offers interfaces {1}; the caller speaks 2")
-        return SimpleNamespace(ok=True, api=sentinel, state="present", reason=None)
-
-    monkeypatch.setattr(connector.modules, "load", load)
-    assert connector._interface() is sentinel
-
-
 def test_the_status_says_why_the_mail_section_is_off(monkeypatch, rig, link):
     comms, provider = connector.build(provider_api,
                                       make_link=lambda identity, operator: link,

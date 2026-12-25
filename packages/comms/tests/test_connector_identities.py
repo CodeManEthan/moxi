@@ -1151,7 +1151,7 @@ def test_a_sign_in_going_live_rings_a_webhook_names_waiting_mail_at_once(rig, mo
 def test_a_host_below_11_gets_no_identity_and_says_why(rig, monkeypatch, top):
     host_at(monkeypatch, top)
     loaded, interface = connector._load()
-    assert interface == (9 if top >= 9 else 3)
+    assert interface == (9 if top >= 9 else 8)
     comms, provider = connector.build(make_link=make_link)
     assert not comms.declares
     assert provider.identity is None and provider.on_identities is None
