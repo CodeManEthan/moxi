@@ -172,9 +172,9 @@ class Clone:
         return ran.out
 
     def commit(self, ref: str) -> str | None:
-        """The commit `ref` names, or None when it names none."""
+        """The commit `ref` names, or None when it names none. git says that with 1."""
         ran = git.run(["rev-parse", "-q", "--verify", f"{ref}^{{commit}}"], cwd=self.path)
-        if ran.code is None:
+        if ran.code not in (0, 1):
             raise NotCounted(ran.line())
         return ran.out or None
 
@@ -362,21 +362,23 @@ class Clone:
 
 def base_commit(clone: Clone, default_ref: str) -> str:
     """Where the watcher's branch starts: the merge base of the default branch and the
-    commit the clone stood on before the session's first commit, else the default
-    branch's tip."""
+    commit the clone stood on before the session's first commit; where there is none, the
+    default branch's tip. A git that can't say which raises `NotCounted`."""
     stood: str | None = "HEAD"
     for raw in clone.log_lines() or ():
         line = read_line(raw)
         if line.made_commit:
             stood = line.old
             break
-    if stood:
-        ran = git.run(["merge-base", stood, default_ref], cwd=clone.path)
-        if ran.ok and ran.out:
-            return ran.out.split()[0]
     tip = clone.commit(default_ref)
     if tip is None:
         raise NotCounted(f"it has no {default_ref}")
+    if stood := clone.commit(stood) if stood else None:
+        ran = git.run(["merge-base", stood, tip], cwd=clone.path)
+        if ran.ok:
+            return ran.out.split()[0]
+        if ran.code != 1:
+            raise NotCounted(f"git merge-base failed ({ran.line()})")
     return tip
 
 

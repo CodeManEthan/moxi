@@ -1688,6 +1688,44 @@ def test_a_change_goes_on_settling_while_git_is_silent(tmp_path, clock, monkeypa
     assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
 
 
+@pytest.mark.parametrize("asked", ["merge-base", "rev-parse"])
+@pytest.mark.parametrize("code", [None, 128])
+def test_a_branch_starts_nowhere_while_git_cannot_say_where(tmp_path, clock, monkeypatch, said,
+                                                            asked, code):
+    bare, clone = export(tmp_path)
+    stood = git("rev-parse", "HEAD", cwd=clone)
+    write(clone, "a.md", "mine\n")
+    commit(clone)
+    git("push", "-q", "origin", "HEAD:main", cwd=clone)
+    refused = {"merge-base": ["merge-base", stood],
+               "rev-parse": ["rev-parse", "-q", "--verify", stood + "^{commit}"]}[asked]
+    with monkeypatch.context() as patch:
+        refuse_git(patch, clone, refused, code=code)
+        info = row(passes(clone), clone)
+        assert "id" not in info and "memory" not in info
+        assert not notestree.trees_dir().exists() and branches(bare) == []
+        clock.at += watch.WAIT_WARN_S
+        passes(clone)
+        state, lines = said()
+        why = f"git {asked} took longer than 15 s" if code is None else "fatal: not today"
+        assert state == "warn" and any("not read since" in line and why in line for line in lines)
+    info = row(passes(clone), clone)
+    assert notestree.find(tree_of(watch.read_state(), clone)).base == stood
+    assert "look_why" not in info and remote_text(bare, "a.md") == "mine"
+
+
+def test_a_clone_with_no_commit_in_common_starts_at_the_default_branch(tmp_path):
+    bare, clone = export(tmp_path)
+    main = git("rev-parse", "origin/main", cwd=clone)
+    git("checkout", "-q", "--orphan", "other", cwd=clone)
+    git("commit", "-qm", "unrelated", cwd=clone)
+    (clone / ".git" / "logs" / "HEAD").unlink()
+    write(clone, "one.md")
+    state = passes(clone)
+    assert notestree.find(tree_of(state, clone)).base == main
+    assert "notes/one.md" in on_remote(bare)
+
+
 def test_a_recorded_default_branch_is_read_once(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
     write(clone, "one.md")
