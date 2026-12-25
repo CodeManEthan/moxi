@@ -54,6 +54,13 @@ it does, and neither figure is corrected from the other. A build commissioned si
 one it was opened with), else its round's project's lead, else the commission's
 `actor`. A round only fixes when its flow now has no design step (`flows.has`).
 
+**A build's level.** On the open build of a stage the pass keeps its newest
+`build.level` line (`Build.level`) and who marked it urgent, the first `queue.urgent`
+(`Build.urgent_by`, None once a level is on record), as `levels.recorded` and
+`queue_log.urgent_by` read them of the folded round; an ended build keeps neither.
+`level_of` makes of them what `queue_view.lines` asks of a member's round, so
+`moxi rounds queue` reads no log a second time.
+
 `read` reads every round of every project once, each log by
 `throughput.round_events`, with every project's rounds folder worked out once
 (`folders.homes`); a log that can't be read, and a project whose rounds folder can't be
@@ -65,11 +72,11 @@ the two times. Neither asks git or GitHub anything, and nothing is written.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import (ci_times, finishing, flows, folders, leads, questions, queue_log,
+from . import (ci_times, finishing, flows, folders, leads, levels, questions, queue_log,
                throughput, write)
 from .errors import BadArgument, RoundsError, Unreadable
 
@@ -109,7 +116,8 @@ class Build:
     its round's flow now (`flow`) and whether that only fixes (`in_fix_round`), how and
     when it ended (`ended`, `ended_at`, both None for an open one), the time of the
     newest event recorded for it (`last_at`) and its newest build verdict (`verdict`,
-    None with none)."""
+    None with none); for an open build its newest level line (`level`) and who marked
+    it urgent while that mark counts (`urgent_by`), both None otherwise."""
 
     round_name: str
     stage: str
@@ -123,6 +131,8 @@ class Build:
     ended_at: datetime | None
     last_at: datetime
     verdict: str | None
+    level: Mapping | None = None
+    urgent_by: str | None = None
 
     @property
     def order(self) -> tuple:
@@ -419,7 +429,8 @@ def builds_of(name: str, events: Sequence[Mapping], *,
             repo = event.get("repo")
             one = {"stage": stage, "repo": repo if isinstance(repo, str) else None,
                    "n": event.get("n"), "at": at, "actor": event.get("actor"),
-                   "ended": None, "ended_at": None, "last_at": at, "verdict": None}
+                   "ended": None, "ended_at": None, "last_at": at, "verdict": None,
+                   "level": None, "urgent_by": None}
             made.append(one)
             open_by_stage[stage] = one
             settle(at)
@@ -432,6 +443,11 @@ def builds_of(name: str, events: Sequence[Mapping], *,
         if (kind == "verdict.recorded" and event.get("kind") == "build"
                 and event.get("verdict") in (FOLD_FIRST, PUBLISHABLE)):
             one["verdict"] = event["verdict"]
+        elif kind == queue_log.LEVEL:
+            one["level"] = dict(event)
+        elif kind == queue_log.URGENT:
+            if one["urgent_by"] is None:
+                one["urgent_by"] = str(event.get("by"))
         elif kind in _LANDINGS:
             end(one, LANDED, at)
             landed.add(stage)
@@ -458,11 +474,37 @@ def builds_of(name: str, events: Sequence[Mapping], *,
                    commissioned_at=one["at"], added_by=by(one), flow=flow,
                    in_fix_round=in_fix_round, ended=one["ended"],
                    ended_at=one["ended_at"], last_at=one["last_at"],
-                   verdict=one["verdict"]) for one in made],
+                   verdict=one["verdict"],
+                   level=None if one["ended"] is not None else one["level"],
+                   urgent_by=(None if one["ended"] is not None or one["level"] is not None
+                              else one["urgent_by"])) for one in made],
             [Span(round_name=name, stage=one["stage"], repo=one["repo"], flow=flow,
                   added_by=by(one["build"]), began_at=one["began_at"],
                   commissioned_at=shown(one), ended=one["ended"],
                   ended_at=one["ended_at"]) for one in spans])
+
+
+def level_of(logs: Logs | None) -> Callable[[str, str], dict | None]:
+    """What `queue_view.lines` reads of a member's round, from `logs` alone: for the
+    round `name`'s `stage`, None when the round was not read (its log can't be, or
+    `logs` is None); else whether the stage has an open build (`open`) with the facts
+    `levels.reading` gives of its newest level line and its urgent mark."""
+    known: set[str] = set()
+    opened: dict[tuple[str, str], Build] = {}
+    for one in () if logs is None else logs.builds:
+        known.add(one.round_name)
+        if one.ended is None:
+            opened[(one.round_name, one.stage)] = one
+
+    def of(name: str, stage: str) -> dict | None:
+        if name not in known:
+            return None
+        build = opened.get((name, stage))
+        if build is None:
+            return {"open": False, **levels.reading(None, None)}
+        return {"open": True, **levels.reading(build.level, build.urgent_by)}
+
+    return of
 
 
 def _declared(event: Mapping) -> dict[str, str] | None:
@@ -586,6 +628,7 @@ __all__ = [
     "build_json",
     "builds_of",
     "count",
+    "level_of",
     "read",
     "since_of",
     "utc_now",
