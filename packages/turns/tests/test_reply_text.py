@@ -6,12 +6,9 @@ from __future__ import annotations
 
 import io
 import os
-import sys
 import threading
 import time
 from dataclasses import dataclass
-
-import pytest
 
 from fake_harness import FakeHarness
 from moxi_turns import claude_endpoint, claude_host, claude_leg as leg, listeners

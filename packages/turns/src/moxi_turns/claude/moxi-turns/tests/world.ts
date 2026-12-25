@@ -21,7 +21,7 @@ export const CLAUDE_PID = '4242'
 /** What the runner adds for it: `--claude-pid` on Windows alone. */
 export const PID_ARGS = ON_WINDOWS ? ['--claude-pid', CLAUDE_PID] : []
 /** How long a ready waits for the first line on this system. */
-export const HELLO_MS = ON_WINDOWS ? 6000 : 2000
+export const HELLO_MS = ON_WINDOWS ? 12000 : 2000
 /** The runner's own file, which it names to the endpoint it spawns: its root, then
  *  `/hooks/register.ts`, as the runner joins it. */
 export const PLUGIN_FILE = `${pluginRoot()}/hooks/register.ts`

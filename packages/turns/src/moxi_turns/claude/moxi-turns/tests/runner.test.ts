@@ -562,7 +562,7 @@ describe('the context asks', () => {
     expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', is_interactive: true, abandon_ms: 3000, wait_ms: 3000 })
   })
 
-  test('SessionStart gives up on the first line after 2 s, 6 s on Windows', async ($: E, on) => {
+  test('SessionStart gives up on the first line after 2 s, 12 s on Windows', async ($: E, on) => {
     const w = world(on)
     await start($)
     const r = $.classic.SessionStart({ source: 'startup' })
@@ -572,6 +572,75 @@ describe('the context asks', () => {
     const out = await r
     expect(out.additionalContext ?? []).toEqual([])
     expect(w.got).toEqual([])
+  })
+
+  test('a first line 9 s after SessionStart is taken on Windows, and not elsewhere', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    w.answers['/ask/context'] = { context: 'ROSTER' }
+    const r = $.classic.SessionStart({ source: 'startup' })
+    await w.clock.advance(9000)
+    await w.hello()
+    expect((await r).additionalContext ?? []).toEqual(ON_WINDOWS ? ['ROSTER'] : [])
+  })
+
+  test('the first ready waits first_ready_wait_ms + 1 s, a later one listen_wait_ms + 1 s', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ first_ready_wait_ms: 6000 })
+    w.answers['/ask/context'] = 'hang'
+    const first = sessionStart($)
+    await w.clock.advance(6999)
+    expect(await settled(w, first)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, first)).toBe(true)
+    const second = sessionStart($)
+    await w.clock.advance(2999)
+    expect(await settled(w, second)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, second)).toBe(true)
+    const bounds = w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body.abandon_ms)
+    expect(bounds).toEqual([7000, 3000])
+  })
+
+  for (const [name, extra, want] of [['with first_ready_wait_ms 6000', { first_ready_wait_ms: 6000 }, ['ROSTER']], ['with no first_ready_wait_ms', {}, []]] as const) {
+    test(`the first ready answered at 3 s, ${name}: its context ${want.length ? 'comes' : 'does not come'}`, async ($: E, on) => {
+      const w = world(on)
+      await start($)
+      await w.hello(extra)
+      let answer: () => void = () => {}
+      const answered = new Promise<void>(resolve => { answer = resolve })
+      w.answers['/ask/context'] = async () => {
+        await answered
+        return { context: 'ROSTER' }
+      }
+      const r = sessionStart($)
+      await w.clock.advance(3000)
+      answer()
+      await w.clock.settle()
+      expect((await r).additionalContext ?? []).toEqual([...want])
+    })
+  }
+
+  test('a late ready waits listen_wait_ms + 1 s and leaves the first ready\'s wait to the next', async ($: E, on) => {
+    const w = world(on)
+    const r = sessionStart($)
+    await w.clock.advance(1_000)
+    expect((await r).additionalContext ?? []).toEqual([])
+    w.answers['/ask/context'] = 'hang'
+    const s = start($)
+    await w.clock.settle()
+    await w.hello({ first_ready_wait_ms: 6000 })
+    await w.clock.advance(2999)
+    expect(await settled(w, s)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, s)).toBe(true)
+    expect(readies(w)).toEqual([LATE_READY])
+    const next = sessionStart($)
+    await w.clock.advance(6999)
+    expect(await settled(w, next)).toBe(false)
+    await w.clock.advance(1)
+    expect(await settled(w, next)).toBe(true)
   })
 
   test('a context ask that misses listen_wait_ms + 1 s adds nothing', async ($: E, on) => {
@@ -1800,9 +1869,9 @@ describe('the system', () => {
     }
   })
 
-  test('the first line is waited for 2 s, and 6 s on Windows', () => {
+  test('the first line is waited for 2 s, and 12 s on Windows', () => {
     expect(helloWaitMs(false)).toBe(2000)
-    expect(helloWaitMs(true)).toBe(6000)
+    expect(helloWaitMs(true)).toBe(12000)
   })
 
   test('settlesAtEnd: on Windows for every end but clear, resume and unload; never elsewhere', () => {

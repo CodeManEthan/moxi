@@ -1660,7 +1660,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,
-  on Claude Code and Codex alike.
+  on Claude Code and Codex alike. On Windows, while this is left at its default, the
+  first start text of a Claude Code session's endpoint waits up to 6 s, since that first
+  ask loads the listeners' code; a value you set stands there too.
 - `start.order`: what adds context when a session starts, resumes, is cleared or is
   compacted, in order: module names, file paths and run entries. A module not installed
   is skipped. A run entry, `run:<path>`, runs that program at each start, with the

@@ -997,7 +997,7 @@ describe('a headless session', () => {
     expect(ran(w)).toEqual(['AskUserQuestion'])
   })
 
-  test('an rm before the first line waits for it, and is judged when it comes within the first line\'s wait (2 s, 6 s on Windows)', async ($: E, on) => {
+  test('an rm before the first line waits for it, and is judged when it comes within the first line\'s wait (2 s, 12 s on Windows)', async ($: E, on) => {
     const w = world(on)
     await headless($)
     let r: E

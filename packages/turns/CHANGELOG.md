@@ -5,8 +5,10 @@
 - On Windows the Claude Code runner, 0.3.20, starts the endpoint, so turns works in
   Claude Code sessions there. It takes an absolute command in Windows' form (a drive letter
   with a slash of either kind, or two backslashes first), names Claude Code's process with
-  `--claude-pid`, waits up to 6 s for the endpoint's first line where it waits 2 s
-  elsewhere, and at a session's end asks the endpoint to settle a report it holds, within
+  `--claude-pid`, waits up to 12 s for the endpoint's first line where it waits 2 s
+  elsewhere, and up to 6 s for the first start text of the endpoint's life where it
+  waits `listen.wait_ms` (a `listen.wait_ms` you set stands there too), and at a
+  session's end asks the endpoint to settle a report it holds, within
   the hook's limit, but not at a clear, a resume or an unload. Linux and macOS keep their
   behaviour. On Windows `moxi doctor turns` adds `claude session socket`, a fail with the
   reason when a trial listen through the endpoint's code fails, and `claude guards`, a
@@ -15,7 +17,6 @@
   names and when nobody reads its leg, settles a held report at `/report/session-end`, and
   sweeps once after it starts. Endpoints there hold their life lock too, and a sweep
   clears a dead one's directory, moved `mod.sock`, life lock file and pipe lock files.
-  Nothing starts the endpoint on Windows yet.
 - On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
   line, that OpenCode's own work may go on and that Release ends the turn: `session/cancel`
   ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The

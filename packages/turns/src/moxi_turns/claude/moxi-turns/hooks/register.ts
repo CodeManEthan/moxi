@@ -17,17 +17,18 @@
 // a slash of either kind, or two backslashes first. An absolute command there takes that
 // form; elsewhere it starts with `/`. One function judges both, the variable's and the
 // file's. On Windows the runner names Claude Code's process to the endpoint
-// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`), waits up to 6 s for the
-// first line where it waits 2 s elsewhere (a first start after an install takes 4 s
-// there), and settles a held report at the session's end (session.end, below).
+// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`), waits up to 12 s for the
+// first line where it waits 2 s elsewhere (a first start after an install took 8 s
+// there), and settles a held report at the session's end (session.end, below). The first
+// ready's text bound comes in the first line (`first_ready_wait_ms`, 6 s there).
 //
 // The internal leg (not the socket contract; it changes only with the package). The
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
 //
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
-//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
-//            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
-//            after_tool_wait_ms, floors, after_tool_io}
+//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, first_ready_wait_ms,
+//            prompt_wait_ms, endpoint_version, pid, stop_after_clear, guards, guards_ok,
+//            stand_in, after_tool_wait_ms, floors, after_tool_io}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
@@ -134,9 +135,10 @@
 // The internal leg rule: no hook waits on the endpoint longer than a bound this plugin's
 // own timer keeps, and a request that misses its bound counts as unanswered. A reporting
 // hook waits at most 1 s for its report; the Stop ask stop_wait_ms + 1 s; a ready's context
-// ask listen_wait_ms + 1 s; a prompt's prompt_wait_ms + 1 s (the session's prompt bound,
-// listen_wait_ms when the line names none); a ready waits at most 2 s for the first line
-// (6 s on Windows).
+// ask listen_wait_ms + 1 s, but the first one of an endpoint's life that is not late
+// first_ready_wait_ms + 1 s (listen_wait_ms when the line names none); a prompt's
+// prompt_wait_ms + 1 s (the session's prompt bound, listen_wait_ms when the line names
+// none); a ready waits at most 2 s for the first line (12 s on Windows).
 //
 // session.end, on Windows only: no signal reaches the endpoint there, so the runner posts
 // `/report/session-end {reason}` at once, outside the queue, ahead of what it holds, and
@@ -254,7 +256,7 @@
 // late ready); if the decision came first, SessionStart makes it, headless or not.
 // The late ready: session.start, once it has spawned the endpoint, makes the missed
 // SessionStart's ready with that SessionStart's facts and checks (no wait and no ask once
-// the endpoint has ended, at most 2 s for the first line, 6 s on Windows) before calling `next`. Its ask
+// the endpoint has ended, at most 2 s for the first line, 12 s on Windows) before calling `next`. Its ask
 // carries `late: true`, so the endpoint keeps a reporting child's duty line for the first
 // prompt's context. The rest of the answer's context has nowhere to go; the runner drops
 // it and logs that it did.
@@ -316,7 +318,7 @@
 // Each refusal's reason says the guard table or the guard didn't load and what to do; each
 // is logged, and the catches refuse the same way. Every other call and ask goes to the
 // table the runner holds, if any, else passes with no trip. In a headless session a call
-// or ask these rules refuse first waits for the endpoint's first line, at most 2 s, 6 s on Windows (none
+// or ask these rules refuse first waits for the endpoint's first line, at most 2 s, 12 s on Windows (none
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
@@ -490,8 +492,8 @@ const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
 const HELLO_WAIT_MS = 2000
-/** The same on Windows, where a first start after an install took over 4 s. */
-const HELLO_WAIT_WINDOWS_MS = 6000
+/** The same on Windows, where a first start after an install took over 8 s. */
+const HELLO_WAIT_WINDOWS_MS = 12000
 /** The longest session.end waits for `/report/session-end` where its budget reads no
  *  bound: under the hook's own 10 s. */
 const SESSION_END_WAIT_MS = 9000
@@ -591,7 +593,7 @@ const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
+type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -1712,7 +1714,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
       $.clock.after(CARRY_RECHECK_MS, () => { void recheckCarry($, sessionId, carried) })
     }
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
-    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
+    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), firstReadyWaitMs: num(m.first_ready_wait_ms, num(m.listen_wait_ms, 2000)), firstReadyAsked: false, promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -2089,8 +2091,9 @@ async function sessionIdOf($: Dollar): Promise<string | null> {
   }
 }
 
-/** The ready: keep its transcript path, wait at most 2 s for the first line, 6 s on Windows (not when the endpoint has ended), write
- *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
+/** The ready: keep its transcript path, wait at most 2 s for the first line, 12 s on Windows (not when the endpoint has ended), write
+ *  the mod.sock path again, and ask the listeners: the first ask of the endpoint's life
+ *  that is not late within `first_ready_wait_ms`, every other within `listen_wait_ms`. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json | undefined | null> {
   await keepRecord($, facts)
@@ -2105,7 +2108,9 @@ async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json |
   // Claude Code's word on whether a person is at the prompt, as it came; the endpoint judges it.
   if (isInteractive !== undefined) body.is_interactive = isInteractive
   if (late) body.late = true
-  return contextAsk($, body, hello.listenWaitMs + MARGIN_MS)
+  const first = !late && !hello.firstReadyAsked
+  if (first) hello.firstReadyAsked = true
+  return contextAsk($, body, (first ? hello.firstReadyWaitMs : hello.listenWaitMs) + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
