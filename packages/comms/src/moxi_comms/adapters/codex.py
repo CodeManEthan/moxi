@@ -135,10 +135,6 @@ class CodexAdapter(HostedAdapter):
         assert home is not None
         return str(home / "sessions")
 
-    def record_read(self) -> tuple:
-        """Read this identity's Codex thread record."""
-        return codex_threads.read_outcome(self.agent.qualified)
-
     def _born_with_record(self) -> dict:
         if not self.layer_one:
             return {}

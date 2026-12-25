@@ -116,25 +116,6 @@ def operator_credential(db, room: str = NAMES, *, store=None, env=None):
     return token, room_row["room_id"]
 
 
-def post_as_operator(record, user_id: str, channel_id: str, content: str, *, token: str):
-    """The operator's post: the same message, a different door, and a credential.
-
-    `content` is whatever the verb composed, machine line and all -- the operator types
-    the same line every other sender does, and the verb's length cap applies to this lane
-    by the same seam fact (`max_content_length`), because the cap is a property of a
-    MESSAGE and not of the posting route.
-
-    The token rides down as a keyword and the backend decides what it is worth: the local
-    record compares it against `meta('operator_token_hash')`, while the mock accepts
-    and ignores it so the seam is one shape on both. What the record raises goes to the
-    caller as it is.
-    """
-    msg = record.post_as_user(user_id, channel_id, content, token=token)
-    log.info("posted message_id=%s channel=%s as=operator %s attempt=1",
-             msg.id, msg.channel_id, user_id)
-    return msg
-
-
 def sender_from_env(env, project: str | None) -> SenderIdentity | None:
     """The identity a launch stamp claims. **Nothing is sent as it.** A send reads its
     identity from the session's claim socket (`cli._claim_sender`); with no socket the
