@@ -610,7 +610,7 @@ UNNEEDED_WHY = "no batch needs it"
 #: about a build that is not plain says the level it stays at and how its fix is built
 #: (`staying`).
 STAYING_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "halved",
-                  "confirmation", "blocker")
+                   "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
 #: The wait, in seconds, before a candidate's CI is read again after a read that failed
