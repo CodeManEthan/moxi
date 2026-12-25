@@ -302,7 +302,7 @@ def test_an_entry_of_the_agents_dir_in_another_case_is_refused_and_stays(
 
 
 @pytest.mark.parametrize("entry", ["scout", "SCOUT"])
-def test_a_folder_with_notes_in_it_is_refused_and_left_as_it_was(agents, work, entry):
+def test_an_agent_dir_with_notes_in_it_is_refused_and_left_as_it_was(agents, work, entry):
     # An agents folder already in use holds a folder per agent, with notes in it.
     held = Path(agents) / entry
     (held / "notes").mkdir(parents=True)
