@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A handoff can say what its session was about, in one line under its title: `About this
+  session: <a sentence>`. With turns and sessions (interface 22), the launcher reads it
+  when the turn that wrote the handoff ends, and sessions keeps it as that session's
+  description. The `moxi-handoff` skill asks for the line. A handoff without one changes
+  nothing, and no agent is told of a missing line or a fault. The README names the
+  sessions that give none ("Handoffs").
+
 ## 0.1.6 (2026-12-24)
 
 - One job that faults no longer stops the run queue: the tick keeps the fault on that job,

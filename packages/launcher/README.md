@@ -2085,6 +2085,36 @@ given to a launch that ended `failed` still waits. A handoff an older launcher m
 shown stays picked. The launcher ships a `moxi-handoff` skill, which `moxi install
 launcher` offers to place for Claude Code and Codex.
 
+**The line about the session.** A handoff can hold one line that says what its session was
+about, best right under the title:
+
+    About this session: Moved the checkout form to the new layout; tests pass, copy is still open.
+
+With turns and sessions (interface 22) installed, the launcher reads that line when the
+turn that wrote the handoff ends, and sessions keeps it as the description of the session
+that wrote it: on one line, credentials redacted where secrets is installed, and cut at 120
+characters. The shipped skill asks for it, and nothing else does: a handoff without the
+line changes nothing, and no session is told of a missing line, a fault, or a sessions
+that is absent or older. The words count in any case and after heading, list, quote or
+bold marks, within the first 64 KiB of the file; the first such line is the one read.
+
+- It is read from the newest handoff of the seat whose turn ends, and only when that file
+  was last written after the session started, was resumed or was cleared, and hasn't been
+  given to a launch or taken. So a waiting handoff
+  an earlier session left gives the next one nothing, and neither does a late edit of a
+  taken one. Two sessions of one seat that run at the same time both get the line.
+- A line you change replaces the kept one when the turn ends. Taking the line out of the
+  file, or leaving it blank, keeps the one there was.
+- A headless launch, a fork, a session started from inside a launched one, and a launch
+  with neither a comms name nor a seat give no line. A session the launcher didn't start
+  gives one under its comms name, once turns has told of its start, resume or clear; one
+  whose plugins were reloaded gives none until it is next resumed or cleared.
+- `2026-10-29-lead-2.md` can be seat `lead`'s second handoff of the day or seat `lead-2`'s
+  first. For this line it is `lead-2`'s once the launch log holds a launch of `lead-2`, and
+  `lead` is read from its next newest.
+- In turns' terminal host (Grok, Muse, Antigravity), a clear or a resume typed in the
+  window reaches no listener, so the session after it gives no line.
+
     moxi launcher handoff take [FILE] [--key KEY] [--json]
 
 records a handoff as taken. With no FILE it takes this session's waiting handoff; the key
@@ -5297,7 +5327,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
@@ -5306,7 +5336,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | memory | the `memory_snapshot`, `memory_snapshot_session` and `memory_snapshot_sandboxed` rows: a launch on a memory snapshot, and its OS sandbox (see "On a memory snapshot") | the rows are not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop; the watch's tell of a launch on a model usage can't price, with the watch on or off (interface 18, see "The watch"); the safety limit on context, stamped on every launch and told to whoever leads a launch past it plus 10 (interface 21) | the rows are not offered; queued runs run unmarked, the gap shown; no unknown model is told; no safety limit is stamped or told |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
-| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
+| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session; with interface 22, the line a handoff holds about its session, kept as its description (see "Handoffs") | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked`; no line about a session is kept |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
