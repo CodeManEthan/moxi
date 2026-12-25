@@ -15,6 +15,10 @@
   unchanged, and `render_digest` still takes its `notice`.
 - Inside comms, the daemon's `_position`, which nothing called, and the `live` argument of
   its `attribute`, which was ignored, are gone. What comms does is unchanged.
+- The Comms page takes the kit's look: a title over a line of counts, the agents as one
+  boxed table with a status mark before each state and a chevron that opens a row in
+  place, the expiry notices as one failure notice and one waiting notice that fold their
+  copies, and the messages, other names and a daemon that isn't answering each in a box.
 - On Home's desk layout, comms' row sends one item for each name with mail that no
   session runs, and one for each ask to the operator that waits and whose questions no
   module keeps, so the count line names each; it says `unread` while it can't read
