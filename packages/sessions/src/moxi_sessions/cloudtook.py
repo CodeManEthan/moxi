@@ -18,9 +18,10 @@ says so until a later hand-off starts one: that start's id is not recorded.
 
 **The child** (`moxi_sessions.cloudcli`) records the id and its hand-over under the list
 lock alone (`cloud.record_handover`), and, when that made another session the previous
-one, pulls it with `pull_previous`: the way a hand pull goes (the pull lock, the stored
-ids told to the hearers of `moxi.sessions.stored`, the stop's notice), except that a
-session removed meanwhile is not recorded again.
+one, pulls it with `pull_previous`: the way a hand pull goes (the pull lock, the look for
+its copy's folder, `cloudpull.place_copies`, the stored ids told once to the hearers of
+`moxi.sessions.stored`, the stop's notice), except that a session removed meanwhile is not
+recorded again.
 """
 
 from __future__ import annotations
@@ -95,12 +96,13 @@ def hand_off(session: str, *, now: Callable[[], datetime] = lambda: datetime.now
 
 def pull_previous(key: str, *, wait_s: float,
                   now: Callable[[], float] = time.time) -> cloudpull.Pulled:
-    """Pull the previous session `key` as a hand pull does, but never record it again: one
-    removed meanwhile answers `failed` with `cloudpull.NOT_LISTED`. Raises
-    `cloudstop.Stopped`, and starts nothing, while pulls are stopped."""
+    """Pull the previous session `key` and look for its copy's folder as a hand pull
+    does, but never record it again: one removed meanwhile answers `failed` with
+    `cloudpull.NOT_LISTED`. Raises `cloudstop.Stopped`, and starts nothing, while pulls are
+    stopped."""
     pulled = cloudpull.pull(key, wait_s=wait_s, now=now)
-    if pulled.ok and pulled.written not in (None, "same"):
-        cloudpull.tell_stored([pulled.store_id])
+    cloudpull.tell_stored([*cloudpull.changed_ids([pulled]),
+                           *cloudpull.place_copies([key], now=now())])
     if pulled.stop is not None:
         cloudstop.tell(pulled.stop)
     return pulled

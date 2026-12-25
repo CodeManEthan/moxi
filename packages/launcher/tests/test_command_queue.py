@@ -403,7 +403,7 @@ ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32",
     pytest.param("empty-last", marks=ON_WINDOWS),
     pytest.param("empty-between", marks=ON_WINDOWS),
 ])
-def test_a_bare_name_runs_the_program_on_path_not_one_in_the_job_cwd(
+def test_a_bare_name_is_looked_up_on_path(
         tmp_path, monkeypatch, shape):
     work_dir = tmp_path / "work"
     tools_dir = tmp_path / "tools"

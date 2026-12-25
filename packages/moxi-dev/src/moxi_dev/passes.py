@@ -13,16 +13,17 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
+import sys
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from moxi import git
 from moxi.names import HARNESS
 
-from . import check, listing
+from . import check, gitcalls, listing
 
 
 #: A tests part's `files` when it runs only its package's listing test files
@@ -343,35 +344,37 @@ def dirty(root: Path) -> bool:
 
 
 class _Reader:
-    """The git reads `standings` makes, each made once."""
+    """The git reads `standings` makes, each made once, whatever git answered: a git that
+    gave no answer isn't waited for again. One that failed is a `check.GitError`."""
 
     def __init__(self, root: Path, packages: Sequence[check.Package]) -> None:
         self.root = root
         self.packages = packages
         self.member_dirs = {package.dir: package.path.relative_to(root).as_posix()
                         for package in packages}
-        self._diffs: dict[tuple[str, ...], list[str]] = {}
-        self._ancestors: dict[tuple[str, str], bool] = {}
+        self._answers: dict[tuple[str, ...], git.Answer] = {}
+
+    def _read(self, *args: str, no: int = 0) -> git.Answer:
+        """git's answer when it exited 0 or with `no`, the code it says no with."""
+        if args not in self._answers:
+            self._answers[args] = gitcalls.ask(self.root, *args)
+        answer = self._answers[args]
+        if answer.code not in (0, no):
+            raise check.git_refusal(*args)(answer)
+        return answer
 
     def diff(self, *revisions: str) -> list[str]:
-        if revisions not in self._diffs:
-            self._diffs[revisions] = [name for name in check._git(
-                self.root, "diff", "--name-only", "--no-renames", "-z", *revisions
-            ).split("\0") if name]
-        return self._diffs[revisions]
+        out = self._read("diff", "--name-only", "--no-renames", "-z", *revisions).text
+        return [name for name in out.split("\0") if name]
 
     def ancestor(self, one: str, of: str) -> bool:
-        if (one, of) not in self._ancestors:
-            done = subprocess.run(["git", "merge-base", "--is-ancestor", one, of],
-                                  cwd=self.root, capture_output=True)
-            self._ancestors[(one, of)] = done.returncode == 0
-        return self._ancestors[(one, of)]
+        return self._read("merge-base", "--is-ancestor", one, of, no=1).ok
 
     def own_commits(self, tip: str, since: str, base: str) -> list[str]:
         """The paths the build's own commits since `since` change, each non-merge commit
         read against its parent."""
-        commits = check._git(self.root, "rev-list", "--no-merges", tip, f"^{since}",  # noqa: MX7 -- since is a commit id
-                             f"^{base}").split()
+        commits = self._read("rev-list", "--no-merges", tip, f"^{since}",  # noqa: MX7 -- since is a commit id
+                             f"^{base}").text.split()
         paths: list[str] = []
         for commit in commits:
             paths += self.diff(f"{commit}^", commit)
@@ -391,9 +394,14 @@ def _reaches(reader: _Reader, paths: Iterable[str], names: frozenset[str]) -> bo
                for path in paths)
 
 
+def _to_stderr(text: str) -> None:
+    print(f"moxi-dev: {text}", file=sys.stderr, flush=True)
+
+
 def standings(root: Path, tip: str, base: str, entries: Sequence[Passed],
               chosen: Sequence[check.Package], packages: Sequence[check.Package], *,
-              src_listers: Iterable[str]) -> dict[str, Standing]:
+              src_listers: Iterable[str], say: Callable[[str], None] = _to_stderr
+              ) -> dict[str, Standing]:
     """Which packages of `chosen` stand at `tip` (whose merge-base with the target is
     `base`), each on the first entry of `entries` that meets every rule, by folder.
 
@@ -405,7 +413,10 @@ def standings(root: Path, tip: str, base: str, entries: Sequence[Passed],
     its set (`member_sets`) or at a root file changed (`paths`), or K is `clean`, M is an
     ancestor of the base, the build's own commits since P change none of those, and the
     dependents' pick of what the target's merge brought (`check.pick`) names neither the
-    package nor a member of its set (`carried`)."""
+    package nor a member of its set (`carried`).
+
+    An entry that names a commit git can't read is passed over. Nothing stands on one git
+    gave no answer about either, and `say` gets a line for the package with git's words."""
     if not entries or not chosen or dirty(root):
         return {}
     reader = _Reader(root, packages)
@@ -414,16 +425,24 @@ def standings(root: Path, tip: str, base: str, entries: Sequence[Passed],
     stood: dict[str, Standing] = {}
     for package in chosen:
         members = sets.get(package.dir, frozenset())
+        unread: dict[str, check.GitError] = {}
         for entry in entries:
             try:
                 found = _stands(reader, entry, package.dir, members, tip, base,
                                 packages, listed=package.dir in listers)
-            except check.CheckError:
+            except check.CheckError as exc:
                 # A commit git can't read, as after a rebase, is passed over.
+                if isinstance(exc, check.GitError) and not exc.answer.answered:
+                    unread[entry.commit[:12]] = exc
                 continue
             if found is not None:
                 stood[package.dir] = found
                 break
+        if unread:
+            why = "; ".join(dict.fromkeys(str(exc) for exc in unread.values()))
+            say(f"{package.dir}: git did not say whether it stands on the check rounds "
+                f"recorded at {', '.join(unread)} ({why}), so "
+                + ("it stands on another" if package.dir in stood else "its suite runs"))
     return stood
 
 
@@ -469,7 +488,8 @@ def _carried(reader: _Reader, entry: Passed, tip: str, base: str,
 
 
 def judge(root: Path, tip: str, base: str, given: Sequence[Passed],
-          chosen: Sequence[check.Package], packages: Sequence[check.Package]
+          chosen: Sequence[check.Package], packages: Sequence[check.Package], *,
+          say: Callable[[str], None] = _to_stderr
           ) -> tuple[dict[str, Standing], dict[str, tuple[str, ...]]]:
     """With a list, which picked packages stand (`standings`), the listing finder run
     over every package of the pick, and the listing test files each that stands on a
@@ -479,7 +499,8 @@ def judge(root: Path, tip: str, base: str, given: Sequence[Passed],
         return {}, {}
     found = {package.dir: listing.read(package.path) for package in chosen}
     stands = standings(root, tip, base, given, chosen, packages,
-                       src_listers=[name for name, one in found.items() if one.src])
+                       src_listers=[name for name, one in found.items() if one.src],
+                       say=say)
     files = {name: found[name].files for name, one in stands.items()
              if one.how != "tip" and found[name].files}
     return stands, files

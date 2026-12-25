@@ -31,12 +31,13 @@ import errno
 import json
 import math
 import os
-import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping
+
+from . import gitcalls
 
 try:
     import fcntl
@@ -136,16 +137,28 @@ def summarize(runs: Mapping[str, PackageRun]) -> Summary:
     return Summary(total=total, slowest_share=sum(times[:top]) / total, tests=len(times))
 
 
+class DurationsError(Exception):
+    """git didn't say where the records are or which commits they are of; the message says
+    why."""
+
+
+def _refusal(*args: str) -> gitcalls.Refusal:
+    return lambda answer: DurationsError(f"git {' '.join(args)}: {gitcalls.words(answer)}")
+
+
 def _git(root: Path, *args: str) -> str | None:
-    # git writes paths in UTF-8 on every system; Windows's locale encoding is another.
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8")
-    return proc.stdout if proc.returncode == 0 else None
+    """git's output without its line end, None where git said no; `DurationsError` where
+    it gave no answer."""
+    answer = gitcalls.answered(root, *args, refusal=_refusal(*args))
+    return answer.line if answer.ok else None
 
 
 def records_dir(root: Path) -> Path | None:
-    """`<git common dir>/moxi-dev/durations` of the checkout at `root`."""
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(common.strip()) / "moxi-dev" / "durations" if common else None
+    """`<git common dir>/moxi-dev/durations` of the checkout at `root`, None outside git;
+    `DurationsError` where git didn't say."""
+    where = ("--path-format=absolute", "--git-common-dir")
+    common = gitcalls.place(root, *where, refusal=_refusal("rev-parse", *where))
+    return Path(common) / "moxi-dev" / "durations" if common else None
 
 
 def read_record(path: Path) -> dict[str, PackageRun] | None:
@@ -233,14 +246,15 @@ def compare(runs: Mapping[str, PackageRun], record: Mapping[str, PackageRun]
 def against_main(root: Path, records_dir: Path, runs: Mapping[str, PackageRun],
                  base: str = "main") -> Delta | None:
     """The delta against the newest ancestor record on `base` that has a package this run
-    can be compared on; None when there is none (or no merge base)."""
+    can be compared on; None when there is none (or no merge base). `DurationsError` where
+    git gave no answer."""
     if not runs or not records_dir.is_dir():
         return None
     kept = {path.stem for path in records_dir.glob("*.json")}
     if not kept:
         return None
-    head = (_git(root, "rev-parse", "HEAD") or "").strip()
-    fork = (_git(root, "merge-base", base, "HEAD") or "").strip()
+    head = _git(root, "rev-parse", "HEAD")
+    fork = _git(root, "merge-base", base, "HEAD")
     if not fork:
         return None
     for sha in (_git(root, "rev-list", fork) or "").split():

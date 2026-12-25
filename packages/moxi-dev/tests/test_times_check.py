@@ -5,7 +5,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from moxi_dev import check, times
+from test_check import silent  # noqa: F401 -- a fixture
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -384,3 +387,30 @@ def test_a_scoped_check_reads_the_merge_base_with_git(tmp_path):
 def test_the_growth_comparison_is_skipped_before_the_check_exists_at_the_base(tmp_path):
     _grown_branch(tmp_path, check_at_base=False)
     assert times.scan(tmp_path, "main") == []
+
+
+@pytest.mark.parametrize("start", ["merge-base", "ls-tree", "show"])
+def test_a_silent_git_at_the_base_is_not_a_base_without_the_check(tmp_path, silent, start):
+    _grown_branch(tmp_path, check_at_base=True)
+    silent(start)
+    with pytest.raises(OSError, match=f"^git {start} .*git gave no answer in 600 seconds$"):
+        times.scan(tmp_path, "main")
+
+
+def test_a_base_whose_tree_git_cannot_read_is_not_a_base_without_the_check(tmp_path):
+    _grown_branch(tmp_path, check_at_base=True)
+    tree = subprocess.run(["git", "rev-parse", "main^{tree}"], cwd=tmp_path, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    lost = tmp_path / ".git" / "objects" / tree[:2] / tree[2:]
+    lost.chmod(0o600)
+    lost.unlink()
+    with pytest.raises(OSError, match="^git ls-tree "):
+        times.scan(tmp_path, "main")
+
+
+def test_a_package_dir_named_outside_ascii_is_compared_with_its_own_list(tmp_path):
+    (tmp_path / "packages").mkdir()
+    write(tmp_path, "packages/é/times-pending.txt", "a row\n")
+    _grown_branch(tmp_path, check_at_base=True)
+    assert times._base_rows(tmp_path, "main") == {
+        "packages/a/times-pending.txt": 1, "packages/é/times-pending.txt": 1}

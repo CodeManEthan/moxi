@@ -188,18 +188,18 @@ def _record_default(clone: str) -> str | None:
 
 def _tip_text(clone: str, path: str) -> str | None:
     """The tip copy: the file at `path` on the remote-tracking default branch or, for a
-    second copy the branch doesn't have, the file it is a copy of."""
+    second copy the branch doesn't have, the file it is a copy of. None both when there is
+    no such file and when git can't say: without a tip copy the scan allows nothing, so
+    None can only hold a file back."""
     ref = _default_ref(clone)
     if not ref:
         return None
     for each in dict.fromkeys((path, notesedits.copied_from(path))):
-        try:
-            done = subprocess.run(["git", "show", f"{ref}:{each}", "--"], cwd=clone,
-                                  capture_output=True, timeout=15)
-        except (OSError, subprocess.TimeoutExpired):
+        ran = git.run(["show", f"{ref}:{each}", "--"], cwd=clone)
+        if ran.ok:
+            return ran.answer.shown
+        if not ran.answered:
             return None
-        if done.returncode == 0:
-            return done.stdout.decode("utf-8", "replace")
     return None
 
 
@@ -234,15 +234,12 @@ def prepare(ctx):
             if change.path != "notes" and not change.path.startswith("notes/"):
                 drop.append((change.path, "cloud/not-notes"))
             continue
-        # staged text
-        try:
-            done = subprocess.run(["git", "cat-file", "-p", change.blob], cwd=clone,
-                                  capture_output=True, timeout=15)
-            done.check_returncode()
-            text = done.stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
+        # The staged text. Whatever keeps git from giving it, the file wasn't scanned.
+        staged = git.run(["cat-file", "-p", change.blob], cwd=clone)
+        if not staged.ok:
             drop.append((change.path, "credentials/unscanned"))
             continue
+        text = staged.answer.shown
         tip = _tip_text(clone, change.path)
         allow = None
         if tip is not None:

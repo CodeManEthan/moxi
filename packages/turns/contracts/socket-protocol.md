@@ -25,9 +25,11 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   `MOXI_TURNS_RUNTIME_DIR`, `MOXI_TURNS_HOME` or `MOXI_HOME` move).
 - The endpoint keeps a directory, 0700, under version 2's own root:
   `RUNTIME/turns/v2/<harness>-<nonce>/`. It holds `hello.json` and the files of the
-  endpoint's internal legs, which no caller uses. On Linux and macOS the endpoint holds
-  the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
-  makes the directory until it has removed it, and then removes the lock file.
+  endpoint's internal legs, which no caller uses. The endpoint holds its life lock
+  `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it makes the
+  directory until it has removed it, and then removes the lock file; on Windows it lets
+  the lock go first, since Windows removes no file a process holds open. On Windows a
+  clean end also removes its pipe's lock file (`moxi.ipc.sweep`).
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
   `session` method's answer but `window` and `guards`, which can change at any
   `session.ready`. It is written after the endpoint listens, and rewritten, atomically,
@@ -44,11 +46,17 @@ match.
 **By process id.** Walk up from the pid through its parents; the nearest ancestor that is
 an endpoint's `pid` matches. Never match on `endpoint_pid` (see `session`).
 
-**Sweeping.** A caller removes a version 2 directory only on `moxi.ipc.sweep(address)`'s
-word, never because a connect failed. When a connect to a directory's `address` fails, the
-caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files,
-then the directory, then the directory's lock file; on `live` it leaves it. On Windows `sweep` only reports, `live` or
-`absent`, since a pipe goes with its server; a caller acts on those two the same way.
+**Sweeping.** A caller removes a version 2 directory only on the word of its life lock or
+of `moxi.ipc.sweep(address)`, never because a connect failed. When a connect to a
+directory's `address` fails, the caller calls `sweep(address)`: on `removed` or `absent` it
+removes the directory's files, then the directory, then the directory's lock file; on
+`live` it leaves it. On Windows `sweep` only reports, `live` or `absent`, since a pipe goes
+with its server; a caller acts on those two the same way. On Windows the life lock decides
+first, wherever its file is there: a free one means the endpoint is gone, and the caller,
+holding it, removes the moved `mod.sock`, the pipe lock files of `address` and of
+`<name>-hooks`, the directory, and then, the lock let go, the lock file. Only a directory
+with no life lock file there (an older endpoint's) goes on `sweep(address)`'s word. A life
+lock file with no directory beside it goes on Windows once it is free and a minute old.
 
 **Version 1 directories.** A directory directly under `RUNTIME/turns/` with a readable
 `hello.json` is a version 1 endpoint whose socket is `<dir>/sock`. A version 2 caller
@@ -165,7 +173,9 @@ ending only through its own end conditions, never through a command's result. Un
 every method answers, `facts` included (its live read may come back `stale` or
 unreadable). On Claude Code the end conditions are the end of the endpoint's process
 (Claude Code ends it, as when its module unloads), the loss of its leg to the runner, and a
-change or death of its parent; never a session-end hook. An `exit` that passes settles
+change or death of its parent; never a session-end hook. On Windows, where its parent
+never changes, the death of the Claude Code process it was named, and a blank line on its
+leg that nobody reads, take the parent's place. An `exit` that passes settles
 `passed` and changes nothing else, so when Claude Code answers `/exit` with its exit dialog
 instead of exiting, the endpoint keeps answering until the harness process exits.
 

@@ -77,7 +77,12 @@ def find(work_dirs: Iterable[str]) -> tuple[list[Clone], list[Skipped]]:
         if real in seen_paths or not is_work_tree_top(work_dir):
             continue
         seen_paths.add(real)
-        url = git.origin(work_dir)
+        origin = git.ask_origin(work_dir)
+        if origin.unread:
+            skipped.append(Skipped(work_dir, f"git can't say what its origin is: "
+                                             f"{origin.unread}"))
+            continue
+        url = origin.value
         if url is None:
             skipped.append(Skipped(work_dir, "it has no origin remote"))
             continue

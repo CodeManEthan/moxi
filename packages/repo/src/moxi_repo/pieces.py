@@ -174,7 +174,8 @@ class HookContext:
     def git(self, *args: str, stdin_data: bytes | str | None = None,
             timeout_s: float | None = None,
             binary: bool = False) -> subprocess.CompletedProcess:
-        """Run `git <args>` with this git hook's environment, in its working directory.
+        """Run `git <args>` with a copy of this git hook's environment, in its working
+        directory.
 
         `stdin_data` is fed on stdin (else stdin is closed). Returns the finished process with
         `stdout` and `stderr` as text (UTF-8; bytes that aren't are kept as surrogates);
@@ -191,7 +192,8 @@ class HookContext:
         else:
             proc = subprocess.run(["git", *args], input=data,
                                   stdin=subprocess.DEVNULL if data is None else None,
-                                  capture_output=True, timeout=timeout_s)
+                                  capture_output=True, timeout=timeout_s,
+                                  env=dict(os.environ))
         return subprocess.CompletedProcess(
             proc.args, proc.returncode,
             proc.stdout if binary else proc.stdout.decode("utf-8", "surrogateescape"),

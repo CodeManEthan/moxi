@@ -22,7 +22,9 @@ repo not completed, started or not, with their rounds; the started ones by step;
 those new, landed and dropped since a time, with whose the builds started since are
 (`build_count`).
 
-Everything said is read from the queue file (`queue_file.read`); nothing is written.
+Everything said is read from the queue file (`queue_file.read`), and the lander's count
+of failed passes from its record (`pass_record`), named after a pause; nothing is
+written.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from typing import TYPE_CHECKING
 
 from moxi import times
 
-from . import critical_hold, queue_file, queue_log, retesting, telling, write
+from . import critical_hold, pass_record, queue_file, queue_log, retesting, telling, write
 
 if TYPE_CHECKING:
     from . import build_count
@@ -47,10 +49,13 @@ UNREAD_SHOWN = 3
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
           started: str | None = None, batches_at_once: int = 1,
           now_s: float | None = None,
-          still_urgent: Callable[[str, str], bool] | None = None) -> list[str]:
+          still_urgent: Callable[[str, str], bool] | None = None,
+          passes: pass_record.Record | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
     `started` how one was started by this command, None when none was, and `now_s` the
-    clock used for the seven-day flake list. None reads the clock now.
+    clock used for the seven-day flake list. None reads the clock now. `passes` is the
+    lander's record of failed passes (`pass_record`), named after a pause while its
+    count is above 0.
     `still_urgent(name, stage)` says whether a build out of the queue is still marked
     urgent; with none, an ejected or left member that joined urgent is."""
     if now_s is None:
@@ -67,6 +72,11 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(f"paused: {queue.paused}")
         said.append(f"  fix: moxi rounds queue --repo {queue.repo} --resume, once that is "
                     "dealt with; urgent members still land meanwhile")
+    if passes is not None and passes.failing:
+        said.append(f"failing: the lander's {passes.line()}")
+        if passes.nobody:
+            said.append("  nobody is named to hear of it: set comms' policy.queue_owner "
+                        f"or rounds' projects.{queue.repo}.director")
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
     said.extend(move_lines(queue))
@@ -123,9 +133,9 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     if holds:
         said.append("held aside:")
     for member in holds:
-        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
-                    "comparison did not prove the failure new; other builds keep "
-                    "landing")
+        why = member.reason or "comparison did not prove the failure new"
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: {why}; "
+                    "other builds keep landing")
         said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
         said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:

@@ -20,6 +20,7 @@ import types
 
 import pytest
 from moxi import files, modules, paths
+from moxi import git as core_git
 
 from moxi_cloud import cli, doctor, marker, notesedits, notestree, session, watch
 
@@ -1420,18 +1421,19 @@ def test_a_lost_tree_is_made_again(tmp_path, how):
 def refuse_git(patch, tree, *starts, code=None, times=None):
     """Have git not run, or end with `code`, in the watcher's tree at `tree`: every call
     whose arguments begin with one of `starts`, the first `times` of them."""
-    real, left = watch.git.run_bytes, [times]
+    real, left = core_git.run, [times]
 
-    def run_bytes(args, *, cwd=None, **how):
-        if (os.path.realpath(cwd or ".") == os.path.realpath(tree) and left[0] != 0
-                and any(args[:len(start)] == list(start) for start in starts)):
+    def run(root, *args, **how):
+        if (os.path.realpath(root or ".") == os.path.realpath(tree) and left[0] != 0
+                and any(args[:len(start)] == tuple(start) for start in starts)):
             if left[0]:
                 left[0] -= 1
-            return watch.git.RanBytes(code, err="" if code is None else "fatal: not today",
-                                      why="git took too long" if code is None else "")
-        return real(args, cwd=cwd, **how)
+            return core_git.Answer(
+                ("git", *args), core_git.TIMED_OUT if code is None else core_git.FAILED, code,
+                b"", b"" if code is None else b"fatal: not today", how["timeout_s"])
+        return real(root, *args, **how)
 
-    patch.setattr(watch.git, "run_bytes", run_bytes)
+    patch.setattr(core_git, "run", run)
 
 
 @pytest.mark.parametrize("taken_away", ["stash", "reset"])
@@ -1558,7 +1560,7 @@ def test_a_tree_no_row_knows_waits_while_git_cannot_read_it(tmp_path, clock, mon
         assert said()[0] == "warn"
     assert on_remote(bare) == {"notes/a.md", "notes/two.md"}
     assert state["retired"] == {} and str(tree) not in state["clones"]
-    assert "git took too long" in state["skipped"][str(tree)]["reason"]
+    assert "git " + call + " took longer than" in state["skipped"][str(tree)]["reason"]
     assert str(tree) not in passes(clone)["skipped"]
     assert any("one.md" in texts for texts in held_texts(bare).values())
 
@@ -1625,7 +1627,7 @@ def test_what_waits_stays_while_git_cannot_say_what_was_pushed(tmp_path, clock, 
         refuse_git(patch, tree_of(state, clone), ["rev-parse", "-q", "--verify",
                                                   f"refs/remotes/origin/{branch}^{{commit}}"])
         info = row(passes(clone), clone)
-        assert info["waiting"] == {} and "is pushed (git took too long)" in info["reason"]
+        assert info["waiting"] == {} and "is pushed (git rev-parse took longer" in info["reason"]
         # What waits is still pushed.
         away(bare)
         write(clone, "two.md")
@@ -1658,6 +1660,17 @@ def test_a_push_is_remembered_though_the_tip_cannot_be_read(tmp_path, clock, mon
     assert info["pushed_tip"] == first and list(info["waiting"]) == ["notes/two.md"]
 
 
+def test_a_change_goes_on_settling_while_git_is_silent(tmp_path, clock, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "one.md")
+    passes(clone, settle=True)
+    assert branches(bare) == []
+    refuse_git(monkeypatch, clone, ["status"])
+    clock.at += watch.SETTLE_S
+    assert "took longer than" in row(passes(clone, settle=True), clone)["look_why"]
+    assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
+
+
 def test_a_recorded_default_branch_is_read_once(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
     write(clone, "one.md")
@@ -1669,14 +1682,15 @@ def test_a_recorded_default_branch_is_read_once(tmp_path, monkeypatch):
 def test_a_note_whose_text_git_cannot_give_is_held(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
     write(clone, "one.md")
-    run = subprocess.run
+    run = core_git.run
 
-    def refuses(args, **how):
-        if args[:2] == ["git", "cat-file"]:
-            return subprocess.CompletedProcess(args, -9, b"", b"")
-        return run(args, **how)
+    def refuses(root, *args, **how):
+        if args[:2] == ("cat-file", "-p"):
+            return core_git.Answer(("git", *args), core_git.FAILED, -9, b"", b"",
+                                   how["timeout_s"])
+        return run(root, *args, **how)
 
-    monkeypatch.setattr(watch.subprocess, "run", refuses)
+    monkeypatch.setattr(core_git, "run", refuses)
     info = row(passes(clone), clone)
     assert [held["rule"] for held in info["held"]] == ["dropped: credentials/unscanned"]
     assert "notes/one.md" not in on_remote(bare)

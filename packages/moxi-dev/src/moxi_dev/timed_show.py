@@ -52,7 +52,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from collections.abc import Sequence
@@ -60,7 +59,7 @@ from typing import Any
 
 from moxi import times
 
-from . import check, timed, timed_record
+from . import check, gitcalls, timed, timed_record
 
 DAY_S = 86400
 
@@ -71,11 +70,10 @@ class ShowError(Exception):
 
 def walk(root: Path, rev: str, days: float) -> list[str]:
     """REV's first-parent commits back `days` from REV's own time, newest first."""
-    proc = subprocess.run(["git", "log", "--first-parent", "--format=%H %ct", rev, "--"],
-                          cwd=root, capture_output=True, encoding="utf-8", check=False)
-    if proc.returncode != 0:
-        raise ShowError(f"git log {rev}: {proc.stderr.strip()}")
-    rows = [line.split() for line in proc.stdout.splitlines() if line.strip()]
+    log = gitcalls.read(
+        root, "log", "--first-parent", "--format=%H %ct", rev, "--",
+        refusal=lambda answer: ShowError(f"git log {rev}: {gitcalls.words(answer)}"))
+    rows = [line.split() for line in log.text.splitlines() if line.strip()]
     if not rows:
         return []
     since = int(rows[0][1]) - days * DAY_S
@@ -393,7 +391,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", help="print the reports as JSON")
     args = parser.parse_args(argv)
     root = Path.cwd()
-    record_dir = Path(args.record_dir) if args.record_dir else timed.common_record_dir(root)
+    try:
+        record_dir = (Path(args.record_dir) if args.record_dir
+                      else timed.common_record_dir(root))
+    except timed.TimedError as exc:
+        print(f"moxi-dev timed show: {exc}", file=sys.stderr)
+        return 2
     if record_dir is None:
         print("moxi-dev timed show: not in a git checkout", file=sys.stderr)
         return 2

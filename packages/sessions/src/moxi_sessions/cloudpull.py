@@ -39,9 +39,28 @@ holds at a time: the stop file; `claude purge <pull folder> -y`, run like the pu
 judged by what it leaves; the pull; the proof; the copy, the one new transcript under the
 projects root of the pull's environment, in a project folder that may hold one
 (`cloud.may_hold_pull_copies`), whose head names the pull folder; the merge into the store
-(`cloudmerge`); `claude purge` again, and a check that the copy is gone. A copy whose run
-stopped pulls is merged and purged like any other. The list's entry is written once, under
-the list lock, after the merge; no list lock is held while `claude` runs.
+(`cloudmerge`), each line placed in the folder the entry holds (`cloudmerge.placed`);
+`claude purge` again, and a check that the copy is gone. A copy whose run stopped pulls is
+merged and purged like any other. The list's entry is written once, under the list lock,
+after the merge; no list lock is held while `claude` runs.
+
+**The folder** (`place_copies`), the checkout of the session's repository on this machine
+(`moxi_sessions.cloudcheckout`), is looked for after the pulls and after `remove_old`,
+with neither lock held, by the timer's run, a hand pull and `cloudtook.pull_previous`; a
+hand pull and `pull_previous` look only for the repository of the session they pulled,
+the timer's run for every entry with stored lines, `settled` ones too. A repository is
+due when one of its entries has no `folder` key, or when the newest `folder_looked_at`
+among its entries is `LOOK_EVERY_S` old; within that time only the folders its entries
+hold are asked, for the entries without the key. Found, every entry of the repository
+with stored lines gets the folder; found none, or no answer from git, each keeps the one
+it has, and one without the key gets `""`. An entry with no GitHub repository gets `""`
+and no look. With no git, nothing is looked for or stamped.
+
+Each entry is then written under the pull lock, read again first (one removed meanwhile is
+left alone): its stored copy, written whole where a line's `cwd` or `entrypoint` differs,
+then its `folder` and `folder_looked_at` (`cloud.change`). A copy that can't be written
+leaves one line in the log and no key, so the next run does it again. A look that fails
+never fails a pull: it leaves one warning, naming the sessions, never a folder.
 
 **The answer.** One copy holding the cloud's lines is `ok`, whatever the exit. Otherwise
 Claude Code's stderr names the refusal: `not-found`, `no-history`, `no-checkout` (it won't
@@ -50,9 +69,10 @@ itself with no answer and no transcript. Anything else is `failed`, with its fir
 at 200 characters: no `claude` or no `git`, no sign-in, no copy, more than one, a copy with
 no line of the cloud's, no exit within the bound, or a store that couldn't be written.
 
-After a pull run that stored lines, each entry point of the group `moxi.sessions.stored` is
-called as after an upload, with the harness (`claude`) and the store ids that changed, a
-tuple of str; memory registers one that starts its walk.
+After the pulls and the looks of a run, when a copy changed, each entry point of the group
+`moxi.sessions.stored` is called once as after an upload, with the harness (`claude`) and
+the store ids that changed, each once, a tuple of str; memory registers one that starts
+its walk.
 """
 
 from __future__ import annotations
@@ -65,10 +85,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from moxi import accounts, files, modules, paths, proc, terminal
+from moxi import accounts, files, github, modules, paths, proc, terminal
 from moxi.config import ConfigError
 
-from . import cloud, cloudmerge, cloudrepo, cloudstop
+from . import cloud, cloudcheckout, cloudmerge, cloudrepo, cloudstop
 from .formats import STORED_GROUP
 
 PROMPT = "/model"
@@ -86,6 +106,8 @@ MANY_COPIES = "more than one copy"
 NO_CLOUD_LINE = "the copy holds no line of the cloud session"
 NOT_LISTED = "not recorded: removed before its pull began"
 LINE_MAX_CHARS = 200
+#: How often a repository's checkout is looked for again: a day.
+LOOK_EVERY_S = 24 * 60 * 60
 
 _log = logging.getLogger("moxi.sessions")
 
@@ -325,11 +347,12 @@ def _purge(claude: str, env: Mapping[str, str], pull_dir: Path, wait_s: float) -
 
 
 def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str], repo: str | None = None,
-                now: Callable[[], float] = time.time) -> Pulled:
+                work_dir: str | None = None, now: Callable[[], float] = time.time) -> Pulled:
     """Pull `key` into the store; the caller holds the pull lock. Writes no list entry.
     `repo` is the session's repository where the list knows it; when Claude Code asks for
-    another, the pull runs once more with that one. Raises `cloudstop.Stopped`, and starts
-    nothing, while pulls are stopped."""
+    another, the pull runs once more with that one. `work_dir` is the copy's folder, which
+    every stored line names as its `cwd` (none when empty or None). Raises
+    `cloudstop.Stopped`, and starts nothing, while pulls are stopped."""
     stop = cloudstop.read_stop()
     if stop is not None:
         raise cloudstop.Stopped(stop)
@@ -343,7 +366,7 @@ def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str], repo: str | 
 
     def teleport(origin: str | None) -> Pulled:
         return _teleport(key, sid, claude=claude, git=git, env=env, repo=origin,
-                         wait_s=wait_s, now=now)
+                         work_dir=work_dir, wait_s=wait_s, now=now)
 
     pulled = teleport(repo)
     asked = pulled.repo
@@ -355,7 +378,8 @@ def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str], repo: str | 
 
 
 def _teleport(key: str, sid: str, *, claude: str, git: str, env: Mapping[str, str],
-              repo: str | None, wait_s: float, now: Callable[[], float]) -> Pulled:
+              repo: str | None, work_dir: str | None, wait_s: float,
+              now: Callable[[], float]) -> Pulled:
     """Run the teleport once and read its proof, the only place that runs it. The stop file
     is there from before the first `claude` until the run is proved free."""
     pull_dir = cloud.pull_dir()
@@ -379,7 +403,8 @@ def _teleport(key: str, sid: str, *, claude: str, git: str, env: Mapping[str, st
             ran.stdout, exit_code=ran.exit_code, was_ended=ran.was_ended,
             has_transcript=has_transcript, wait_s=wait_s)
     kept = _settle_stop(stop, proof)
-    pulled = _judge(key, sid, found, ran, proof, since=started, wait_s=wait_s)
+    pulled = _judge(key, sid, found, ran, proof, since=started, wait_s=wait_s,
+                    work_dir=work_dir)
     pulled.stop = kept
     pulled.repo = cloudrepo.asked_repo(ran.stderr)
     left = [*found, *before.copies]
@@ -409,7 +434,7 @@ def _settle_stop(stop: dict, proof: cloudstop.Proof) -> dict | None:
 
 
 def _judge(key: str, sid: str, found: list[Path], ran: Ran, proof: cloudstop.Proof, *,
-           since: float, wait_s: float) -> Pulled:
+           since: float, wait_s: float, work_dir: str | None = None) -> Pulled:
     if len(found) > 1:
         return Pulled(key, cloud.FAILED, MANY_COPIES, store_id=sid)
     if len(found) == 1:
@@ -419,7 +444,7 @@ def _judge(key: str, sid: str, found: list[Path], ran: Ran, proof: cloudstop.Pro
         except OSError as exc:
             return Pulled(key, cloud.FAILED, first_line(str(exc)), store_id=sid)
         if pulled_lines:
-            return _store(key, sid, pulled_lines)
+            return _store(key, sid, pulled_lines, work_dir)
     said = first_line(ran.stderr)
     miss = miss_of(ran.stderr)
     if miss is not None:
@@ -435,13 +460,16 @@ def _judge(key: str, sid: str, found: list[Path], ran: Ran, proof: cloudstop.Pro
     return Pulled(key, cloud.FAILED, said or NO_COPY, store_id=sid)
 
 
-def _store(key: str, sid: str, pulled_lines: list[dict]) -> Pulled:
+def _store(key: str, sid: str, pulled_lines: list[dict], work_dir: str | None) -> Pulled:
+    """Merge the pull's cloud lines into the stored copy, `cwd` and `entrypoint` taken off
+    both before they are compared, and write the result with every line placed in
+    `work_dir`, compared with the stored lines as they are on disk."""
     path = cloud.store_path(sid)
     stored = cloudmerge.read_stored(path)
     pulled_lines = [cloudmerge.as_stored(line, sid) for line in pulled_lines]
-    merged = cloudmerge.merge(stored, pulled_lines)
+    merged = cloudmerge.merge([cloudmerge.bare(line) for line in stored], pulled_lines)
     try:
-        written = cloudmerge.write(path, stored, merged.lines)
+        written = cloudmerge.write(path, stored, cloudmerge.placed(merged.lines, work_dir))
     except OSError as exc:
         return Pulled(key, cloud.FAILED, first_line(f"the store couldn't be written: {exc}"),
                       store_id=sid)
@@ -484,21 +512,151 @@ def pull(key: str, *, wait_s: float, env: Mapping[str, str] | None = None,
         if entry is None:
             return Pulled(key, cloud.FAILED, NOT_LISTED, store_id=cloud.store_id(key))
         pulled = pull_locked(key, wait_s=wait_s, env=run_env, repo=entry.get("repo"),
-                             now=now)
+                             work_dir=entry.get("folder"), now=now)
         record_outcome(pulled, now=now())
     return pulled
 
 
 def tell_stored(store_ids: Sequence[str]) -> None:
     """Call each entry point of `STORED_GROUP` with Claude Code's name and the store ids a
-    run changed."""
+    run changed, each once."""
+    store_ids = tuple(dict.fromkeys(store_ids))
     if not store_ids:
         return
     for ext in modules.extensions(STORED_GROUP):
         try:
-            ext.load()(cloud.HARNESS, tuple(store_ids))
+            ext.load()(cloud.HARNESS, store_ids)
         except Exception as exc:  # noqa: BLE001 - a hearer's failure never fails a pull
             _log.warning("cloud pull: %s didn't take the stored ids: %s", ext.name, exc)
+
+
+def changed_ids(pulls: Sequence[Pulled]) -> list[str]:
+    """The store ids of the pulls that wrote their stored copy."""
+    return [p.store_id for p in pulls if p.ok and p.written not in (None, "same")]
+
+
+# --- the copy's folder ---------------------------------------------------------------
+
+def _repo_of(entry: Mapping) -> str | None:
+    """The GitHub repository looked for for `entry`, case-folded, or None."""
+    repo = entry.get("repo")
+    return repo.casefold() if github.is_repo(repo) else None
+
+
+def place_copies(keys: Sequence[str] | None = None, *, now: float,
+                 env: Mapping[str, str] | None = None,
+                 finder: cloudcheckout.Finder | None = None) -> list[str]:
+    """Look for the folders of the stored copies (the module's "The folder") and write
+    them: for the repositories of the sessions `keys`, or of every entry with stored lines
+    with None. `env` is a pull's (`pull_env()` when None) and `finder` the run's looks.
+    Returns the store ids whose copy was written again. Never raises: a look that fails
+    leaves one warning."""
+    try:
+        return _place_copies(keys, now=now, env=env, finder=finder)
+    except Exception as exc:  # noqa: BLE001 - a failed look never fails a pull
+        named = ", ".join(keys) if keys else "the stored copies"
+        _log.warning("cloud: the folder of %s wasn't looked for: %s", named,
+                     type(exc).__name__)
+        return []
+
+
+def _place_copies(keys: Sequence[str] | None, *, now: float,
+                  env: Mapping[str, str] | None,
+                  finder: cloudcheckout.Finder | None) -> list[str]:
+    every = cloud.entries()
+    stored = [entry for entry in every if entry.get("lines_stored")]
+    if keys is not None:
+        wanted = set(keys)
+        repos = {_repo_of(e) for e in stored if e["key"] in wanted} - {None}
+        stored = [e for e in stored if e["key"] in wanted or _repo_of(e) in repos]
+    plan: dict[str, tuple[str, str | None]] = {}
+    groups: dict[str, list[dict]] = {}
+    for entry in stored:
+        repo = _repo_of(entry)
+        if repo is None:
+            if "folder" not in entry:
+                plan[entry["key"]] = ("", None)
+        else:
+            groups.setdefault(repo, []).append(entry)
+    for repo, targets in groups.items():
+        try:
+            looked = _look(repo, targets, every, now=now, env=env, finder=finder)
+        except Exception as exc:  # noqa: BLE001 - one repository's failure ends no other
+            _log.warning("cloud: the folder of %s wasn't looked for: %s",
+                         ", ".join(e["key"] for e in targets), type(exc).__name__)
+            continue
+        if looked is None:
+            break                      # no git: nothing is looked for or stamped
+        finder = looked[1]
+        plan.update(looked[0])
+    changed = []
+    for key, (work_dir, stamp) in plan.items():
+        sid = _write_place(key, work_dir, stamp)
+        if sid is not None:
+            changed.append(sid)
+    return changed
+
+
+def _look(repo: str, targets: list[dict], every: Sequence[dict], *, now: float,
+          env: Mapping[str, str] | None, finder: cloudcheckout.Finder | None
+          ) -> tuple[dict[str, tuple[str, str | None]], cloudcheckout.Finder] | None:
+    """The folder and stamp to write on each of `targets`, the entries of `repo` with
+    stored lines, that are due, and the run's looks; None when there is no git."""
+    group = [entry for entry in every if _repo_of(entry) == repo]
+    missing = [entry for entry in targets if "folder" not in entry]
+    stamps = sorted(((seconds, entry["folder_looked_at"]) for entry in group
+                     if (seconds := cloud.stamp_seconds(entry.get("folder_looked_at")))
+                     is not None), reverse=True)
+    is_fresh = bool(stamps) and now - stamps[0][0] < LOOK_EVERY_S
+    if is_fresh and not missing:
+        return {}, finder
+    if finder is None:
+        run_env = pull_env() if env is None else dict(env)
+        git = paths.which("git", run_env)
+        if git is None:
+            return None
+        finder = cloudcheckout.Finder(git=git, env=run_env)
+    by_stamp = sorted(group, key=lambda e: cloud.stamp_seconds(e.get("folder_looked_at"))
+                      or 0.0, reverse=True)
+    kept = [entry["folder"] for entry in by_stamp
+            if isinstance(entry.get("folder"), str) and entry["folder"]]
+    found = finder.find(targets[0]["repo"], kept, within_day=is_fresh)
+    if is_fresh:
+        return {entry["key"]: (found or "", stamps[0][1]) for entry in missing}, finder
+    stamp = cloud.now_stamp(now)
+    return {entry["key"]: (found or entry.get("folder") or "", stamp)
+            for entry in targets}, finder
+
+
+def _write_place(key: str, work_dir: str, stamp: str | None) -> str | None:
+    """Write `work_dir` on the stored copy of `key` and then its keys, under the pull lock;
+    returns the store id when the copy was written again. One no longer listed is left
+    alone; one whose copy can't be written gets no key."""
+    with files.lock(cloud.pull_lock_path(), timeout_s=None):
+        entry = cloud.entry_for(key)
+        if entry is None:
+            return None
+        sid = entry["store_id"]
+        path = cloud.store_path(sid)
+        try:
+            stored = cloudmerge.read_stored(path)
+            written = (cloudmerge.write(path, stored, cloudmerge.placed(stored, work_dir))
+                       if stored else "same")
+        except OSError as exc:
+            _log.warning("cloud: the copy of %s couldn't be written with its folder: %s",
+                         key, exc.strerror or type(exc).__name__)
+            return None
+
+        def apply(doc: dict) -> None:
+            row = doc["sessions"][cloud.HARNESS].get(key)
+            if row is None:
+                return
+            row["folder"] = work_dir
+            if stamp is not None:
+                row["folder_looked_at"] = stamp
+
+        cloud.change(apply)
+    return sid if written != "same" else None
 
 
 def remove(key: str) -> dict | None:
@@ -549,9 +707,10 @@ def run_due(*, wait_s: float, settle_days: int, keep_days: int,
             now: Callable[[], float] = time.time) -> list[Pulled]:
     """The timer's run: settle, pull every due session in turn (the pull lock taken and
     freed around each; one removed meanwhile is left out), remove copies past
-    `keep_days`, and tell the hearers. It ends at the first pull that stops pulls, and
-    sends the stop's notice. While pulls are stopped it only does that, and raises
-    `cloudstop.Stopped`."""
+    `keep_days`, look for the copies' folders (`place_copies`), and tell the hearers once.
+    Its pulls end at the first that stops pulls, which skips `remove_old` but not the
+    looks, and it sends the stop's notice. While pulls are stopped before it begins it
+    only sends that, and raises `cloudstop.Stopped`."""
     out: list[Pulled] = []
     stop = cloudstop.stopped()
     if stop is None:
@@ -569,7 +728,8 @@ def run_due(*, wait_s: float, settle_days: int, keep_days: int,
                 break
         else:
             remove_old(keep_days=keep_days, now=now())
-        tell_stored([p.store_id for p in out if p.ok and p.written not in (None, "same")])
+        placed = place_copies(None, now=now(), env=run_env)
+        tell_stored([*changed_ids(out), *placed])
     if stop is not None:
         cloudstop.tell(stop)
         if not out:
@@ -589,8 +749,8 @@ OFF_LINE = "cloud pulls are off: moxi config set sessions cloud.enabled true"
 
 def cloud_pull(session: str | None = None, *,
                now: Callable[[], float] = time.time) -> list[Pulled]:
-    """Pull `session` now (recording it first, source `hand`, when it isn't listed), or,
-    with None, every due session as the timer does. Raises `Off` while `cloud.enabled`
+    """Pull `session` now (recording it first, source `hand`, when it isn't listed) and
+    look for its copy's folder, or, with None, every due session as the timer does. Raises `Off` while `cloud.enabled`
     is false, `cloudstop.Stopped` while pulls are stopped, and `cloud.Refused` for a form
     Moxi can't pull. A pull that stops pulls is returned, with its `stop`."""
     from . import settings
@@ -604,15 +764,15 @@ def cloud_pull(session: str | None = None, *,
     if cloud.entry_for(key) is None:
         cloud.cloud_add(session, source="hand", now=now())
     pulled = pull(key, wait_s=wait_s, now=now)
-    if pulled.ok and pulled.written not in (None, "same"):
-        tell_stored([pulled.store_id])
+    tell_stored([*changed_ids([pulled]), *place_copies([key], now=now())])
     if pulled.stop is not None:
         cloudstop.tell(pulled.stop)
     return [pulled]
 
 
-__all__ = ["MANY_COPIES", "MODEL", "NOT_LISTED", "NO_CLAUDE", "NO_CLOUD_LINE", "NO_COPY",
-           "NO_GIT", "NO_STOP_FILE", "OFF_LINE", "Off", "PROMPT", "Pulled", "Transcripts",
-           "cloud_pull", "command", "miss_of", "projects_root", "pull", "pull_env",
-           "pull_locked", "purge_command", "read_record", "record_outcome", "remove",
-           "remove_old", "run_due", "settle_due", "tell_stored", "transcripts"]
+__all__ = ["LOOK_EVERY_S", "MANY_COPIES", "MODEL", "NOT_LISTED", "NO_CLAUDE", "NO_CLOUD_LINE",
+           "NO_COPY", "NO_GIT", "NO_STOP_FILE", "OFF_LINE", "Off", "PROMPT", "Pulled",
+           "Transcripts", "changed_ids", "cloud_pull", "command", "miss_of", "place_copies",
+           "projects_root", "pull", "pull_env", "pull_locked", "purge_command", "read_record",
+           "record_outcome", "remove", "remove_old", "run_due", "settle_due", "tell_stored",
+           "transcripts"]

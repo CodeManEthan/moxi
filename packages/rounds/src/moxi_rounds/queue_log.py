@@ -74,8 +74,8 @@ class Standing:
             return (f"queued at {self.tip[:12]}" + (", urgent" if self.urgent else "")
                     + back)
         if self.last == HELD:
-            return ("held aside: comparison did not prove the failure new; other builds "
-                    "keep landing")
+            return (f"held aside: {reason or 'comparison did not prove the failure new'}; "
+                    "other builds keep landing")
         if self.last == RELEASED:
             return f"released from hold: {self.fields.get('why')}"
         if self.last == BATCHED:

@@ -172,6 +172,32 @@ def test_a_batch_green_on_ci_waits_for_its_check_and_lands_the_pass_after_it(
     assert fake.local_values[-1]["tip"] == batch.candidate
 
 
+def test_a_check_whose_thread_cant_run_its_command_fails_the_pass_at_the_worktree(
+        repo, ready, fake, configure):
+    configure(LOCAL)
+
+    def local(place, values, *, wait_s=None):
+        raise OSError("no room for the check's log")
+
+    fake.local = local
+    ready()
+    said: list[str] = []
+    outcomes = []
+    for now in range(3):
+        outcomes.append(batching.step("proj-a", candidate_ci=fake, comms=None,
+                                      say=said.append, clock=lambda now=now: float(now),
+                                      lock_wait_s=0))
+        if fake.started:
+            assert fake.started[-1].wait(fake.GATE_S)
+    batch = queue().running()
+    ended = runs_of(batch.id, batching.LOCAL_ENDED)
+    assert ended and ended[0]["why"] == "it could not run: no room for the check's log"
+    failed = [one.failed for one in outcomes if one.failed is not None]
+    assert failed and failed[0][0] == batching.WORKTREE_STEP
+    assert "could not run: no room for the check's log" in failed[0][1]
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+
 def test_a_red_ci_asks_its_rerun_at_once_and_waits_for_the_check_to_judge(
         repo, ready, fake, lander_pass, configure):
     configure(LOCAL)

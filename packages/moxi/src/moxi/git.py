@@ -43,8 +43,7 @@ helper); one that would be typed at a terminal can't be asked, and git fails wit
 words. On Windows a git run with `asks=True` keeps the caller's console.
 
 **Finding git.** `find` looks on the `PATH` of the environment git will get, and gives a
-full path. When it finds none, nothing is started: the bare name is never tried, which on
-Windows would run a git in the current folder.
+full path. When it finds none, nothing is started: the bare name is never tried.
 
 **On Windows** git opens no console window, except where a question would then wait
 unseen: with `asks`, before a command that reaches a remote with the user's own ssh, and

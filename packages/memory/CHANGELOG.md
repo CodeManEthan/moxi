@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A pulled cloud copy whose lines carry a folder gets its project label from it, so
+  `search --project`, the project's start list and the export take it as a local session.
+  Its label follows its folder: while the folder exists, a read that finds another label
+  replaces it on the session's row and, for lines read from the cloud store under the same
+  session, on its rows and tails. A local session keeps its first label, and a line a hand
+  teleport owns keeps its session and label. A copy with no folder has no label, as before.
 - `moxi memory export` and the doctor's `export` row no longer read a git that gave no
   answer, or that refused to read the folder, as a folder outside git: the refusal or the
   row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own

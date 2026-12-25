@@ -28,7 +28,13 @@ pull's answer and first error line, when a pull last brought a new line, its new
 line's time, its interval, its state (`STATES`), its counts of misses and failures in a
 row, its gaps, how many lines are stored, and `repo`, the repository's name Claude Code
 asked a checkout of. The list's `leftover` names a pull's copy the last pull couldn't
-remove. The stop that holds every pull is no part of the list (`moxi_sessions.cloudstop`).
+remove.
+
+**The folder.** Once its copy is placed, an entry also holds `folder`, the folder its
+repository is checked out in on this machine, which every stored line names as its `cwd`
+(`""` when a look found none), and `folder_looked_at`, when its repository was last looked
+for (`now_stamp`; `moxi_sessions.cloudpull.place_copies`). An entry without `folder` was
+never placed: `new_entry` leaves it out, and the next look places it. The stop that holds every pull is no part of the list (`moxi_sessions.cloudstop`).
 While `cloud.enabled` is off, `cloud_add` records nothing for a source no person types
 (`UNTYPED_SOURCES`) and returns None.
 

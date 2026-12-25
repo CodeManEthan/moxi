@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from moxi_dev import check, passes
-from test_check import REPO, commit_file, git
+from test_check import REPO, commit_file, git, silent  # noqa: F401 -- a fixture
 
 
 def test_parts_are_read_one_object_per_line_and_bad_input_is_refused():
@@ -419,3 +419,50 @@ def test_an_entry_naming_a_commit_git_cannot_read_is_passed_over(skip_repo):
     gone = passes.Passed("f" * 40, first.base, "clean")
     commit_file(skip_repo, "packages/r/x.py")
     assert stands(skip_repo, [gone, first], names=("a",))["a"].commit == first.commit
+
+
+# --- a git that gives no answer -------------------------------------------------------------
+
+def test_a_pass_git_gives_no_answer_about_is_said_and_never_stood_on(skip_repo, silent,
+                                                                     capsys):
+    first = entry(skip_repo)
+    commit_file(skip_repo, "packages/r/x.py")
+    asked = silent("merge-base", "--is-ancestor", first.commit, base_of(skip_repo))
+    # Whether the pass is the target's own isn't known, which "no" would let stand.
+    assert stands(skip_repo, [first]) == {}
+    # The question is put to a silent git once, not once for each package.
+    assert len(asked) == 1
+    why = (f"recorded at {first.commit[:12]} (git merge-base --is-ancestor {first.commit} "
+           f"{base_of(skip_repo)}: git gave no answer in 600 seconds), so its suite runs")
+    assert capsys.readouterr().err.splitlines() == [
+        f"moxi-dev: {name}: git did not say whether it stands on the check rounds {why}"
+        for name in ("a", "o")]
+
+
+def test_a_package_stands_on_another_pass_than_the_one_git_was_silent_about(skip_repo,
+                                                                            silent):
+    first = entry(skip_repo)
+    commit_file(skip_repo, "packages/r/x.py")
+    second = entry(skip_repo)
+    commit_file(skip_repo, "packages/r/y.py")
+    silent("diff", "--name-only", "--no-renames", "-z", second.base, second.commit)
+    packages = check.load_workspace(skip_repo)
+    said = []
+    found, _ = passes.judge(skip_repo, rev(skip_repo), base_of(skip_repo), [second, first],
+                            [one for one in packages if one.dir == "a"], packages,
+                            say=said.append)
+    assert found["a"].commit == first.commit
+    assert len(said) == 1 and said[0].startswith("a: git did not say whether it stands")
+    assert second.commit[:12] in said[0] and said[0].endswith("so it stands on another")
+
+
+def test_an_ancestor_question_git_refuses_is_no_answer_of_no(skip_repo, capsys):
+    reader = passes._Reader(skip_repo, check.load_workspace(skip_repo))
+    assert reader.ancestor("main", "work") and not reader.ancestor("work", "main")
+    with pytest.raises(check.GitError, match="^git merge-base --is-ancestor nosuch work: "
+                                             "fatal: ") as caught:
+        reader.ancestor("nosuch", "work")
+    assert caught.value.answer.answered
+    # Such a refusal passes the entry over with no line, as after a rebase.
+    gone = passes.Passed("f" * 40, base_of(skip_repo), "clean")
+    assert stands(skip_repo, [gone]) == {} and capsys.readouterr().err == ""

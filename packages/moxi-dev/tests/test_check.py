@@ -2767,17 +2767,22 @@ SCANS = {"tags": tags.scan, "refs": refs.scan, "names": naming.scan,
 
 @pytest.fixture
 def silent(monkeypatch):
-    """Make each git whose arguments start with the ones given run out of time."""
+    """Make each git whose arguments start with the ones given run out of time; gives the
+    list each such call is added to."""
     ask = gitcalls.ask
 
     def silence(*start):
+        calls = []
+
         def asked(root, *args, **options):
             if args[:len(start)] == start:
+                calls.append(args)
                 return moxi_git.Answer(("git", *args), moxi_git.TIMED_OUT, None, b"", b"",
                                        600.0)
             return ask(root, *args, **options)
 
         monkeypatch.setattr(gitcalls, "ask", asked)
+        return calls
 
     return silence
 
@@ -3119,6 +3124,43 @@ def test_the_records_are_in_git_s_own_dir_whatever_its_name(tmp_path):
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     assert durations.records_dir(root) == root / ".git" / "moxi-dev" / "durations"
+
+
+def test_outside_git_there_are_no_records_and_a_silent_git_is_not_outside(
+        repo, tmp_path, monkeypatch, silent):
+    from moxi_dev import durations
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert durations.records_dir(tmp_path) is None
+    silent("rev-parse", "--path-format=absolute")
+    with pytest.raises(durations.DurationsError, match="git gave no answer in 600 seconds"):
+        durations.records_dir(repo)
+
+
+def test_a_repository_git_refuses_to_read_is_not_outside_git(tmp_path):
+    from moxi_dev import durations
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(durations.DurationsError, match="^git rev-parse --path-format=absolute "):
+        durations.records_dir(tmp_path)
+
+
+def test_a_silent_git_costs_the_record_or_the_delta_and_says_so(ignoring, silent, capsys,
+                                                                 monkeypatch):
+    on_main(ignoring, "packages/moxi/a.py", {"cache": [5.0]})
+    commit_file(ignoring, "packages/cache/x.py")
+    # Under `--full` no step but the delta asks for a merge base.
+    silent("merge-base")
+    result = run_check(ignoring, Timed({"cache": [4.0]}), full=True)
+    assert result.code == 0 and result.kept is not None and result.delta is None
+    assert ("durations: no delta (git merge-base main HEAD: git gave no answer in 600 "
+            "seconds)") in capsys.readouterr().err
+    result.kept.unlink()
+    silent("rev-parse", "--path-format=absolute")
+    result = run_check(ignoring, Timed({"cache": [4.0]}), full=True)
+    assert result.code == 0 and result.kept is None and result.delta is None
+    assert ("durations: keeping no record, and no delta (git rev-parse "
+            "--path-format=absolute --git-common-dir: git gave no answer in 600 seconds)"
+            ) in capsys.readouterr().err
 
 
 def test_another_writer_s_part_file_is_left_alone(tmp_path):
@@ -3555,6 +3597,19 @@ def test_at_the_tip_every_package_the_pass_covered_is_skipped_whole(listed, caps
     # With the dependents, cache wasn't covered by the pass: it runs whole.
     result, runs, linted = skip_check(listed, here, with_dependents=True)
     assert [name for name, _ in runs.suites()] == ["cache"] and linted == ["cache"]
+
+
+def test_a_pass_git_gives_no_answer_about_skips_nothing_and_is_said(listed, silent, capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    silent("merge-base", "--is-ancestor")
+    capsys.readouterr()
+    result, runs, _ = skip_check(listed, earlier)
+    assert result.code == 0 and LINE.match(result.line())["skipped"] == "none"
+    assert [name for name, _ in runs.suites()] == ["sessions", "turns", "comms"]
+    assert (f"moxi-dev check: sessions: git did not say whether it stands on the check "
+            f"rounds recorded at {earlier[:12]} (git merge-base --is-ancestor "
+            ) in capsys.readouterr().out
 
 
 def test_an_empty_list_skips_nothing_and_says_so(listed):

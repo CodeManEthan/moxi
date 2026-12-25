@@ -29,10 +29,19 @@ otherwise ask about:
 It writes nothing, and reads no project's settings, no list of single calls you allowed
 and no sign-in file. Copilot has no row: its saved settings aren't read.
 
-`queue` says whether the run queue is on and whether anyone is told when it stops: `off`
-with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
-nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
-`warn` when the launcher's config can't be read, since then the queue's timer runs nothing.
+`queue` says whether the run queue is on, whether its newest ticks fail, and who the watch
+tells when it stops: `off` with `queue.enabled` off; `warn` when the launcher's config
+can't be read, since then the queue's timer runs nothing; `warn` from the first failed
+tick, by the run lines or the tick's stamp, with how many failed in a row, since when, the
+step and its words, and how many jobs they still launched; `warn` with `watch.queue_stop`
+off ("nobody is told if it stops"), and with nobody named to hear (no `policy.queue_owner`
+in comms, no `watch.queue_stop_to` and no job that waits or runs with a notify name), when
+it names the settings that name one; `ok` otherwise, naming who is told. Without comms it
+is `ok` and says a stop shows only here and in the run lines.
+
+`queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
+reason starts `put aside: `), and is a `warn` that lists each one's id and words with
+`moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
 
 `queue.path` compares each harness in rotation on the terminal record's PATH with the
 PATH the queue's timer starts with. It is `off` when the timer is not written or there is
@@ -168,8 +177,9 @@ CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a sessio
 SESSION_CLOCK = "session.clock"
 #: How many launches the clock row names before it says how many more.
 NAMED_MAX = 5
-#: The queue's switch row name, and its timer's PATH row name.
+#: The queue's switch row name, its jobs-put-aside row name and its timer's PATH row name.
 QUEUE = "queue"
+QUEUE_ASIDE = "queue.put-aside"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
@@ -473,6 +483,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     for saved in SAVED:
         yield asking_row(saved)
     yield queue_row()
+    if (aside_row := queue_aside_row()) is not None:
+        yield aside_row
     yield queue_path_row()
     yield relaunch_fallback_row()
     yield scratch_row()
@@ -953,7 +965,8 @@ def _rotation_commands() -> list[str]:
 
 
 def queue_row() -> Row:
-    """Whether the run queue is on, and whether the watch tells anyone when it stops."""
+    """Whether the run queue is on, whether its newest ticks fail, and who the watch tells
+    when it stops."""
     from moxi.config import ConfigError
 
     from . import settings, watch
@@ -965,11 +978,89 @@ def queue_row() -> Row:
                    f"queue's timer runs nothing: {exc}")
     if current["queue.enabled"] is not True:
         return Row(MODULE, QUEUE, "off", "the run queue is off (queue.enabled)")
-    if not watch.settings_of(current).enabled:
-        return Row(MODULE, QUEUE, "warn",
-                   "on; nobody is told if it stops (watch.enabled is off)",
-                   "moxi config set launcher watch.enabled true")
-    return Row(MODULE, QUEUE, "ok", "on; the watch tells the queue owner if it stops")
+    hears, fix = _queue_hears(watch.settings_of(current))
+    failed = _failed_ticks()
+    if failed is not None:
+        return Row(MODULE, QUEUE, "warn", f"on; {failed}; {hears}", fix)
+    if fix is not None:
+        return Row(MODULE, QUEUE, "warn", f"on; {hears}", fix)
+    return Row(MODULE, QUEUE, "ok", f"on; {hears}")
+
+
+def _failed_ticks() -> str | None:
+    """The words for the queue's newest ticks that fail, from the first, by the run lines
+    or the tick's stamp; None when the newest got through or neither can be read."""
+    from . import tick_stamp, watch
+
+    try:
+        lines = units.last_runs(MODULE, "queue", watch.RUN_LINES)
+    except Exception:  # noqa: BLE001 -- unread lines leave the stamp
+        lines = []
+    try:
+        stamp = tick_stamp.read_stamp()
+    except Exception:  # noqa: BLE001 -- an unread stamp leaves the lines
+        stamp = None
+    found = watch.failed_ticks(lines, stamp)
+    if found is None:
+        return None
+    count = found["count"]
+    ticks = "tick" if count == 1 else f"{count} ticks in a row"
+    began = watch.epoch(found["since"])
+    began_words = f" since {times.near(began)}" if began is not None else ""
+    if found["step"] is None:
+        return f"the last {ticks} failed ({found['words']}){began_words}"
+    words = f": {found['words']}" if found["words"] else ""
+    launched = (f"; they still launched {found['launched']} job(s)"
+                if found["launched"] > 0 else "")
+    return f"the last {ticks} failed at {found['step']}{words}{began_words}{launched}"
+
+
+def _queue_hears(current: Any) -> tuple[str, str | None]:
+    """Who the watch tells when the queue stops, in words, and the fix when that is
+    nobody (None otherwise)."""
+    from . import watch
+
+    if not current.queue_stop:
+        return ("nobody is told if it stops (watch.queue_stop is off)",
+                "moxi config set launcher watch.queue_stop true")
+    comms = watch.comms_of()
+    if comms is None:
+        return ("comms isn't installed, so a stop shows only here and in the queue's "
+                "run lines"), None
+    owner = watch.owner_named(comms) is not False
+    names = [*(["the queue owner"] if owner else []), *current.queue_stop_to]
+    if names:
+        return f"the watch tells {', '.join(names)} if it stops", None
+    leads = watch.stop_leads()
+    if leads:
+        return (f"no queue owner is named, so the watch tells the leads of the jobs that "
+                f"wait or run ({', '.join(leads)}) if it stops"), None
+    return ("nobody is named to hear if it stops: set policy.queue_owner (comms) or "
+            "watch.queue_stop_to",
+            "moxi config set comms policy.queue_owner NAME")
+
+
+def queue_aside_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """A `warn` while the tick has put a job aside, with each job's id, its words and the
+    command that brings it back; None while none is."""
+    from . import queue_store
+
+    try:
+        with store.reading(env=env) as conn:
+            held = [] if conn is None else queue_store.jobs(conn, ("held",))
+    except (StoreError, sqlite3.Error, OSError) as exc:
+        return Row(MODULE, QUEUE_ASIDE, "warn",
+                   f"the launch log can't be read, so jobs put aside can't be listed: {exc}")
+    prefix = f"{queue_store.PUT_ASIDE}: "
+    aside = [job for job in held if (job.reason or "").startswith(prefix)]
+    if not aside:
+        return None
+    each = "; ".join(f"{job.job_id} ({(job.reason or '')[len(prefix):]})" for job in aside)
+    jobs = "a job is" if len(aside) == 1 else f"{len(aside)} jobs are"
+    fix = (f"moxi launcher queue release {aside[0].job_id}" if len(aside) == 1
+           else "moxi launcher queue release ID, for each")
+    return Row(MODULE, QUEUE_ASIDE, "warn",
+               f"{jobs} put aside after faulting three ticks in a row: {each}", fix)
 
 
 def relaunch_fallback_row() -> Row:

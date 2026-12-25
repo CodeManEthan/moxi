@@ -59,13 +59,15 @@ def test_purge_runs_the_same_way_before_and_after_and_its_exit_1_is_nothing_to_r
     assert cloud.read_list()["leftover"] is None
 
 
-def test_the_store_keeps_the_clouds_lines_with_the_store_id_and_no_cwd(fake):
+def test_the_store_keeps_the_clouds_lines_with_the_store_id_and_no_pull_cwd_or_entrypoint(
+        fake):
     lines = cloud_session("c", 4)
     fake.scenario(cloud=lines)
     pulled = pull()
     assert (pulled.answer, pulled.new_lines, pulled.lines_stored) == (cloud.OK, 5, 5)
     sid = cloud.store_id(KEY)
-    assert stored_lines() == [{**line, "sessionId": sid} for line in lines]
+    bare = [{k: v for k, v in line.items() if k != "entrypoint"} for line in lines]
+    assert stored_lines() == [{**line, "sessionId": sid} for line in bare]
     entry = cloud.entry_for(KEY)
     assert entry["state"] == cloud.LIVE and entry["lines_stored"] == 5
     assert entry["newest_line_at"] == "2026-12-01T10:04:30.000Z"

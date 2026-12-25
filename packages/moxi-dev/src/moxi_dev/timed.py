@@ -73,7 +73,7 @@ In order:
 The exit code: 0 when every selected test passed or skipped; 1 when one failed or a
 session broke (a collection error, a crash); 3 when none failed and at least one was not
 measured; 2 when it couldn't start (the lock held, a stale `uv.lock`, a failed sync, a
-refused option).
+refused option, a git that gave no answer or can't list the tree's changes).
 """
 
 from __future__ import annotations
@@ -85,7 +85,6 @@ import json
 import math
 import os
 import platform
-import subprocess
 import sys
 import time
 import tomllib
@@ -96,7 +95,7 @@ from typing import Any
 
 from moxi import config, paths, proc
 
-from . import check, scope, temp, timed_record
+from . import check, gitcalls, scope, temp, timed_record
 from .durations import fcntl, msvcrt
 from .kit_names import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
                         TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
@@ -152,10 +151,20 @@ class Tree:
     has_git: bool
 
 
+def _refusal(*args: str) -> gitcalls.Refusal:
+    return lambda answer: TimedError(f"git {' '.join(args)}: {gitcalls.words(answer)}")
+
+
 def _git(root: Path, *args: str) -> str | None:
-    proc = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8",
-                          check=False, env=dict(os.environ))
-    return proc.stdout if proc.returncode == 0 else None
+    """git's output without its line end, None where git said no; `TimedError` where it
+    gave no answer."""
+    answer = gitcalls.answered(root, *args, refusal=_refusal(*args))
+    return answer.line if answer.ok else None
+
+
+def _place(root: Path, *args: str) -> str | None:
+    """`gitcalls.place`, with a `TimedError` for what isn't an answer."""
+    return gitcalls.place(root, *args, refusal=_refusal("rev-parse", *args))
 
 
 def workspace_root(start: Path) -> Path | None:
@@ -172,21 +181,24 @@ def workspace_root(start: Path) -> Path | None:
 
 
 def common_record_dir(root: Path) -> Path | None:
-    """`<git common dir>/moxi-dev/timed` of the checkout at `root`, or None outside git."""
-    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(common.strip()) / "moxi-dev" / "timed" if common else None
+    """`<git common dir>/moxi-dev/timed` of the checkout at `root`, or None outside git;
+    `TimedError` where git didn't say."""
+    common = _place(root, "--path-format=absolute", "--git-common-dir")
+    return Path(common) / "moxi-dev" / "timed" if common else None
 
 
 def find_tree(start: Path) -> Tree:
     """The tree a run measures from `start` (module doc)."""
-    top = _git(start, "rev-parse", "--show-toplevel")
+    top = _place(start, "--show-toplevel")
     if top is not None:
-        root = Path(top.strip())
+        root = Path(top)
         record_dir = common_record_dir(root)
-        head = (_git(root, "rev-parse", "HEAD") or "").strip()
+        head = _git(root, "rev-parse", "HEAD")
         if not head or record_dir is None:
             raise TimedError(f"{root}: git names no commit at HEAD")
-        dirty = bool((_git(root, "status", "--porcelain", "-z") or "").strip("\0"))
+        # A tree whose changes git can't list isn't known to be the commit's.
+        status = ("status", "--porcelain", "-z")
+        dirty = bool(gitcalls.read(root, *status, refusal=_refusal(*status)).out)
         return Tree(root=root, commit=head, dirty=dirty,
                     lock_path=record_dir / RUN_LOCK, record_dir=record_dir, has_git=True)
     root = workspace_root(start)
@@ -627,7 +639,11 @@ def main(argv: list[str]) -> int:
             from . import timed_show
             return timed_show.main(rest)
         if verb == "take":
-            return timed_record.take_main(rest, common_record_dir(Path.cwd()))
+            try:
+                return timed_record.take_main(rest, lambda: common_record_dir(Path.cwd()))
+            except TimedError as exc:
+                print(f"moxi-dev timed take: {exc}", file=sys.stderr)
+                return 2
         from . import schedule
         return schedule.schedule_main(rest) if verb == "schedule" \
             else schedule.unschedule_main(rest)

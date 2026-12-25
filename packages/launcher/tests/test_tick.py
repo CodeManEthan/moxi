@@ -5296,6 +5296,27 @@ def test_a_merge_driver_of_the_repo_runs_in_the_queue_s_merge(tmp_path, monkeypa
     assert seen.read_text() == "from-the-job"
     assert tick._merge_head(str(repo_dir)) == [tick._git(str(repo_dir), "rev-parse", "topic")]
 
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the lookup differs on Windows only")
+def test_a_merge_driver_that_runs_a_script_of_the_repo_by_name_runs_in_the_queue_s_merge(
+        tmp_path):
+    """From a process of Moxi's own, the queue's merge runs a driver of the repo's that
+    starts a script lying in the repo by its bare name, as git alone runs it."""
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    (repo_dir / "madeupdriver.cmd").write_text("@echo ran>driver-ran.txt\r\n@exit /b 0\r\n")
+    driver = (f'"{Path(sys.executable).as_posix()}" -P -c "import subprocess, sys; '
+              "sys.exit(subprocess.run('madeupdriver', shell=True).returncode)\"")
+    git(repo_dir, "config", "merge.record.driver", driver)
+    (repo_dir / ".git" / "info" / "attributes").write_text("* merge=record\n")
+    code = ("import sys\nimport moxi\nfrom moxi_launcher import tick\n"
+            "sys.exit(0 if tick.pre_merge(sys.argv[1], ['topic']) is None else 4)\n")
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    done = subprocess.run([sys.executable, "-P", "-c", code, str(repo_dir)],
+                          capture_output=True, text=True, timeout=120, env=env)
+    assert done.returncode == 0, done.stderr
+    assert (repo_dir / "driver-ran.txt").exists()
+
 # -- two launches from one name sequence in one tick -----------------------------------------
 
 

@@ -1,11 +1,12 @@
 """The general composer: a plain harness's launch from its catalog file alone, the
-environment names it takes out, its first-turn run file, the modes it takes, and the
-batch-file refusal."""
+environment names it takes out, its first-turn run file, the modes it takes, the
+batch-file refusal, and what npm's shim runs run in its place for Claude and Codex."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -440,13 +441,188 @@ def test_a_flag_first_turn_to_a_batch_file_names_the_non_batch_remedy(monkeypatc
     assert "without a brief" not in caught.value.hint
 
 
+#: npm's cmd-shim as npm writes it today, for the script `{script}` under its folder.
+NPM_SHIM = (
+    '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
+    'SETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n'
+    '  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n'
+    '  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n'
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+    '"%dp0%\\{script}" %*\r\n')
+#: The shim an older npm wrote: node beside it, else `node` on PATH, named in place.
+OLD_NPM_SHIM = (
+    '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\{script}" %*\r\n'
+    ') ELSE (\r\n  @SETLOCAL\r\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n'
+    '  node  "%~dp0\\{script}" %*\r\n)\r\n')
+#: npm's cmd-shim for a package whose command is a Windows program, as Claude Code's is.
+NATIVE_NPM_SHIM = (
+    '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
+    'SETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\{script}"   %*\r\n')
+NATIVE_CLAUDE = "node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
+SCRIPTS = {"claude": "node_modules\\@anthropic-ai\\claude-code\\cli.js",
+           "codex": "node_modules\\@openai\\codex\\bin\\codex.js"}
+CUT = "Brief from launcher.\nThe second line, which cmd.exe cuts."
+
+
+def executable(path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def made_shim(npm_dir: Path, harness: str, text: str = NPM_SHIM, *,
+              node_beside: bool = True) -> SimpleNamespace:
+    """`harness`'s npm shim in `npm_dir`, with its script and, with `node_beside`, the
+    `node.exe` the shim takes first."""
+    script = npm_dir.joinpath(*SCRIPTS[harness].split("\\"))
+    executable(script)
+    node = executable(npm_dir / "node.exe") if node_beside else None
+    shim = npm_dir / f"{harness}.cmd"
+    shim.write_text(text.format(script=SCRIPTS[harness]), encoding="utf-8")
+    return SimpleNamespace(shim=str(shim), script=str(script), node=node)
+
+
+def found_as(monkeypatch, command: str, found: str | None) -> None:
+    """`command` found as `found`; every other command as the system finds it."""
+    which = targets.shutil.which
+
+    def finding(name, mode=os.F_OK | os.X_OK, path=None):
+        return found if name == command else which(name, mode, path)
+
+    monkeypatch.setattr(targets.shutil, "which", finding)
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_claude_and_codex_are_never_refused_for_a_batch_file(monkeypatch, harness):
-    monkeypatch.setattr(targets.shutil, "which",
-                        lambda command, path=None: f"C:\\npm\\{harness}.cmd")
-    comp = Composition(harness, "interactive", "terminal", (harness, "hi"), {}, {},
+def test_claude_or_codex_found_as_npm_s_shim_runs_its_node_and_script(tmp_path,
+                                                                      monkeypatch, harness):
+    made = made_shim(tmp_path / "npm", harness)
+    found_as(monkeypatch, harness, made.shim)
+    comp = Composition(harness, "interactive", "terminal",
+                       (harness, CUT, "--model", "m"), {}, {}, prompt=CUT)
+    ran = targets.runnable(comp, {"PATH": ""})
+    assert ran.argv == (made.node, made.script, CUT, "--model", "m")
+    assert targets.command_of(ran, {"PATH": ""}) == made.node
+    # Asked before the argv is made what runs, the shim is not refused either.
+    assert targets.command_of(comp, {"PATH": ""}) == made.shim
+
+
+@pytest.mark.parametrize("text", [NATIVE_NPM_SHIM, '@"%~dp0\\{script}"   %*\r\n'])
+def test_an_npm_shim_for_a_windows_program_runs_the_program(tmp_path, monkeypatch, text):
+    npm_dir = tmp_path / "npm"
+    program = npm_dir.joinpath(*NATIVE_CLAUDE.split("\\"))
+    executable(program)
+    shim = npm_dir / "claude.cmd"
+    shim.write_text(text.format(script=NATIVE_CLAUDE), encoding="utf-8")
+    found_as(monkeypatch, "claude", str(shim))
+    comp = Composition("claude", "interactive", "terminal",
+                       ("claude", CUT, "--model", "m"), {}, {}, prompt=CUT)
+    ran = targets.runnable(comp, {"PATH": ""})
+    assert ran.argv == (str(program), CUT, "--model", "m")
+    assert targets.command_of(ran, {"PATH": ""}) == str(program)
+    program.unlink()
+    assert targets.npm_shim(str(shim), {"PATH": ""}) is None
+
+
+def test_an_older_npm_shim_runs_the_node_on_path(tmp_path, monkeypatch):
+    made = made_shim(tmp_path / "npm", "codex", OLD_NPM_SHIM, node_beside=False)
+    bin_dir = tmp_path / "bin"
+    executable(bin_dir / "node")
+    executable(bin_dir / "node.exe")
+    found_as(monkeypatch, "codex", made.shim)
+    comp = Composition("codex", "exec", "headless", ("codex", "exec", CUT), {}, {},
+                       prompt=CUT)
+    ran = targets.runnable(comp, {"PATH": str(bin_dir)})
+    assert Path(ran.argv[0]).parent == bin_dir and Path(ran.argv[0]).stem == "node"
+    assert ran.argv[1:] == (made.script, "exec", CUT)
+
+
+def test_a_shim_whose_node_or_script_is_missing_is_not_run(tmp_path, monkeypatch):
+    made = made_shim(tmp_path / "npm", "codex", node_beside=False)
+    found_as(monkeypatch, "codex", made.shim)
+    assert targets.npm_shim(made.shim, {"PATH": str(tmp_path / "empty")}) is None
+    executable(tmp_path / "npm" / "node.exe")
+    Path(made.script).unlink()
+    assert targets.npm_shim(made.shim, {"PATH": ""}) is None
+
+
+@pytest.mark.parametrize("text", [
+    '@echo off\r\n"C:\\tools\\real.exe" %*\r\n',
+    NPM_SHIM.replace('SET "_prog=node"', 'SET "_prog=sh"'),
+])
+def test_another_batch_file_carrying_the_first_turn_is_refused(tmp_path, monkeypatch,
+                                                               text):
+    made = made_shim(tmp_path / "npm", "codex", text)
+    found_as(monkeypatch, "codex", made.shim)
+    comp = Composition("codex", "exec", "headless", ("codex", "exec", CUT), {}, {},
+                       prompt=CUT)
+    assert targets.runnable(comp, {"PATH": ""}) is comp
+    with pytest.raises(targets.BatchPrompt) as caught:
+        targets.get("headless").prepare(comp, {"PATH": ""})
+    assert caught.value.code == "batch-prompt"
+    assert "not an npm shim" in caught.value.problem
+    assert caught.value.hint == ("install codex with npm, or put a non-batch codex "
+                                 "first on PATH")
+
+
+def test_another_batch_file_takes_a_line_with_no_first_turn_or_line_break(tmp_path,
+                                                                          monkeypatch):
+    made = made_shim(tmp_path / "npm", "claude", '@echo off\r\nreal.exe %*\r\n')
+    found_as(monkeypatch, "claude", made.shim)
+    plain_line = Composition("claude", "interactive", "terminal",
+                             ("claude", "--model", "m"), {}, {})
+    assert targets.runnable(plain_line, {"PATH": ""}) is plain_line
+    assert targets.command_of(plain_line, {"PATH": ""}) == made.shim
+    broken = dataclasses.replace(plain_line, argv=("claude", "--append", "a\nb"))
+    with pytest.raises(targets.BatchPrompt):
+        targets.command_of(broken, {"PATH": ""})
+
+
+def test_a_plain_harness_found_as_an_npm_shim_is_still_refused(tmp_path, monkeypatch):
+    made = made_shim(tmp_path / "npm", "codex")
+    found_as(monkeypatch, "toy", made.shim)
+    comp = Composition("toy", "interactive", "terminal", ("toy", "hi"), {}, {},
                        prompt="hi")
-    assert targets.command_of(comp, {"PATH": ""}) == f"C:\\npm\\{harness}.cmd"
+    assert targets.runnable(comp, {"PATH": ""}) is comp
+    with pytest.raises(targets.BatchPrompt):
+        targets.command_of(comp, {"PATH": ""})
+
+
+def test_a_command_not_found_or_not_a_batch_file_is_left_as_composed(tmp_path,
+                                                                     monkeypatch):
+    comp = Composition("codex", "exec", "headless", ("codex", "exec", CUT), {}, {},
+                       prompt=CUT)
+    found_as(monkeypatch, "codex", None)
+    assert targets.runnable(comp, {"PATH": ""}) is comp
+    found_as(monkeypatch, "codex", executable(tmp_path / "bin" / "codex.exe"))
+    assert targets.runnable(comp, {"PATH": ""}) is comp
+
+
+def test_a_headless_codex_launch_through_npm_s_shim_runs_and_records_node(
+        tmp_path, work, monkeypatch):
+    made = made_shim(tmp_path / "npm", "codex")
+    found_as(monkeypatch, "codex", made.shim)
+    handed = []
+    monkeypatch.setattr(targets, "_spawn",
+                        lambda argv, **kw: handed.append(list(argv)) or os.getpid())
+    req = LaunchRequest(typed={"harness": "codex", "target": "headless",
+                               "brief": "Line one.\nLine two.", "model": "m"},
+                        cwd=str(work), request_id="r1", actor="ann")
+    shown = api.preview(req)
+    result = api.launch(req)
+    assert shown.argv[:3] == (made.node, made.script, "exec")
+    # The prompt is whole, and the flags after it are there: model, folder, sandbox.
+    assert shown.argv[3].endswith("Line one.\nLine two.")
+    tail = list(shown.argv[4:])
+    assert {"-m", "-C", "-s"} <= set(tail) and tail[tail.index("-C") + 1] == str(work)
+    assert result.argv == shown.argv and result.state == "started"
+    [argv] = handed
+    assert Path(argv[0]) == Path(made.node) and argv[1:] == list(shown.argv[1:])
+    conn = store.connect(create=False)
+    try:
+        assert tuple(store.get(conn, "r1").argv) == shown.argv
+    finally:
+        conn.close()
 
 
 # -- a row's unset value ----------------------------------------------------------------

@@ -1,8 +1,8 @@
-"""The harness wire: what comes in, what the fields say, what goes out.
+"""The harness wire: what comes in, what goes out.
 
-`read_event` reads stdin defensively and reports what it absorbs; `field` reads one
-fact under any of its spellings. The cases below are every shape of bad stdin a hook
-has met: unreadable, undecodable, not JSON, not an object, and empty.
+`read_event` reads stdin defensively and reports what it absorbs. Its cases below are
+every shape of bad stdin a hook has met: unreadable, undecodable, not JSON, not an
+object, and empty.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import json
 import pytest
 
 from hooks_support import Collector
-from moxi_turns.hooks.wire import envelope, field, plain, read_event
+from moxi_turns.hooks.wire import envelope, read_event
 
 
 class Unreadable:
@@ -92,30 +92,6 @@ def test_it_reads_once_and_does_not_retry():
     assert stream.reads == 1
 
 
-# --- field --------------------------------------------------------------------------
-
-def test_the_first_non_blank_string_among_the_spellings_wins():
-    """The harness has sent the same fact under more than one spelling more than once."""
-    data = {"sessionId": "b"}
-    assert field(data, "session_id", "sessionId") == "b"
-    assert field({"session_id": "a", "sessionId": "b"}, "session_id", "sessionId") == "a"
-
-
-@pytest.mark.parametrize("value", ["", "   ", None, 17, [], {}, True])
-def test_a_blank_or_non_string_value_is_not_a_field(value):
-    assert field({"k": value}, "k") is None
-
-
-def test_a_missing_key_is_none_and_no_keys_is_none():
-    assert field({}, "a", "b") is None
-    assert field({"a": "x"}) is None
-
-
-def test_field_knows_no_field_names():
-    """Which spellings to try is the caller's fact, passed as arguments."""
-    assert field({"whatever": "v"}, "whatever") == "v"
-
-
 # --- envelope -----------------------------------------------------------------------
 
 def test_the_envelope_is_the_three_keys_in_compact_separators():
@@ -151,22 +127,3 @@ def test_the_payload_survives_every_byte_a_reader_can_type():
     payload = 'quotes " backslash \\ newline \n unicode ü emoji 🜂 tab \t'
     got = json.loads(envelope("SessionStart", payload))
     assert got["hookSpecificOutput"]["additionalContext"] == payload
-
-
-# --- plain --------------------------------------------------------------------------
-
-def test_plain_returns_the_text_unchanged_and_ignores_the_event():
-    """The second output shape: a person-facing line, such as one printed at
-    SessionEnd, which is prose and not an envelope."""
-    assert plain("SessionEnd", "one operator-facing line") == "one operator-facing line"
-    assert plain("anything", "same") == plain("", "same")
-
-
-@pytest.mark.parametrize("text", [None, 17, ["a"], {"a": 1}, b"bytes"])
-def test_plain_refuses_a_non_string_the_way_envelope_does(text):
-    """Left to pass through, a non-string payload would reach `emit`'s concatenation
-    and report `where="emit"`: a third answer to one mistake, and the wrong one, since
-    the mistake is the payload, not the write. Both renderers give one answer,
-    `render`, the same as `envelope` gives."""
-    with pytest.raises(TypeError):
-        plain("SessionEnd", text)

@@ -21,6 +21,21 @@ have chosen this process's environment (`moxi.paths`, The write guard). It keeps
 folder the process started in (`start_dir`), where the guard looks for the run's checkout.
 `pytest_frame()` answers the second question at any moment.
 
+**Programs named without a folder.** On Windows, in a process of Moxi's own (`own()`),
+`note()` has every program named without a folder looked up on `PATH` alone, as on Linux
+and macOS: it puts `PATH_ALONE_ENV` into the process with `os.putenv` (so `os.environ`
+doesn't hold it, and a child given a copy of `os.environ` doesn't get it), takes such a
+value that came from a Moxi process above out of `os.environ` first, and drops the empty
+entries of `PATH`. A value the user or a harness set stays, and is passed on. A user's
+program that imports the core is not one of Moxi's own and is left as it is.
+
+So a start whose program can run the user's code (an agent, a terminal, a service, ssh,
+uv when it builds, git with a verb that can run a hook, a filter, a merge driver, a
+credential helper or an ssh command) gives the child an environment built from
+`os.environ` or the caller's, never `env=None`, which would hand it the variable:
+`moxi.proc.run`, `moxi.proc.spawn` and `moxi.git.run` always do. Plain git reads and
+Moxi's own programs may inherit it.
+
 Standard library only, and nothing imported beyond `os` and `sys`, since every import of
 the core runs this.
 """
@@ -57,19 +72,36 @@ pytest_frame_at_start: bool = False
 start_dir: str | None = None
 #: The value this process gives the mark: its program's name.
 program: str = "python"
+#: Whether this process is one of Moxi's own (`own()`), as `note()` found it.
+own_program: bool = False
+#: The Windows variable under which a program named without a folder is looked up on
+#: `PATH` alone, and the value a process of Moxi's own gives it.
+PATH_ALONE_ENV = "NoDefaultCurrentDirectoryInExePath"
+PATH_ALONE_VALUE = "moxi"
 _noted = False
+
+#: The endings a script of Moxi's own may have: none, a launcher's, or a setuptools
+#: script's (case aside).
+_SCRIPT_ENDINGS = (".exe", "-script.pyw", "-script.py")
 
 
 def note() -> None:
     """Keep whether this process started with the mark, the names of the environment it
     started with, that environment, whether a pytest frame was on a stack, its working
-    directory and the test kit's run pid, then set the mark if it wasn't there. Only the
+    directory and the test kit's run pid, then set the mark if it wasn't there. On
+    Windows, in a process of Moxi's own, a `PATH_ALONE_ENV` of `PATH_ALONE_VALUE` leaves
+    `os.environ` before the environment is kept, and `path_alone()` runs after. Only the
     first call does anything, so reloading the package notes nothing new."""
     global started_by, start_names, test_run_pid, program, _noted, start_env
-    global pytest_frame_at_start, start_dir
+    global pytest_frame_at_start, start_dir, own_program
     if _noted:
         return
     _noted = True
+    program = _program()
+    own_program = own()
+    windows_own = own_program and sys.platform == "win32"
+    if windows_own and os.environ.get(PATH_ALONE_ENV) == PATH_ALONE_VALUE:
+        del os.environ[PATH_ALONE_ENV]
     start_env = dict(os.environ)
     pytest_frame_at_start = pytest_frame()
     try:
@@ -79,9 +111,10 @@ def note() -> None:
     started_by = os.environ.get(STARTED_BY_ENV)
     start_names = frozenset(os.environ)
     test_run_pid = os.environ.get(TEST_RUN_PID_ENV)
-    program = _program()
     if started_by is None:
         os.environ[STARTED_BY_ENV] = program
+    if windows_own:
+        path_alone()
 
 
 #: pytest's own functions whose frame shows a run in progress: its entry function (`main`,
@@ -138,6 +171,90 @@ def present(env: Mapping[str, str], names, *, fold: bool | None = None) -> tuple
     fold = sys.platform == "win32" if fold is None else fold
     held = {name.upper() for name in env} if fold else env
     return tuple(name for name in names if (name.upper() if fold else name) in held)
+
+
+def path_alone() -> None:
+    """Has this process look up a program named without a folder on `PATH` alone: with no
+    `PATH_ALONE_ENV` in `os.environ`, it goes into the process alone (`os.putenv`), so a
+    child given a copy of `os.environ` never holds it, while one the person set stays and
+    is passed on; and `PATH` loses its empty entries. A `.` written into `PATH` stays, and
+    so does a process with no `PATH`. `note()` calls it on Windows, in a process of Moxi's
+    own."""
+    if PATH_ALONE_ENV not in os.environ:
+        os.putenv(PATH_ALONE_ENV, PATH_ALONE_VALUE)
+    path = os.environ.get("PATH")
+    if path is not None and "" in path.split(os.pathsep):
+        os.environ["PATH"] = os.pathsep.join(entry for entry in path.split(os.pathsep)
+                                             if entry)
+
+
+def own() -> bool:
+    """Whether this process is one of Moxi's own: a script named `moxi` or `moxi-...`
+    (`own_script`), a module of Moxi's own run with `-m` (`own_module`), or a `-c` under
+    `-P` or `-I` whose text imports one. A user's script or `-c`, pytest, and a pool's
+    worker are none of these, even when they import the core."""
+    name = _program()
+    if name.startswith("python -m "):
+        return own_module(name[len("python -m "):])
+    argv = getattr(sys, "argv", None) or [""]
+    first = argv[0] or ""
+    if first == "-c":
+        code = _code_text()
+        return bool(sys.flags.safe_path) and code is not None and _imports_own(code)
+    if first in ("", "-m"):
+        return False
+    return own_script(os.path.basename(first))
+
+
+def own_script(name: str) -> bool:
+    """Whether a script's base name is one of Moxi's own: `moxi` or `moxi-...`, with no
+    ending, `.exe`, or `-script.py`/`-script.pyw`, case aside. `moxi-backup.py` is not."""
+    base = name.lower()
+    for ending in _SCRIPT_ENDINGS:
+        if base.endswith(ending):
+            base = base[:-len(ending)]
+            break
+    return base == "moxi" or (base.startswith("moxi-") and "." not in base)
+
+
+def own_module(name: str) -> bool:
+    """Whether a module run with `-m` is one of Moxi's own: `moxi`, a module under it, or
+    one whose name starts with `moxi_`, the prefix of every package Moxi ships."""
+    return name == "moxi" or name.startswith(("moxi.", "moxi_"))
+
+
+def _imports_own(code: str) -> bool:
+    """Whether a statement of `code`, one to a line or apart by `;`, imports a module of
+    Moxi's own (`own_module`)."""
+    for statement in code.replace(";", "\n").splitlines():
+        words = statement.split()
+        if len(words) >= 2 and words[0] in ("from", "import") and own_module(
+                words[1].rstrip(",")):
+            return True
+    return False
+
+
+def _code_text() -> str | None:
+    """The text given to `-c` on this process's command line, or None. Options before it
+    are read past, an `-X` or `-W` value given apart from its option too."""
+    orig = getattr(sys, "orig_argv", None) or []
+    skip = False
+    for at, part in enumerate(orig[1:], start=1):
+        if skip:
+            skip = False
+            continue
+        if part in ("-X", "-W"):
+            skip = True
+            continue
+        if not part.startswith("-") or part.startswith("--"):
+            return None
+        if part.startswith(("-X", "-W")):
+            continue
+        if part.endswith("c"):
+            return orig[at + 1] if at + 1 < len(orig) else None
+        if "c" in part:
+            return part[part.index("c") + 1:]
+    return None
 
 
 def _program() -> str:

@@ -490,7 +490,7 @@ class Endpoint:
         self._pending_own: bool = False
         self._attached = False
         #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
-        #: directory is gone (not on Windows).
+        #: directory is gone.
         self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         #: The session's interactions by id, open and closed.
@@ -617,9 +617,9 @@ class Endpoint:
             root.mkdir(mode=0o700, exist_ok=True)
             with contextlib.suppress(OSError):
                 os.chmod(root, 0o700)
-        if self._life is None and sys.platform != "win32":
-            # Held before the directory exists, so a directory with no hello.json whose
-            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+        if self._life is None:
+            # Held before the directory exists, so a directory whose lock is free is one
+            # an ended endpoint left (`protocol.sweep_unopened`).
             life = contextlib.ExitStack()
             life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
             self._life = life
@@ -792,6 +792,18 @@ class Endpoint:
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
+    def settle_report(self, reason: str, *, timeout_s: float) -> bool:
+        """The harness says its session ends, where no signal will come to end this
+        endpoint first (Claude Code's session-end hook on Windows): a report this session
+        holds is settled as `stop` settles it (`Reporter.gone`), waiting up to
+        `timeout_s` for a settling another thread already runs. The endpoint goes on
+        serving. True when nothing is left being settled."""
+        reporter = self.reporter
+        if reporter is None or self._gone is not None:
+            return True
+        reporter.gone(reason)
+        return reporter.wait_settled(timeout_s)
+
     def wait_closed(self, timeout: float | None = None) -> bool:
         return self._closed.wait(timeout)
 
@@ -907,7 +919,9 @@ class Endpoint:
             return
         gone = not os.path.lexists(self.dir)
         life.close()
-        if gone:
+        if gone and sys.platform == "win32":
+            protocol.remove_free_lock(str(protocol.life_lock(self.dir)))
+        elif gone:
             with contextlib.suppress(OSError):
                 protocol.life_lock(self.dir).unlink()
 

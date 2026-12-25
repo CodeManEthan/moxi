@@ -146,7 +146,9 @@ files that list, named on pytest's command line with the suite's own options, or
 when it has none; the pre-check owes that run as the part `tests:<package>:listing:k/n`.
 One standing at the tip owes and runs nothing. The check prints a line for each package
 that stands and adds `skipped <package>@<commit>` (or `skipped none`) after the
-packages in its summary. On a worktree with changes nothing stands. The lock, the
+packages in its summary. An entry naming a commit git can't read is passed over. Nothing
+stands on one git gave no answer about either, and a line says so with git's words. On a
+worktree with changes nothing stands. The lock, the
 static steps, the stamps and the sync run whatever stands.
 
 ## The code checks
@@ -687,7 +689,8 @@ The last line is the summary:
 `moxi-dev timed: commit <sha> on <machine> | passed <n>, failed <n>, skipped <n>, not
 measured <n> (...) | total <s> s | exit <code>`. Exit 0: every test passed or skipped; 1:
 one failed, or a session broke; 3: none failed and some were not measured; 2: it couldn't
-start (the lock held, a stale `uv.lock`, a failed sync, a refused option).
+start (the lock held, a stale `uv.lock`, a failed sync, a refused option, a git that gave no
+answer or can't list the tree's changes).
 
 `MOXI_TEST_TIMED_SLACK=<factor>` passes through to the tests and multiplies every budget
 (`moxi_dev.testing`, "Timed tests"). The run records the factor with each result.

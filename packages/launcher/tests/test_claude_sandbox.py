@@ -5,6 +5,7 @@ for each key that would widen the reach."""
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import sys
 from pathlib import Path
@@ -45,6 +46,14 @@ def refused(rules, sandbox=None, *, home="/nowhere", seat_dir=None, add_dirs=(),
                        root=os.path.dirname(rules.run_dir))
     return cs.refusals([source], rules, home=home, seat_dir=seat_dir or rules.run_dir,
                        add_dirs=add_dirs)
+
+
+def elsewhere(tmp_path) -> str:
+    """A folder outside `tmp_path`: on Windows on another drive, which has no relative
+    path to it."""
+    if sys.platform != "win32":
+        return "/elsewhere/b"
+    return ("E:" if tmp_path.drive.upper() == "D:" else "D:") + "\\b"
 
 
 # -- the row and the harness table ------------------------------------------------------
@@ -258,7 +267,8 @@ def test_what_narrows_the_reach_or_leaves_it_alone_is_taken(rules, tmp_path):
         "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
         "autoAllowBashIfSandboxed": True, "excludedCommands": [],
         "filesystem": {"denyRead": [str(tmp_path)], "denyWrite": ["/"],
-                       "allowRead": [str(away)], "allowWrite": [str(away / "w"), "/tmp/b"]},
+                       "allowRead": [str(away)], "allowWrite": [str(away / "w"), "/tmp/b",
+                                                     elsewhere(tmp_path)]},
         "credentials": {"files": [{"path": "~/.pgpass", "mode": "deny"}],
                         "envVars": [{"name": "TOKEN", "mode": "mask"}]},
         "network": {"allowedDomains": ["example.com"], "allowLocalBinding": True},
@@ -277,7 +287,19 @@ def test_an_edit_rule_or_an_added_dir_reaching_a_hidden_entry_is_refused(rules, 
     assert refused(rules, add_dirs=[data + "/snapshots"])
     assert refused(rules, permissions={"allow": ["Edit", "Bash(ls)", "Edit(//tmp/x)"],
                                        "additionalDirectories": ["/tmp/other"]},
-                   add_dirs=["/tmp/third"]) == []
+                   add_dirs=["/tmp/third", elsewhere(tmp_path)]) == []
+    assert refused(rules, permissions={"allow": [f"Edit(//{data})"]})
+
+
+def test_by_windows_rules_a_drive_after_the_slashes_is_kept_and_drives_dont_meet(
+        monkeypatch):
+    # Windows' own path rules on every system; on Windows they are the module's own.
+    monkeypatch.setattr(cs, "os", SimpleNamespace(path=ntpath, pardir=ntpath.pardir,
+                                                  sep=ntpath.sep))
+    assert cs._resolve("//C:\\x\\memory-data", root="/", home="/h") == "C:\\x\\memory-data"
+    assert cs._resolve("/C:\\x", root="/", home="/h") == "C:\\x"
+    assert not cs._within("D:\\b", "C:\\x") and not cs._within("C:\\x", "D:\\b")
+    assert cs._within("C:\\x\\y", "C:\\x") and not cs._within("C:\\y", "C:\\x")
 
 
 # -- every source read ------------------------------------------------------------------
@@ -321,7 +343,8 @@ def test_every_source_claude_code_loads_is_read(tmp_path, rules):
             ("server-managed cache", "remote-settings.json", "filesystem.disabled"),
             ("user settings", "settings.json", "excludedCommands"),
             ("project settings", "settings.local.json", "allowUnsandboxedCommands"),
-            ("project settings", "sub/.claude/settings.json", "sandbox.enabled"),
+            ("project settings", os.path.join("sub", ".claude", "settings.json"),
+             "sandbox.enabled"),
             ("the launch's settings value", "--settings", "allowNestedUserNamespaces")]
     assert len(found) == len(want)
     for line, (label, path, key) in zip(found, want, strict=True):

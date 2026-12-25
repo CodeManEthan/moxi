@@ -516,10 +516,13 @@ PATH_RUN_LIMIT_REFUSED = "/run-limit/refused"
 #: Pi's two paths: the prompt's hold, asked and let go.
 PATH_HOLD = "/ask/hold"
 PATH_HOLD_RELEASE = "/report/hold-release"
+#: Claude Code's session ends (its session-end hook, on Windows): a report the session
+#: holds is settled before the answer.
+PATH_SESSION_END = "/report/session-end"
 PATHS = (PATH_REPORT, PATH_LIVE, PATH_AGENTS, PATH_RECENT, PATH_REPLY, PATH_STOP,
          PATH_CONTEXT, PATH_GUARD, PATH_AFTER_TOOL, PATH_USAGE, PATH_GATE_ENTRY,
          PATH_GATE_COMMAND, PATH_HOOK_TIMES, PATH_RUN_LIMIT_REFUSED, PATH_HOLD,
-         PATH_HOLD_RELEASE)
+         PATH_HOLD_RELEASE, PATH_SESSION_END)
 
 #: The report kinds.
 R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.complete"
@@ -577,7 +580,13 @@ class LineWriter:
         return self._broken
 
     def write(self, obj: dict[str, Any]) -> bool:
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+        return self._write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
+
+    def write_blank(self) -> bool:
+        """A blank line, which the runner skips: a write that fails says nobody reads."""
+        return self._write(b"\n")
+
+    def _write(self, data: bytes) -> bool:
         with self._lock:
             if self._broken:
                 return False
@@ -759,7 +768,7 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_REPLY", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATH_RUN_LIMIT_REFUSED",
-           "PATH_HOLD", "PATH_HOLD_RELEASE",
+           "PATH_HOLD", "PATH_HOLD_RELEASE", "PATH_SESSION_END",
            "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_TURN_UNCARRIED", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",

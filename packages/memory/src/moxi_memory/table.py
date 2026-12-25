@@ -19,9 +19,11 @@ Who writes what:
   launch kind only when the row has none, the newest record's time, whether the kind
   is settled (once settled, it stays settled), the working folder the transcript
   gives with its main work tree place, which replace the stored ones, and whether it
-  read the session from the cloud store, which replaces the stored one. A cloud copy
-  has no working folder, so it has no label and no folder.
-- A relabel writes a re-derived label with `relabel`, and nothing else.
+  read the session from the cloud store, which replaces the stored one. A cloud copy's
+  folder is the one sessions placed it in (the checkout of its repository on this
+  machine), and one with none has no label and no folder.
+- A relabel writes a re-derived label with `relabel`, and nothing else; so does an
+  ingest child for a cloud copy whose folder now gives another label.
 - A rebuild removes the rows of sessions it found no transcript for with `remove_unseen`,
   except a row written after the rebuild started.
 

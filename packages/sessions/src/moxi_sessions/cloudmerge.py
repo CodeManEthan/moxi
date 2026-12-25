@@ -9,8 +9,15 @@ and its output, and bookkeeping. The store keeps only the cloud's: the lines wit
 and `remoteSourced` true, in file order, plus a `stop_hook_summary` line whose
 `parentUuid` names a line already taken as the cloud's. Every other line is dropped, never
 marked and kept, and so is a line that doesn't parse (a killed pull's cut last line). Each
-kept line's `sessionId` becomes the store id and its `cwd` is removed (`as_stored`);
-every other field is as Claude Code wrote it.
+kept line's `sessionId` becomes the store id, and its `cwd` and `entrypoint` are removed
+(`as_stored`): the `cwd` names the pull folder, and the `entrypoint` a pull's own run,
+which writes `sdk-cli` and would read as a program's session. Every other field is as
+Claude Code wrote it.
+
+**The folder** (`placed`). Every stored line carries `cwd`, the folder the session's
+repository is checked out in on this machine (`moxi_sessions.cloudcheckout`), as its last
+key, and no `entrypoint`; a copy with no such folder has no `cwd`. Neither key ever
+decides a merge: `bare` takes both off the stored lines before `merge` compares them.
 
 When a call is running at the pull, Claude Code ends the copy with two lines it makes up: a
 result saying the call's result isn't in the copy, and a reply from no model. Both carry
@@ -27,9 +34,10 @@ begins with the few messages compaction kept, and its `compact_boundary` comes a
 `logicalParentUuid`). When it names one and S holds neither that line nor P's first line,
 turns are missing between S's last line and P's first.
 
-**Writing** (`write`). When the result begins with every stored line, the new lines are
-appended, unless the file ends in a cut line; any other result is written whole with the core's `atomic_write`, and a failed
-replace leaves the stored file as it was.
+**Writing** (`write`). The result is compared with the stored lines as they are on disk:
+when it is the same nothing is written; when it begins with every stored line the new
+lines are appended, unless the file ends in a cut line; any other result is written whole
+with the core's `atomic_write`, and a failed replace leaves the stored file as it was.
 """
 
 from __future__ import annotations
@@ -93,12 +101,36 @@ def cloud_lines(lines: Sequence[dict], since: float) -> list[dict]:
     return kept
 
 
+#: The keys of a pulled line that are the pull's own, never the cloud session's.
+PULL_KEYS = ("cwd", "entrypoint")
+
+
 def as_stored(line: dict, sid: str) -> dict:
-    """`line` as the store keeps it: `sessionId` set to the store id, `cwd` removed."""
-    out = dict(line)
+    """`line` as the store compares it: `sessionId` set to the store id, `cwd` and
+    `entrypoint` removed."""
+    out = bare(line)
     if "sessionId" in out:
         out["sessionId"] = sid
-    out.pop("cwd", None)
+    return out
+
+
+def bare(line: dict) -> dict:
+    """`line` without `cwd` and `entrypoint`, as a merge compares it."""
+    out = dict(line)
+    for name in PULL_KEYS:
+        out.pop(name, None)
+    return out
+
+
+def placed(lines: Iterable[dict], work_dir: str | None) -> list[dict]:
+    """`lines` as the store writes them: no `entrypoint`, and `cwd` the copy's `work_dir`
+    as the last key, or no `cwd` when it has none."""
+    out = []
+    for line in lines:
+        line = bare(line)
+        if work_dir:
+            line["cwd"] = work_dir
+        out.append(line)
     return out
 
 
@@ -182,9 +214,11 @@ def read_stored(path: str | os.PathLike) -> list[dict]:
 
 
 def write(path: str | os.PathLike, stored: Sequence[dict], result: Sequence[dict]) -> str:
-    """Write `result` over the stored copy `stored` at `path`: append when it begins with
-    every stored line and the file ends with a whole line, else replace the file whole. Returns `append`, `rewrite` or
-    `same`. Raises `OSError` when the write fails; the stored file is then as it was."""
+    """Write `result` over the stored copy `stored` at `path`, the lines as they are on
+    disk: nothing when they are the same, an append when it begins with every stored line
+    and the file ends with a whole line, else the file whole. Returns `append`, `rewrite`
+    or `same`. Raises `OSError` when the write fails; the stored file is then as it
+    was."""
     path = Path(path)
     stored_text = [dumps(line) for line in stored]
     result_text = [dumps(line) for line in result]
@@ -217,6 +251,6 @@ def newest_time(lines: Sequence[dict]) -> str | None:
     return max(stamps) if stamps else None
 
 
-__all__ = ["COMPACT_BOUNDARY", "Gap", "Merged", "STOP_HOOK_SUMMARY",
-           "as_stored", "cloud_lines", "dumps", "merge", "newest_time", "parse_lines",
-           "read_stored", "write"]
+__all__ = ["COMPACT_BOUNDARY", "Gap", "Merged", "PULL_KEYS", "STOP_HOOK_SUMMARY",
+           "as_stored", "bare", "cloud_lines", "dumps", "merge", "newest_time", "parse_lines",
+           "placed", "read_stored", "write"]

@@ -1187,7 +1187,9 @@ def tie(args, /, **options) -> subprocess.Popen:
 
     `args` and `options` are what `subprocess.Popen` takes, used as given (on Windows
     with one flag added, below): the child's process group, session, console,
-    environment and pipes are the caller's choice and are never changed. The `Popen`
+    environment and pipes are the caller's choice and are never changed. With no `env`,
+    or `env=None`, the child gets a copy of this process's environment, as `run` and
+    `spawn` give it (`moxi._mark`, Programs named without a folder). The `Popen`
     is returned once the child is tied; it carries the lifeline as `lifeline`, an
     object with `close()`, as `spawn`'s child does. Closing it, or this process ending
     by any death, ends the child and its descendants. Keep the lifeline for as long as
@@ -1207,6 +1209,8 @@ def tie(args, /, **options) -> subprocess.Popen:
     can't be put in the job or let run, it is ended, the job closed and the error
     raised.
     """
+    if options.get("env") is None:
+        options["env"] = dict(os.environ)
     if _WINDOWS:
         from . import _win
 

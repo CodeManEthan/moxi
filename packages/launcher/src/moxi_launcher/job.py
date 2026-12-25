@@ -1768,10 +1768,14 @@ def write_request(request_id: str, data: Mapping[str, Any],
     """Write a page launch's request file, 0600, and return its path. Raises
     `FileExistsError` when one is there already: a ticket starts one job. The file is
     written whole beside its name and then linked to it, which fails when the name is
-    taken, so it is made only if it is not there, and is never seen half written."""
+    taken, so it is made only if it is not there, and is never seen half written. The
+    file written beside it is named `.<8 hex>.tmp`, without the request id, so that it
+    and `files.atomic_write`'s own temp beside it stay shorter than the request file's
+    name: on Windows a deep folder meets the 260-character path limit at the request
+    file itself, not at a temp name."""
     path = targets.request_file(request_id, env)
     files.private_dir(path.parent)
-    written = path.with_name(f".{request_id}.{uuid.uuid4().hex}.tmp")
+    written = path.with_name(f".{uuid.uuid4().hex[:8]}.tmp")
     files.atomic_write(written, json.dumps(dict(data), sort_keys=True, ensure_ascii=False),
                        mode=0o600)
     try:
