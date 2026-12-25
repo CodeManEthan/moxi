@@ -18,7 +18,7 @@ import page_kit as kit
 import pytest
 from playwright.sync_api import expect
 
-from moxi_ui.testing.browser import press
+press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
