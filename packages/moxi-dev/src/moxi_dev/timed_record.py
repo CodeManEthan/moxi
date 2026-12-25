@@ -55,7 +55,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from moxi import files, paths
@@ -296,7 +296,9 @@ def take(source: Path, record_dir: Path, machine: str, *, own: str) -> tuple[int
     return (2 if bad else 0), said
 
 
-def take_main(argv: list[str], record_dir: Path | None) -> int:
+def take_main(argv: list[str], common_dir: Callable[[], Path | None]) -> int:
+    """`moxi-dev timed take`; `common_dir` finds this clone's record, None outside git, and
+    is called only without `--record-dir`."""
     parser = argparse.ArgumentParser(
         prog="moxi-dev timed take",
         description="Merge a host's timed record, brought here by a synced folder, into "
@@ -313,7 +315,7 @@ def take_main(argv: list[str], record_dir: Path | None) -> int:
         print(f"moxi-dev timed take: --machine takes letters, digits and ._-; "
               f"{args.machine!r} is not one", file=sys.stderr)
         return 2
-    target = Path(args.record_dir) if args.record_dir else record_dir
+    target = Path(args.record_dir) if args.record_dir else common_dir()
     if target is None:
         print("moxi-dev timed take: not in a git checkout; pass --record-dir",
               file=sys.stderr)

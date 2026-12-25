@@ -195,7 +195,10 @@ def passed_list(given: str | None, env: Mapping[str, str]) -> tuple[passes.Passe
 
 
 def _latest_duration(root: Path, package: str) -> durations.PackageRun | None:
-    records_dir = durations.records_dir(root)
+    try:
+        records_dir = durations.records_dir(root)
+    except durations.DurationsError as exc:
+        raise PrecheckError(str(exc), FIX_AGAIN) from exc
     if records_dir is None or not records_dir.is_dir():
         return None
     commits = check._git(root, "rev-list", "HEAD").split()
@@ -265,7 +268,9 @@ def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
         target = revision
     packages = check.load_workspace(root)
     chosen = check.pick(packages, _changed_paths(root, revision), with_dependents=False)
-    stands, listed = passes.judge(root, tip, base, tuple(given), chosen, packages)
+    stands, listed = passes.judge(root, tip, base, tuple(given), chosen, packages,
+                                  say=lambda text: print(f"moxi-dev precheck: {text}",
+                                                         file=sys.stderr, flush=True))
     entries = passes.at(handed, tip, base)
     owed: list[Part] = []
     for step in check.STATIC_STEPS:
