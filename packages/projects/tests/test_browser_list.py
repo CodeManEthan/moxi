@@ -36,7 +36,7 @@ BY_KEY = [row.key for row in kit.SEVEN]
 BY_ACTIVITY = ["atlas-api", "lumen-docs", "quill-mobile", "kestrel-web", "orbit-cli",
                "harbor-infra", "reviewer-home"]
 #: Each project's folder in `~` form.
-FOLDER = {row.key: f"~/{row.root}" for row in kit.SEVEN}
+ROOT_DIR = {row.key: f"~/{row.root}" for row in kit.SEVEN}
 #: Each project's kind column label.
 KIND = {row.key: ("agent's home" if row.kind == "agent" else "code project") for row in kit.SEVEN}
 #: Problem note words for the folder that doesn't exist.
@@ -116,7 +116,7 @@ def test_the_small_install_lists_each_project_where_it_is_by_key(small_shell, ui
         item = row(panel, key)
         expect(item).to_have_attribute("layout", "table")
         expect(item.locator('[data-line="name"]')).to_have_text(key)
-        expect(item.locator('[data-line="folder"]')).to_have_text(FOLDER[key])
+        expect(item.locator('[data-line="folder"]')).to_have_text(ROOT_DIR[key])
         expect(item.locator('[data-line="kind"]')).to_have_text(KIND[key])
         # No activity source: no time in Last active, and no claim that it went unused.
         expect(item.locator('[data-line="active"]')).to_have_count(0)

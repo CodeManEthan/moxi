@@ -212,9 +212,8 @@ def test_the_small_install_fits_the_width(small_page, ui_width_check, width):
 
 
 def test_no_text_is_cut_at_all_four_widths_with_long_rows_and_open_row(
-        fixture_shell, fixture_page, ui_times):
-    from moxi_ui.testing.browser import check_clipped
-
+        fixture_shell, fixture_page, ui_times, ui_clip_check):
+    check_clipped = ui_clip_check
     long_row = kit.Row(
         "platform-observability-pipeline-worker",
         "code/organization-workspace/platform-observability-pipeline-worker",
@@ -241,7 +240,7 @@ def test_no_text_is_cut_at_all_four_widths_with_long_rows_and_open_row(
 
 
 @pytest.mark.render
-def test_projects_render_with_facts_and_missing_folder(
+def test_projects_render_with_facts_and_missing_root_dir(
         fixture_shell, fixture_page, ui_times, ui_render, pytestconfig):
     if ui_times.clock == "24-hour" and pytestconfig.getoption("--ui-shots"):
         pytest.skip("projects render shots use 12-hour clock once")
