@@ -123,13 +123,15 @@ class TakeRefused(Exception):
 
 class NoNotesDir(Exception):
     """Notes is installed and gives the session's folder no notes directory, so the
-    session has no handoff folder: the launcher's own is used only without notes."""
+    session has no handoff folder: the launcher's own is used only without notes. `reason`
+    is why notes couldn't be read, None where it answered that it has none."""
 
     code = "no-notes-dir"
     exit_code = exits.REFUSED
 
     def __init__(self, cwd: str | Path, reason: str | None = None):
         self.cwd = str(cwd)
+        self.reason = reason
         self.problem = (f"this launch has no notes directory (no notes_dir and none for "
                         f"{cwd}), so it has no handoffs/ to read from")
         if reason:
@@ -207,25 +209,27 @@ def own_handoffs_dir(env: Mapping[str, str] | None = None, *, create: bool = Tru
 
 def handoff_dir(cwd: str | Path, *, notes_dir: str | None = None,
            env: Mapping[str, str] | None = None, create: bool = True,
-           create_own: bool | None = None) -> Path:
+           create_own: bool | None = None, warn: bool = True) -> Path:
     """The handoff folder for a session working in `cwd`.
 
     With notes installed, notes' `handoffs/` folder for `cwd`, `notes_dir` (a launch's
     `notes_dir` value) passed as its override; raises `NoNotesDir` when notes gives none
     or can't be read. Without notes, the launcher's own. `create` is passed to notes, and
-    makes the launcher's own folder unless `create_own` says otherwise.
+    makes the launcher's own folder unless `create_own` says otherwise. `warn` logs why
+    notes can't be read; a caller that says it itself passes False.
     """
     if modules.available("notes"):
-        return _notes_handoff_dir(cwd, notes_dir, create=create)
+        return _notes_handoff_dir(cwd, notes_dir, create=create, warn=warn)
     return own_handoffs_dir(env, create=create if create_own is None else create_own)
 
 
 def handoff_dir_of_row(row, *, env: Mapping[str, str] | None = None,
-                  create: bool = True) -> Path:
+                  create: bool = True, warn: bool = True) -> Path:
     """A launch's handoff folder, for its cwd and its `notes_dir` value. Raises
-    `NoNotesDir` as `handoff_dir` does."""
+    `NoNotesDir`, and logs where `warn` is true, as `handoff_dir` does."""
     notes_dir = row.values.get("notes_dir")
-    return handoff_dir(row.cwd, notes_dir=notes_dir or None, env=env, create=create)
+    return handoff_dir(row.cwd, notes_dir=notes_dir or None, env=env, create=create,
+                       warn=warn)
 
 
 @dataclass(frozen=True)
@@ -301,18 +305,20 @@ def notes_home(cwd: str | Path) -> Path | None:
         return None
 
 
-def _notes_handoff_dir(cwd, notes_dir, *, create: bool) -> Path:
+def _notes_handoff_dir(cwd, notes_dir, *, create: bool, warn: bool = True) -> Path:
     found = modules.load("notes", interface=1)
     handoffs_dir = getattr(found.api, "handoffs_dir", None) if found.api else None
     if found.state != modules.PRESENT or handoffs_dir is None:
         reason = found.reason or "notes has no handoffs_dir"
-        log.warning("notes is installed but its handoff folder can't be read (%s)", reason)
+        if warn:
+            log.warning("notes is installed but its handoff folder can't be read (%s)", reason)
         raise NoNotesDir(cwd, f"notes can't be read ({reason})")
     try:
         got = handoffs_dir(str(cwd), create=create, override=notes_dir)
     except Exception as exc:  # noqa: BLE001 - a broken link costs the folder, not the caller
-        log.warning("notes' handoff folder for %s failed: %s: %s", cwd,
-                    type(exc).__name__, exc)
+        if warn:
+            log.warning("notes' handoff folder for %s failed: %s: %s", cwd,
+                        type(exc).__name__, exc)
         raise NoNotesDir(cwd, f"{type(exc).__name__}: {exc}") from None
     if got is None:
         raise NoNotesDir(cwd)

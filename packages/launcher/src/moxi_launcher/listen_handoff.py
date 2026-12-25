@@ -63,8 +63,8 @@ each main-loop turn, and as the endpoint ends, it looks for a handoff this sessi
 to sessions, which cleans, redacts and keeps it (`save_description`). A line that changed
 replaces the one before it; a handoff with no line, or a blank one, leaves the one kept.
 It answers nothing. Without sessions, or with one older than interface
-`SESSIONS_INTERFACE`, nothing is kept. A fault costs one log line per endpoint, which never
-holds the text.
+`SESSIONS_INTERFACE`, nothing is kept. A fault, a notes that can't be read included, costs
+one log line per endpoint, which never holds the text.
 
 - **Whose seat.** For a launch, its row's own key (`handoffs.own_key_of_row`) and folder;
   for a session the launcher did not start, its comms name and its folder's. It stops for a
@@ -294,6 +294,10 @@ def _new_handoff(event, session: Session) -> handoffs.Handoff | None:
                  and not handoffs.is_picked(conn, newest[0], key))
         _looked_at[session] = newer
         return newest[0] if wrote else None
+    except handoffs.NoNotesDir as exc:
+        if exc.reason:
+            _log_fault(session, exc.reason)
+        return None
     finally:
         if conn is not None:
             conn.close()
@@ -301,7 +305,8 @@ def _new_handoff(event, session: Session) -> handoffs.Handoff | None:
 
 def _launched_seat(conn, request_id: str, session: Session):
     """The key, the handoff folder and the beginning (in seconds since the epoch) of a
-    session this endpoint holds the launch of; None where the look stops."""
+    session this endpoint holds the launch of; None where the look stops. Raises
+    `handoffs.NoNotesDir` for a session with no handoff folder."""
     from . import store
 
     row = store.get(conn, request_id) if conn is not None else None
@@ -313,10 +318,7 @@ def _launched_seat(conn, request_id: str, session: Session):
     if seen_at is None:
         return None
     began_s = max(store.parse_time(seen_at).timestamp(), _returned.get(session, 0.0))
-    try:
-        return key, handoffs.handoff_dir_of_row(row, create=False), began_s
-    except handoffs.NoNotesDir:
-        return None
+    return key, handoffs.handoff_dir_of_row(row, create=False, warn=False), began_s
 
 
 def _by_hand_seat(event, env, session: Session):
@@ -325,10 +327,7 @@ def _by_hand_seat(event, env, session: Session):
     key = handoffs.key_of_env(env) if session not in _forks else None
     if key is None:
         return None
-    try:
-        where = handoffs.handoff_dir(_cwd(event, env), create=False)
-    except handoffs.NoNotesDir:
-        return None
+    where = handoffs.handoff_dir(_cwd(event, env), create=False, warn=False)
     return key, where, max(_started.get(session, 0.0), _returned.get(session, 0.0))
 
 

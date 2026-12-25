@@ -248,6 +248,35 @@ def test_a_launch_notes_gives_no_notes_dir_has_none(conn, monkeypatch):
     assert looked(stamped("turn")) is None
 
 
+def no_disk(path, *, create=False, override=None):
+    raise OSError("disk gone")
+
+
+@pytest.mark.parametrize("found, why", [
+    ({"state": modules.BROKEN, "reason": "it offers 0", "api": None},
+     "notes can't be read (it offers 0)"),
+    ({"state": modules.PRESENT, "reason": "", "api": SimpleNamespace(handoffs_dir=no_disk)},
+     "OSError: disk gone"),
+])
+@pytest.mark.parametrize("by", ["launch", "hand"])
+def test_notes_that_cannot_be_read_costs_one_log_line(conn, monkeypatch, caplog, found, why,
+                                                      by):
+    turn = stamped("turn") if by == "launch" else by_hand("turn")
+    if by == "launch":
+        launched(conn)
+    else:
+        heard(by_hand("ready", source="startup"), ago_s=50)
+    real_available, real_load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "notes" or real_available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        SimpleNamespace(**found) if name == "notes" else real_load(name, interface=interface)))
+    for _ in range(3):
+        assert listen_handoff.describe(turn) is None
+    assert [r.getMessage() for r in caplog.records] == [
+        f"no line kept from the handoff of claude session {FIRST}: {why}"]
+
+
 # -- two seats, one file name --------------------------------------------------------------
 
 
