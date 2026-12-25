@@ -535,7 +535,13 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
         # another message's.
         ids = [m.id for m, *_ in rows if not from_archive(m)]
         dropped = _dropped(db, ids)
-        waiting = _waiting(db, ids, daemon)
+        # A send returns before its message is routed, and until then no queue has a row
+        # for it. How far routing has come is read before the queue: a message routed
+        # between the two reads then counts as waiting for this one answer, where the
+        # other order would call it delivered while it waits.
+        routed_to = daemon.routed_to()
+        waiting = {i for i in map(str, ids) if i.isdigit() and int(i) > routed_to}
+        waiting |= _waiting(db, ids)
     lines = [] if rows else [f"no {NAMES} history for {identity}."]
     messages = []
     for m, ml, author, direction in rows:
@@ -566,23 +572,15 @@ def _dropped(db, ids) -> dict:
         return {}
 
 
-def _waiting(db, ids, daemon) -> set:
+def _waiting(db, ids) -> set:
     """The page's messages a recipient's queue still holds, waiting to be handed over,
-    those sent into a terminal that hasn't shown them (an open hand), and those the
-    daemon hasn't routed yet: a send returns before its message is routed, and until
-    then no queue has a row for it.
-
-    How far routing has come is read before the queue. A message routed between the two
-    reads then counts as waiting for this one answer; the other way round it would read
-    as delivered while it waits."""
+    and those sent into a terminal that hasn't shown them (an open hand)."""
     mids = [int(i) for i in ids if str(i).isdigit()]
     if not mids:
         return set()
     marks = ", ".join("?" * len(mids))
     try:
-        routed_to = daemon.routed_to()
-        waiting = {str(mid) for mid in mids if mid > routed_to}
-        waiting |= {str(row[0]) for row in db.execute(
+        waiting = {str(row[0]) for row in db.execute(
             f"SELECT DISTINCT message_id FROM queue WHERE state = ? "
             f"AND message_id IN ({marks})", [books.WAITING, *mids])}
     except sqlite3.Error:
