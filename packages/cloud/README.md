@@ -465,9 +465,9 @@ in the clone shows beside the branch `notes-cloud/<id>`.
   `git checkout -- <file>` or `git clean`. `git revert` counts as done by hand too. When it isn't clear, the
   saved note stays as it is and the doctor's row names it. Delete the note on its own, or
   put the older text in, a few seconds away from other git commands.
-- **What git takes back is taken back:** when a reset or a stash undoes such a deletion or
-  older text in the clone, or a merge or rebase is aborted, the saved note has its earlier
-  text again.
+- **What is taken back is taken back:** when such a deletion or older text is undone in the
+  clone, by hand or by a reset or a stash, or a merge or rebase is aborted, the saved note
+  has its earlier text again.
 - **When:** a commit goes out at the next look, a changed file once it has held still for 15
   seconds, or 45 seconds after the first change. A push that fails is tried again about
   every minute. When the watcher is stopped, it saves what is left.
@@ -487,7 +487,9 @@ in the clone shows beside the branch `notes-cloud/<id>`.
   - a link or a nested repository under `notes/`;
   - a note with git's conflict markers in it, until they are gone;
   - a text that was written and undone again before the watcher's next look, about five
-    seconds, and never committed.
+    seconds, and never committed;
+  - a text a commit brings when the saved note already has the one that followed it: an edit
+    the commit left out, or the earlier text, put back before that look.
 
 `moxi doctor cloud` in the session has a `notes watcher` row. It is `ok` while the watcher
 runs and nothing keeps a note back. It warns, with the clone and the reason, when a note has

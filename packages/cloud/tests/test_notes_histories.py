@@ -69,14 +69,21 @@ NEW = (
     helper helper helper helper clone2 clone2 rebranch rebranch rebranch autostash autostash
     autostash revert revertn am am abort ignore assume unassume oldtext oldtext softcommit
     pick pickn squash push stashpath stashpath stashpath restore rmcommit rmcommit orphanrm
-    note note clean sparse unsparse sync edit edit edit commit
+    note note clean sparse unsparse sync edit edit edit commit part partcommit again part
+    partcommit again part partcommit again part partcommit again
 """.split()
 )
 #: Older texts and deletions by hand, and what takes them back.
 BACK = """
     edit edit edit edit commit commit commit oldtext oldtext oldtext oldtext oldtext revert
     revert rm undo restore rmcommit note pull upstream switch new hard hard hard hard hard
-    stash stash stashpath stashpath pop abort
+    stash stash stashpath stashpath pop abort partcommit again partcommit again partcommit
+    again
+""".split()
+#: Edits a commit leaves out, and a text written once more.
+AGAIN = """
+    edit edit edit commit commit part partcommit undo again again stash stashpath pop hard
+    oldtext helper upstream pull detach back
 """.split()
 
 
@@ -88,6 +95,10 @@ class History:
         self.up, self.n = {}, 0  # id -> the ids it was made from
         self.blobs = {}
         self.patch = patch
+        self.withdrawn = set()  # (note, text) of a commit made elsewhere and reverted there
+        self.past = {}  # note -> the texts it had
+        self.back = set()  # (note, before, after): an older text put over another
+        self.left = set()  # notes whose edit a commit of this look left out
         self.names = list(NAMES)
         o = self.o
         git(d, "init", "-q", "-b", "main", "o")
@@ -111,6 +122,7 @@ class History:
         self.branches = ["main", "older", "bare"]
         self.owed = {}  # (note, text) -> the step it was first seen at
         self.takes = []  # (note, before, after): the session's hand
+        self.renamed = {}  # a note's name -> the one it had before
         self.passing = set()  # texts HEAD's commits held since the last look
         self.anew = {}  # note -> the ids written anew over a hidden text
         self.dropped = {}  # what a reset to HEAD threw away in this look
@@ -239,6 +251,8 @@ class History:
                         for a, b in zip(ours, theirs)
                     ]
                 self.dump(self.c / "notes" / p, new)
+                if p in self.dropped:  # an edit in the look of a reset to HEAD
+                    self.takes.append((p, self.dropped[p], tuple(new)))
             elif ours or theirs:
                 self.dump(self.c / "notes" / p, ours or theirs)
             self.g("add", "-A", "--", f"notes/{p}")
@@ -289,6 +303,24 @@ class History:
                 return "hand", x
             self.write(f, rnd=rnd)
             return "hand", x
+        if op in ("part", "partcommit"):  # staged and edited again; the commit leaves the edit out
+            if (
+                not f.is_file()
+                or self.parse(f.read_text()) is None
+                or self.standing()
+                or self.unmerged()
+            ):
+                return "hand", None
+            self.write(f, rnd=rnd)
+            g("add", "--", note)
+            self.write(f, rnd=rnd)
+            if op == "partcommit" and g("commit", "-qm", "part"):
+                self.left.add(x)
+            return "hand" if op == "part" or not self.others else "git", x
+        if op == "again":  # a text the note had before, written once more
+            if f.is_file() and self.past.get(x) and self.parse(f.read_text()):
+                self.dump(f, rnd.choice(self.past[x][-3:]))
+            return "hand", x
         if op == "rm":
             if f.is_file():
                 if (
@@ -326,6 +358,7 @@ class History:
                 y = f"m{self.step}.md"
                 if g("mv", note, f"notes/{y}"):
                     self.names.append(y)
+                    self.renamed[y] = x
             g("commit", "-qm", "gone")
             return "hand", x
         if op == "clean":
@@ -587,6 +620,12 @@ class History:
             self.write(top / "notes" / rnd.choice(self.names), rnd=rnd)
             git(top, "add", "-A", ok=False)
             git(top, "commit", "-qm", "h", ok=False)
+        if rnd.random() < 0.25 and git(top, "revert", "--no-edit", "HEAD", ok=False).returncode == 0:
+            for line in out(top, "diff-tree", "-r", "HEAD~1", "HEAD", "--", "notes").splitlines():
+                meta, _, p = line.partition("\t")
+                blob = meta.split()[2]
+                if blob.strip("0"):
+                    self.withdrawn.add((p[6:], self.parse(out(top, "cat-file", "-p", blob))))
 
     # -- the oracle
 
@@ -625,6 +664,7 @@ class History:
             if t and before.get(p) and not self.le(t, before[p])
         ]
         self.merged |= self.settled()
+        clash = set(self.unmerged())
         how, x = self.do(op, seed)
         after = self.files()
         if op in (
@@ -666,6 +706,13 @@ class History:
                 and held - ids
             ):
                 self.takes.append((p, now[p], ("?", *held)))
+        for p, x0 in self.renamed.items():  # git merges what the hand did under the old name
+            if (
+                before.get(p)
+                and after.get(p) != before[p]
+                and (x0, before[p], after.get(p)) in self.takes
+            ):
+                self.takes.append((p, before[p], after[p]))
         for p in after:
             if how in ("hand", "take") and before.get(p) and after[p] != before.get(p):
                 self.takes.append((p, before[p], after[p]))
@@ -675,6 +722,28 @@ class History:
                 self.takes.append((p, self.dropped[p], after[p]))
             if how == "hand" and after[p] != before.get(p):
                 self.hands.setdefault(p, before.get(p))
+        if (
+            how == "hand"
+            and clash
+            and not self.has("logs/refs/stash", "MERGE_AUTOSTASH", "rebase-merge/autostash")
+        ):  # a clash settled by hand: what stands then is the hand's answer
+            for p in clash - set(self.unmerged()):
+                self.takes += [
+                    (p, s, after.get(p))
+                    for q, s in self.owed
+                    if q == p and not self.le(s, after.get(p))
+                ]
+        for p, t in after.items():
+            step = (p, before.get(p), t)
+            if t and op in ("oldtext", "again", "undo", "restore", "revert"):
+                self.back.add(step)
+            elif op in ("hard", "stash", "stashpath") and (p, t, before.get(p)) in self.back:
+                self.takes.append(step)  # git takes that back, and home has the other again
+            if t and t[0] != "?" and t != before.get(p):
+                self.past.setdefault(p, []).append(t)
+            if op == "hard" and p in self.left and before.get(p) and t != before[p]:
+                # a commit that left the edit out and a hard reset in one look: which the rule leaves out
+                self.takes.append((p, before[p], t))
         if how != "hand":
             self.others.add(op)
         if stood and self.opened is None:
@@ -694,7 +763,7 @@ class History:
         elif self.opened is None:
             self.opened = self.step
         if not self.has("rebase-merge"):
-            self.passing |= {(p, t) for p, t in self.head().items() if t}
+            self.passing |= {(p, t) for p, t in self.head().items() if t} - self.withdrawn
 
     def excused(self, p, s, home):
         merges = self.others & {
@@ -768,20 +837,25 @@ class History:
             for t in v.values():
                 if t[0] != "?":
                     self.owed.setdefault((p, t), self.step)
-        for p, s in self.owed:
-            if not any(
-                self.le(s, t) for t in home.get(p, {}).values() if t
-            ) and not self.excused(p, s, home.get(p, {})):
+        for p, s in list(self.owed):
+            if any(self.le(s, t) for t in home.get(p, {}).values() if t):
+                continue
+            if not self.excused(p, s, home.get(p, {})):
                 raise AssertionError(
                     f"{p} {'/'.join(s)} isn't home (home {['/'.join(t or '?') for t in home.get(p, {}).values()]})"
                 )
+            del self.owed[p, s]  # what took its place is owed from here on
         detached = git(self.c, "symbolic-ref", "-q", "HEAD", ok=False).returncode != 0
         flagged = any(
             x[0] != "H" for x in out(self.c, "ls-files", "-v", "--", "notes").splitlines()
         )
         ignored = (self.c / ".gitignore").exists()
         if not self.others and not flagged and not ignored and not unborn:
-            hd = self.head() if detached else {}
+            # there HEAD's own state is no proof: which the rule leaves out
+            bare = detached or self.has(
+                "MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply"
+            )
+            hd = self.head() if bare else {}
             held = [
                 (
                     {x[6:]: t for x, t in self.w.commit(e).items()},
@@ -799,7 +873,7 @@ class History:
                 if any(e.get(p) == sha != o.get(p) for e, o in held):
                     continue  # the state a stash entry holds is no proof, and stays out
                 t, had = now.get(p), set(old.get(p, {}).values())
-                if p in waits or detached and t == hd.get(p):
+                if p in waits or bare and t == hd.get(p):
                     continue
                 if (
                     t is None
@@ -863,6 +937,13 @@ class History:
                 else:
                     self.gave.pop(p, None)
         self.passing, self.dropped, self.hands, self.others = set(), {}, {}, set()
+        self.left = set()
+        # what the hand once took away and has written again, and home has, is owed anew
+        self.takes = [
+            (p, a, b)
+            for p, a, b in self.takes
+            if not (a and a == now.get(p) and a in home.get(p, {}).values())
+        ]
 
 
 @pytest.fixture
@@ -884,7 +965,11 @@ def plain_git(monkeypatch):
 
 @pytest.mark.parametrize(
     "name, commands, seed",
-    [*(("new", NEW, seed) for seed in range(8)), *(("back", BACK, seed) for seed in range(6))],
+    [
+        *(("new", NEW, seed) for seed in range(8)),
+        *(("back", BACK, seed) for seed in range(6)),
+        *(("again", AGAIN, seed) for seed in range(6)),
+    ],
 )
 def test_random_histories(tmp_path, plain_git, name, commands, seed):
     """Whatever the session wrote is home, and what it took back is not."""

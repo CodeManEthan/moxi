@@ -9,9 +9,9 @@ command or a removal may be running, because the files are then half git's work.
 `Home`, the texts the watcher saves. Its rule: a text nobody has seen goes home, whoever
 brought it. A state home has been past, an older text or no file, goes home only with proof
 that the session's hand made it: a look since which HEAD, its log, the stash and git's open
-commands show nothing but commits. What home gave up on that proof it gets back when git
-takes the hand's change back in the clone. A commit only brings new texts; whether a note
-goes back or away is judged by its file.
+commands show nothing but commits. What home gave up on that proof it gets back when the
+hand's change is taken back in the clone. A commit only brings new texts, and never one over
+an edit it left out; whether a note goes back or away is judged by its file.
 
 A text replaces only a copy that holds a text it was made from. Otherwise it goes beside,
 as `<stem>.copy-<n>.<ext>`, a second copy.
@@ -818,6 +818,8 @@ class _Judge:
         self.tips: list[tuple[list[str], str | None]] = []
         #: An open rebase's lines in this look after its last own one.
         self.after_own: list[Line] = []
+        #: Each note with each text that commits of this look were the first to have.
+        self.fresh: set[tuple[str, str]] = set()
         #: The notes that a commit of this look changed.
         self.touched: set[str] = set()
         #: Whether a change now is part of the open command.
@@ -1097,6 +1099,8 @@ class _Judge:
                                    is not None)
                 if not self._is_known(note, text):
                     self._note_seen(note, text)
+                    self.fresh.add((note, text))
+                if (note, text) in self.fresh:      # a new one put back is new as well
                     brought.is_new = True
                     line, made_from, stood = by_line.get(commit), before, set(before)
                     if line:                    # made from the file, as the session had it
@@ -1116,10 +1120,6 @@ class _Judge:
     def _send_commits(self, brought: list[_Brought]) -> None:
         """Send home the last of the new texts made from one another; it was made from what
         each of them was made from."""
-        open_edits = {} if self.is_quiet else {
-            note: state for note, state in self.now.items()
-            if state is not None and state != self.head.get(note)
-            and note not in self.look.waits}
         for position, one in enumerate(brought):
             if not one.is_new or self._was_sent(one.note, one.text):
                 continue
@@ -1140,12 +1140,29 @@ class _Judge:
                         done.add(text)
                         made_from += other.made_from
                         todo += other.before
-            edit = open_edits.get(one.note)
-            if edit not in (None, one.text):
-                copy = self.home.holder(one.note, edit)
-                if copy and copy in self._sources(one.note, made_from, made_on):
-                    made_from, made_on = [], None       # the commit left that edit out
+            left_out = {self.home.holder(one.note, text)
+                        for text in self._edits(one.note) if text != one.text}
+            if left_out.intersection(self._sources(one.note, made_from, made_on)):
+                if self.is_quiet:
+                    continue            # a step on the way to the file's text
+                made_from, made_on = [], None
             self._put(one.note, one.text, made_from, made_on)
+        for position, one in enumerate(brought):
+            texts = [other.text for other in brought[:position]
+                     if other.note == one.note and other.is_new]
+            if one.text in texts:       # what it was put back over is new to a later look
+                for text in {*texts[texts.index(one.text):]} - {one.text}:
+                    if not self.home.holder(one.note, text) and text in self.seen[one.note]:
+                        self.seen[one.note].remove(text)
+
+    def _edits(self, note: str) -> list[str]:
+        """The edits of `note` that a commit of this look may have left out: the one open in
+        its file, and those the stash entries added in this look hold."""
+        state = self.now.get(note)
+        is_open = state != self.head.get(note) and note not in self.look.waits
+        stashed = [self.clone.texts(entry).get(note) for entry in self.added
+                   if self.clone.stash_holds(entry, note)]
+        return [text for text in (state if is_open else None, *stashed) if text]
 
     def _was_sent(self, note: str, text: str) -> bool:
         """Whether home had HEAD's text of `note` already and has the file's in its place: by
@@ -1191,7 +1208,15 @@ class _Judge:
             return True
         up = self.given_up.get(note)
         back = self.given_back.get(note)
-        if up and state not in (None, was) and was == up["put"] == texts.get(up["copy"]) and (
+        if (up and self.is_quiet and state != was and state in up["texts"]
+                and texts.get(up["copy"]) == up["put"]):
+            # The same text again, whoever put it there: it and those after it aren't kept.
+            self._keep_for_command(note)
+            self._place(note, up["copy"], state)
+            del self.given_up[note]
+            if kept := up["texts"][:up["texts"].index(state)]:
+                self.given_up[note] = {"copy": up["copy"], "texts": kept, "put": state}
+        elif up and state not in (None, was) and was == up["put"] == texts.get(up["copy"]) and (
                 state in up["texts"] or state == self.head.get(note)) and (
                 not self.stash_stood or any(line.loose for line in self.look.lines)):
             text = state if state in up["texts"] else up["texts"][0]
@@ -1247,6 +1272,13 @@ class _Judge:
         if had["given_up"]:
             self.given_up[note] = had["given_up"]
 
+    def _keep_for_command(self, note: str) -> None:
+        """Before the open command first changes a note at home, keep what home has of it."""
+        if self.command and self.is_commands and note not in self.command["had"]:
+            self.command["had"][note] = {
+                "texts": {path: self.home.texts[path] for path in self.home.family(note)},
+                "given_up": self.given_up.get(note)}
+
     # -- home's copies
 
     def _sources(self, note: str, made_from: list[list[str | None]],
@@ -1275,10 +1307,7 @@ class _Judge:
         """Bring a state home: a text onto the copy it was made from or beside, and an absent
         file as the deletion of the copy that holds what it had."""
         texts = self.home.texts
-        if self.command and self.is_commands and note not in self.command["had"]:
-            self.command["had"][note] = {
-                "texts": {path: texts[path] for path in self.home.family(note)},
-                "given_up": self.given_up.get(note)}
+        self._keep_for_command(note)
         copies = self._sources(note, made_from, made_on)
         if text is None:
             if copies:
