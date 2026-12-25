@@ -27,10 +27,11 @@ entries as they stand, and only a dropped or disabled item plans a remove. Per e
   Different: `blocked`; `--replace <kind>:<name>@<harness>` takes it over.
 - **One real file is one file**, whatever path leads to it. A record whose path leads to a
   file its harness has in use now is that file's, and goes on under the path in use: two
-  account folders with links to one `CLAUDE.md` or `settings.json` share its records. What
-  loadout wrote for an account no longer in use is taken out of that account's file, unless
-  another account's folder reaches the file too: while the item is wanted, its entry and
-  record there stand.
+  account folders with links to one `CLAUDE.md` or `settings.json` share its records. An
+  entry the person had first in a file of theirs stays theirs when the folder of an account
+  loadout wrote the same entry for comes to link to that file. What loadout wrote for an
+  account no longer in use is taken out of that account's file, unless another account's
+  folder reaches the file too: while the item is wanted, its entry and record there stand.
 - **Shared**: two items that write one entry each keep a record, and the entry goes with
   its last record, in a file of an account no longer in use too. Two items wanting
   different values under one key: the second is `blocked`, naming the first.
@@ -732,7 +733,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
     table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
-    records = opencode_rules.by_pattern(_in_use(records))
+    records = _in_use(opencode_rules.by_pattern(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records)
     records, left = _apart(records, want)
     want = opencode_rules.strictest_first(want, records)
@@ -816,30 +817,55 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None) -> Run:
 
 def _in_use(records: list) -> list:
     """`records` with one path for each real file: the one the harness has in use now, else
-    the first record's. Of two records that so become one entry's, the one that says
-    loadout wrote it (not `prior`) stays, else the one that needed no change."""
+    the first record's. Where one path's record says loadout wrote an entry and another's
+    says the person had it first (`prior`), one of them holds (`_persons`). Of two records
+    that become one, loadout's stays when it holds, else the one that needed no change."""
     from moxi.accounts import path_key
 
     paths: dict[tuple, str] = {}
     for harness in {r.get("harness") for r in records} & set(hz.HARNESSES):
         for file in hz.entry_files(harness):
             paths[harness, path_key(file)] = str(file)
-    out, moved = [], []
+    spelled = []   # each record under its file's one path, and the path it had
     for r in records:
         file = r.get("file") or ""
         path = paths.setdefault((r.get("harness"), path_key(file)), file) if file else file
-        if path == file:
-            out.append(r)
+        spelled.append((r if path == file else {**r, "file": path}, file))
+    where = ("harness", "file", "kind", "key")
+    firsts = [(r, file) for r, file in spelled if r.get("prior")]
+    out, moved, lost = [], [], []
+    for r, file in spelled:
+        if not r.get("prior") and any(
+                at != file and all(x.get(k) == r.get(k) for k in where) and _persons(at, file)
+                for x, at in firsts):
+            lost.append({**r, "prior": True})
         else:
-            moved.append({**r, "file": path})
-    for r in moved:
+            (out if r.get("file") == file else moved).append(r)
+    for r in moved + lost:
         twin = next((i for i, x in enumerate(out) if all(
-            x.get(k) == r.get(k) for k in ("item", "harness", "file", "kind", "key"))), None)
+            x.get(k) == r.get(k) for k in ("item", *where))), None)
         if twin is None:
             out.append(r)
         elif out[twin].get("prior") and not r.get("prior"):
             out[twin] = r
     return out
+
+
+def _persons(first: str, wrote: str) -> bool:
+    """Whether an entry of one real file is the person's, when the record of the path
+    `first` says they had it first and that of the path `wrote` says loadout wrote it. It is
+    loadout's only when `wrote` is the file itself and `first` a link to it."""
+    return _in_place(first) or not _in_place(wrote)
+
+
+def _in_place(file: str) -> bool:
+    """Whether `file` is the file itself: neither it nor a folder on the way to it, its
+    account's folder the topmost, is a link or a junction. One further up, such as a home
+    that lies behind a link, is no part of the account."""
+    path = Path(file)
+    way = [path, *path.parents]
+    return not any(os.path.islink(p) or os.path.isjunction(p)
+                   for p in way[:way.index(_account_dir(file)) + 1])
 
 
 def _apart(records: list, want: list[Entry]) -> tuple[list, list]:

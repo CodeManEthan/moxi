@@ -14,7 +14,7 @@ from moxi_dev.testing import console_script, need_symlinks
 from test_entries import FAKE_CLAUDE, FAKE_CODEX
 
 from moxi import config, paths, place
-from moxi_loadout import cli, harness, install, ledger, teardown
+from moxi_loadout import cli, entries, harness, install, ledger, teardown
 
 HOOK = '''
 [hook.guard]
@@ -372,13 +372,119 @@ def test_records_an_older_install_left_as_the_persons_own_stay_so(lo, use, tmp_p
     run()
     assert held(real_dir) == ALL_THERE
     assert set(map(tuple, records().values())) == {(True,)}
-    # Beside a record that says loadout wrote it, that one holds.
+    # Beside a record that says loadout wrote it, each through a link: theirs holds.
     ledger.write({**data, "entries": theirs + [
         {**r, "file": r["file"].replace(str(tmp_path / "a"), str(tmp_path / "b"))}
         for r in data["entries"]]})
     use("a")
     run()
-    assert records() == in_use(tmp_path / "a")
+    assert set(map(tuple, records().values())) == {(True,)}
+
+
+def relink(tmp_path: Path, to: str, *names: str) -> None:
+    """Make the `settings.json` of each account in `names` a link to that of `to`."""
+    for name in names:
+        path = tmp_path / name / "settings.json"
+        path.unlink()
+        path.symlink_to(tmp_path / to / "settings.json")
+
+
+@pytest.mark.parametrize("name", ["a", "c"])
+def test_what_the_person_wrote_in_their_own_file_stays_when_others_link_to_it(
+        lo, use, tmp_path, name):
+    share(tmp_path, "file", "a", "b")
+    list_accounts(tmp_path, "a", "b", "c")
+    use("a")
+    run()
+    c = use("c")
+    settings = (tmp_path / "a" / "settings.json").read_text(encoding="utf-8")
+    (c / "settings.json").write_text(settings, encoding="utf-8")   # by hand, the same
+    run()
+    relink(tmp_path, "c", "a", "b")
+    use(name)
+    run()
+    path = str(tmp_path / name / "settings.json")
+    assert {item: prior for (item, file), prior in records().items() if file == path} == {
+        "hook:guard": [True], "permissions:reads": [True]}
+    kit.manifest(lo, MANAGED + USER)
+    run()
+    assert held(c)[1:] == (True, True)
+
+
+def test_what_the_person_wrote_stays_beside_another_items_record_of_it(lo, use, tmp_path):
+    share(tmp_path, "file", "a", "b")
+    list_accounts(tmp_path, "a", "b", "c")
+    kit.manifest(lo, rules_of("safe"))
+    use("a")
+    run()
+    c = use("c")
+    (c / "settings.json").write_text(
+        json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}}), encoding="utf-8")
+    kit.manifest(lo, rules_of("strict"))
+    run()
+    relink(tmp_path, "c", "a", "b")   # `safe` wrote the rule in one file, not in this one
+    kit.manifest(lo, rules_of())
+    run()
+    assert denied(c) == ["rm"]
+
+
+def test_what_the_person_wrote_stays_beside_a_record_of_the_older_form(lo, tmp_path):
+    need_symlinks()
+    theirs, link = harness.settings_file("opencode"), tmp_path / "old" / "opencode.json"
+    text = json.dumps({"permission": {"bash": {"rm *": "deny"}}})
+    for path in (theirs, link):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    theirs.write_text(text, encoding="utf-8")
+    link.symlink_to(theirs)
+    record = {"item": "permissions:safe", "harness": "opencode",
+              "kind": "opencode-permission"}
+    bash = ["permission", "bash"]   # an older loadout kept a whole table as one record
+    ledger.write({**ledger.read(), "entries": [
+        {**record, "file": str(theirs), "key": bash, "written": {"rm *": "deny"},
+         "prior": True},
+        {**record, "file": str(link), "key": [*bash, "rm *"], "written": "deny",
+         "prior": False}]})
+    kit.manifest(lo, "[user]\n")
+    run()
+    assert theirs.read_text(encoding="utf-8") == text
+
+
+def test_what_loadout_wrote_in_a_file_stays_its_own_when_others_link_to_it(
+        lo, use, tmp_path):
+    need_symlinks()
+    a, b, c = use("a"), use("b"), use("c")
+    (b / "settings.json").symlink_to(a / "settings.json")
+    list_accounts(tmp_path, "a", "b", "c")
+    use("a")
+    run()
+    use("c")
+    (c / "settings.json").write_bytes((a / "settings.json").read_bytes())   # by hand
+    run()
+    relink(tmp_path, "a", "c")
+    run()
+    assert records()["hook:guard", str(c / "settings.json")] == [False]
+    kit.manifest(lo, MANAGED + USER)
+    run()
+    assert held(a)[1:] == (False, False)
+
+
+@pytest.mark.parametrize("linked", ["", "home", "account", "rules", "file"])
+def test_a_link_above_the_account_does_not_make_its_file_a_linked_one(
+        tmp_path, linked):
+    real_dir, home_dir = tmp_path / "real", tmp_path / "home-dir"
+    (real_dir / "account" / "rules").mkdir(parents=True)
+    file = home_dir / "account" / "rules" / "loadout.rules"
+    link = {"home": home_dir, "account": file.parents[1], "rules": file.parent,
+            "file": file}.get(linked)
+    if link is not None:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        target = real_dir / link.relative_to(home_dir)
+        if linked == "file":
+            need_symlinks()
+            link.symlink_to(target)
+        else:
+            link_dir(link, target)
+    assert entries._in_place(str(file)) == (linked in ("", "home"))
 
 
 def test_codex_homes_that_share_their_files_keep_them(lo, tmp_path, monkeypatch):

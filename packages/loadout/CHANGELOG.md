@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a hook, rule or global line you had in an account's own file before loadout wrote
+  the same one for another account could be removed with its item, once the other account's
+  file was a link to yours. It now stays.
 - Fixed: of two items that share a permission rule, dropping or disabling one could take the
   rule out although the other still wants it: from a file two account folders share, with a
   third account in use, or while the harness has no row in the harness table.
