@@ -6,9 +6,9 @@ and no group under the find field; a waiting session nothing keeps warm drawn as
 warning with its chevron alone; the line at a transcript's start that says a Claude Code session
 was started by hand, from its head and launcher's one answer, and a Codex session's plain
 start line; a small install, with ui and sessions only, which draws none of it and
-leaves no gap; and the clipped-text check over the Running table, with a launch's model
-and launcher's state in its Harness cell, an opened row and a launch with no session id,
-each running row's cells on one line from 1280 px up.
+leaves no gap; and the clipped-text check over the Running table, with launcher's state
+in a launch's Harness cell, opened rows that name the model the cell leaves out, and a
+launch with no session id, each running row's cells on one line from 1280 px up.
 
 Launcher's `running` route is answered in the browser (`LauncherStub`), so each test sets
 the launches it needs, and the shell's push stream is kept from bringing the real
@@ -327,29 +327,35 @@ def kept_warm(request_id: str, session_id: str) -> dict:
 
 def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_shell, ui_contexts, ui_times,
                                                                            ui_clip_check):
-    """The clipped-text check over the Running table: a launch whose Harness cell holds its
-    model and launcher's state, opened, and a launch with no session id, which can't open;
-    and from 1280 px up both launches keep their facts, and the table its
-    labels, on one line, the message aside."""
+    """The clipped-text check over the Running table: a launch whose Harness cell holds
+    launcher's state and, in a box 1200 px wide, its model, opened; a launch whose session
+    can't be read, opened; and a launch with no session id, which can't open. From 1280 px
+    up the launches keep their facts, and the table its labels, on one line, the message
+    aside, and the model stands in the opened rows instead."""
     page, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2, model="claude-opus-5-5"),
+        launch("r-3", sid(9), "reviewer", slot="2", model="claude-sonnet-5-6"),
         launch("r-9", None, "planner", slot="4", project="kestrel-web",
                said="Read the brief and planned the slices before the build starts.")], times=ui_times)
     # Launcher's state as it is for a live launch: the shell's own launcher holds none.
-    state = {"state": "up", "detail": None, "sessions": [kept_warm("r-1", sid(1))], "refused": None}
+    state = {"state": "up", "detail": None, "sessions": [kept_warm("r-1", sid(1)), kept_warm("r-3", sid(9))],
+             "refused": None}
     page.route("**/m/launcher/api/state*", lambda route: route.fulfill(
         status=200, content_type="application/json", body=json.dumps(state)))
     view = open_list(page)
-    first = launched_row(view, "r-1")
+    first, unread = launched_row(view, "r-1"), launched_row(view, "r-3")
     expect(first.locator(".c-harness")).to_have_text(re.compile(r"^\s*Claude Code · claude-opus-5-5\s*warm\s*$"))
     expect(launched_row(view, "r-9").locator(".c-state .more")).to_have_text(
         "Read the brief and planned the slices before the build starts.")
-    first.get_by_role("button", name="Open").click()
-    expect(first).to_have_attribute("open", "")
-    expect(first.locator('[data-part="opened"]')).to_be_visible()
-    for width in (1280, 1440, 1920):
-        page.set_viewport_size({"width": width, "height": 900})
-        expect(first.locator(".c-harness")).to_be_visible()
+    # The model the session's own read gives, and where the read fails, the launch's.
+    for row, model in ((first, "claude-model-x"), (unread, "claude-sonnet-5-6")):
+        row.get_by_role("button", name="Open").click()
+        expect(row).to_have_attribute("open", "")
+        expect(row.locator('[data-part="opened"] [data-line="session"]')).to_contain_text(f"claude · {model}")
+    # No session of that id is on disk, so its read finds none.
+    expect(unread.locator('[data-part="opened"] [role="status"]')).to_contain_text("Moxi couldn't read the session")
+
+    def one_line(width: int) -> None:
         # Each row but the launch with no session id, whose own message follows its state.
         wrapped = view.locator('moxi-ui-row:not([data-request="r-9"])').evaluate_all(WRAPPED_ROWS)
         assert wrapped == [], f"at {width} px these rows take more than one line: {wrapped}"
@@ -360,6 +366,22 @@ def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_s
         labels = view.locator(".s-running .moxi-labels").get_by_role("columnheader")
         expect(labels.filter(has_text="Last message")).to_have_count(1)
         assert labels.evaluate_all(WRAPPED_CELLS) == [], f"labels at {width} px"
+
+    for width in (1280, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        expect(first.locator(".c-harness")).to_be_visible()
+        expect(first.locator(".c-harness .model")).to_be_hidden()
+        expect(first.locator('[data-part="opened"] [data-line="session"]')).to_be_visible()
+        one_line(width)
+    # A box 1200 px wide and more has the room: the model is back in the Harness cell.
+    # The page keeps the box under that, so the test widens the box alone.
+    box = running(view).locator(".moxi-box")
+    box.evaluate("(box) => { box.style.width = '1240px'; }")
+    assert box.evaluate("(box) => box.clientWidth") >= 1200
+    expect(first.locator(".c-harness .model")).to_be_visible()
+    one_line(1920)
+    box.evaluate("(box) => { box.style.width = ''; }")
+    expect(first.locator(".c-harness .model")).to_be_hidden()
     ui_clip_check(page)
     expect(first).to_have_attribute("open", "")
     ui_times.check(view)

@@ -3,8 +3,11 @@
 ## Unreleased
 
 - The Sessions list's columns are retuned so a stored row's `not running in Moxi · 2
-  subagents` and a running launch's model and launcher state stay on one line from 1280 px
-  up; the Running table has column widths of its own, with room for its place and cache time.
+  subagents` and a running launch's state, cache and launcher state stay on one line from
+  1280 px up, in DejaVu Sans too; the Running table has column widths of its own, with room
+  for its place and cache time. Its Harness cell leaves a running launch's model out while
+  the table is narrower than 1200 px, and the opened row names it on its `Session` line,
+  from the launch where the session's read gives none or fails.
 - The Sessions list is drawn in the ui kit: the 1200 px page column, a header with
   `Sessions`, the counts (`3 running · 1 working · 62 sessions`) and the `Live sessions`
   and `Upload` acts, a toolbar of the find field and the filter buttons, and a section per

@@ -1489,7 +1489,11 @@ running sessions`. A waiting session nothing keeps warm is a warning with nothin
 press: keep-warm is set when a session is launched. A launch whose session id launcher
 has not learned has no chevron, so its State cell carries its newest message after the
 words (`You:` before one you typed). Each running row with a session shows launcher's own
-`state` component for it, where launcher offers it, in its Harness cell.
+`state` component for it, where launcher offers it, in its Harness cell. The cell names
+the harness and, where launcher gives it, the model the launch runs at, but leaves the
+model out while the table is narrower than 1200 px, as the page's 1200 px column keeps
+it, so that State and Cache stay on one line in a wider fallback font. The opened row
+names the model on its `Session` line.
 Without launcher none of this is drawn and the list starts with `Active recently`.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
@@ -1539,7 +1543,9 @@ it has no such message: a stored session's typed message as `You`, a running lau
 newest one as `You` where you typed it, else as `Reply`. A session a program started
 has no message of its own. Then it shows up to eight of its subagents, the ones that
 changed last, each with what it was asked, its type, when it ran and the newest thing it
-said; the `Session` line (the harness, the model, from the start to the last change); the
+said; the `Session` line (the harness, the model, from the start to the last change; for
+a running launch the model launcher gives where the read names none, and with the read
+failed the harness and that model alone); the
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one (Pi's is `pi --session <id>`, run in the session's
 folder; a Pi session filed outside the folder Pi looks in for an id, such as one found only

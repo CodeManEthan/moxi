@@ -14,8 +14,9 @@
 //
 // Each table has a label row and a `<moxi-ui-row layout="table">` per session with six
 // cells: Session, Project, State (a plain mark and its words), Last message (the time
-// alone), Cache and Harness (with the model of a running launch). Under 960 px of the box
-// the Harness column goes, under 780 px the Project column, under 620 px the Cache column;
+// alone), Cache and Harness (with the model of a running launch, which leaves it from 960
+// to 1200 px of the box, where the opened row says it). Under 960 px of the box the
+// Harness column goes, under 780 px the Project column, under 620 px the Cache column;
 // at 720 px of window and under each row is a card that shows every cell again. A group's
 // `N more`, a day's program line with its rows, and `Earlier`'s line are rows of one cell
 // in the same table. A row's problem line is turns' trouble and comms' held mail.
@@ -194,12 +195,20 @@ const STYLES = css`
   .moxi-box > .s-line { min-height: var(--moxi-row-height); }
   /* A running launch's place, cache and Harness cell (its model and launcher's state) are
      longer than a stored row's, and its state words shorter, so the Running table has
-     columns of its own while it shows all six. */
+     columns of its own while it shows all six. Until the box is 1200 px wide, which the
+     page's own width keeps it under, the Harness cell leaves the model out, which the
+     opened row shows, and its room goes to State and Cache. */
   @container (min-width: 960px) {
-    .s-table.s-running { --moxi-row-columns: minmax(0, 1.26fr) minmax(0, 1.53fr) minmax(0, 1.75fr) minmax(0, 1.12fr)
-                         minmax(0, 1.76fr) minmax(0, 2.91fr); }
+    .s-table.s-running { --moxi-row-columns: minmax(0, 1.28fr) minmax(0, 1.68fr) minmax(0, 2.1fr) minmax(0, 1.26fr)
+                         minmax(0, 2.04fr) minmax(0, 1.98fr); }
+    .s-running .c-harness .model { display: none; }
     /* Its label is wider than a time of day: it takes the room beside it, not a second line. */
     .s-running .moxi-labels .c-time { padding-right: 0; }
+  }
+  @container (min-width: 1200px) {
+    .s-table.s-running { --moxi-row-columns: minmax(0, 1.28fr) minmax(0, 1.68fr) minmax(0, 2.1fr) minmax(0, 1.26fr)
+                         minmax(0, 2.04fr) minmax(0, 3.1fr); }
+    .s-running .c-harness .model { display: inline; }
   }
   @container (max-width: 959px) {
     .s-table { --moxi-row-columns: minmax(0, 2.5fr) minmax(0, 1.4fr) minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.5fr); }

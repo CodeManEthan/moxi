@@ -171,6 +171,20 @@ test("a running row's message that is the agent's stands as the reply until the 
   assert.equal(silent.reply.text, "Steps 1 and 2 match the plan.");
 });
 
+test("a running launch's opened row names its model, from the answer, else the launch, also when the read fails", () => {
+  const launch = { ...row(), model: "claude-opus-5-5" };
+  const failed = { ...read(null), failure: { status: 502, why: "sessions' page server answered 502" } };
+  for (const feed of [null, failed]) {
+    const view = openedView(launch, feed, { today: TODAY, times: UTC });
+    assert.deepEqual(view.session, { label: "Session", lead: "claude · claude-opus-5-5", rest: null });
+  }
+  const unnamed = openedView(launch, read(answer({ model: null })), { today: TODAY, times: UTC });
+  assert.deepEqual(unnamed.session, { label: "Session", lead: "claude · claude-opus-5-5", rest: "today 07:40 to 08:55" });
+  assert.equal(openedView(launch, read(answer()), { today: TODAY, times: UTC }).session.lead, "claude · model-1");
+  // A stored row has no model of a launch, and with no answer no Session line.
+  assert.equal(openedView(row(), failed, { today: TODAY, times: UTC }).session, null);
+});
+
 test("a row with no message of its own shows what its answer carries", () => {
   const one = rowView(listRow({ prompt: null, subagents: 0 }), TODAY, TODAY, true, UTC);
   assert.equal(one.said, null);

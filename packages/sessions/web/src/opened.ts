@@ -8,7 +8,8 @@
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
 // `Open` and `Copy id` come from the row itself, so they are there while the answer is on
-// its way and when it does not come. So does the row's own message (`said`), which the
+// its way and when it does not come. So does a running launch's model, on the `Session`
+// line, where the answer gives none: the Running table leaves it out of its line. So does the row's own message (`said`), which the
 // table leaves out of its line: as `You` where it was typed, else as `Reply`, until the
 // answer comes, when the read fails, and when the answer has no such piece; the answer's
 // own message of that kind replaces it. `Resume` comes from launcher's
@@ -211,6 +212,10 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * before the answer, when the read fails, and when the answer carries no message of that
  * kind. A session a program started has no message of the row's own.
  *
+ * The `Session` line names the model the answer gives, else the launch's (`row.model`);
+ * with no answer, it stands for a running launch with its model alone, as the harness
+ * and the model.
+ *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
  * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
  * into Home's box. A stored copy of a cloud session has no `Resume` and no command: its
@@ -247,7 +252,13 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   const ownReply = own !== null && !own.you ? rowSaid(REPLY, own, row.on, today, times) : null;
   view.prompt = ownPrompt;
   view.reply = ownReply;
-  if (answer === null) return view;
+  if (answer === null) {
+    if (row.model !== null) {
+      const launch = { harness: row.harness, model: row.model, started: null, changed: null };
+      view.session = { label: SESSION, ...sessionLine(launch, today, times) };
+    }
+    return view;
+  }
   view.prompt = (answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times)) ?? ownPrompt;
   view.reply = said(REPLY, answer.reply, row.on, today, times) ?? ownReply;
   if (answer.subagents !== null && answer.subagents.length > 0) {
@@ -261,7 +272,8 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       notice: unread !== undefined ? noticeOf(unread).line : null,
     };
   }
-  view.session = { label: SESSION, ...sessionLine(answer, today, times) };
+  const model = label(answer.model) ?? row.model;
+  view.session = { label: SESSION, ...sessionLine({ ...answer, model }, today, times) };
   if (heldIn === "live" && answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {
