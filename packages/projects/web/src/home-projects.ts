@@ -1,21 +1,30 @@
 // <moxi-projects-home-projects>: Home's Projects section (`home_as: "projects"`).
 //
 // Shows as many project tiles as fit one row at the column's width, ordered by last
-// activity, with `All N projects` (opening the Projects page) and `Add project` (opening
-// the add form in a dialog). Each tile opens the project on the Projects page
-// (`open/<key>`). With no projects yet it shows the empty state with `Add project`.
+// activity (running sessions first, then newest launch or project time), with
+// `All N projects` (opening the Projects page) and `Add project` (opening the add form in
+// a modal `<dialog>`). Each tile opens the project on the Projects page (`open/<key>`).
+// With no projects yet it shows the empty state with `Add project`.
+//
+// When launcher is installed it makes at most two optional reads for all projects
+// (`/api/running` and one page of `/api/launches?limit=200` on desktop), falling back to
+// projects' own time with no error when launcher is absent, older or fails.
 //
 // Reports `moxi-home-row` to Home for the count line's `couldn't read` notice: `unread:
 // true` while `/api/projects` fails, cleared once a good read arrives, and `null` if
 // projects goes away (404). Never reports `needs`.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, navigate, times } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, times } from "/m/ui/client.js";
 
 import "./add.ts";
 import { CHANGED, Feed, parseListing } from "./feed.ts";
 import type { Listing } from "./feed.ts";
-import { homeProjectsView, tilesThatFit } from "./home-projects-model.ts";
+import {
+  homeProjectsView, LAUNCHES_PATH, parseLauncherLaunches, parseLauncherRunning, RUNNING_PATH, tilesThatFit,
+  withLauncherActivity,
+} from "./home-projects-model.ts";
+import type { RunningActivity } from "./home-projects-model.ts";
 import { BASE } from "./styles.ts";
 
 const TAG = "moxi-projects-home-projects";
@@ -53,14 +62,71 @@ const STYLES = [BASE, css`
                border: 1px solid var(--moxi-border); border-radius: 50%; color: var(--moxi-text-dim); }
   .empty p { flex: 1 1 200px; min-width: 0; margin: 0; }
   .empty p b { font-weight: 600; }
-  .scrim { position: fixed; inset: 0; z-index: 8; display: grid; place-items: start center;
-           padding: 72px 12px 24px; overflow: auto;
-           background: rgb(0 0 0 / 0.42); /* colour-fixed: it darkens whatever lies beneath */ }
-  .dlg { width: 560px; max-width: calc(100vw - 24px); background: var(--moxi-bg);
-         border: 1px solid var(--moxi-border-strong); border-radius: 12px;
-         box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); /* colour-fixed: dialog elevation shadow */
-         padding: 20px 22px 18px; }
+  dialog.dlg { margin: 72px auto auto; padding: 0; border: 0; background: transparent;
+               width: 560px; max-width: calc(100vw - 24px); max-height: calc(100vh - 96px);
+               overflow: visible; color: var(--moxi-text); }
+  dialog.dlg::backdrop { background: rgb(0 0 0 / 0.42); /* colour-fixed: it darkens whatever lies beneath */ }
+  .dlg-box { background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong);
+             border-radius: 12px; max-height: calc(100vh - 96px); overflow: auto;
+             box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); /* colour-fixed: dialog elevation shadow */
+             padding: 20px 22px 18px; }
 `];
+
+function isFocusable(el: HTMLElement): boolean {
+  if (el.tabIndex < 0) return false;
+  if (el instanceof HTMLButtonElement || el instanceof HTMLInputElement
+      || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
+    return !el.disabled && (el instanceof HTMLInputElement ? el.type !== "hidden" : true);
+  }
+  if (el instanceof HTMLAnchorElement) return el.hasAttribute("href");
+  return el.hasAttribute("tabindex");
+}
+
+/** Collects every visible, enabled control in Tab order inside `root`, crossing open
+ * shadow roots and collapsing each radio group to its checked (or first) radio. */
+function focusablesIn(root: ParentNode): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const radios = new Map<string, HTMLInputElement[]>();
+  const walk = (node: ParentNode): void => {
+    for (const child of node.children) {
+      const el = child as HTMLElement;
+      if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") continue;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      if (el.shadowRoot !== null) walk(el.shadowRoot);
+      if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "") {
+        if (!el.disabled && el.tabIndex >= 0) {
+          const group = radios.get(el.name);
+          if (group === undefined) {
+            radios.set(el.name, [el]);
+            out.push(el);
+          } else {
+            group.push(el);
+          }
+        }
+        continue;
+      }
+      if (isFocusable(el)) out.push(el);
+      walk(el);
+    }
+  };
+  walk(root);
+  return out.map((el) => {
+    if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "") {
+      const group = radios.get(el.name);
+      return group?.find((item) => item.checked) ?? el;
+    }
+    return el;
+  });
+}
+
+function deepActiveElement(): Element | null {
+  let current: Element | null = document.activeElement;
+  while (current !== null && current.shadowRoot !== null && current.shadowRoot.activeElement !== null) {
+    current = current.shadowRoot.activeElement;
+  }
+  return current;
+}
 
 export class HomeProjects extends LitElement {
   static styles = STYLES;
@@ -74,19 +140,28 @@ export class HomeProjects extends LitElement {
   widthPx = 0;
 
   #feed: Feed<Listing> | null = null;
+  #running: Map<string, RunningActivity> | null = null;
+  #launches: Map<string, string> | null = null;
+  #launcherOut = false;
+  #launcherAgain = false;
   #observer: ResizeObserver | null = null;
   #trigger: HTMLElement | null = null;
   #again = (): void => {
     void this.#feed?.refresh();
+    void this.#readLauncher();
   };
   #shown = (): void => {
-    if (document.visibilityState === "visible") void this.#feed?.refresh();
+    if (document.visibilityState === "visible") {
+      void this.#feed?.refresh();
+      void this.#readLauncher();
+    }
   };
 
   connectedCallback(): void {
     super.connectedCallback();
     this.#feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
     void this.#feed.refresh();
+    void this.#readLauncher();
     document.addEventListener(CHANGED, this.#again);
     document.addEventListener("visibilitychange", this.#shown);
     if (typeof ResizeObserver !== "undefined") {
@@ -110,6 +185,35 @@ export class HomeProjects extends LitElement {
     this.#observer = null;
     document.removeEventListener(CHANGED, this.#again);
     document.removeEventListener("visibilitychange", this.#shown);
+  }
+
+  /** Optionally reads launcher's `/api/running` and one page of `/api/launches` (at most
+   * two reads for all projects). One pass at a time; a read that fails or is absent leaves
+   * projects' own time in place with no error on Home. */
+  async #readLauncher(): Promise<void> {
+    if (!installed("launcher")) return;
+    if (this.#launcherOut) {
+      this.#launcherAgain = true;
+      return;
+    }
+    this.#launcherOut = true;
+    try {
+      do {
+        this.#launcherAgain = false;
+        const safeApi = (path: string) => api("launcher", path).catch(() => ({ status: 0, data: null }));
+        const [runningRes, launchesRes] = await Promise.all([
+          safeApi(RUNNING_PATH),
+          gateway() ? Promise.resolve(null) : safeApi(LAUNCHES_PATH),
+        ]);
+        if (!this.isConnected) return;
+        this.#running = runningRes.status === 200 ? parseLauncherRunning(runningRes.data) : null;
+        this.#launches = launchesRes !== null && launchesRes.status === 200
+          ? parseLauncherLaunches(launchesRes.data) : null;
+        this.requestUpdate();
+      } while (this.#launcherAgain);
+    } finally {
+      this.#launcherOut = false;
+    }
   }
 
   #onFeed(): void {
@@ -141,11 +245,15 @@ export class HomeProjects extends LitElement {
     this.#trigger = event.currentTarget as HTMLElement | null;
     this.dialogOpen = true;
     void this.updateComplete.then(() => {
+      const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
+      if (dialog !== null && !dialog.open) dialog.showModal();
       this.renderRoot.querySelector<HTMLElement>("moxi-projects-add")?.focus();
     });
   };
 
   #closeAdd = (): void => {
+    const dialog = this.renderRoot.querySelector<HTMLDialogElement>("dialog.dlg");
+    if (dialog !== null && dialog.open) dialog.close();
     this.dialogOpen = false;
     const target = this.#trigger;
     this.#trigger = null;
@@ -157,14 +265,37 @@ export class HomeProjects extends LitElement {
     if (detail?.hasNotices !== true) this.#closeAdd();
   };
 
-  #scrimClick = (event: MouseEvent): void => {
+  #dialogClick = (event: MouseEvent): void => {
     if (event.target === event.currentTarget) this.#closeAdd();
   };
 
-  #dialogKeys = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape") return;
-    event.stopPropagation();
+  #dialogCancel = (event: Event): void => {
+    event.preventDefault();
     this.#closeAdd();
+  };
+
+  #dialogKeys = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#closeAdd();
+      return;
+    }
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    const dialog = event.currentTarget as HTMLElement;
+    const list = focusablesIn(dialog);
+    if (list.length === 0) return;
+    const active = deepActiveElement();
+    const index = active instanceof HTMLElement ? list.indexOf(active) : -1;
+    if (event.shiftKey) {
+      if (index <= 0) {
+        event.preventDefault();
+        list[list.length - 1].focus();
+      }
+    } else if (index === -1 || index >= list.length - 1) {
+      event.preventDefault();
+      list[0].focus();
+    }
   };
 
   render() {
@@ -175,7 +306,7 @@ export class HomeProjects extends LitElement {
       return html`<div class="sh"><h2>Projects</h2></div>
         <p class="dim" data-line="failed">Projects couldn't be read right now.</p>`;
     }
-    const projects = feed.value.projects;
+    const projects = withLauncherActivity(feed.value.projects, this.#running, this.#launches);
     const width = this.widthPx > 0 ? this.widthPx : this.getBoundingClientRect().width;
     const view = homeProjectsView(projects, width, { now: Date.now() / 1000, times });
     return html`${projects.length === 0 ? this.#empty() : this.#row(view)}
@@ -214,12 +345,13 @@ export class HomeProjects extends LitElement {
   }
 
   #dialog() {
-    return html`<div class="scrim" data-part="add-dialog" @click=${this.#scrimClick} @keydown=${this.#dialogKeys}>
-      <div class="dlg" role="dialog" aria-modal="true" aria-label="Add a project">
+    return html`<dialog class="dlg" data-part="add-dialog" aria-label="Add a project"
+      @click=${this.#dialogClick} @cancel=${this.#dialogCancel} @keydown=${this.#dialogKeys}>
+      <div class="dlg-box">
         <moxi-projects-add bare cancelable @moxi-projects-add-cancel=${this.#closeAdd}
           @moxi-projects-added=${this.#onAdded}></moxi-projects-add>
       </div>
-    </div>`;
+    </dialog>`;
   }
 }
 

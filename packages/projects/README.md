@@ -243,10 +243,12 @@ would run in a terminal, and refuses where that command refuses, before it makes
 
 On the desktop Home layout, projects announces a `home-projects` section
 (`<moxi-projects-home-projects>`, `home_as: "projects"`): one row of as many project tiles
-as fit the column, ordered by last activity, with `All N projects` (opening the Projects
-page) and `Add project` (opening the add form in a dialog). Each tile opens its project on
-the Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects
-yet` and `Add project`.
+as fit the column, ordered by last activity (reading launcher's `/api/running` and one
+page of `/api/launches` optionally when launcher is installed, and falling back to
+projects' own time without it), with `All N projects` (opening the Projects page) and
+`Add project` (opening the add form in a modal dialog). Each tile opens its project on the
+Projects page (`/m/projects/open/<key>`). With no projects yet it shows `No projects yet`
+and `Add project`.
 
 Other modules' pages can place three of projects' parts with the shell's `place()`, from
 `/m/ui/client.js`:

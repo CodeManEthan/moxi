@@ -1,10 +1,11 @@
 // <moxi-projects-add kind="...">: the add form, as `moxi projects add` takes it: the
 // folder (an existing folder or a new one to create, hidden for a kind whose mint is
-// `refuse`), the name (filled from the folder's last part, POSIX or Windows, until someone
-// types in it, then never again), and `More settings` holding the kind (starting at
-// `kind` when it is listed), the lead and, while notes is installed, the notes folder.
-// While a contribution won't load, it says which: an add of a kind that module may
-// declare is refused, and any other add goes ahead without it.
+// `refuse`, with a hint when a contributed kind's module may supply the root), the name
+// (filled from `/api/folder`'s checked `key` until someone types in it, then never again,
+// and saying when `/api/folder` reports the key is taken), and `More settings` holding the
+// kind (starting at `kind` when it is listed), the lead and, while notes is installed, the
+// notes folder. While a contribution won't load, it says which: an add of a kind that
+// module may declare is refused, and any other add goes ahead without it.
 //
 // It sends `/api/add` once per press and shows what came back: the project and its
 // notes, with any warning beside them (a contribution skipped since it won't load, and
@@ -20,14 +21,16 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { api, installed } from "/m/ui/client.js";
+import { api, installed, readLater } from "/m/ui/client.js";
 
 import { CHANGED, Feed, parseAdded, parseKinds } from "./feed.ts";
 import type { Kinds } from "./feed.ts";
+import { answerNow, FOLDER_WAIT_MS, folderRoute, parseAtPath } from "./panel-model.ts";
+import type { Asked } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
-  actedOf, addBody, addSaid, brokenLines, createLine, createShown, emptyForm, failureLine, keyTyped, kindLabel,
-  rootTyped, startKind,
+  actedOf, addBody, addNameLine, addSaid, brokenLines, createLine, createShown, emptyForm, failureLine, folderFilled,
+  folderHint, keyTyped, kindLabel, rootTyped, startKind,
 } from "./views.ts";
 import type { AddForm, AddSaid } from "./views.ts";
 
@@ -95,12 +98,17 @@ export class ProjectsAdd extends LitElement {
   said: AddSaid | null = null;
   #wanted: string | null = null;
   #feed: Feed<Kinds> | null = null;
+  #asked: Asked | null = null;
+  #waiting: string | null = null;
+  #cancelFolder = (): void => {};
+  #connected = 0;
   #shown = (): void => {
     if (document.visibilityState === "visible") void this.#feed?.refresh();
   };
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.#connected += 1;
     this.#wanted = this.getAttribute("kind") || null;
     const feed = new Feed<Kinds>(() => api("projects", "api/kinds"), parseKinds, () => {
       if (this.form.kind === "" || !feed.value?.found.some((kind) => kind.name === this.form.kind)) {
@@ -115,6 +123,8 @@ export class ProjectsAdd extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.#connected += 1;
+    this.#cancelFolder();
     this.#feed?.close();
     this.#feed = null;
     document.removeEventListener("visibilitychange", this.#shown);
@@ -123,6 +133,38 @@ export class ProjectsAdd extends LitElement {
   /** Focuses the folder input. */
   override focus(): void {
     this.renderRoot.querySelector<HTMLInputElement>('input[name="root"]')?.focus();
+  }
+
+  /** Reads `/api/folder` after the debounce wait so the server checks the key and says
+   * whether it is taken. Stale answers for another value, or after the user typed a name,
+   * never overwrite the name. */
+  #readFolder(typed: string, waitMs = FOLDER_WAIT_MS): void {
+    this.#cancelFolder();
+    if (typed.trim() === "") {
+      this.#waiting = null;
+      this.#asked = null;
+      return;
+    }
+    this.#waiting = typed;
+    this.#cancelFolder = readLater(() => this.#askFolder(typed), waitMs);
+  }
+
+  async #askFolder(typed: string): Promise<void> {
+    const mine = this.#connected;
+    let answer;
+    try {
+      answer = await api("projects", folderRoute(typed));
+    } catch {
+      answer = { status: 0, data: null };
+    }
+    if (mine !== this.#connected || this.form.root !== typed) return;
+    this.#waiting = null;
+    const read = answer.status === 200 ? parseAtPath(answer.data) : null;
+    if (read !== null) {
+      this.#asked = { typed, answer: read };
+      this.form = folderFilled(this.form, read);
+    }
+    this.requestUpdate();
   }
 
   render() {
@@ -134,7 +176,10 @@ export class ProjectsAdd extends LitElement {
     const notes = installed("notes");
     const broken = brokenLines(kinds);
     const state = feed.loading ? "loading" : kinds === null ? "failed" : "up";
-    const autoFilled = form.named !== true && form.key !== "";
+    const answer = answerNow(this.#asked, form.root);
+    const nameLine = addNameLine(form, answer);
+    const hint = folderHint(kinds, form.kind);
+    const waitingAuto = form.named !== true && this.#waiting !== null;
     return html`<form data-state=${state} @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
@@ -158,12 +203,13 @@ export class ProjectsAdd extends LitElement {
         </div>` : nothing}
         <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
           .value=${live(form.root)} @input=${this.#root}>
+        ${hint !== null ? html`<p class="dim" data-line="folder-hint">${hint}</p>` : nothing}
       </div>
       <div class="fd">
         <label class="lb" for="add-key">Name</label>
         <input id="add-key" type="text" name="key" required autocomplete="off" spellcheck="false"
           .value=${live(form.key)} @input=${this.#key}>
-        ${autoFilled ? html`<p class="dim" data-line="name">Taken from the folder. Change it if you like.</p>` : nothing}
+        ${nameLine !== "" ? html`<p class="dim" data-line="name">${nameLine}</p>` : nothing}
       </div>
       <button type="button" class="fold" data-action="more" aria-expanded=${this.moreOpen ? "true" : "false"}
         @click=${() => { this.moreOpen = !this.moreOpen; }}>
@@ -190,7 +236,7 @@ export class ProjectsAdd extends LitElement {
       <div class="bar">
         ${this.cancelable ? html`<button type="button" data-action="cancel" ?disabled=${this.sending}
           @click=${this.#cancel}>Cancel</button>` : nothing}
-        <button type="submit" class="go" ?disabled=${this.sending || kinds === null}>Add project</button>
+        <button type="submit" class="go" ?disabled=${this.sending || kinds === null || waitingAuto}>Add project</button>
       </div>
       ${this.said ? html`<div class="said ${this.said.tone}" data-line="said" data-tone=${this.said.tone}
         role="status">${this.said.lines.map((line) => html`<p>${line}</p>`)}</div>` : nothing}
@@ -200,7 +246,9 @@ export class ProjectsAdd extends LitElement {
   }
 
   #root = (event: Event): void => {
-    this.form = rootTyped(this.form, (event.target as HTMLInputElement).value);
+    const typed = (event.target as HTMLInputElement).value;
+    this.form = rootTyped(this.form, typed);
+    this.#readFolder(typed, FOLDER_WAIT_MS);
   };
 
   #key = (event: Event): void => {
@@ -235,6 +283,9 @@ export class ProjectsAdd extends LitElement {
       const acted = actedOf(answer.status, answer.data, parseAdded);
       this.said = addSaid(acted, created);
       if (acted.outcome === "done") {
+        this.#cancelFolder();
+        this.#waiting = null;
+        this.#asked = null;
         this.form = emptyForm(this.form.kind);
         this.moreOpen = false;
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {
