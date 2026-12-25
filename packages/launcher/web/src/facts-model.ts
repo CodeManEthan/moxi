@@ -54,10 +54,16 @@ export const LINES_MAX = 6;
 export const AGENTS_HERE = "Agents here";
 export const LAUNCH = "Launch";
 export const SESSIONS = "Sessions";
-/** The `Agents here` row's line when no agent works in the project. */
+/** The `Agents here` row's line when no agent works in the project and `more` is 0. */
 export const NO_AGENTS_HERE = "no agents work here";
+/** The `Agents here` row's line when none of the listed agents work in the project and
+ * `/api/agents` left older log-only names out (`more > 0`). */
+export const NO_SAVED_AGENTS_HERE = "no running or saved agents here";
 /** The `Agents here` row's link to Home's All agents view filtered to the project. */
 export const ALL_AGENTS = "All agents";
+/** The `Agents here` row's link text when agents are shown and `/api/agents` left older
+ * log-only names out (`more > 0`). */
+export const OLDER_IN_ALL_AGENTS = "Older ones are in All agents";
 /** What an agent with a running launch is, in `agents`. */
 export const RUNNING_NOW = "running now";
 /** The `Launch` line's clause for a project with no preset of its own. */
@@ -251,19 +257,29 @@ export function agentLine(agent: Agent): Line {
 
 /** The `Agents here` row: the agents that work in `key` in All agents' order, at most
  * `LINES_MAX` lines (past six, the first five and `<n> more`), with a link to All agents
- * filtered to `key`. With no agent working there it says so with no link, since All agents
- * filtered to `key` would show none. Null when `/api/agents` has not been read or failed. */
+ * filtered to `key`. When `/api/agents` left older log-only names out (`more > 0`), the
+ * link reads `Older ones are in All agents` after shown agents, and a project with none in
+ * the answer reads `no running or saved agents here` and keeps its `All agents` link. When
+ * `more` is 0 and no agent works there it says `no agents work here` with no link, since
+ * All agents filtered to `key` would show none. Null when `/api/agents` has not been read
+ * or failed. */
 export function agentsHereSection(agents: Agents | null, key: string): Section | null {
   if (agents === null) return null;
   const here = ordered(agents.agents).filter((agent) => worksInProject(agent, key));
-  if (!here.length) return { label: AGENTS_HERE, lines: [{ parts: [{ text: NO_AGENTS_HERE }] }] };
+  const hasMore = agents.more > 0;
+  const route = agentsAddress(key);
+  const canLink = Array.from(route).length <= TEXT_MAX_CHARS;
+  if (!here.length) {
+    const line = { parts: [{ text: hasMore ? NO_SAVED_AGENTS_HERE : NO_AGENTS_HERE }] };
+    if (!hasMore || !canLink) return { label: AGENTS_HERE, lines: [line] };
+    return { label: AGENTS_HERE, lines: [line], link: { text: ALL_AGENTS, module: "ui", route } };
+  }
   const lines = here.length <= LINES_MAX
     ? here.map(agentLine)
     : [...here.slice(0, LINES_MAX - 1).map(agentLine),
        { parts: [{ text: `${here.length - (LINES_MAX - 1)} more` }] }];
-  const route = agentsAddress(key);
-  if (Array.from(route).length > TEXT_MAX_CHARS) return { label: AGENTS_HERE, lines };
-  return { label: AGENTS_HERE, lines, link: { text: ALL_AGENTS, module: "ui", route } };
+  if (!canLink) return { label: AGENTS_HERE, lines };
+  return { label: AGENTS_HERE, lines, link: { text: hasMore ? OLDER_IN_ALL_AGENTS : ALL_AGENTS, module: "ui", route } };
 }
 
 /** The `Launch` row, or null when neither of its lines has a part. */

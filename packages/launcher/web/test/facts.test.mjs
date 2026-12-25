@@ -59,9 +59,9 @@ const agent = (name, more = {}) => ({
   works: null, folder_missing: false, harness: "claude", running: 0, open: null, session: null, last_started: null,
   last_request: null, ...more,
 });
-const agents = (list, state = "up") =>
-  parseAgents({ state, detail: state === "up" ? null : "x", agents: list, total: list.length, more: 0, projects: true,
-                unread: null });
+const agents = (list, state = "up", more = 0) =>
+  parseAgents({ state, detail: state === "up" ? null : "x", agents: list, total: list.length + more, more,
+                projects: true, unread: null });
 
 /** Every read good: two running in kestrel-web (one the lead's in slot 4), one in atlas-api. */
 const reads = (over = {}) => ({
@@ -320,11 +320,54 @@ test("Agents here uses stateWord for folder missing, multiple running, running a
   assert.equal(agentLine(agent("a".repeat(250))).parts[0].text.length, TEXT_MAX_CHARS);
 });
 
-test("Agents here with no agent in the project says so with no link", () => {
-  const row = agentsHereSection(agents([agent("builder-1", { project_key: "atlas-api", works: "project" })]),
-                                "kestrel-web");
-  assert.deepEqual(row, { label: AGENTS_HERE, lines: [{ parts: [{ text: NO_AGENTS_HERE }] }] });
-  assert.equal(row.link, undefined);
+test("Agents here with more 0 keeps no agents work here without a link, and All agents when shown", () => {
+  const empty = agentsHereSection(agents([agent("builder-1", { project_key: "atlas-api", works: "project" })],
+                                         "up", 0), "kestrel-web");
+  assert.deepEqual(empty, { label: AGENTS_HERE, lines: [{ parts: [{ text: NO_AGENTS_HERE }] }] });
+  assert.equal(empty.link, undefined);
+
+  const shown = agentsHereSection(agents([agent("builder-2", { project_key: "kestrel-web", works: "project" })],
+                                         "up", 0), "kestrel-web");
+  assert.deepEqual(shown.lines.map(texts), [["builder-2", "not running"]]);
+  assert.deepEqual(shown.link, { text: ALL_AGENTS, module: "ui", route: "#agents?project=kestrel-web" });
+});
+
+test("Agents here with more above 0 and none in the project says no running or saved agents here and keeps its link",
+     () => {
+       const row = agentsHereSection(agents([agent("builder-1", { project_key: "atlas-api", works: "project" })],
+                                            "up", 12), "kestrel-web");
+       assert.deepEqual(row, {
+         label: AGENTS_HERE,
+         lines: [{ parts: [{ text: "no running or saved agents here" }] }],
+         link: { text: ALL_AGENTS, module: "ui", route: "#agents?project=kestrel-web" },
+       });
+       const longKey = "p".repeat(TEXT_MAX_CHARS);
+       const noLink = agentsHereSection(agents([], "up", 3), longKey);
+       assert.deepEqual(noLink, {
+         label: AGENTS_HERE,
+         lines: [{ parts: [{ text: "no running or saved agents here" }] }],
+       });
+       assert.equal(noLink.link, undefined);
+     });
+
+test("Agents here with more above 0 and shown agents links as Older ones are in All agents with no count", () => {
+  const list = agents([agent("builder-2", { project_key: "kestrel-web", works: "project", running: 1 }),
+                       agent("reviewer", { project_key: "kestrel-web", works: "project" })], "up", 17);
+  const row = agentsHereSection(list, "kestrel-web");
+  assert.deepEqual(row.lines.map(texts), [["builder-2", "running"], ["reviewer", "not running"]]);
+  assert.deepEqual(row.link, { text: "Older ones are in All agents", module: "ui",
+                               route: "#agents?project=kestrel-web" });
+  // Even past six shown agents, the row keeps six lines and the older-ones link carries no number from `more`.
+  const eight = agents(Array.from({ length: 8 }, (_, n) => agent(`a${n}`, { project_key: "kestrel-web",
+                                                                            works: "project",
+                                                                            last_started: local(18, 50 - n) })),
+                       "up", 42);
+  const capped = agentsHereSection(eight, "kestrel-web");
+  assert.equal(capped.lines.length, LINES_MAX);
+  assert.deepEqual(capped.lines.map(texts)[5], ["3 more"]);
+  assert.deepEqual(capped.link, { text: "Older ones are in All agents", module: "ui",
+                                  route: "#agents?project=kestrel-web" });
+  assert.ok(!capped.link.text.includes("42"));
 });
 
 test("Agents here keeps at most six lines: six as given, and past six the first five plus how many more", () => {

@@ -857,6 +857,57 @@ def test_agents_here_reads_once_when_opened_never_when_closed_and_drops_on_failu
     expect(lines(item, "Launch")).to_have_count(2)
 
 
+def _agents_with_more(page: Any, more: int) -> None:
+    """Routes `/m/launcher/api/agents` through the real server and sets `more` in its
+    answer."""
+    def answer(route: Any) -> None:
+        upstream = route.fetch()
+        body = upstream.json()
+        body["more"] = more
+        body["total"] = body.get("total", len(body.get("agents", []))) + more
+        route.fulfill(response=upstream, json=body)
+
+    page.route(re.compile(r"/m/launcher/api/agents$"), answer)
+
+
+def test_agents_here_with_more_above_zero_and_no_agents_keeps_link_and_fits(
+        agents_desk_shell, ui_contexts, ui_clip_check):
+    page = ui_contexts(agents_desk_shell).pages[0]
+    _agents_with_more(page, 12)
+    item = opened(page, "empty-proj")
+    expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch"])
+    expect(lines(item, "Agents here")).to_have_text(["no running or saved agents here"])
+    link = item.locator('[data-part="opened"] [data-label="Agents here"] a')
+    expect(link).to_have_text("All agents")
+    expect(link).to_have_attribute("href", "/m/ui/#agents?project=empty-proj")
+    ui_clip_check(page)
+    link.click()
+    view = _all_agents_region(page)
+    expect(view).to_be_visible()
+    expect(view.locator('[data-project-filter="empty-proj"]')).to_be_visible()
+
+
+def test_agents_here_with_more_above_zero_shows_older_link_and_fits(
+        agents_desk_shell, ui_contexts, ui_clip_check):
+    page = ui_contexts(agents_desk_shell).pages[0]
+    _agents_with_more(page, 12)
+    item = opened(page, "Beta_1.2")
+    expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch", "Sessions"])
+    shown = lines(item, "Agents here")
+    expect(shown).to_have_count(6)
+    expect(shown.nth(0)).to_have_text("beta-lead · running")
+    expect(shown.nth(5)).to_have_text("2 more")
+    link = item.locator('[data-part="opened"] [data-label="Agents here"] a')
+    expect(link).to_have_text("Older ones are in All agents")
+    expect(link).to_have_attribute("href", "/m/ui/#agents?project=Beta_1.2")
+    ui_clip_check(page)
+    link.click()
+    view = _all_agents_region(page)
+    expect(view).to_be_visible()
+    expect(view.locator('[data-project-filter="Beta_1.2"]')).to_be_visible()
+    expect(view.locator("tbody tr[data-agent]")).to_have_count(len(BETA_SEATS))
+
+
 @pytest.mark.render
 def test_opened_project_with_long_agent_name_cuts_off_no_text_at_any_width(
         agents_desk_shell, ui_contexts, ui_clip_check, ui_render):

@@ -4,11 +4,13 @@
 
 - An opened project on the Projects page now includes an `Agents here` row from
   launcher's `project-facts` component: each agent that works in that project with its
-  state from All agents (at most six lines, with `<n> more` past six, or `no agents work
-  here` with no link when none work there), read once from `/api/agents` when a project
-  opens, and an `All agents` link to `/m/ui/#agents?project=<key>`. Home's All agents
-  view takes `#agents?project=<key>` to filter to one project (showing an empty list for
-  an unknown project).
+  state from All agents (at most six lines, with `<n> more` past six), read once from
+  `/api/agents` when a project opens, and a link to `/m/ui/#agents?project=<key>` (`All
+  agents`, or `Older ones are in All agents` when `/api/agents` left older log-only names
+  out; with none in the answer, `no agents work here` with no link when `more` is 0, or
+  `no running or saved agents here` with the `All agents` link when `more` is above 0).
+  Home's All agents view takes `#agents?project=<key>` to filter to one project (showing
+  an empty list for an unknown project).
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first

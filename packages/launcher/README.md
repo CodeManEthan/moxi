@@ -5160,7 +5160,11 @@ shows:
   (`running`, `2 running`, `not running` or `folder missing`; the page has no session
   words from Home's facts), in All agents' order, at most six lines: past six, the first
   five and `<n> more`. Its link, `All agents`, opens `/m/ui/#agents?project=<key>`, where
-  Open and Start are. When no agent works there it says `no agents work here` with no link.
+  Open and Start are. When no agent works there and `/api/agents` left no older log-only
+  names out (`more` is 0), it says `no agents work here` with no link; when `more` is
+  above 0, a project with none in the answer says `no running or saved agents here` and
+  keeps its `All agents` link, and a project with agents shown links as `Older ones are
+  in All agents`.
 - `Launch`: the project presets that name the project, by name, in the order Home's
   Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
   for one), or `no preset`. None of them is what a launch there applies: a preset applies
