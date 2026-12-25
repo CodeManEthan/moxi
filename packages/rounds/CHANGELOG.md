@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A lane no longer refuses every check of a project after its first one there was cut off
+  while git made the lane's repository. The repository is now made beside its name and
+  renamed once it is whole, and one left half made earlier is made anew at the next check.
 - Every git call of rounds that reaches a remote goes through one function,
   `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The

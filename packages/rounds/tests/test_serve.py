@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -536,6 +537,44 @@ def test_refs_no_send_named_for_fourteen_days_are_dropped(fenced, work, tmp_path
     assert "refs/heads/work" not in said
 
 
+def test_a_repository_whose_making_was_cut_off_is_made_by_the_next_session(
+        fenced, tmp_path, monkeypatch):
+    """The session ends while git makes the lane's repository, `HEAD` there and `objects`
+    not yet: nothing stands under its name, and the next session makes it."""
+    bare = tmp_path / "repos" / "proj-a.git"
+    real = serving._git
+
+    def cut_off(args, **options):
+        real(args, **options)
+        shutil.rmtree(Path(args[-1]) / "objects")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(serving, "_git", cut_off)
+    with pytest.raises(KeyboardInterrupt):
+        serving.ensure_bare(bare)
+    assert not bare.exists()
+    monkeypatch.setattr(serving, "_git", real)
+    serving.ensure_bare(bare)
+    assert serving.held_refs(bare) == []
+    assert [one.name for one in bare.parent.iterdir()] == ["proj-a.git"]
+
+
+def test_a_lane_with_a_half_made_repository_makes_it_anew_and_runs(far, work, tmp_path):
+    """What a cut-off making left under the repository's name before it was made beside it:
+    git reads it as no repository, and the run goes through all the same."""
+    bare = serving.repo_dir("near-test", "proj-a", far.env)
+    serving.ensure_bare(bare)
+    shutil.rmtree(bare / "objects")
+    with pytest.raises(RoundsError, match="not a git repository"):
+        serving.held_refs(bare)
+    one = far()
+    one.send(frames.REQUEST, request(work, [PY, "-c", "pass"]))
+    assert send_all(one, work, tmp_path)["refs"] == []
+    assert one.until(frames.RESULT)[0]["exit_code"] == 0
+    assert one.end() == 0
+    assert set(serving.held_refs(bare)) == {work.rev("work"), work.rev("main")}
+
+
 def test_a_lane_s_git_says_whether_it_ran_out_of_time_or_could_not_run(only_git):
     with pytest.raises(serving.NoAnswer) as slow:
         serving._git(["--version"], timeout_s=0)
@@ -834,7 +873,6 @@ def test_with_no_repository_a_line_that_needs_the_tree_is_not_tried(far, tmp_pat
 
 
 def test_with_a_repository_from_each_of_two_machines_no_tree_is_made(far, work, tmp_path):
-    import shutil
 
     bare = seeded(far, work, tmp_path)
     shutil.copytree(bare, serving.repo_dir("other-near", "proj-a", env=far.env))

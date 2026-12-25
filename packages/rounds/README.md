@@ -5594,15 +5594,15 @@ refuses only automatic polling; the check keeps trying locally and retries that 
 the 30-second cadence until it is updated.
 
 **On the lane's machine.** `serve` keeps one bare repository per sending machine and
-project in rounds' cache folder there (`lanes/repos/`), drops refs no send has named for
-14 days, makes each run's tree under `lanes/trees/` and removes it at the run's end; a
-tree that a killed `serve` left is removed by a later run there once nothing of its run
-still runs. A run holds a place of that machine's own check lock, whose holder record
-names the round, the stage and the machine that sent it (`from_host`); that machine's
-doctor shows them. The lane adds no fence: the check runs with the same environment
-rules as here, and what keeps a project's tests off a home folder is the project's own
-test fence. On a lane whose home folder is synced elsewhere, a check that writes outside
-its tree writes into the sync.
+project in rounds' cache folder there (`lanes/repos/`), made anew when it is missing or
+was left half made, drops refs no send has named for 14 days, makes each run's tree
+under `lanes/trees/` and removes it at the run's end; a tree that a killed `serve` left
+is removed by a later run there once nothing of its run still runs. A run holds a place
+of that machine's own check lock, whose holder record names the round, the stage and the
+machine that sent it (`from_host`); that machine's doctor shows them. The lane adds no
+fence: the check runs with the same environment rules as here, and what keeps a
+project's tests off a home folder is the project's own test fence. On a lane whose home
+folder is synced elsewhere, a check that writes outside its tree writes into the sync.
 
 **The lane's own scheduled work.** `shared_lock` in `[lanes.<name>]`, `<name>` the
 machine's, is the path, on

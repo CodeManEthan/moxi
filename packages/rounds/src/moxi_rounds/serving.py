@@ -122,6 +122,8 @@ _WINDOWS = sys.platform == "win32"
 LANES_DIR = "lanes"
 #: The bare repositories, one per sending machine and project.
 REPOS_DIR = "repos"
+#: What the name of a bare repository still being made ends in (`ensure_bare`).
+MAKING_SUFFIX = ".making"
 #: The run trees, each `<id>` with `<id>.lock` and `<id>.log` beside it.
 TREES_DIR = "trees"
 #: The file in a bare repository holding when each ref was last named by a send.
@@ -461,10 +463,24 @@ def held_refs(bare: Path) -> list[str]:
 
 
 def ensure_bare(bare: Path) -> None:
-    """Make the bare repository when it isn't there."""
-    if not (bare / "HEAD").is_file():
-        bare.mkdir(parents=True, exist_ok=True)
-        _git(["init", "--bare", "--quiet", str(bare)])
+    """Make the bare repository when it isn't there whole, under the lock its caller
+    holds. It is made beside its name and renamed there once git is done, so a session that
+    ends in the middle leaves none under that name. One that lacks its `HEAD` or its
+    `objects`, which git reads as no repository, is made anew: it holds nothing the near
+    side doesn't send again. Raises `RoundsError` when it can't be made."""
+    if (bare / "HEAD").is_file() and (bare / "objects").is_dir():
+        return
+    making = bare.with_name(f"{bare.name}{MAKING_SUFFIX}")
+    try:
+        for left in (making, bare):
+            if left.exists():
+                shutil.rmtree(left)
+        making.mkdir(parents=True)
+        _git(["init", "--bare", "--quiet", str(making)])
+        files.replace(making, bare)
+    except OSError as exc:
+        raise RoundsError(f"the lane's repository {bare} could not be made: {exc}",
+                          fix_line(host_name())) from None
 
 
 def _ref_times(bare: Path) -> dict[str, float]:
