@@ -1474,6 +1474,11 @@ through the sessions module. It is a row of tabs: Overview, Windows, Sessions, P
 (Folders where the projects module is not installed) and Prices, then a tab for each
 session you open and a Compare tab for two of them.
 
+**The header** opens the page, over the band and the tabs: the title `Usage` and a line
+that sums it up, `Claude's week leads · $412.80 this window · read 3:50 PM` (the leading
+window, this window's cost and when the sessions were last read, each left out while it
+is not known). The page is as wide as the shell's column for every page.
+
 **The tab strip** runs under the shell's top line, with `+ Open…` after the tabs. `Prices`
 carries a mark, `Prices ●`, while a model with tokens in the last 30 days has no price,
 and its name then says so (`Prices, one model has no price`). At the strip's right end,
@@ -1490,7 +1495,8 @@ meter and Overview leads with cost. The meter and Overview's head always show th
 window, and "left" is 100 less the used percent shown, which is rounded down, so the two
 add to 100.
 
-**The band** above the strip holds one line at a time, when there is something to say.
+**The band** above the strip holds one line at a time, when there is something to say. It
+is drawn as a plain box, its `▲` in the failure colour only for trouble with the index.
 Trouble with the index comes first: a pass that could not start or was refused, what the
 last pass had to say, a harness the pass could not read and why, or files held back and
 why. The band says it in the index's own words, adds `The plan limits are still current.`
@@ -1506,8 +1512,9 @@ harness's count), then `Read new sessions` (`Reading new sessions…` while a pa
 `Costs are API list prices, not a bill`, and the keys. Above it, one dim line each while
 it holds: the index's other troubles, past the one in the band; on Sessions, a list whose
 total is not whole, and why (`These sessions' total is not whole: …`); the limits' notes;
-a window that could not be read; a read that failed or was refused; and an address the
-page does not have (`There is no such view here.`).
+a window that could not be read; and an address the page does not have (`There is no
+such view here.`). Reads that failed or were refused for one cause show as one failure
+notice, its cause said once, with the reads it names folded under it.
 
 **`+ Open…`** (or `/`) opens `Open a session as a tab`: a field that finds a session by
 name, folder or project, over the sessions of the last 90 days once it holds two
@@ -1523,7 +1530,9 @@ band holds something else, the cost of this window, what needs a look, what the 
 the window buys, then the history. Nothing sits between the limits and the cost but the
 limits' own pieces.
 
-- The head names the leading window, `38% left of Claude's week`, then `Resets today at
+- The head is a row of tiles, one a window, none of them in a state's colour. The leading
+  window's tile comes first and is the widest: it names the window, `38% left of Claude's
+  week`, with a bar, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
   <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
   is when those figures were last reported; before it, in a period that began with an
@@ -1533,19 +1542,21 @@ limits' own pieces.
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,
   under a total that counts them all).
-- The burn-up curve: each reading of the period, the even pace, a gap named where there
+- The burn-up curve, in a box with the pace beside it: each reading of the period, the even pace, a gap named where there
   were no readings, the percent used now and the reset. Over it a fan of paces, each
-  ending at the reset with where it lands, or at the time it fills. A switch, `Pace from`,
+  ending at the reset with where it lands, or at the time it fills, each such label drawn
+  over the lines in a halo of the box's colour. A switch, `Pace from`,
   picks the pace the curve stresses and the sentence beside it speaks of: `Last hour`,
   `Last 24 hours` or `Whole window`. The sentence says where that pace ends (`At the last
   24 hours' pace you end near 74%. 26% would go unused.`), or when it fills, and the rate
   that would use the rest by the reset, or make it last until then. While the last hour
   alone would fill the window, a line says so, with `Show that pace`.
-- A line for each other window read (the leading harness's other window, the other
-  harness's, any other limit): `Codex 42% left of the week, resets 10:50 PM, fills at 9:10
-  PM · flat since Sat`, with a small bar. The fill clause shows exactly when the window's
+- A tile for each other window read (the leading harness's other window, the other
+  harness's, any other limit), named by its harness: `Codex`, `42% left`, `of the week,
+  resets 10:50 PM, fills at 9:10 PM · flat since Sat`, and a bar. These tiles follow the
+  leading window's, before the curve. The fill clause shows exactly when the window's
   row has a fill time, and `flat since` when the percent has not moved for longer than the
-  recent pace runs. Each line opens its window's working, as the head's link does.
+  recent pace runs. Each tile opens its window's working under the row, as the head's link does.
 - The cost of this window: `This window so far, Claude` over `$4,178`, its trend against the
   last window at the same point (`▲ 54% on last window at this point`), and a sparkline of
   each of the last windows to that point.
@@ -1555,9 +1566,12 @@ limits' own pieces.
   so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`); a cold
   session with no price is named as having none (`Resuming builder-1 costs $3.25; planner
   has no price.`), so one session's figure never reads as the others'. For exactly two,
-  `Compare them` opens them side by side. Then a model with tokens and no price in the
-  last 30 days, and what that does to the totals, with `Price it`, which opens Prices with
-  the price form open for it.
+  `Compare them` opens them side by side. Then the models with tokens and no price in the
+  last 30 days, as one notice under the box (`acme-large-1 has no price`, or `3 models
+  have no price`) that says once what that does to the totals; under it `Price it`, which
+  opens Prices with the price form open for its model, or with several a line for each
+  model with its tokens and its own `Price it`. A model of requests that named none has
+  no `Price it`.
 - `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
   this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
   worked out`, which lists the window's sums and each climb. It is drawn once the window
@@ -1567,10 +1581,12 @@ limits' own pieces.
   `By model`, or `By project`, `By folder` without projects; off under Tokens, which always
   splits by kind), a dashed line where a window reset, `+?` over a day whose cost is not
   whole, each bar's parts on hover and `Table` beside it; `Token kinds`, one line (how much
-  of the input was read from cache, and the dearest kinds) that opens the four kinds with
+  of the input was read from cache, and the dearest kinds, wrapping rather than cut, the
+  count at its end) that opens the four kinds with
   their tokens and cost and what caching saved, as an estimate; `13 windows, a column
   each`; and `Dearest this window`, the window's sessions dearest first, each opening its
-  tab, with `All sessions`.
+  tab, with `All sessions`. On Overview and Windows each of these is a section: its name a
+  heading over a box.
 
 With no fresh window, Overview leads with cost: today, the last 7 days and the last 30,
 each beside the period before, today's two dearest sessions, and when the sessions were
@@ -1580,9 +1596,12 @@ read, with any window read shown above as a row; the history follows.
 13 periods: a column a window and a cell a day, each day in
 the column of the window that holds its local noon, so a day the reset cuts in two sits
 in one column. Each row names its weekday, each month is named over the column where it
-starts, `now` sits under the open column, and today is outlined. `Table` lists every day
+starts, unless its name would touch the one before it (where the first column's would
+touch the next, the first's is the one left out, so a whole month keeps its name), `now`
+sits under the open column, and today is outlined. `Table` lists every day
 to today, oldest first, with its window (`Nov 14 to Nov 20`) and estimated cost. On
-Windows a column picks its window.
+Windows a column picks its window. On Overview and Windows the tables are drawn in the
+kit's table look.
 
 **Windows** cuts time at a weekly window: the leading harness's, else the next one read
 whose start is known. Its heading names the cut, `Weekly windows, Saturday to
@@ -1744,8 +1763,8 @@ Sessions`. Nothing says why, and the page reads nothing from a module that is no
 **Phone width.** Nothing on any tab scrolls the page sideways at 390 px. Below 880 px of
 page width the meter moves out of the strip onto its own line under it, and the tabs
 scroll inside the strip; every tab stays reachable by swipe, the arrow keys, 1 to 5 and a
-tap. At 720 px and narrower, Overview stacks in its order (the head, the curve, the pace
-and its switch, the other windows' lines, then the cost and the rest); Sessions leaves out
+tap. At 720 px and narrower, Overview stacks in its order (the leading window's tile, the
+other windows' tiles, the curve, the pace and its switch, then the cost and the rest); Sessions leaves out
 Started, Active, Requests and Output and wraps the session's name and project, so each row
 shows the session and its cost; and a session's tab stacks its head. The bars on Windows
 and the 53-week map are wider than a phone: each scrolls in its own box, which opens at
@@ -1754,9 +1773,10 @@ its newest end.
 **Themes.** The page draws only in the shell theme's colours, in both palettes (`plain` and
 `midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
 accent marks only what a click or key acts on: buttons and links, the selected tab and
-switch segment, and focus. Bad news (the band, a meter whose window fills early, a model
+switch segment, and focus. Bad news (the strip's meter while its window fills early, a model
 with no price, a cold cache) takes the theme's warning colours, which in `plain` are the
-text colour and a grey, so there it is told by its place and its words. Cost classes and
+text colour and a grey, so there it is told by its place and its words; the band and
+Overview's tiles take none. Cost classes and
 models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
 Fields, selects and check boxes take the theme's colours too.
 
