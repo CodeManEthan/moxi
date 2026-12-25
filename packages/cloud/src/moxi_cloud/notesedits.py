@@ -283,6 +283,11 @@ class Clone:
         return (texts.get(note) != before.get(note)
                 or note in self.texts(self._parent(entry, 3)))
 
+    def stash_text(self, entry: str, note: str) -> str | None:
+        """The text a stash entry has of `note`, also of one git doesn't track."""
+        untracked = self.texts(self._parent(entry, 3))
+        return untracked[note] if note in untracked else self.texts(entry).get(note)
+
     # -- history
 
     def origin_tips(self, base: str) -> list[str]:
@@ -1059,7 +1064,8 @@ class _Judge:
         texts = [self._last(note) if self._went_on() else None, put_there]
         if note not in self.was.hidden:
             texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
-        for entry in self.popped:
+        # A change that was popped and stashed again in this look isn't in the file.
+        for entry in [] if self._is_added(note) else self.popped:
             stashed, before, stood = self.clone.stashed(entry)
             if before.get(note) == self.head.get(note) or self.clone.is_ancestor(
                     stood, self.look.head):
@@ -1249,8 +1255,11 @@ class _Judge:
             text = state if state in up["texts"] else up["texts"][0]
             self._place(note, up["copy"], text)
             del self.given_up[note]
-            if self.added:
-                self.given_back[note] = {"entries": self.added, "text": text, "given_up": up}
+            # An entry that holds the hand's change can bring it back.
+            entries = [entry for entry in self.added if self.clone.stash_holds(entry, note)
+                       and self.clone.stash_text(entry, note) == up["put"]]
+            if entries:
+                self.given_back[note] = {"entries": entries, "text": text, "given_up": up}
         elif back and state != was and state == back["given_up"]["put"] and (
                 texts.get(back["given_up"]["copy"]) == back["text"]
                 and set(back["entries"]) & set(self.was.stash)
