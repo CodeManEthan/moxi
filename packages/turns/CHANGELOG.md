@@ -18,6 +18,18 @@
   description is no longer on the row, only in the opened row's `Agents` line, and the
   opened row adds `Where` for a launch. A failed read or scan is a failure notice, and no
   session is ui's empty state. What the panel reads is unchanged.
+- On Windows the Claude Code runner, 0.3.20, starts the endpoint, so turns works in
+  Claude Code sessions there. It takes an absolute command in Windows' form (a drive letter
+  with a slash of either kind, or two backslashes first), names Claude Code's process with
+  `--claude-pid`, waits up to 12 s for the endpoint's first line where it waits 2 s
+  elsewhere, and up to 6 s for the first start text of the endpoint's life where it
+  waits `listen.wait_ms` (a `listen.wait_ms` you set stands there too), and at a
+  session's end asks the endpoint to settle a report it holds, within
+  the hook's limit, but not at a clear, a resume or an unload. Linux and macOS keep their
+  behaviour. On Windows `moxi doctor turns` adds `claude session socket`, a fail with the
+  reason when a trial listen through the endpoint's code fails, and `claude guards`, a
+  warn: the guards run there but haven't been proved yet.
+
 ## 0.2.13 (2026-12-24)
 
 - On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`

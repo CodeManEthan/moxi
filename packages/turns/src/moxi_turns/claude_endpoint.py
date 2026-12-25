@@ -390,6 +390,9 @@ class ClaudeHarness(Harness):
         #: What the last `ready` said of a person at the prompt (`has_window`): its
         #: `is_interactive` when that is true or false, else None.
         self._interactive: bool | None = None
+        #: Set once a `ready` that is not late was asked: only the first is bounded by
+        #: `first_ready_wait_s` (the first line's `first_ready_wait_ms`).
+        self._first_ready_asked = False
         #: The ids of the table last handed to the runner (`held_guards`), from the first
         #: line or a `guards` line, whichever went out later; None before any did.
         self._handed: tuple[str, ...] | None = None
@@ -424,6 +427,7 @@ class ClaudeHarness(Harness):
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
+            "first_ready_wait_ms": int(ep.first_ready_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
@@ -979,7 +983,14 @@ class ClaudeHarness(Harness):
                 self._handed = table_ids(table)
             if source == "clear":
                 self._clear_ran(session_id)
-            context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
+            late = body.get("late") is True
+            with self._lock:
+                first = not late and not self._first_ready_asked
+                if first:
+                    self._first_ready_asked = True
+            context = self.endpoint.ready(
+                source, session_id, late=late,
+                wait_s=self.endpoint.first_ready_wait_s if first else None)
             notes = self.guards.take_notes()
             if notes:
                 context = turns_listeners.JOIN.join([*([context] if context else []),

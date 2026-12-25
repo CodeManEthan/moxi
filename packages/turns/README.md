@@ -1667,7 +1667,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,
-  on Claude Code and Codex alike.
+  on Claude Code and Codex alike. On Windows, while this is left at its default, the
+  first start text of a Claude Code session's endpoint waits up to 6 s, since that first
+  ask loads the listeners' code; a value you set stands there too.
 - `start.order`: what adds context when a session starts, resumes, is cleared or is
   compacted, in order: module names, file paths and run entries. A module not installed
   is skipped. A run entry, `run:<path>`, runs that program at each start, with the
@@ -2080,7 +2082,8 @@ Limits:
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
-  and warns on any other.
+  and warns on any other. On Windows, turns works in Claude Code sessions. Its guards run
+  there too, but haven't been proved yet, so don't rely on them to stop a call.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
 - Pi sessions need Pi (`@earendil-works/pi-coding-agent`), written against 1.9.0's

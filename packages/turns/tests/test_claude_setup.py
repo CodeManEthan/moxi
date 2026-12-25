@@ -819,6 +819,74 @@ def test_check_carries_the_claude_rows(turns_env, fake_claude):
     assert "claude placed copy" in names
 
 
+def _v2_children(turns_env) -> list[str]:
+    from moxi_turns import protocol
+
+    root = protocol.v2_root(turns_env)
+    return sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+
+
+def test_the_windows_rows_are_the_guards_alone_where_the_endpoint_listens(
+        turns_env, placed, fake_claude):
+    """On Windows the doctor shows `claude guards` as a warning, and no socket row when a
+    trial listen works; on Linux and macOS it shows neither. The trial leaves nothing in
+    version 2's root."""
+    rows = _rows()
+    if sys.platform == "win32":
+        row = rows[claude_setup.GUARDS_ROW]
+        assert (row.state, row.detail) == (
+            "warn", "they run on Windows but haven't been proved there yet")
+    else:
+        assert claude_setup.GUARDS_ROW not in rows
+    assert claude_setup.SOCKET_ROW not in rows
+    assert _v2_children(turns_env) == []
+
+
+def test_the_trial_listen_finds_nothing_wrong_and_leaves_nothing(turns_env):
+    assert claude_setup.socket_problem() is None
+    assert _v2_children(turns_env) == []
+
+
+@pytest.mark.parametrize("where", ["endpoint_socket", "serve_private"])
+def test_a_trial_listen_that_fails_gives_the_reason_and_leaves_nothing(
+        turns_env, monkeypatch, where):
+    """A socket path too long, or a socket that can't be made private, is the socket row's
+    reason, and the trial's folder is gone after it."""
+    from moxi_turns import claude_endpoint, protocol
+
+    def too_long(*_):
+        raise OSError(36, "both of mod.sock's paths are too long")
+
+    def shared(*_):
+        raise PermissionError("mod.sock grants access to others than this user")
+
+    if where == "endpoint_socket":
+        monkeypatch.setattr(protocol, "endpoint_socket", too_long)
+        want = "both of mod.sock's paths are too long"
+    else:
+        monkeypatch.setattr(claude_endpoint, "serve_private", shared)
+        want = "mod.sock grants access to others than this user"
+    problem = claude_setup.socket_problem()
+    assert problem is not None and problem.startswith("the endpoint can't listen: ")
+    assert want in problem
+    assert _v2_children(turns_env) == []
+    from moxi.doctor import Row
+
+    rows = claude_setup._windows_rows(Row, "turns")
+    assert [(r.name, r.state) for r in rows] == [
+        (claude_setup.SOCKET_ROW, "fail"), (claude_setup.GUARDS_ROW, "warn")]
+    assert want in rows[0].detail
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Winsock is asked on Windows alone")
+def test_a_windows_with_no_unix_sockets_says_so(turns_env, monkeypatch):
+    from moxi_turns import unix_link
+
+    monkeypatch.setattr(unix_link, "has_unix_sockets", lambda: False)
+    assert "opens no Unix sockets" in claude_setup.socket_problem()
+    assert _v2_children(turns_env) == []
+
+
 # -- the reach ---------------------------------------------------------------------------
 
 

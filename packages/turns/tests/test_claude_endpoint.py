@@ -77,6 +77,7 @@ def test_the_first_line_and_no_hello_before_the_session_id(claude):
     assert first["op"] == "hello" and first["leg"] == leg.LEG
     assert first["stop_wait_ms"] == 2000 and first["listen_wait_ms"] == 2000
     assert first["prompt_wait_ms"] == 2000
+    assert first["first_ready_wait_ms"] == (6000 if sys.platform == "win32" else 2000)
     assert first["stop_after_clear"] is leg.STOP_AFTER_CLEAR
     assert first["mod_sock"] == str(ep.dir / protocol.MOD_SOCK)
     assert turns.sessions() == []                # no socket until the id comes
@@ -2424,3 +2425,43 @@ def test_a_turn_complete_without_the_three_fields_reads_not_synthetic(claude):
     assert ended.synthetic is False and ended.error_kind is None and ended.resets_at is None
     got = [e for e in drain(events) if type(e).__name__ == "TurnEnded"]
     assert got and got[0].synthetic is False
+
+
+def _ready_waits(claude, monkeypatch, bodies):
+    """The bound each `ready` in `bodies` asked its listeners with, with the endpoint's
+    first start text bound at 6 s."""
+    ep, runner = claude()
+    ep.first_ready_wait_s = 6.0
+    waits = []
+    real = listeners.ask
+
+    def ask(registry, event, wait_s, **kw):
+        if event.event == "ready":
+            waits.append(wait_s)
+        return real(registry, event, wait_s, **kw)
+
+    monkeypatch.setattr(listeners, "ask", ask)
+    for body in bodies:
+        runner.post(leg.PATH_CONTEXT, {"event": "ready", "session_id": "s-1", **body})
+    return ep, waits
+
+
+def test_only_the_first_ready_waits_the_first_start_text_bound(claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [{"source": "startup"},
+                                                   {"source": "compact"}])
+    assert waits == [6.0, ep.listen_wait_s]
+
+
+def test_a_polled_first_ready_waits_the_first_start_text_bound(claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [
+        {"source": "startup", "wait_ms": 2000, "abandon_ms": 7000},
+        {"source": "compact", "wait_ms": 2000, "abandon_ms": 3000}])
+    assert waits == [6.0, ep.listen_wait_s]
+
+
+def test_a_late_ready_keeps_listen_wait_ms_and_leaves_the_first_bound_to_the_next(
+        claude, monkeypatch):
+    ep, waits = _ready_waits(claude, monkeypatch, [{"source": "startup", "late": True},
+                                                   {"source": "startup"},
+                                                   {"source": "compact"}])
+    assert waits == [ep.listen_wait_s, 6.0, ep.listen_wait_s]

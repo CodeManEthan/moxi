@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The README and the reason for the missing Windows classifier no longer say that turns'
+  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
+  Code sessions there, but mail into them isn't proved yet, so the status table still says
+  not yet.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.

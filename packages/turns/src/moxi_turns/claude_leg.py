@@ -19,7 +19,8 @@ Lines (endpoint to runner)
 The first line, always first, before the runner sends anything:
 
     {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "stop_wait_ms": n,
-     "listen_wait_ms": n, "prompt_wait_ms": n, "endpoint_version": "…",
+     "listen_wait_ms": n, "first_ready_wait_ms": n, "prompt_wait_ms": n,
+     "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
      "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...},
@@ -32,6 +33,14 @@ table never holds question mode.
 endpoint's start: `stop_handler.wait_ms`, plus `report.await_wait_ms` for a reporting
 child that awaits a reply, held within the harness's `stop_ceiling_s` (the Claude runner's
 `STOP_CEILING_S`). The runner waits that plus its margin for `/ask/stop`.
+
+`first_ready_wait_ms` bounds the first `ready` of the endpoint's life that is not late
+(`Endpoint.first_ready_wait_s`): 6 s on Windows, where that first ask loads the listeners'
+code, unless the user set `listen.wait_ms`; else `listen_wait_ms`. Every later `ready`, a
+late one and every other event keep their own bounds, and a late one leaves the first
+bound for the next. The runner waits that plus its margin for that ready's context; a
+runner that finds no `first_ready_wait_ms` waits `listen_wait_ms`. The runner itself waits
+for this first line up to 12 s on Windows and 2 s elsewhere.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -335,8 +344,8 @@ runs the event once. While it is unfinished, it answers
 cancelled ask, or one its abandon timer drops, puts back any wake items its answer had
 taken. The final answer is `{"ok": true, "context": "<text>" | null}`, the event's
 `additionalContext`. One request waits no more than 20 seconds, below Claude Code's
-30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
-whole prompt wait inside `prompt_wait_ms`.
+30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`
+(`first_ready_wait_ms` for the first), and the whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the
