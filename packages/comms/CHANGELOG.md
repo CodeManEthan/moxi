@@ -6,8 +6,9 @@
   released connector 0.1.2 is the first to offer. Beside an older one, a connector
   installed from the repository before mid-December, comms' tools are gone from the chat
   app and `moxi connector status` shows a failed `comms` row, until connector 0.1.2 or
-  later is installed from its release. The listed names' wait under such a connector and
-  its refusal, `needs-interface-6`, are gone.
+  later is installed from its release. Such a connector can give its own version as 0.1.2
+  too, so go by the failed row, not the number. The listed names' wait under it and its
+  refusal, `needs-interface-6`, are gone.
 - The README says how to install comms today, from the repository's main branch with
   `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
   comms is released. Before, it gave only those, which `moxi install` refuses until then.
