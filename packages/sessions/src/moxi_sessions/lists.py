@@ -76,8 +76,10 @@ lists among the Claude Code sessions, placed by its newest line's time. Its row'
 cloud list doesn't name it); every other row has `is_cloud` false and `link` None. Its
 `gaps` are the turns no pull brought, each `{since, until, found_at}`, empty on every other
 row. Its
-stored lines carry no `cwd`, so its `folder` is None, and it is opened with no resume
-command.
+stored lines' `cwd` is the folder its repository is checked out in on this machine, where
+sessions found one (`moxi_sessions.cloudcheckout`), so its `folder` is that or None; it
+lists and folds into projects as a session started in a terminal, since its lines carry
+no `entrypoint`, and it is opened with no resume command.
 
 **Positions.** A `before` is a place in the list's order: an entry's last change in
 nanoseconds, its harness and its id, joined by colons. Asking for more after one answers

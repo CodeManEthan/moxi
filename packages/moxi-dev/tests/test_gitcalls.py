@@ -139,6 +139,46 @@ def test_read_tells_no_repository_from_a_refusal_when_asked(repo, tmp_path, monk
     assert states == [git.NO_REPO, git.FAILED]
 
 
+def test_answered_gives_a_no_and_raises_only_without_an_answer(repo, tmp_path, monkeypatch):
+    assert gitcalls.answered(repo, "rev-parse", "--is-inside-work-tree").line == "true"
+    assert gitcalls.answered(repo, "rev-parse", "--verify", "-q", "HEAD").code == 1
+    seen = []
+
+    def refusal(answer):
+        seen.append(answer.state)
+        return StepError()
+
+    def asked():
+        with pytest.raises(StepError):
+            gitcalls.answered(repo, "rev-parse", "HEAD", refusal=refusal)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitcalls, "TIMEOUT_S", 0)
+        asked()
+    with monkeypatch.context() as patch:
+        ended(patch)
+        asked()
+    no_git(monkeypatch, tmp_path)
+    asked()
+    assert seen == [git.TIMED_OUT, git.FAILED, git.NOT_RUN]
+
+
+def test_a_place_is_none_only_in_no_repository(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    top = ("--show-toplevel",)
+    assert Path(gitcalls.place(repo / "sub", *top)).samefile(repo)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert gitcalls.place(plain, *top) is None
+    # A format no git knows: the repository is there, and git refuses to read it.
+    run_git(repo, "config", "core.repositoryformatversion", "99")
+    with pytest.raises(subprocess.CalledProcessError):
+        gitcalls.place(repo, *top)
+    monkeypatch.setattr(gitcalls, "TIMEOUT_S", 0)
+    with pytest.raises(StepError):
+        gitcalls.place(plain, *top, refusal=lambda answer: StepError(answer.state))
+
+
 def test_words_are_all_git_wrote_or_why_it_gave_no_answer():
     def words(state, code, err):
         return gitcalls.words(git.Answer(("git",), state, code, b"", err, 600.0))

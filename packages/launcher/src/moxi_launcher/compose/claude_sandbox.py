@@ -41,8 +41,10 @@ its hooks, with a program the sandbox doesn't know.
 A sandbox path resolves by its prefix, as Claude Code's settings reference gives it: `/`
 and `//` from the root, `~/` from the home folder, and `./` or none from the source's own
 root (the project folder for a project file, the harness home for the user's file, the
-seat's working folder for the rest). A wildcard entry is compared by the part before its
-first wildcard, which reaches at least as far.
+seat's working folder for the rest). On Windows a drive after the slashes (`//C:/x`)
+names that drive's path, and a path on one drive is never at, under or above one on
+another. A wildcard entry is compared by the part before its first wildcard, which
+reaches at least as far.
 """
 
 from __future__ import annotations
@@ -397,8 +399,11 @@ def _empty(value: Any) -> bool:
 def _resolve(entry: str, *, root: str, home: str) -> str:
     """A sandbox path `entry` as an absolute path, cut before its first wildcard."""
     text = entry.strip()
-    if text.startswith("//"):
-        text = "/" + text.lstrip("/")
+    rest = text.lstrip("/")
+    if text.startswith("/") and os.path.splitdrive(rest)[0]:
+        text = rest  # on Windows, `//C:\x` names C:\x itself
+    elif text.startswith("//"):
+        text = "/" + rest
     if text == "~" or text.startswith("~/"):
         text = os.path.join(home, text[2:])
     elif not os.path.isabs(text):
@@ -423,7 +428,11 @@ def _reaches(path: str, hidden: Iterable[str]) -> bool:
 
 
 def _within(path: str, top: str) -> bool:
-    rel = os.path.relpath(os.path.normpath(path), os.path.normpath(top))
+    """True when `path` is `top` or lies under it; False on another drive."""
+    try:
+        rel = os.path.relpath(os.path.normpath(path), os.path.normpath(top))
+    except ValueError:  # on Windows, two drives have no relative path
+        return False
     return rel != os.pardir and not rel.startswith(os.pardir + os.sep)
 
 

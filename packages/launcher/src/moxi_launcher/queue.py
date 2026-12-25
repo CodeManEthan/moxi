@@ -128,11 +128,12 @@ The order `add` counts, `show` and `replace` place and `move_first` positions by
 put first and a job of any level but one that runs `alone` go ahead inside their own
 project only.
 
-`show` prints a job with its place in the walk and its level, and each run's hand-off
-file and its first line (or that the run wrote none).
+`show` prints a job with its place in the walk and its level, the step it faults at pass
+after pass (`queue_store.FAULTS`), and each run's hand-off file and its first line (or
+that the run wrote none).
 
-`hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
-was. `remove` takes out a job that has no run going; `remove --end` first ends a running
+`hold` holds a waiting or continuing job by hand and `release` lets a held one (by hand,
+or put aside by the tick) go back to what it was, its `faults` key cleared. `remove` takes out a job that has no run going; `remove --end` first ends a running
 job's run (the launcher's exit for a slot, the tree ender for a headless run), and takes
 the job out at once only when the run is gone by then; otherwise the job stays `running`,
 marked ended by hand, holding its folder, and the run's one end settles it `removed`.
@@ -195,6 +196,7 @@ NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
               HANDOFF_OF,
               FRESH,
               "held_from", "no_entry_since", "waits_since",
+              queue_store.FAULTS,
               "base",
               "check_owed",
               "drive_owed",
@@ -2020,6 +2022,9 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     count_words = counting.words(job)
     if count_words:
         lines.append(f"  count: {count_words}")
+    fault_words = faults_words(job)
+    if fault_words is not None:
+        lines.append(f"  faults: {fault_words}")
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
@@ -2028,6 +2033,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                                                       levels_read.RANK,
                                                       "command", "argv",
                                                       "target", "cwd",
+                                                      queue_store.FAULTS,
                                                       *queue_store.COUNT_KEYS,
                                                       counting.WATCHER)}
     shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
@@ -2228,6 +2234,22 @@ def _word(value: object) -> str:
     return str(value)
 
 
+def faults_words(job: queue_store.Job) -> str | None:
+    """The words of `job`'s `queue_store.FAULTS` key, or None with none: the passes in a
+    row it faulted at its step, since when, the words, and whether another job went
+    through that step in the streak."""
+    found = job.settings.get(queue_store.FAULTS)
+    if not isinstance(found, Mapping):
+        return None
+    passes = found.get("passes")
+    since = found.get("since")
+    words = (f"{passes} pass{'' if passes == 1 else 'es'} in a row at {found.get('step')}"
+             + (f" since {times.moment(since, show_seconds=True)}" if since else "")
+             + f": {found.get('words')}")
+    return words + ("; another job went through that step" if found.get("others_through")
+                    else "; no other job went through that step")
+
+
 def _shown_setting(name: str, value: object) -> str:
     if name in SHOWN_TIME_SETTINGS:
         return times.moment(value, show_seconds=True)
@@ -2292,7 +2314,8 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         back = job.settings.get("held_from") or "waiting"
         new = queue_store.update(conn, job.seq, expect=("held",), state=back, reason=None,
                                  settings=lambda now: {k: v for k, v in now.items()
-                                                       if k != "held_from"},
+                                                       if k not in ("held_from",
+                                                                    queue_store.FAULTS)},
                                  events=[queue_store.NewEvent("released", {"to": back})])
     finally:
         conn.close()
@@ -2492,6 +2515,7 @@ __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "HANDOFF_OF", "KILL
            "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
            "entries_taking",
            "entry_words",
+           "faults_words",
            "fresh_after",
            "harness_column", "harness_list",
            "marks_words",

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- comms asks git for the project's folder through the core's `moxi.git.run`, so it needs
+  the core version that has it. The folder decides, not a `GIT_DIR` in the environment. A
+  git that gives no answer in 5 seconds, or can't start, no longer makes the project
+  `global`: the session then carries no `MOXI_COMMS_PROJECT`. On Windows, a project folder
+  with letters outside ASCII gets its right name as the project key, where it was garbled.
+  No name, message or record is kept under the project key, so nothing has to be moved; a
+  session launched before keeps the old key until it is launched again.
+- comms' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, comms' tools are gone from the chat
+  app and `moxi connector status` shows a failed `comms` row, until connector 0.1.2 or
+  later is installed from its release. Such a connector can give its own version as 0.1.2
+  too, so go by the failed row, not the number. The listed names' wait under it and its
+  refusal, `needs-interface-6`, are gone.
 - The README says how to install comms today, from the repository's main branch with
   `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
   comms is released. Before, it gave only those, which `moxi install` refuses until then.

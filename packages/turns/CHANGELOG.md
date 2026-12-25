@@ -11,6 +11,14 @@
   description is no longer on the row, only in the opened row's `Agents` line, and the
   opened row adds `Where` for a launch. A failed read or scan is a failure notice, and no
   session is ui's empty state. What the panel reads is unchanged.
+- On Windows the Claude Code endpoint ends with the Claude Code process `--claude-pid`
+  names and when nobody reads its leg, settles a held report at `/report/session-end`, and
+  sweeps once after it starts. Endpoints there hold their life lock too, and a sweep
+  clears a dead one's directory, moved `mod.sock`, life lock file and pipe lock files.
+  Nothing starts the endpoint on Windows yet.
+- turns' `session-facts` gives each session's fact for Home a `since`, an ISO time: the
+  open turn's start while it works, the end of its last turn while idle. A session with
+  neither known has no `since`. It needs the moxi-ui released with it, which reads the field.
 - On OpenCode 2, a Cancel of a turn the agent began by itself says in the chat, in one
   line, that OpenCode's own work may go on and that Release ends the turn: `session/cancel`
   ends only a prompt in flight, and on 2.4.5 the agent ran its next commands after it. The

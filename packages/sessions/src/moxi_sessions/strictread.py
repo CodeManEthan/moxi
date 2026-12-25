@@ -850,13 +850,6 @@ def _leads(word: str, lists: dict[int, list[int]]) -> Iterator[str]:
 
 # --- the shell --------------------------------------------------------------------------
 
-def simple_commands(text: object, dialect: str) -> list[Simple]:
-    """The simple commands of shell `text`, each with its redirects' words apart, and those
-    of an `eval`'s or an `env -S`'s text. Raises ValueError for text that can't be read:
-    not text, nested too deep, or past a bound."""
-    return list(_commands(text, (dialect,), _Budget()))
-
-
 def _commands(text: object, dialects: Iterable[str], budget: _Budget) -> Iterator[Simple]:
     """The simple commands of a tool's command, read in each of `dialects`; one given as a
     list of words is a Unix shell's."""
@@ -1283,6 +1276,5 @@ __all__ = [
     "WRITES",
     "changed_env",
     "named",
-    "simple_commands",
     "spellings",
 ]

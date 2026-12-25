@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,
+  `timed show`, `timed take` and `moxi-dev shots` run git through the core, with a limit of
+  ten minutes. A git that gave no answer is said as that, where it could let a package
+  stand on a check rounds recorded, or read as a tree outside git, a tree with no changes,
+  or a base from before the shown-time step. A package git gave no answer about runs its
+  suite, and the output says why. `timed take --record-dir` needs no git.
+- `moxi-dev timed`, `timed show`, `timed take` and the durations record say git's words for a
+  repository git refuses to read, where they took the folder for one outside git.
+- `moxi-dev timed` exits 2 with git's words when git can't list the tree's changes, where
+  it kept the run as the commit's.
 - `moxi-dev check` has a `starts` step (`MX8`): a helper Python starts with `-P` or `-I`.
   It runs with the static steps and alone as `--only starts`.
 - Helper processes start with `-P`, so they run the same from every folder.

@@ -36,10 +36,10 @@ if not _host.ok:
     pytest.skip(f"the connector module is not installed: {_host.reason}",
                 allow_module_level=True)
 Result = _host.api.Result
-_host3 = modules.load("connector", interface=3)
-needs_3 = pytest.mark.skipif(
-    not _host3.ok, reason=f"the connector module with interface 3 is not installed: "
-                          f"{_host3.reason}")
+_host8 = modules.load("connector", interface=8)
+needs_8 = pytest.mark.skipif(
+    not _host8.ok, reason=f"the connector module with interface 8 is not installed: "
+                          f"{_host8.reason}")
 
 ME = "claude-app"
 OTHER = "claude-call"
@@ -448,7 +448,7 @@ def test_a_reply_read_from_overflow_is_settled_and_never_rung(rig, link):
 
 # --------------------------------------------------------------------------- startup during a ring
 
-@needs_3
+@needs_8
 def test_an_id_is_recorded_within_1_s_while_claude_sleeps_in_a_ring(rig, link, tmp_path,
                                                                     monkeypatch):
     """startup waits at most 1 s for comms to take the chat's id; a ring in flight, with
@@ -587,20 +587,20 @@ def fake_link(identity, operator):
                            pending=lambda: [])
 
 
-@needs_3
+@needs_8
 def test_with_ringing_off_the_provider_gives_no_note_and_says_so():
     write_config(None, "[connector]\nring_chat = false\n")
-    comms, provider = connector.build(_host3.api, make_link=fake_link)
-    assert provider.note is None and provider.on_chat_session is not None
+    comms, provider = connector.build(_host8.api, make_link=fake_link)
+    assert provider.note is None and provider.on_identified_session is not None
     run(provider.start(dict(os.environ)))
     assert comms.tools.ringer is None
     rows = {r.name: r for r in provider.status()}
     assert rows["ring"].level == "ok" and rows["ring"].text.startswith("ringing is off")
 
 
-@needs_3
+@needs_8
 def test_the_providers_ring_rows():
-    comms, provider = connector.build(_host3.api, make_link=fake_link)
+    comms, provider = connector.build(_host8.api, make_link=fake_link)
     assert provider.note == connector.NOTE
 
     async def started():
@@ -633,14 +633,14 @@ def test_the_providers_ring_rows():
     assert row().level == "warn" and "isn't on this machine's PATH" in row().text
 
 
-@needs_3
+@needs_8
 def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
     from test_ring import FakeLink, msg
 
     link = FakeLink()
     link.start = link.stop = lambda: None
     link.push(msg(1))
-    comms, provider = connector.build(_host3.api, make_link=lambda identity, operator: link)
+    comms, provider = connector.build(_host8.api, make_link=lambda identity, operator: link)
     runner = Runner()
 
     async def go():
@@ -651,7 +651,7 @@ def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
         await asyncio.sleep(0.1)
         assert runner.calls == []
         try:
-            await asyncio.to_thread(provider.on_chat_session, A)
+            await asyncio.to_thread(provider.on_identified_session, ME, A)
             for _ in range(100):
                 if runner.calls:
                     break
