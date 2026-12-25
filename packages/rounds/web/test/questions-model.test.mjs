@@ -130,6 +130,9 @@ test("unread on the desk: the last good report with unread, or unread alone, gon
   // With no good board before.
   assert.deepEqual(questionsReport(failed, { desk: true, good: lastGood(null, failed) }), { parts: [], unread: true });
   assert.deepEqual(questionsReport(null, { desk: true, failed: true }), { parts: [], unread: true });
+  // While the first board is read, the desk says the row is unread, never that nothing waits.
+  assert.deepEqual(questionsReport(null, { desk: true, reading: true }), { parts: [], unread: true });
+  assert.equal(questionsReport(null, { desk: true }), null);
   // The next good read takes it away.
   const next = board([question("kestrel/ledger", "Q1"), question("kestrel/ledger", "Q2")]);
   assert.equal(questionsReport(next, { desk: true, good: lastGood(good, next) }).unread, undefined);

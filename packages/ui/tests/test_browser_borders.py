@@ -390,12 +390,13 @@ def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
         tag = f"{colour_set}@{width}"
 
         # Shell document surfaces (shell.css).
-        _assert_edges(ui_page.locator(".moxi-top"), {}, label=f"moxi-top {tag}")
+        # One edge between each two neighbours: each shows its bottom edge alone.
+        _assert_edges(ui_page.locator(".moxi-top"), {"bottom": ("1px", "solid", "border")}, label=f"moxi-top {tag}")
         _assert_edges(ui_page.locator("#moxi-pages"), {"bottom": ("1px", "solid", "border-strong")},
                       label=f"moxi-pages {tag}")
         for band_id in ("moxi-notice", "moxi-status", "moxi-band"):
             _assert_edges(ui_page.locator(f"#{band_id}"),
-                          {"top": ("1px", "solid", "border"), "bottom": ("1px", "solid", "border")},
+                          {"bottom": ("1px", "solid", "border")},
                           label=f"{band_id} {tag}")
         for ground in (".moxi-panel", "body", "#moxi-shell"):
             _assert_edges(ui_page.locator(ground), {}, label=f"{ground} {tag}")
@@ -630,13 +631,21 @@ def test_modules_page_and_servers_borders(ui_only_shell, ui_contexts, theme, mod
     for width in WIDTHS:
         _set_view(page, theme, mode, width)
         tag = f"{colour_set}@{width}"
-        _assert_edges(view.locator(".grps"), {"top": ("1px", "solid", "border")},
-                      label=f"modules groups {tag}")
-        _assert_edges(view.locator(".grp[data-group='installed']"),
-                      {"bottom": ("1px", "solid", "border")},
-                      label=f"modules installed {tag}")
-        _assert_edges(ui_row.locator(".det"), {"top": ("1px", "solid", "border")},
-                      label=f"modules opened row {tag}")
+        # Health's line and Installed's table each in one box; the table's labels and each
+        # row but the last end on a line; an opened row draws no edge of its own.
+        _assert_edges(view.locator("[data-group=health] .moxi-box"), _all_sides("border-strong"),
+                      label=f"modules health box {tag}")
+        installed = view.locator("[data-group=installed] .moxi-box")
+        _assert_edges(installed, _all_sides("border-strong"), label=f"modules installed box {tag}")
+        _assert_edges(installed.locator(".moxi-labels"), {"bottom": ("1px", "solid", "border-strong")},
+                      label=f"modules labels {tag}")
+        rows = installed.locator("moxi-ui-row.item")
+        count = rows.count()
+        assert count >= 1, f"modules rows {tag}"
+        for idx in range(count - 1):
+            _assert_edges(rows.nth(idx), {"bottom": ("1px", "solid", "border")}, label=f"modules row[{idx}] {tag}")
+        _assert_edges(rows.nth(count - 1), {}, label=f"modules last row {tag}")
+        _assert_edges(ui_row.locator(".det"), {}, label=f"modules opened row {tag}")
 
         # Servers block: top/right/bottom 1 px border-strong, left 3 px state colour or border-strong.
         for mod, left_token in (("alpha", "ok"), ("beta", "warn"), ("gamma", "error"), ("delta", "border-strong")):
@@ -782,18 +791,20 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
         tag = f"{colour_set}@{width}"
 
         # Layout & column dividers.
-        _assert_edges(settings.locator(".cols"), {"top": ("1px", "solid", "border")},
-                      label=f"settings .cols {tag}")
+        # The header and the toolbar stand on space alone: the columns draw no edge.
+        _assert_edges(settings.locator(".cols"), {}, label=f"settings .cols {tag}")
         if width == 1280:
             _assert_edges(settings.locator(".mods"), {}, label=f"settings .mods {tag}")
         else:
             _assert_edges(settings.locator(".mods"), {"bottom": ("1px", "solid", "border")},
                           label=f"settings .mods {tag}")
-        _assert_edges(settings.locator(".mods .total"), {"top": ("1px", "solid", "border")},
-                      label=f"settings .mods .total {tag}")
+        # All changed's rule is its ::before, so its hover box keeps its own height.
+        _assert_edges(settings.locator(".mods .total"), {}, label=f"settings .mods .total {tag}")
 
-        # Setting row dividers (first three adjacent .set rows).
-        set_rows = settings.locator(".pane > .set")
+        # The rows in one box; a hairline between each two.
+        _assert_edges(settings.locator("[data-part=rows]").first, _all_sides("border-strong"),
+                      label=f"settings rows box {tag}")
+        set_rows = settings.locator("[data-part=rows] > .set")
         _assert_edges(set_rows.nth(0), {}, label=f"settings .set[0] {tag}")
         _assert_edges(set_rows.nth(1), {"top": ("1px", "solid", "border")}, label=f"settings .set[1] {tag}")
         _assert_edges(set_rows.nth(2), {"top": ("1px", "solid", "border")}, label=f"settings .set[2] {tag}")
@@ -826,9 +837,10 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
             f"got {gap_pixels[0]}, want {want_border}")
 
         # Controls: text input, pick select, switch, token, wide, section dividers, save, find.
-        _assert_edges(settings.locator("input[data-control='plain.one']"), _all_sides("border"),
+        # Fields and picks take the kit's field edge, as <moxi-ui-form>'s do.
+        _assert_edges(settings.locator("input[data-control='plain.one']"), _all_sides("border-strong"),
                       label=f"settings .fld {tag}")
-        _assert_edges(settings.locator(".pick select.fld"), _all_sides("border"),
+        _assert_edges(settings.locator(".pick select.fld"), _all_sides("border-strong"),
                       label=f"settings .pick select.fld {tag}")
         _assert_edges(settings.locator("button.sw[data-control='plain.three']"), _all_sides("text-dim"),
                       label=f"settings .sw {tag}")
@@ -836,19 +848,20 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
                       label=f"settings .tok {tag}")
         _assert_edges(settings.locator(".set[data-key='long.text'] .wide"), _all_sides("border"),
                       label=f"settings .wide {tag}")
-        _assert_edges(settings.locator(".subh[data-group='phone']"), {"top": ("1px", "solid", "border")},
-                      label=f"settings .subh {tag}")
-        _assert_edges(settings.locator(".more"), {"top": ("1px", "solid", "border")},
+        # A section's heading (Phone, a module's table) stands over its box with no edge;
+        # More is the box's foot, over a stronger line.
+        _assert_edges(settings.locator(".subh[data-group='phone']"), {}, label=f"settings .subh {tag}")
+        _assert_edges(settings.locator(".more"), {"top": ("1px", "solid", "border-strong")},
                       label=f"settings .more {tag}")
-        _assert_edges(settings.locator(".tblh"), {"top": ("1px", "solid", "border")},
-                      label=f"settings .tblh {tag}")
-        _assert_edges(settings.locator(".save"), {"top": ("1px", "solid", "border")},
+        _assert_edges(settings.locator(".tblh"), {}, label=f"settings .tblh {tag}")
+        # With nothing held the Save line is drawn quietly: its box's edge is clear.
+        _assert_edges(settings.locator(".save"), _all_sides("rgba(0, 0, 0, 0)"),
                       label=f"settings .save {tag}")
-        _assert_edges(settings.locator(".save .btn"), _all_sides("border"),
-                      label=f"settings .btn {tag}")
-        _assert_edges(settings.locator(".find"), _all_sides("border"), label=f"settings .find {tag}")
+        _assert_edges(settings.locator(".save .moxi-button"), _all_sides("border-strong"),
+                      label=f"settings Save {tag}")
+        _assert_edges(settings.locator(".find"), _all_sides("border-strong"), label=f"settings .find {tag}")
 
-        # Focus search box: `.find:focus-within` takes border-strong.
+        # Focus search box: the outline shows it, the border stays.
         settings.locator(".find input").focus()
         _assert_edges(settings.locator(".find"), _all_sides("border-strong"),
                       label=f"settings .find focused {tag}")
@@ -863,8 +876,8 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
         _assert_edges(phones.locator(".pair"), {}, label=f"phones .pair {tag}")
         _assert_edges(phones.locator(".log"), {}, label=f"phones .log {tag}")
 
-    # Open textarea.fld, make an unsaved edit (`.set.un .fld`, `.btn.acc`), confirm a hurting
-    # change (`.btn.wn`), and search to cover `.cols.res .ln` and `.aside`.
+    # Open textarea.fld, make an unsaved edit (`.set.un .fld`, Save as the primary button),
+    # confirm a hurting change (`.moxi-button.wn`), and search to cover found sections and `.aside`.
     settings.locator(".set[data-key='long.text'] [data-act=edit]").click()
     expect(settings.locator(".set[data-key='long.text'] textarea.fld")).to_be_visible()
     settings.locator("input[data-control='plain.one']").fill("updated")
@@ -872,48 +885,55 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
         tag = f"{colour_set}@{width}"
-        _assert_edges(settings.locator(".set[data-key='long.text'] textarea.fld"), _all_sides("border"),
+        _assert_edges(settings.locator(".set[data-key='long.text'] textarea.fld"), _all_sides("border-strong"),
                       label=f"settings textarea.fld {tag}")
-        _assert_edges(settings.locator(".set.un input[data-control='plain.one']"), _all_sides("border-strong"),
+        # A held change's field is edged a step darker than a field at rest.
+        _assert_edges(settings.locator(".set.un input[data-control='plain.one']"), _all_sides("text-dim"),
                       label=f"settings .set.un .fld {tag}")
-        _assert_edges(settings.locator(".save .btn.acc"), _all_sides("accent"),
-                      label=f"settings .btn.acc {tag}")
+        _assert_edges(settings.locator(".save"), _all_sides("border-strong"),
+                      label=f"settings .save held {tag}")
+        _assert_edges(settings.locator(".save .moxi-primary"), _all_sides("accent"),
+                      label=f"settings Save primary {tag}")
 
-    # Press Save to open the hurting-change confirmation with `.btn.wn`.
-    settings.locator(".save .btn.acc").click()
-    expect(settings.locator(".save .btn.wn")).to_be_visible()
+    # Press Save to open the hurting-change confirmation with `.moxi-button.wn`.
+    settings.locator(".save .moxi-primary").click()
+    expect(settings.locator(".save .moxi-button.wn")).to_be_visible()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
         tag = f"{colour_set}@{width}"
-        _assert_edges(settings.locator(".save .btn.wn"), _all_sides("danger"),
-                      label=f"settings .btn.wn {tag}")
-    # Discard pending edits so search and navigation proceed cleanly.
-    settings.locator(".save button.link").click()
-    settings.locator(".save button.link").click()
+        _assert_edges(settings.locator(".save .moxi-button.wn"), _all_sides("danger"),
+                      label=f"settings .moxi-button.wn {tag}")
+    # Go back, then discard pending edits so search and navigation proceed cleanly.
+    settings.locator(".save .moxi-quiet").click()
+    settings.locator(".save .moxi-quiet").click()
 
-    # Search for "Plain" (matches both moxi and ui -> `.cols.res .ln`, plus `core.else` -> `.aside`).
+    # Search for "Plain" (matches both moxi and ui -> a section each, plus `core.else` -> `.aside`).
     find_input = settings.locator(".find input")
     find_input.fill("Plain")
-    expect(settings.locator(".cols.res .ln").first).to_be_visible()
+    expect(settings.locator("[data-part=found] .moxi-section")).to_have_count(2)
     expect(settings.locator(".aside").first).to_be_visible()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
         tag = f"{colour_set}@{width}"
-        _assert_edges(settings.locator(".cols.res .mods.ln").first, {"top": ("1px", "solid", "border")},
-                      label=f"settings .cols.res .ln {tag}")
+        _assert_edges(settings.locator("[data-part=found] .moxi-section").nth(1), {},
+                      label=f"settings found section {tag}")
+        _assert_edges(settings.locator("[data-part=found] .rows").first, _all_sides("border-strong"),
+                      label=f"settings found rows box {tag}")
         _assert_edges(settings.locator(".aside").first, {"top": ("1px", "solid", "border")},
                       label=f"settings .aside {tag}")
 
-    # Failed read state (`.failed button`) and non-after `.foot` on an empty module.
+    # Failed read state (a failure notice with Try again) and the foot of an empty module.
     ui_page.unroute("**/m/ui/api/settings*")
     ui_page.route("**/m/ui/api/settings*", lambda route: route.fulfill(
         status=500, content_type="application/json", body=json.dumps({"error": "boom"})))
     ui_page.goto("/m/ui/settings")
-    failed = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings .failed button")
-    expect(failed).to_be_visible()
+    failed = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings [data-part=failed]")
+    expect(failed.get_by_role("button", name="Try again")).to_be_visible()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
-        _assert_edges(failed, _all_sides("border-strong"), label=f"settings .failed button {colour_set}@{width}")
+        _assert_edges(failed, _all_sides("border-strong"), label=f"settings failed notice {colour_set}@{width}")
+        _assert_edges(failed.locator(".moxi-button"), _all_sides("border-strong"),
+                      label=f"settings Try again {colour_set}@{width}")
 
     ui_page.unroute("**/m/ui/api/settings*")
     ui_page.route("**/m/ui/api/settings*", lambda route: route.fulfill(
@@ -928,7 +948,7 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
     expect(foot).to_be_visible()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
-        _assert_edges(foot, {"top": ("1px", "solid", "border")}, label=f"settings .foot {colour_set}@{width}")
+        _assert_edges(foot, {}, label=f"settings .foot {colour_set}@{width}")
 
 
 # --- 5. Gateway sign-in / pairing page ---------------------------------------------------

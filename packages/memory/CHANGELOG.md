@@ -15,6 +15,9 @@
   parent at the next walk and leave the session table, or leave the index while
   `index.include_subagents` is off. A helper filed under its parent stays there while its
   tie can't be read.
+
+## 0.1.2 (2026-12-24)
+
 - A pulled cloud copy's row in the session table takes its identity from the entry of
   sessions' list of cloud sessions with its store id (sessions' interface 18, read once in
   a child's run that reads `claude`): the identifier the chat whose `startup` gave the id
@@ -28,7 +31,7 @@
   Its label follows its folder: while the folder exists, a read that finds another label
   replaces it on the session's row and, for lines read from the cloud store under the same
   session, on its rows and tails. A local session keeps its first label, and a line a hand
-  teleport owns keeps its session and label. A copy with no folder has no label, as before.
+  teleport owns keeps its session and label. A copy with no folder has no label.
 - `moxi memory export` and the doctor's `export` row no longer read a git that gave no
   answer, or that refused to read the folder, as a folder outside git: the refusal or the
   row says all that git said, its own way out included, or that it gave no answer. A `GIT_DIR` or another of git's own
@@ -36,10 +39,10 @@
 - `moxi memory export`, with the push on, commits and pushes nothing when git can't say
   whether the export folder shares the project's repo, where its `origin` pushes to, or
   which addresses the project's remotes have. The files are written, the line says why,
-  the exit code is 1, and the next export tries again. Before, it went on as if they
-  shared nothing. With `--no-push`, or without repo, it goes on and says what git couldn't
-  say. The doctor's export row says the same, and now also names a project folder that
-  isn't there and an export folder that is the project's own checkout.
+  the exit code is 1, and the next export tries again. With `--no-push`, or without repo,
+  it goes on and says what git couldn't say. The doctor's export row says the same, and
+  now also names a project folder that isn't there and an export folder that is the
+  project's own checkout.
 - `moxi memory export`, with the push on, reads each push address of the export
   folder's `origin` before it writes. It refuses an address of the project's own repo.
   An https form and an ssh form of one address match, and so do a trailing slash, a
@@ -59,16 +62,11 @@
   what holds is the tool list and the redaction on the way out. Chat recall stays off by
   default.
 - A snapshot's copies of memory's, sessions' and notes' config carry no comments: each is
-  written from the live file's values, so a comment beside a hand-test key no longer
-  reaches a seat. Every other key keeps its value.
-- In a seat, the snapshot-read guard judges Antigravity's `write_file` and `edit_file` by
-  the file they write alone: a write in the run's clone whose text starts with a live
-  path passes, and one that names no file is refused, since it can't be judged. Before,
-  the first was refused and the second let run.
+  written from the live file's values. Every key keeps its value, but for the ones memory's
+  copy leaves out.
 - A snapshot's copy of memory's config leaves out `snapshot.exclude_notes`,
-  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`, so an agent
-  in a seat no longer reads your hand-test folders, prompt files, notes folders or repos
-  with `moxi config memory show`. Only a cut reads them, from the live config.
+  `snapshot.marker_files`, `snapshot.notes_dirs` and `snapshot.repo_dirs`. Only a cut
+  reads them, from the live config.
 - memory's connector provider gives `startup` a `Recent sessions` section, keyed by the
   call's identifier, on a connector that offers interface 6: at most 4 lines from the
   session table, 2 of the identifier's own recent sessions and 2 of its project's, the
@@ -80,29 +78,26 @@
   length. The state store is opened read-only with the start lists' caps; the section is
   `off` with no store, a store another version wrote, a store that doesn't answer in time,
   redaction off, or nothing to show. An older connector serves the tools without it.
-- A snapshot's cut list is the file `sessions.jsonl` and a sandboxed run's canary the file
-  `run.id`, since Claude Code shows a sandboxed seat's agent the paths its sandbox denies
-  or opens back and the old names, `cut-list.jsonl` and `canary`, said that a test was
-  running. Snapshots are cut in format 2. One of format 1 is read as before, its list
-  under the old name, by `list`, `show`, `check` and a seat without the sandbox; a
-  sandboxed seat refuses it, before it makes the run folder, with the fix
-  `moxi memory snapshot add NAME --like NAME --replace`. A memory command that finds
-  itself outside a seat's sandbox no longer names the canary in its refusal.
+- A snapshot's cut list is the file `sessions.jsonl`, where it was `cut-list.jsonl`, and
+  snapshots are cut in format 2. One of format 1 is read as before, its list under the old
+  name, by `list`, `show`, `check` and a seat without the sandbox; a sandboxed seat refuses
+  it, before it makes the run folder, with the fix
+  `moxi memory snapshot add NAME --like NAME --replace`.
 - The snapshot-read guard covers Grok and Antigravity: every call of either is read in a
   seat, a tool it doesn't name by its input. Their file tools aren't read for a loopback
-  address, and Antigravity's `write_file` and `edit_file` are refused under the snapshot
-  outside the run's `work/`. Grok's write tools aren't known by name, so a Grok write in
+  address, and Antigravity's `write_file` and `edit_file` are judged by the file they
+  write alone: one under the snapshot outside the run's `work/` is refused, and so is one
+  that names no file. Grok's write tools aren't known by name, so a Grok write in
   the snapshot isn't refused as a write; one that names a live place still is. An
   Antigravity `read_file` with no `Path` is refused in a seat.
 - memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
   store as one more Claude Code folder, in every tier and redacted as the rest. The
-  session table records `is_cloud` for such a session (state schema 7), which gets no
-  project label, so no start list or export takes it. A hit from one carries `is_cloud`
-  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
-  in the text. A pull that stores lines starts a catch-up walk through
-  `moxi_memory.start:stored`, as an upload does. A line a cloud session
-  teleported by hand shares with its pulled copy stays one row, under the session read
-  first. A removed copy's rows stay until `moxi memory reindex`.
+  session table records `is_cloud` for such a session (state schema 7). A hit from one
+  carries `is_cloud` true in `moxi memory search --json` and `search_memory`, and `cloud`
+  beside the harness in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session teleported by hand
+  shares with its pulled copy stays one row, under the session read first. A removed
+  copy's rows stay until `moxi memory reindex`.
 - A seat on a snapshot can run its shell commands in an optional OS sandbox, off by
   default, on Linux and macOS only, which the launcher puts in place. Memory's part:
   `make_snapshot_run(..., sandboxed=True)` gives the run a canary, the Claude Code settings
@@ -119,31 +114,19 @@
   canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
   lists the shell calls, the harness versions, protected places made after launch and
   settings files changed since it.
-- The launch probe of a sandboxed seat, `moxi memory snapshot probe`, no longer reads the
-  run's `protected.json`, which Claude Code's sandbox hides, so a sandboxed launch is no
-  longer refused for it. It tells the seat's clone from the run folder
-  `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in, reads no file for it,
-  and records it in the `launch` line as `work`. Where it can't tell the clone (a working
-  folder in no run's `work/` or inside another run's clone, or a variable that names no
-  run folder) it tries nothing else, prints a sentence that starts "the seat's clone
-  can't be told" and names the value at fault, writes it as the line's `refused` where
-  the run can be written, and exits 1; the public `probe_sandbox` raises `ValueError`
-  for a run folder that is no run folder. A settings file that is empty or no regular
-  file counts as absent, as Claude Code's sandbox on Linux binds an empty file over a
-  missing one. `snapshot check` lists each `launch` line whose clone isn't the run's own
-  and each that told none, and compares the settings files only when the first line's
-  clone is the run's. A new test runs the probe in a real sandbox (bubblewrap on Linux,
-  Seatbelt on macOS) and skips with what is missing where neither works, except under
-  `MOXI_TEST_BUBBLEWRAP=1`, which the repository's Linux check jobs set.
+- The launch probe of a sandboxed seat, `moxi memory snapshot probe`, tells the seat's
+  clone from the run folder `MOXI_MEMORY_SNAPSHOT` names and the folder it was started in,
+  and records it in the `launch` line as `work`. Where it can't tell the clone it tries
+  nothing else, prints a sentence that starts "the seat's clone can't be told" and names
+  the value at fault, writes it as the line's `refused` where the run can be written, and
+  exits 1; the public `probe_sandbox` raises `ValueError` for a run folder that is no run
+  folder. `snapshot check` lists each `launch` line whose clone isn't the run's own and
+  each that told none, and compares the settings files only when the first line's clone is
+  the run's.
 - memory's guards file names, beside `GUARDS`, the setting the snapshot-read guard's
   verdict depends on (`SETTING_KEYS`): `guard.snapshot_read`. turns reads it to carry the
   guard to a Claude Code cloud session; a turns that knows no `SETTING_KEYS` loads the
   file as before.
-- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
-  refuse there.
-- On Windows an archive folder that lists nothing is no longer taken as answering when
-  memory read sources from it: the count of sources read from under a folder now goes by
-  Windows' separator, where before it found none.
 - `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
   system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
   On Windows that is so for `remove --force` while a run holds its lock, and the refusal
@@ -195,9 +178,8 @@
   parameters it recorded, not today's config lists, and warns of each prompt or marker
   file whose SHA-256 differs from the one recorded; a cut records those files as absolute
   paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
-- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
-  and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
-  import still run on Linux and macOS only.
+- memory runs on Windows: search, status, the doctor, weigh, ingest, recall, `moxi memory
+  snapshot`, and `moxi memory export` and `import`. It ran on Linux and macOS only.
 - memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
   when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
   the upload store as it reads every root, its rows marked `uploaded`.
@@ -239,6 +221,8 @@
   sessions where their store is there.
 - Where Grok or Muse has no store on the machine and nothing in the index, setup, the
   doctor and the text of `moxi memory status` don't mention it.
+- A Grok, Muse or Antigravity session that a subagent ran is indexed only with
+  `index.include_subagents` on, as other harnesses' subagents are.
 - The doctor's `start` row asks only about harnesses turns has a start for.
 - memory indexes Antigravity sessions too, as it does Grok's and Muse's, through a sessions
   that offers interface 15: `antigravity` is a name `harnesses`, `--harness` and
@@ -248,8 +232,6 @@
 - An Antigravity tool output is searchable (with `--results`) only when the response
   just before it made a call for it, and not when that response made a call that names a
   secret path, since the file ties an output to its call by place alone.
-- Recall's session and start locks no longer give up a few ms before their timeout on
-  Windows under Python 3.13 and later.
 
 ## 0.1.1 (2026-12-18)
 

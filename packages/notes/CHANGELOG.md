@@ -2,19 +2,23 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
+- The push gate asks the push address which branches and tags it has, and judges every
+  commit it lacks, 200 at a time, saying how far it is on a long push. The question may ask
+  you to sign in a second time. An address that doesn't answer within 90 s refuses the push,
+  unless every ref pushed moves on from a tip this repo holds.
 - Inside notes, `connector.pathrules.redaction_changes` and
   `connector.chathandoffs.heading_items`, which nothing used, are gone. What notes does
   is unchanged; `chathandoffs.heading_lists` still gives a handoff's lists.
-- The push takes its commits from repo's `outgoing`, and says how far it is on a long one.
 - notes' guards file names, in `SETTING_KEYS` beside `GUARDS`, the settings the
   home-paths guard's verdict depends on: `guard.home_paths` and `prefix`.
 - The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes
   your notes on its own` (or `commits your notes on its own` with no push remote; none
   while neither a session's end nor the timer starts a snapshot), and the timer
   `notes/snapshot` while `snapshot.timer` is on. notes answers for the spec in repo's
-  `moxi.repo.specs` group, so the page reads both from notes' live config and switching
-  the triggers off removes stale words before another snapshot pass. It needs repo
-  interface 4, which no released moxi-repo carries yet.
+  `moxi.repo.specs` group (repo's interface 4), so the page reads both from notes' live
+  config, and switching the triggers off clears the words at the next read.
 - Landing. Branches a cloud session pushed to an export's repo (`notes-cloud/<id>`) land
   into the row's notes folder on the snapshot cycle, a row at most once every five
   minutes, with the new `export.auto_land` setting (true). A file changed here since the

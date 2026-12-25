@@ -822,4 +822,4 @@ adds the git hooks page; see [The git hooks page](#the-git-hooks-page).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-repo-v0.1.3/packages/repo/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-repo-v0.1.4/packages/repo/LICENSE).

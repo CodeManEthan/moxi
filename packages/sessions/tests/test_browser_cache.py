@@ -259,7 +259,7 @@ def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts, ui_tim
     bare["cache"] = None
     warm_two = record(sid(2), cold_in=600)
     _, view, _ = open_with(full_shell, ui_contexts, [record(sid(1), cold_in=-300), warm_two], [held, bare], ui_times)
-    expect(labels(view)).to_have_text(["2 running", "Active recently"])
+    expect(labels(view)).to_have_text(["Running", "Active recently"])
     # Launcher says warm for 20 minutes; cache's cold record is not drawn. A launch's own
     # fact gives the time alone, its Cache line the day too when it is not today.
     until = datetime.fromisoformat(held["cache"]["until"]).timestamp()
