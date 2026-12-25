@@ -813,6 +813,14 @@ def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed
     press(page.locator("#moxi-side-right .moxi-feed-new"))
     expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(1)
     assert scroller.evaluate("(node) => node.scrollTop") == 0
+    # Scrolled back to the top by hand, what waited comes in without a click.
+    scroller.evaluate("(node) => { node.scrollTop = 200; }")
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
+      {key: "later", at: new Date().toISOString(), kind: "launch", title: "later", words: "launched"}]}}))""")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_have_text("1 new")
+    scroller.evaluate("(node) => { node.scrollTop = 0; }")
+    expect(page.locator('#moxi-side-right li[data-item="fixture:later"]')).to_have_count(1)
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_be_hidden()
 
 
 def test_the_waiting_tile_shows_homes_number_at_every_report(feed_shell, ui_contexts):

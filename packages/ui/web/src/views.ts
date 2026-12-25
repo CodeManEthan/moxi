@@ -2,6 +2,8 @@
 // out with no DOM so the tests can read them. Every line here is put into the page as
 // text, never as HTML.
 
+import { iconName } from "./icon.ts";
+
 /** How a line or a row reads at a glance, as the doctor's states do. */
 export type Tone = "ok" | "off" | "warn" | "fail";
 
@@ -197,7 +199,7 @@ export function panelBlocks(modules: ReadonlyArray<{ name: string; state: string
     for (const comp of mod.components) {
       if (comp.place !== "block" || (comp.panel !== "left" && comp.panel !== "right")) continue;
       out.push({ module: mod.name, name: comp.name, side: comp.panel, title: comp.title,
-                 icon: typeof comp.icon === "string" ? comp.icon : "",
+                 icon: iconName(comp.icon),
                  order: typeof comp.order === "number" ? comp.order : SEAT_ORDER });
     }
   }

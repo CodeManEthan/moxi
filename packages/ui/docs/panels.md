@@ -86,7 +86,8 @@ options panel gives them back.
 
 A module fills a side with a block component that declares `panel`, `left` or `right`,
 beside `place: "block"`. It may give an `order`, 0 to 999, lower first (500 when it gives
-none), and an `icon`, one of `<moxi-ui-icon>`'s names, for its heading and its strip item.
+none), and an `icon`, one of `<moxi-ui-icon>`'s names, for its heading and its strip item;
+any other name reads as none.
 A block with `panel` takes no `home_as` and no required attribute; one that breaks this
 is refused, with the reason on the Modules page. The shell places each panel block once,
 while its module is installed.

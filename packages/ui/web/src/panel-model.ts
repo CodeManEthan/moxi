@@ -3,6 +3,8 @@
 // fills is not there, and the page area is the window less what the sides that are there
 // take. Lying over the page takes nothing.
 
+import { iconName } from "./icon.ts";
+
 /** One side. */
 export type Side = "left" | "right";
 
@@ -290,7 +292,7 @@ export function readSections(detail: unknown): { sections: Section[] } | null {
       ? Math.floor(row.count) : 0;
     sections.push({
       side: row.side, id: row.id, title: row.title,
-      icon: typeof row.icon === "string" ? row.icon : "",
+      icon: iconName(row.icon),
       order, count,
     });
   }

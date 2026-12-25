@@ -180,6 +180,11 @@ test("a section list keeps the good items, in order", () => {
   assert.deepEqual(readSections({ sections: [] }).sections, []);
 });
 
+test("a section's icon is a name of the icon set, and any other name reads as none", () => {
+  const icons = ["time", "chevron", "clock", "Time", 3, null].map((icon, at) => ({ side: "left", id: `s${at}`, title: "S", icon }));
+  assert.deepEqual(readSections({ sections: icons }).sections.map((item) => item.icon), ["time", "", "", "", "", ""]);
+});
+
 test("the strip's arrows move between its items and wrap", () => {
   assert.equal(stripIndex(0, 3, "ArrowDown"), 1);
   assert.equal(stripIndex(2, 3, "ArrowDown"), 0);

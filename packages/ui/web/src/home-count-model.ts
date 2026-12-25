@@ -109,7 +109,7 @@ export class NeedsList {
       const { heard, ...rest } = sender;
       const kept = this.#reports.get(sender.key);
       const report = heard || kept === undefined ? sender.report : kept;
-      if (heard || kept !== undefined) this.#heard = true;
+      if (heard) this.#heard = true;
       reports.set(sender.key, report);
       return { ...rest, report };
     });

@@ -137,6 +137,9 @@ test("the list is blank until a sender has reported, and a failed one counts as 
   const list = new NeedsList();
   list.take([{ ...sender("rounds", null), heard: false }]);
   assert.equal(list.heard, false);
+  // Home draws again before any row has reported: still nothing heard.
+  list.take([{ ...sender("rounds", null), heard: false }]);
+  assert.equal(list.heard, false);
   list.take([{ ...sender("rounds", null), failed: true, heard: true }]);
   assert.equal(list.heard, true);
   assert.deepEqual(list.count().unread, ["rounds"]);

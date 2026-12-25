@@ -563,6 +563,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     strip.addEventListener("keydown", (event) => onStripKey(strip, event));
     const open = el("div");
     open.className = "moxi-open";
+    if (side === "right") open.addEventListener("scroll", () => feed.scrolled(), { passive: true });
     const sep = el("div");
     sep.className = "moxi-sep";
     sep.setAttribute("role", "separator");
