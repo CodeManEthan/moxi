@@ -1,5 +1,6 @@
-"""Two listeners on a session's hand-off: the handoff lines at a seat's start, and the hold
-of a build job's run at its Stop until its hand-off file names a state.
+"""Three listeners on a session's hand-off: the handoff lines at a seat's start, the hold
+of a build job's run at its Stop until its hand-off file names a state, and the look, at a
+turn's end, for a handoff the session wrote.
 
 **The handoff lines** (`answer`): at a seat's start, the handoff waiting for it, then the
 ones waiting for other seats in the same folder.
@@ -55,19 +56,70 @@ launcher's stamp loads nothing, and the launch log is closed before the record i
 usage without its stop's hand-in (interface 11) holds nothing. Nothing is recorded when a
 Stop is held. A later turn's Stop is a new Stop and is held again while the file still
 names no state.
+
+**The session's own handoff** (`describe`): a `ready`, `turn` and `gone` row. At the end of
+each main-loop turn, and as the endpoint ends, it looks for a handoff this session wrote
+(`_new_handoff`). It answers nothing, and a fault costs one log line per endpoint.
+
+- **Whose seat.** For a launch, its row's own key (`handoffs.own_key_of_row`) and folder;
+  for a session the launcher did not start, its comms name and its folder's. It stops for a
+  headless launch, a fork, a launch whose key is only its project's, which many sessions
+  share, and a session started from inside the launched one: this endpoint has to hold the
+  launch already. It never claims one.
+- **Which file.** The seat's newest handoff, passing over one whose name is another seat's
+  too (`handoffs.names_another_seat`): with a launch of `lead-2` in the launch log,
+  `<date>-lead-2.md` is that seat's first handoff and not `lead`'s second.
+- **Whether this session wrote it.** The file was last written after the session began, and
+  no pick names it. A launched session began when its launch first knew its id
+  (`store.seen_at`), or at the last `ready` of source `resume` or `clear` this endpoint
+  heard for the id, whichever is later; so a session somebody returns to leaves the handoff
+  of the one that ran in between alone. A session started by hand began at the last
+  `startup`, `resume` or `clear` heard for its id. Where neither is known it stops: no
+  transcript is read for it.
+
+The file's time and the session's are both this computer's clock: when it is set back between a
+handoff and the seat's next start, that next session can count as the writer until the
+handoff is taken. Two sessions of one seat that run at the same time both count as the
+writer of a handoff either writes.
+
+**What it costs.** turns waits for no `turn` row, and for a `gone` row no longer than its
+`listen.wait_ms`. A turn's end with no new handoff ends at the files' times: it reads the
+launch log, writes nothing to it, opens no handoff and imports no other module than
+comms and notes, for the key and the folder. A handoff looked at once is not looked at
+again until it is written again. One look runs at a time (`_looking`); a later turn's
+waits for it on its own thread.
 """
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
+import time
 
 from . import handoffs, listeners
+
+log = logging.getLogger("moxi.launcher.handoffs")
 
 #: The start sources the lines are shown at.
 SOURCES = ("startup", "resume", "clear")
 #: What a held Stop says; `{path}` is the run's own hand-off file.
 HOLD_TEXT = ("Write your hand-off to {path} before you stop: its first line is "
              "`state: left` (or `state: done`), then done, left and where.")
+
+#: One session, as an event names it: its harness and its session id.
+Session = tuple[str, str]
+
+#: When this endpoint heard each session start (`ready` of source `startup`), and when it
+#: last heard it resumed or cleared, in seconds since the epoch.
+_started: dict[Session, float] = {}
+_returned: dict[Session, float] = {}
+#: Each session's files newer than itself as the last look found them, each with its time.
+_looked_at: dict[Session, tuple[tuple[str, int], ...]] = {}
+#: Held through one look at a turn's end.
+_looking = threading.Lock()
+#: Whether this endpoint has logged a look that failed.
+_failure_logged = False
 
 
 def answer(event) -> str | None:
@@ -144,6 +196,98 @@ def start_skipped(env) -> bool:
         return True
     held = row.endpoint
     return bool(held) and held != listeners.endpoint_id() and not store.endpoint_gone(held)
+
+
+def describe(event) -> None:
+    """Remember when a session starts, resumes or is cleared, and look for the handoff it
+    wrote when a main-loop turn or the endpoint ends. Answers nothing and never raises."""
+    global _failure_logged
+    session_id = getattr(event, "session_id", None)
+    if not session_id:
+        return
+    session = (event.harness, session_id)
+    if event.event == "ready":
+        _hear_ready(session, getattr(event, "source", None))
+    elif event.event in ("turn", "gone"):
+        try:
+            with _looking:
+                _new_handoff(event, session)
+        except Exception as exc:  # noqa: BLE001 - the agent's turn has no part in it
+            if not _failure_logged:
+                _failure_logged = True
+                log.warning("the look for a handoff of %s session %s failed: %s",
+                            *session, type(exc).__name__)
+
+
+def _hear_ready(session: Session, source: str | None) -> None:
+    if source == "startup":
+        _started[session] = time.time()
+    elif source in SOURCES:
+        _returned[session] = time.time()
+
+
+def _new_handoff(event, session: Session) -> handoffs.Handoff | None:
+    """The handoff `session` wrote (module doc), once for each time it is written; None
+    when there is none, or none since the last look."""
+    env = listeners.event_env(event)
+    request_id = env.get(listeners.REQUEST_ENV)
+    if not request_id and session not in _started and session not in _returned:
+        return None
+    conn = listeners.open_store()
+    try:
+        seat = (_launched_seat(conn, request_id, session) if request_id
+                else _by_hand_seat(event, env, session))
+        if seat is None:
+            return None
+        key, where, began_s = seat
+        named = [(found, handoffs.written_ns(found))
+                 for found in handoffs.handoffs(where, key)]
+        newer = tuple((str(found.path), written_ns) for found, written_ns in named
+                      if written_ns > began_s * 1_000_000_000)
+        if not newer or _looked_at.get(session) == newer:
+            return None
+        newest = next(((found, written_ns) for found, written_ns in named
+                       if not handoffs.names_another_seat(conn, found, key)), None)
+        wrote = (newest is not None and (str(newest[0].path), newest[1]) in newer
+                 and not handoffs.is_picked(conn, newest[0], key))
+        _looked_at[session] = newer
+        return newest[0] if wrote else None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _launched_seat(conn, request_id: str, session: Session):
+    """The key, the handoff folder and the beginning (in seconds since the epoch) of a
+    session this endpoint holds the launch of; None where the look stops."""
+    from . import store
+
+    row = store.get(conn, request_id) if conn is not None else None
+    if (row is None or row.endpoint != listeners.endpoint_id()
+            or row.harness != session[0] or row.target == "headless" or row.fork_of):
+        return None
+    key = handoffs.own_key_of_row(row)
+    seen_at = store.seen_at(conn, request_id, session[1]) if key is not None else None
+    if seen_at is None:
+        return None
+    began_s = max(store.parse_time(seen_at).timestamp(), _returned.get(session, 0.0))
+    try:
+        return key, handoffs.handoff_dir_of_row(row, create=False), began_s
+    except handoffs.NoNotesDir:
+        return None
+
+
+def _by_hand_seat(event, env, session: Session):
+    """`_launched_seat` for a session the launcher did not start, which this endpoint
+    heard start, resume or be cleared."""
+    key = handoffs.key_of_env(env)
+    if key is None:
+        return None
+    try:
+        where = handoffs.handoff_dir(_cwd(event, env), create=False)
+    except handoffs.NoNotesDir:
+        return None
+    return key, where, max(_started.get(session, 0.0), _returned.get(session, 0.0))
 
 
 def _cwd(event, env) -> str:
@@ -227,4 +371,4 @@ def _same_file(stamped: str, own) -> bool:
             == os.path.normcase(os.path.abspath(str(own))))
 
 
-__all__ = ["HOLD_TEXT", "SOURCES", "answer", "hold"]
+__all__ = ["HOLD_TEXT", "SOURCES", "answer", "describe", "hold"]

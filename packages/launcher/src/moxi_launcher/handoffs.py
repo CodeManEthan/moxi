@@ -27,7 +27,9 @@ The rule is ambiguous for a key that itself ends in `-<n>`: `2026-10-29-lead-2.m
 seat `lead`'s second handoff of that day and seat `lead-2`'s first. A seat reads names
 for its own key (`parse`), so seats `lead` and `lead-2` each take that file as their own
 waiting handoff, and `lead`'s other-seat lines leave it out even on a date with no
-`2026-10-29-lead.md`. Only a read without a key uses the same-date test above.
+`2026-10-29-lead.md`. Only a read without a key uses the same-date test above. Where one
+seat has to own the file (`listen_handoff.describe`), `lead` leaves it to `lead-2` when the
+launch log holds a launch of `lead-2` (`names_another_seat`).
 
 **Other seats' handoffs.** A seat's start also lists the handoffs other keys have waiting
 in its folder (`others`), newest first, at most `OTHERS_SHOWN` lines, then how many more.
@@ -148,11 +150,23 @@ def check_key(key: str | None) -> str | None:
 def key_of_row(row) -> str | None:
     """A launch's key: its identity without the `@scope`, else its seat's name, else its
     project key."""
+    own = _own_name(row)
+    return check_key(row.project_key if own is None else own)
+
+
+def own_key_of_row(row) -> str | None:
+    """A launch's key when it is its own, from its identity or its seat's name; None for a
+    launch with neither, whose key is its project's and so every such launch's there."""
+    own = _own_name(row)
+    return None if own is None else check_key(own)
+
+
+def _own_name(row) -> str | None:
     if row.identity:
-        return check_key(row.identity.split("@", 1)[0])
+        return row.identity.split("@", 1)[0]
     if row.preset_kind == "seat" and row.preset_name:
-        return check_key(row.preset_name)
-    return check_key(row.project_key)
+        return row.preset_name
+    return None
 
 
 def key_of_env(env: Mapping[str, str]) -> str | None:
@@ -235,21 +249,27 @@ def newest_launch(key: str, *, env: Mapping[str, str] | None = None,
     except core_store.StoreError:
         return None
     try:
-        # Every row that can have the key, newest first; `key_of_row` decides, since a
-        # row's identity outranks its seat's name and its project key.
-        cursor = conn.execute(
-            "SELECT " + ", ".join(store.COLUMNS) + " FROM launches WHERE identity = ? OR "
-            "substr(identity, 1, ?) = ? OR preset_name = ? OR project_key = ? "
-            "ORDER BY created_at DESC, rowid DESC",
-            (key, len(key) + 1, key + "@", key, key))
-        names = [column[0] for column in cursor.description]
-        for values in cursor:
-            row = store.LaunchRow(**dict(zip(names, values)))
-            if key_of_row(row) == key:
-                return row
-        return None
+        return _newest_launch(conn, key)
     finally:
         conn.close()
+
+
+def _newest_launch(conn, key: str) -> LaunchRow | None:
+    from . import store
+
+    # Every row that can have the key, newest first; `key_of_row` decides, since a
+    # row's identity outranks its seat's name and its project key.
+    cursor = conn.execute(
+        "SELECT " + ", ".join(store.COLUMNS) + " FROM launches WHERE identity = ? OR "
+        "substr(identity, 1, ?) = ? OR preset_name = ? OR project_key = ? "
+        "ORDER BY created_at DESC, rowid DESC",
+        (key, len(key) + 1, key + "@", key, key))
+    names = [column[0] for column in cursor.description]
+    for values in cursor:
+        row = store.LaunchRow(**dict(zip(names, values)))
+        if key_of_row(row) == key:
+            return row
+    return None
 
 
 def notes_home(cwd: str | Path) -> Path | None:
@@ -366,8 +386,27 @@ def handoffs(where: str | Path, key: str) -> list[Handoff]:
         entries = list(Path(where).iterdir())
     except OSError:
         return []
-    found = [h for p in entries if p.is_file() and (h := parse(p, key)) is not None]
+    found = [h for p in entries if (h := parse(p, key)) is not None and p.is_file()]
     return sorted(found, key=lambda h: h.order, reverse=True)
+
+
+def names_another_seat(conn, found: Handoff, key: str) -> bool:
+    """Whether the file name of `found`, a handoff of `key`, is also the first handoff of
+    a seat `<key>-<count>` that has a launch in the launch log `conn` (None: never made)."""
+    return (conn is not None and found.count > 1
+            and _newest_launch(conn, f"{key}-{found.count}") is not None)
+
+
+def is_picked(conn, found: Handoff, key: str) -> bool:
+    """Whether a pick of `key` in the launch log `conn` (None: never made) names the very
+    file of `found`, in whatever spelling of its folder."""
+    from . import store
+
+    if conn is None:
+        return False
+    return any(os.path.normcase(Path(p).name) == os.path.normcase(found.path.name)
+               and _same_dir(Path(p).parent, found.path.parent)
+               for p in store.picked(conn, key))
 
 
 def unpicked(where: str | Path, key: str, picked: Iterable[str]) -> list[Handoff]:
@@ -403,11 +442,11 @@ def seat_written(key: str, *, cwd: str | Path | None = None,
     except NoNotesDir:
         return None
     for found in handoffs(where, key):
-        written_ns = _mtime(found.path)
-        if written_ns:
+        written_at_ns = written_ns(found)
+        if written_at_ns:
             from . import store
 
-            moment = datetime.fromtimestamp(written_ns / 1_000_000_000, timezone.utc)
+            moment = datetime.fromtimestamp(written_at_ns / 1_000_000_000, timezone.utc)
             return {"path": str(found.path), "written_at": store.stamp(moment)}
     return None
 
@@ -482,6 +521,12 @@ def other_lines(found: list[tuple[str, Handoff]], shown: int | None = None) -> l
     if len(found) > shown:
         lines.append(f"\u2026 and {len(found) - shown} more")
     return lines
+
+
+def written_ns(found: Handoff) -> int:
+    """When the handoff's file was last written, in nanoseconds since the epoch; 0 for a
+    file that is gone."""
+    return _mtime(found.path)
 
 
 def _mtime(path: Path) -> int:
@@ -747,14 +792,17 @@ __all__ = [
     "handoff_dir_of_key",
     "handoff_dir_of_row",
     "handoffs",
+    "is_picked",
     "key_of_env",
     "key_of_row",
     "keyed",
+    "names_another_seat",
     "newest_launch",
     "notes_home",
     "other_lines",
     "others",
     "own_handoffs_dir",
+    "own_key_of_row",
     "parse",
     "pointer",
     "seat_written",
@@ -764,4 +812,5 @@ __all__ = [
     "waiting",
     "write_pointer_handoff",
     "write_stop_stub",
+    "written_ns",
 ]
