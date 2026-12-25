@@ -294,13 +294,6 @@ def _write_files(tree: Tree, texts: dict[str, str], entries) -> None:
         files.replace(temp, full)
 
 
-def ever_held(tree: Tree) -> frozenset[str]:
-    """Every text a commit on the tree's branch holds or ever held, by blob id."""
-    out = _git(tree.path, "rev-list", "--objects", f"refs/heads/{tree.branch}", "--",
-               NOTES_DIR)
-    return frozenset(line.split(b" ")[0].decode("ascii") for line in out.splitlines())
-
-
-__all__ = ["ABOUT_FILE", "BRANCH_PREFIX", "TREES_DIR", "Tree", "TreeError", "ever_held",
-           "find", "load", "make", "mark_of", "on_disk", "remove", "retire", "trees_dir",
+__all__ = ["ABOUT_FILE", "BRANCH_PREFIX", "TREES_DIR", "Tree", "TreeError", "find",
+           "load", "make", "mark_of", "on_disk", "remove", "retire", "trees_dir",
            "write"]

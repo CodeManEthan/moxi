@@ -1,21 +1,20 @@
-"""What a session wrote under a notes clone's `notes/` folder, told apart from what git
-put there.
+"""What a session wrote under a notes clone's `notes/` folder, and what of it goes home.
 
-`read_look` reads a clone once: HEAD and the new lines of its log, the notes that differ
-from HEAD, the stash, and whether git stands open in a merge, a rebase, a cherry-pick or a
-revert. It changes nothing in the clone but git's object store, which gets the notes' texts,
-and it raises `NotCounted` when a git command or a removal may be running, because the files
-are then half git's work.
+`read_look` reads a clone once: HEAD and the new lines of its log, the state of each note's
+file, the stash, and the commands git stands open in. It changes nothing in the clone but
+git's object store, which gets the notes' texts, and it raises `NotCounted` when a git
+command or a removal may be running, because the files are then half git's work.
 
 `judge` compares a look with what the watcher remembers of the clone (`Memory`) and changes
-`Home`, the texts the watcher saves. Its one rule: a note's state, a text or absent, is
-git's when something git did since the last look holds that state, and the session's when
-nothing does. Only the session's states go home. The clone's file has the last word: a
-commit made in the clone goes home, and where the file says something else, the file
-decides.
+`Home`, the texts the watcher saves. Its rule: a text nobody has seen goes home, whoever
+brought it. A state home has been past, an older text or no file, goes home only with proof
+that the session's hand made it: a look since which HEAD, its log, the stash and git's open
+commands show nothing but commits. What home gave up on that proof it gets back when git
+takes the hand's change back in the clone. A commit only brings new texts; whether a note
+goes back or away is judged by its file.
 
-A text replaces only the copy it was made from. One made on an older text goes beside the
-newer one, as `<stem>.copy-<n>.<ext>`, a second copy.
+A text replaces only a copy that holds a text it was made from. Otherwise it goes beside,
+as `<stem>.copy-<n>.<ext>`, a second copy.
 
 A text is named by the id of the blob git would store for the file, so a line ending git
 converts on its way in reads as no change, and is sent as git stores it.
@@ -43,13 +42,28 @@ INDEX_STILL_S = 1.0
 LEFT_LOCK_S = 120.0
 #: How long one git call of a look may take, in seconds.
 READ_TIMEOUT_S = 60.0
-#: The files in a git folder that name a commit a command stands open in brings.
-_OPEN_HEADS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+#: The files in a git folder that show a command git stands open in. A squash merge's
+#: message is one of them: what it staged waits for a commit.
+_SQUASHED = "SQUASH_MSG"
+_REVERTING = "REVERT_HEAD"
 _REBASE_DIRS = ("rebase-merge", "rebase-apply")
+_OPEN = ("MERGE_HEAD", "CHERRY_PICK_HEAD", *_REBASE_DIRS, _SQUASHED)
+#: Where git keeps the stash entry it made itself of open edits.
+_AUTOSTASHES = ("MERGE_AUTOSTASH", *(f"{name}/autostash" for name in _REBASE_DIRS))
+#: Where an open command keeps the commit HEAD stood on before it.
+_STOOD_ON = (*(f"{name}/orig-head" for name in _REBASE_DIRS), "sequencer/head")
 _UNMERGED = frozenset(("DD", "AU", "UD", "UA", "DU", "AA", "UU"))
-_COMMIT_WORDS = frozenset(("commit", "cherry-pick", "revert", "am"))
-_BRACKETS = re.compile(r" \(([^()]*)\)$")
+#: What a log line's message begins with, before its first colon, for a commit that is no
+#: trace of git's own.
+_QUIET_COMMITS = frozenset(("commit", "commit (amend)", "revert"))
+_PICK_WORDS = frozenset(("cherry-pick", "revert", "am"))
+_MOVE_WORDS = frozenset(("checkout", "clone", "merge", "pull"))
+_STEP = re.compile(r" \((start|pick|continue|finish|abort|reword|edit|squash|fixup|reset|merge"
+                   r"|exec|break|label|skip)\)(?::|$)")
 _COPY = r"\.copy-[0-9]+"
+#: What origin's branches hold and ever held, by a clone's common git folder: what it was
+#: read from, and each note with each text. Reading it takes git a while.
+_ORIGIN_TEXTS: dict[str, tuple[tuple, frozenset[tuple[str, str]]]] = {}
 
 
 class NotCounted(Exception):
@@ -58,6 +72,77 @@ class NotCounted(Exception):
 
 class OtherClone(Exception):
     """The clone's log no longer holds the last line read: this is another clone."""
+
+
+# -- the log ------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Line:
+    """One line of HEAD's log. A side is None where there is no commit. The kinds:
+
+    - `commit`: a commit made from the files;
+    - `pick`: a commit git made itself, by a cherry-pick, a revert or `am`;
+    - `rebase`: a rebase's own line, with its `step`;
+    - `renamed`: one of the two lines a renamed branch gets;
+    - `move`: git moved to another commit and left edited files alone;
+    - `loose`: any other. Its files may be git's or may have stayed as they were."""
+
+    old: str | None
+    new: str | None
+    said: str
+    kind: str
+    step: str = ""
+    loose: bool = False
+    #: A finished rebase of the very branch it began on.
+    same_branch: bool = False
+
+    @property
+    def made_commit(self) -> bool:
+        return self.kind in ("commit", "pick")
+
+    @property
+    def stays(self) -> bool:
+        return self.old == self.new
+
+
+def _sha(raw: str) -> str | None:
+    """A commit or blob id, None for the zeros git writes for none."""
+    return raw if raw.strip("0") else None
+
+
+def read_line(raw: bytes) -> Line:
+    meta, _, message = raw.decode("utf-8", "replace").partition("\t")
+    old, new = map(_sha, meta.split()[:2])
+    head, colon, _ = message.partition(":")
+    word = head.split(" ")[0]
+    if colon and word == "commit":
+        return Line(old, new, message, "commit")
+    if colon and word in _PICK_WORDS:
+        return Line(old, new, message, "pick")
+    step = _STEP.search(message)
+    if step:
+        return Line(old, new, message, "rebase", step[1])
+    if message.startswith("Branch: renamed "):
+        return Line(old, new, message, "renamed")
+    if word in _MOVE_WORDS:
+        return Line(old, new, message, "move")
+    return Line(old, new, message, "loose", loose=True)
+
+
+def _digest(line: bytes) -> str:
+    return hashlib.sha256(line).hexdigest()
+
+
+def _lines(names: Iterable[str]) -> bytes:
+    return "".join(f"{name}\n" for name in names).encode("ascii")
+
+
+def _first_word(path: Path) -> str | None:
+    """What a file in a git folder that names a commit says."""
+    try:
+        return (path.read_text(encoding="ascii").split() or [None])[0]
+    except (OSError, ValueError):
+        return None
 
 
 # -- reading a clone ----------------------------------------------------------------------
@@ -75,6 +160,8 @@ class Clone:
             raise NotCounted(f"git can't read it ({ran.line()})")
         self.git_dir, self.common_dir, self.log, self.index = map(Path, lines)
         self._trees: dict[str, tuple[dict[str, str], frozenset[str]]] = {}
+        self._fixed: dict[str, str | None] = {}
+        self._origin_tips: list[str] | None = None
 
     def read(self, *args: str, stdin_data: bytes | None = None) -> bytes:
         """git's output; a git that fails or can't run is a look that doesn't count."""
@@ -91,8 +178,15 @@ class Clone:
             raise NotCounted(ran.line())
         return ran.out or None
 
+    def _parent(self, commit: str, number: int = 1) -> str | None:
+        """A parent of `commit`, None when it or the commit isn't there."""
+        name = f"{commit}^{number}"
+        if name not in self._fixed:
+            self._fixed[name] = self.commit(name)
+        return self._fixed[name]
+
     def _tree(self, commit: str | None) -> tuple[dict[str, str], frozenset[str]]:
-        if not is_commit(commit):
+        if commit is None:
             return {}, frozenset()
         if commit not in self._trees:
             texts, others = {}, set()
@@ -110,7 +204,7 @@ class Clone:
         return self._trees[commit]
 
     def texts(self, commit: str | None) -> dict[str, str]:
-        """The notes in `commit`: path to blob id. None and the zero id hold none."""
+        """The notes in `commit`: path to blob id. None holds none."""
         return self._tree(commit)[0]
 
     def others(self, commit: str | None) -> frozenset[str]:
@@ -121,16 +215,17 @@ class Clone:
         out = self.read("rev-list", "--parents", "-n1", commit, "--").decode("ascii")
         return out.split()[1:]
 
-    def is_ancestor(self, older: str, newer: str | None) -> bool:
-        return is_commit(newer) and git.run(["merge-base", "--is-ancestor", older, newer],
-                                            cwd=self.path).ok
+    def is_ancestor(self, older: str | None, newer: str | None) -> bool:
+        if older is None or newer is None:
+            return False
+        ran = git.run(["merge-base", "--is-ancestor", older, newer], cwd=self.path)
+        if ran.code is None:
+            raise NotCounted(ran.line())
+        return ran.ok
 
     def ignores_case(self) -> bool:
         return git.run(["config", "--type=bool", "--get", "core.ignorecase"],
                        cwd=self.path).out == "true"
-
-    def stands_open(self, names: Iterable[str]) -> bool:
-        return any(os.path.lexists(self.git_dir / name) for name in names)
 
     def is_listed(self) -> bool:
         """Whether the work tree's `.git` is there and git still lists it."""
@@ -142,83 +237,140 @@ class Clone:
                               for line in ran.out.splitlines()
                               if line.startswith("worktree "))
 
+    def log_lines(self) -> list[bytes] | None:
+        """The lines of HEAD's log, or None when the clone keeps none."""
+        try:
+            raw = self.log.read_bytes()
+        except OSError:
+            return None
+        if not raw:
+            return None
+        if not raw.endswith(b"\n"):
+            raise NotCounted("git is writing its log")
+        return raw.splitlines()
 
-def is_commit(commit: str | None) -> bool:
-    return bool(commit) and set(commit) != {"0"}
+    def _ref_log(self, ref: str) -> list[Line]:
+        """The lines of a branch's or the stash's own log, the newest first."""
+        try:
+            raw = (self.common_dir / "logs" / ref).read_bytes()
+        except OSError:
+            return []
+        return [read_line(line) for line in reversed(raw.splitlines())]
 
+    # -- the stash
 
-@dataclass(frozen=True)
-class Line:
-    """One line of HEAD's log: its two sides, its `kind` and, for a rebase's own line, its
-    `step`, the word in brackets. A kind is `commit`, `merge`, `own`, `move` or `loose`."""
+    def stash_entries(self) -> tuple[str, ...]:
+        """The stash's entries, the oldest first, and then git's own of open edits."""
+        own = [_first_word(self.git_dir / name) for name in _AUTOSTASHES]
+        return tuple(filter(None, [
+            *(line.new for line in reversed(self._ref_log("refs/stash"))), *own]))
 
-    old: str
-    new: str
-    kind: str
-    step: str = ""
+    def stashed(self, entry: str) -> tuple[dict[str, str], dict[str, str], str | None]:
+        """A stash entry's notes, those of the commit it was made on, and that commit."""
+        stood = self._parent(entry)
+        return self.texts(entry) if stood else {}, self.texts(stood), stood
 
+    def stash_holds(self, entry: str, note: str) -> bool:
+        """Whether a stash entry holds a change of its own of `note`. Its third parent is
+        what it took along of files git doesn't track."""
+        texts, before, _ = self.stashed(entry)
+        return (texts.get(note) != before.get(note)
+                or note in self.texts(self._parent(entry, 3)))
 
-def read_line(raw: bytes) -> Line:
-    meta, _, said = raw.partition(b"\t")
-    old, new = meta.decode("utf-8", "replace").split()[:2]
-    message = said.decode("utf-8", "replace")
-    head, _, tail = message.partition(":")
-    tail = tail.strip()
-    if head.startswith("commit (merge)"):
-        return Line(old, new, "merge")
-    if head.split(" ")[0] in _COMMIT_WORDS:
-        return Line(old, new, "commit")
-    if tail.startswith("Merge made by"):
-        return Line(old, new, "merge")
-    step = _BRACKETS.search(head)
-    if step:
-        return Line(old, new, "own", step[1])
-    if head in ("checkout", "clone") or tail.lower().startswith("fast-forward"):
-        return Line(old, new, "move")
-    return Line(old, new, "loose")
+    # -- history
 
+    def origin_tips(self, base: str) -> list[str]:
+        """The commits origin's branches stood on as origin had them, and `base`. Where a
+        branch's own log ends with pushes from here, that is the commit before them."""
+        if self._origin_tips is None:
+            tips = {base}
+            for row in self.read("for-each-ref", "--format=%(objectname) %(refname) %(symref)",
+                                 "refs/remotes/origin").splitlines():
+                tip, ref, *alias = os.fsdecode(row).split(" ")
+                if any(alias):
+                    continue            # another name of a branch that has its own row
+                for line in self._ref_log(ref):
+                    tip = line.new
+                    if line.said != "update by push":
+                        break
+                    tip = line.old
+                if tip and self.commit(tip):
+                    tips.add(tip)
+            self._origin_tips = sorted(tips)
+        return self._origin_tips
 
-def _log_lines(clone: Clone) -> list[bytes] | None:
-    """The lines of HEAD's log, or None when the clone keeps none."""
-    try:
-        raw = clone.log.read_bytes()
-    except OSError:
-        return None
-    if not raw:
-        return None
-    if not raw.endswith(b"\n"):
-        raise NotCounted("git is writing its log")
-    return raw.splitlines()
+    def origin_texts(self, base: str) -> frozenset[tuple[str, str]]:
+        """Each note with each text origin's branches or `base` hold or ever held there."""
+        try:
+            shallow = (self.common_dir / "shallow").read_bytes()
+        except OSError:
+            shallow = b""
+        tips, key = self.origin_tips(base), str(self.common_dir)
+        source = (tuple(tips), shallow)
+        if _ORIGIN_TEXTS.get(key, (None,))[0] != source:
+            _ORIGIN_TEXTS[key] = source, frozenset(
+                (note, text) for note, text in self._changes(tips, NOTES_DIR) if text)
+        return _ORIGIN_TEXTS[key][1]
 
+    def _changes(self, commits: list[str], pathspec: str) -> list[tuple[str, str | None]]:
+        """Each text the commits of `commits`' history gave a path, None for no file, in
+        the order of `git log --topo-order`. A merge gives what none of its parents has."""
+        raw = self.read("log", "--topo-order", "--full-history", "-c", "--raw", "--root", "-z",
+                        "--no-abbrev", "--no-renames", "--no-follow", "--no-show-signature",
+                        "--format=", "--stdin", "--", pathspec,
+                        stdin_data=_lines(commits)).split(b"\0")
+        out = []
+        for position, meta in enumerate(raw):
+            if meta.lstrip(b"\n").startswith(b":"):
+                blob = meta.split(b" ")[-2].decode("ascii")
+                out.append((os.fsdecode(raw[position + 1]), _sha(blob)))
+        return out
 
-def _without_renames(lines: Iterable[Line]) -> tuple[Line, ...]:
-    """`lines` without a renamed branch's two, which end where they began: the first has no
-    new commit, and the second goes from none back to the first one's old commit."""
-    out: list[Line] = []
-    for line in lines:
-        if (out and is_commit(line.new) and not is_commit(line.old)
-                and not is_commit(out[-1].new) and out[-1].old == line.new):
-            out.pop()
-        else:
-            out.append(line)
-    return tuple(out)
+    def brought(self, base: str, tip: str) -> set[tuple[str, str]]:
+        """Each note with each text a commit after `base`, up to `tip`, gave it."""
+        return {(note, text) for note, text in self._changes([tip, f"^{base}"], NOTES_DIR)
+                if text}
 
+    def history(self, commit: str, note: str) -> set[str]:
+        """The texts `note` had up to `commit`, read back from there. It goes on from the
+        first time each text stood there, so what one was put back over isn't in it, and it
+        ends where the note was deleted."""
+        texts = [text for _, text in self._changes([commit], f":(literal){note}")]
+        if None in texts:
+            texts = texts[:texts.index(None)]
+        now, out = self.texts(commit).get(note), set()
+        position = texts.index(now) if now in texts else 0
+        while position < len(texts):
+            out.add(texts[position])
+            position = len(texts) - texts[::-1].index(texts[position])
+        return out
 
-def _digest(line: bytes) -> str:
-    return hashlib.sha256(line).hexdigest()
+    def new_commits(self, tips: list[str], base: str) -> list[str]:
+        """The commits `tips` reach that origin's branches don't, parents first."""
+        without = [f"^{tip}" for tip in self.origin_tips(base)]
+        return self.read("rev-list", "--reverse", "--topo-order", "--stdin",
+                         stdin_data=_lines([*tips, *without])).decode("ascii").split()
+
+    def old_tip(self, finish: Line) -> str | None:
+        """The commit a finished rebase's own branch stood on, by that branch's log."""
+        ref = finish.said.rpartition("returning to ")[2].strip()
+        if not ref.startswith("refs/heads/"):
+            return None
+        return next((line.old for line in self._ref_log(ref)
+                     if line.step == "finish" and line.new == finish.new), None)
 
 
 def base_commit(clone: Clone, default_ref: str) -> str:
     """Where the watcher's branch starts: the merge base of the default branch and the
     commit the clone stood on before the session's first commit, else the default
     branch's tip."""
-    stood = "HEAD"
-    for raw in _log_lines(clone) or ():
+    stood: str | None = "HEAD"
+    for raw in clone.log_lines() or ():
         line = read_line(raw)
-        if line.kind == "commit":
+        if line.made_commit:
             stood = line.old
             break
-    if stood == "HEAD" or is_commit(stood):
+    if stood:
         ran = git.run(["merge-base", stood, default_ref], cwd=clone.path)
         if ran.ok and ran.out:
             return ran.out.split()[0]
@@ -240,26 +392,71 @@ class Memory:
     lines: int = 0
     last_line: str = ""
     head: str | None = None
-    #: The notes that differed from HEAD: path to blob id, None for an absent one.
+    #: Each note whose state wasn't HEAD's: path to blob id, None for an absent file.
     differs: dict[str, str | None] = field(default_factory=dict)
-    stash: str | None = None
-    #: An open rebase: the commit before it, its start and its last own line's commit.
+    is_first: bool = True
+    #: The memory before this one was lost, so the next look has no proof of anything.
+    is_recovered: bool = False
+    #: The commit HEAD's log begins at, whose texts are known.
+    began: str | None = None
+    #: The known texts that aren't origin's: per note those a look read, and after a loss
+    #: every one the watcher's branch ever held there.
+    seen: dict[str, list[str]] = field(default_factory=dict)
+    commits_read: list[str] = field(default_factory=list)
+    stash: list[str] = field(default_factory=list)
+    opens: list[str] = field(default_factory=list)
+    #: An open rebase: `before`, HEAD before it, until a look has read that; `old`, the tip
+    #: its branch had; `tips`, the commits its lines brought, and `own`, how many of them
+    #: up to its last own line.
     rebase: dict | None = None
-    #: The command git stands open in: HEAD before it, HEAD and what differed at the last
-    #: look before it, and per note what home had before the command's first change to it.
+    #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
+    #: commit `last` and what `differs` from it; `had`, per note home's copies and what
+    #: home had given up before the first change since.
     command: dict | None = None
-    #: Per note, the states a loose move left behind.
-    left_behind: dict[str, list[str | None]] = field(default_factory=dict)
-    #: Per note deleted at home: the copy it was, and its text.
-    deleted: dict[str, list[str]] = field(default_factory=dict)
-    #: Per note, the copy at home its text belongs to, where that isn't the note itself.
-    copies: dict[str, str | None] = field(default_factory=dict)
+    #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
+    #: `texts` it had, in order, and what the hand `put` there last.
+    given_up: dict[str, dict] = field(default_factory=dict)
+    #: What home got back as a stash was made, per note: the stash's `entries`, the `text`
+    #: and what was `given_up`.
+    given_back: dict[str, dict] = field(default_factory=dict)
+    #: The older texts and absent files that had no proof, for as long as they stand.
+    refused: dict[str, str | None] = field(default_factory=dict)
+    #: Notes that couldn't be read at a look that wasn't quiet.
+    unread: list[str] = field(default_factory=list)
+    #: Per note that waited at the last look, the text git had put into its file.
+    waited: dict[str, str | None] = field(default_factory=dict)
+    #: Notes written on a branch that has no commit yet.
+    unborn: list[str] = field(default_factory=list)
+    #: Notes a sparse checkout hid.
+    hidden: list[str] = field(default_factory=list)
     #: The second copies made.
     made: list[str] = field(default_factory=list)
 
     @classmethod
-    def first(cls, base: str) -> Memory:
-        return cls(base=base, head=base)
+    def first(cls, clone: Clone, base: str) -> Memory:
+        """Of a clone never looked at: what it held where HEAD's log begins."""
+        raw = clone.log_lines()
+        if raw is None:
+            return cls(base=base, head=base, began=base)
+        line = read_line(raw[0])
+        if line.old or line.made_commit:
+            return cls(base=base, head=line.old, began=line.old)
+        return cls(base=base, lines=1, last_line=_digest(raw[0]), head=line.new,
+                   began=line.new)
+
+    @classmethod
+    def recovered(cls, clone: Clone, base: str, tip: str | None,
+                  home: Iterable[str]) -> Memory:
+        """Of a clone whose memory was lost: `tip` is the last commit of the watcher's
+        branch, and `home` the notes home has."""
+        seen: dict[str, list[str]] = {}
+        for path, text in clone.brought(base, tip) if tip else ():
+            for note in {path, copied_from(path)}:
+                seen.setdefault(note, []).append(text)
+        known = clone.texts(base)
+        return replace(cls.first(clone, base), is_recovered=True, began=None, seen=seen,
+                       made=sorted(path for path in home
+                                   if path not in known and copied_from(path) != path))
 
 
 @dataclass
@@ -341,27 +538,40 @@ class Look:
     """One reading of a clone."""
 
     head: str | None
-    #: The log's new lines but a renamed branch's, how many it has in all, its last one's hash and the commit
-    #: that one ends at; `has_log` is False for a clone that keeps none.
+    is_detached: bool
+    #: The log's new lines, how many it has in all and its last one's hash; `has_log` is
+    #: False for a clone that keeps none.
     lines: tuple[Line, ...]
     line_count: int
     last_line: str
-    log_end: str | None
     has_log: bool
-    stash: str | None
-    #: The notes that differ from HEAD: path to blob id, None for an absent one.
-    files: dict[str, str | None]
-    #: Notes whose files aren't in `files`: with git's conflict markers in them, and
-    #: written while they were read.
+    stash: tuple[str, ...]
+    #: Each note's state: the blob id of its file's text, None where there is no file.
+    states: dict[str, str | None]
+    #: Notes that aren't in `states`: with git's conflict markers in them or unmerged with no
+    #: file, written while they were read, and links and nested repositories.
     unmerged: tuple[str, ...]
     changing: tuple[str, ...]
-    #: Links and nested repositories, which aren't carried.
     not_carried: tuple[str, ...]
-    #: The commits an open command brings, for a revert its parents.
-    brings: tuple[str, ...]
+    #: Notes that keep their earlier state: the above, and what a left lock says nothing of.
+    waits: frozenset[str]
+    #: Notes git ignores that home doesn't have.
+    ignored: tuple[str, ...]
+    #: Notes a sparse checkout hides, which have their index entry's text in `states`.
+    hidden: frozenset[str]
+    #: Notes whose index entry is assume-unchanged, skip-worktree or unmerged.
+    marked: frozenset[str]
+    #: Notes whose file isn't what the index has.
+    unstaged: frozenset[str]
+    #: The commands git stands open in, and whether one can be aborted.
+    opens: frozenset[str]
     in_command: bool
-    in_merge: bool
+    #: The commit an open command keeps as the one before it.
+    stood_on: str | None
     in_rebase: bool
+    rebased_tip: str | None
+    #: The commits an open merge or rebase brings.
+    brings: tuple[str, ...]
     #: An index lock older than `LEFT_LOCK_S` is there.
     left_lock: bool
 
@@ -388,9 +598,22 @@ def _marks(clone: Clone) -> tuple:
     return lock, (head, clone.commit("HEAD"), log, index)
 
 
-def read_look(clone: Clone, memory: Memory) -> Look:
-    """Read `clone` once. Raises `NotCounted` when the reading can't be trusted and
-    `OtherClone` when the log isn't the one `memory` read."""
+def _read_log(clone: Clone, memory: Memory) -> list[bytes] | None:
+    raw = clone.log_lines()
+    if memory.lines and (len(raw or ()) < memory.lines
+                         or _digest(raw[memory.lines - 1]) != memory.last_line):
+        raise OtherClone(str(clone.path))
+    return raw
+
+
+def check_same_clone(clone: Clone, memory: Memory) -> None:
+    """Raise `OtherClone` when the log isn't the one `memory` read."""
+    _read_log(clone, memory)
+
+
+def read_look(clone: Clone, memory: Memory, home: Iterable[str]) -> Look:
+    """Read `clone` once; `home` names the notes home has. Raises `NotCounted` when the
+    reading can't be trusted and `OtherClone` when the log isn't the one `memory` read."""
     now = time.time()
     lock, before = _marks(clone)
     left_lock = lock is not None and now - lock >= LEFT_LOCK_S
@@ -399,56 +622,73 @@ def read_look(clone: Clone, memory: Memory) -> Look:
     index = before[3]
     if index is not None and 0 <= now - index[0] / 1e9 < INDEX_STILL_S:
         raise NotCounted("a git command has just run")
-    raw_lines = _log_lines(clone)
+    raw_lines = _read_log(clone, memory)
     has_log = raw_lines is not None
     raw_lines = raw_lines or []
-    if memory.lines and (len(raw_lines) < memory.lines
-                         or _digest(raw_lines[memory.lines - 1]) != memory.last_line):
-        raise OtherClone(str(clone.path))
     head = before[1]
-    files, unmerged, changing, not_carried = _read_files(clone)
-    in_rebase = clone.stands_open(_REBASE_DIRS)
-    brings = []
-    for name in (*_OPEN_HEADS, *(("REBASE_HEAD",) if in_rebase else ())):
-        try:
-            found = (clone.git_dir / name).read_text(encoding="ascii").split()
-        except (OSError, ValueError):
-            continue
-        for commit in found:
-            brings.append(commit)
-            if name == "REVERT_HEAD":
-                brings += clone.parents(commit)
+    there = {name for name in (*_OPEN, _REVERTING) if os.path.lexists(clone.git_dir / name)}
+    rebase_dir = next((name for name in _REBASE_DIRS if name in there), None)
+    stood_on = next(filter(None, (_first_word(clone.git_dir / name) for name in _STOOD_ON)), None)
+    if stood_on is None and "rebase-apply" in there:
+        stood_on = clone.commit("ORIG_HEAD")
+    brings = [clone.commit(name) for name, is_open in
+              (("MERGE_HEAD", "MERGE_HEAD" in there), ("REBASE_HEAD", rebase_dir)) if is_open]
+    files = _read_files(clone, head, {*home, *memory.differs, *clone.texts(memory.head)},
+                        left_lock=left_lock)
     look = Look(
-        head=head,
-        lines=_without_renames(read_line(raw) for raw in raw_lines[memory.lines:]),
+        head=head, is_detached=not (before[0] or b"").startswith(b"ref:"),
+        lines=tuple(map(read_line, raw_lines[memory.lines:])),
         line_count=len(raw_lines), last_line=_digest(raw_lines[-1]) if raw_lines else "",
-        log_end=read_line(raw_lines[-1]).new if raw_lines else None,
-        has_log=has_log, stash=clone.commit("refs/stash"), files=files, unmerged=unmerged,
-        changing=changing, not_carried=not_carried, brings=tuple(brings),
-        in_command=clone.stands_open((*_OPEN_HEADS, *_REBASE_DIRS)),
-        in_merge=clone.stands_open(("MERGE_HEAD",)), in_rebase=in_rebase,
-        left_lock=left_lock)
+        has_log=has_log, stash=clone.stash_entries(), opens=frozenset(there - {_REVERTING}),
+        in_command=bool(there - {_SQUASHED}), stood_on=stood_on,
+        in_rebase=rebase_dir is not None,
+        rebased_tip=_first_word(clone.git_dir / rebase_dir / "orig-head") if rebase_dir else None,
+        brings=tuple(filter(None, brings)), left_lock=left_lock, **files)
     if _marks(clone) != (lock, before):
         raise NotCounted("a git command ran meanwhile")
-    if None in files.values() and not clone.is_listed():
+    if None in look.states.values() and not clone.is_listed():
         raise NotCounted("the work tree is being removed")
     return look
 
 
-def _read_files(clone: Clone):
-    """The notes that differ from HEAD, and those that wait or aren't carried."""
+def _read_index(clone: Clone) -> dict[str, tuple[str, str]]:
+    """The notes whose index entry isn't an ordinary one: git's letter for it and its text."""
+    out = {}
+    for row in clone.read("ls-files", "-v", "-s", "-z", "--", NOTES_DIR).split(b"\0"):
+        meta, _, path = row.partition(b"\t")
+        if meta and not meta.startswith(b"H"):
+            letter, _, blob, _ = meta.decode("ascii").split(" ")
+            out[os.fsdecode(path)] = letter, blob
+    return out
+
+
+def _read_files(clone: Clone, head: str | None, known: set[str], *, left_lock: bool) -> dict:
+    """What a `Look` says of the notes' files. git's status only saves reading: a note of
+    `known` it doesn't name is read from the disk."""
     raw = clone.read("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
-                     "--ignore-submodules=none", "--", NOTES_DIR)
-    files: dict[str, str | None] = {}
-    unmerged, changing, not_carried = set(), set(), set()
-    to_read: dict[str, os.stat_result] = {}
+                     "--ignored=traditional", "--ignore-submodules=none", "--", NOTES_DIR)
+    codes: dict[str, str] = {}
+    states: dict[str, str | None] = {}
+    ignored, unmerged, changing, not_carried = set(), set(), set(), set()
     links: dict[str, bool] = {}
     for row in filter(None, raw.split(b"\0")):
         code, path = row[:2].decode("ascii"), os.fsdecode(row[3:])
-        if path.endswith("/") or _below_link(clone.path, path, links):
+        if code == "!!":
+            if path not in known and not path.endswith("/"):
+                ignored.add(path)
+        elif path.endswith("/") or not path.startswith(_PREFIX):
             not_carried.add(path.rstrip("/"))
+        else:
+            codes[path] = code
+    committed, marked = clone.texts(head), _read_index(clone)
+    hidden = set()
+    to_read: dict[str, os.stat_result] = {}
+    for path in sorted(committed.keys() | codes.keys() | known):
+        code = codes.get(path)
+        if path in committed and code is None and path not in marked:
+            states[path] = committed[path]
             continue
-        if not path.startswith(_PREFIX):
+        if _below_link(clone.path, path, links):
             not_carried.add(path)
             continue
         try:
@@ -460,27 +700,35 @@ def _read_files(clone: Clone):
                 not_carried.add(path)
                 continue
             found = None
-        if found is None:
-            files[path] = None
-            if code in _UNMERGED:
-                unmerged.add(path)
+        if found is None and code in _UNMERGED:
+            unmerged.add(path)
+        elif found is None and marked.get(path, "H")[0] in ("S", "s"):
+            states[path] = marked[path][1]
+            hidden.add(path)
+        elif found is None:
+            states[path] = None
         elif not stat.S_ISREG(found.st_mode):
             not_carried.add(path)
+        elif code in _UNMERGED and _has_markers(clone.path / path):
+            unmerged.add(path)
         else:
             to_read[path] = found
-            if code in _UNMERGED and _has_markers(clone.path / path):
-                unmerged.add(path)
-    blobs = store_files(clone.path, [path for path in to_read if path not in unmerged])
+    blobs = store_files(clone.path, list(to_read))
     for path, found in to_read.items():
-        if path in unmerged:
-            continue
         if blobs.get(path) is None or not _same_file(clone.path / path, found):
             changing.add(path)
         else:
-            files[path] = blobs[path]
-    for path in (*unmerged, *changing, *not_carried):
-        files.pop(path, None)
-    return files, tuple(sorted(unmerged)), tuple(sorted(changing)), tuple(sorted(not_carried))
+            states[path] = blobs[path]
+    waits = unmerged | changing | not_carried
+    if left_lock:
+        waits |= {path for path, text in states.items() if text is None}
+    return {
+        "states": {path: text for path, text in states.items() if path not in waits},
+        "unmerged": tuple(sorted(unmerged)), "changing": tuple(sorted(changing)),
+        "not_carried": tuple(sorted(not_carried)), "waits": frozenset(waits),
+        "ignored": tuple(sorted(ignored)), "hidden": frozenset(hidden),
+        "marked": frozenset(marked),
+        "unstaged": frozenset(path for path, code in codes.items() if code[1] in "MD?")}
 
 
 def _below_link(top: Path, path: str, seen: dict[str, bool]) -> bool:
@@ -541,335 +789,537 @@ def _quoted(path: str) -> bytes:
 
 # -- the rule -----------------------------------------------------------------------------
 
-def judge(clone: Clone, look: Look, memory: Memory, home: Home,
-          held_before: frozenset[str] | None = None) -> tuple[Memory, bool]:
-    """Bring home what the session wrote since the last look. Changes `home.texts`, and
-    returns what to remember and whether the log's lines alone changed home.
-
-    `held_before` is given after the watcher's memory was lost: every text its branch ever
-    held, empty when it has no commit of its own. A line of the log then sends no such text,
-    no deletion once the branch has a commit, and no text over a newer one at home."""
-    return _Judge(clone, look, memory, home, held_before).run()
+def judge(clone: Clone, look: Look, memory: Memory, home: Home) -> tuple[Memory, bool]:
+    """Bring home what goes home since the last look. Changes `home.texts`, and returns what
+    to remember and whether commits the log brought changed home."""
+    return _Judge(clone, look, memory, home).run()
 
 
 class _Judge:
-    def __init__(self, clone, look, memory, home, held_before):
+    def __init__(self, clone: Clone, look: Look, memory: Memory, home: Home):
         self.clone, self.look, self.was, self.home = clone, look, memory, home
-        self.held_before = held_before
-        self.copies = dict(memory.copies)
-        self.deleted = dict(memory.deleted)
-        self.left_behind = {note: list(states) for note, states in memory.left_behind.items()}
-        self.made = [path for path in memory.made if path in home.texts]
-        self.rebase = memory.rebase
-        self.command = memory.command
-        #: The commits git's hand moved HEAD to or brought: what they hold is git's.
-        self.sources: list[str | None] = []
-        self.loose = False
-        #: Notes a commit, a merge or a rebase changed: their files are judged again.
+        self.head = clone.texts(look.head)
+        #: Each note's state at the last look, and now.
+        self.before = {**clone.texts(memory.head), **memory.differs}
+        self.now = {**look.states, **{note: self.before.get(note) for note in look.waits}}
+        self.seen = {note: list(texts) for note, texts in memory.seen.items()}
+        self.commits_read = dict.fromkeys(memory.commits_read)
+        self.made = {path for path in memory.made if path in home.texts}
+        self.given_up, self.given_back = dict(memory.given_up), dict(memory.given_back)
+        self.refused = {note: state for note, state in memory.refused.items()
+                        if self.now.get(note) == state}
+        self.unborn = set(memory.unborn)
+        self.rebase = dict(memory.rebase) if memory.rebase else None
+        self.command = self._open_command()
+        self.stash_stood = look.stash == tuple(memory.stash)
+        self.added = [entry for entry in look.stash if entry not in memory.stash]
+        self.popped = [entry for entry in memory.stash if entry not in look.stash]
+        self.is_quiet = (look.has_log and not memory.is_recovered and self.stash_stood
+                         and self._only_commits())
+        #: The log's new lines, an open or ended rebase as one line, and the commits they
+        #: brought, each group with the old tip of the rebase that made it.
+        self.steps: list[Line] = []
+        self.tips: list[tuple[list[str], str | None]] = []
+        #: An open rebase's lines in this look after its last own one.
+        self.after_own: list[Line] = []
+        #: The notes that a commit of this look changed.
         self.touched: set[str] = set()
+        #: Whether a change now is part of the open command.
+        self.is_commands = True
 
-    # -- home's copies
+    def run(self) -> tuple[Memory, bool]:
+        look, was = self.look, self.was
+        self._read_lines()
+        found = [text for tips, old in self.tips for text in self._read_commits(tips, old)]
+        opening = self.command is not None and was.command is None
+        # What was done before the command, in the look that first sees it open, isn't its.
+        self.is_commands = not opening
+        texts_before = dict(self.home.texts)
+        self._send_commits(found)
+        by_log = self.home.texts != texts_before
+        if opening:
+            stood = self.clone.texts(self.command["head"])
+            self.command["differs"].update({note: stood.get(note) for note in self.touched})
+        # Absent notes first, so that a folder's place is free before a file takes it.
+        for note in sorted(self.now.keys() | self.before.keys(),
+                           key=lambda note: (self.now.get(note) is not None, note)):
+            if note not in look.waits:
+                self.is_commands = not opening or note not in look.unstaged
+                self._judge_file(note)
+        unread = set() if self.is_quiet else (set(was.unread) & look.waits) | set(look.changing)
+        return Memory(
+            base=was.base, lines=look.line_count, last_line=look.last_line, head=look.head,
+            differs={note: state for note, state in self.now.items()
+                     if state != self.head.get(note)},
+            is_first=False, began=was.began, seen=self.seen,
+            commits_read=list(self.commits_read), stash=list(look.stash),
+            opens=sorted(look.opens), rebase=self.rebase, command=self.command,
+            given_up=self.given_up, given_back=self.given_back, refused=self.refused,
+            unread=sorted(unread), waited={note: self._put_by_git(note) for note in look.waits},
+            unborn=[] if look.head else sorted(self.unborn), hidden=sorted(look.hidden),
+            made=sorted(path for path in self.made if path in self.home.texts)), by_log
 
-    def copy_of(self, note: str) -> str | None:
-        return self.copies.get(note, note)
+    def _put_by_git(self, note: str) -> str | None:
+        """The text git had put into the file of a note that waits."""
+        if note in self.look.unmerged:
+            return self.head.get(note)
+        return self._last(note) if self.is_quiet else None
 
-    def copy_with(self, note: str, text: str | None, head: str | None) -> str | None:
-        """The copy a text git put there belongs to."""
-        found = self.home.holder(note, text)
-        if found is None and text is not None and note in self.home.texts:
-            if (self.home.texts[note] == self.home.base.get(note)
-                    and self.clone.is_ancestor(self.was.base, head)):
-                return note
-        return found
+    # -- what is known
 
-    def send(self, note: str, text: str | None) -> None:
-        """Bring one of the session's states home."""
-        texts, copy = self.home.texts, self.copy_of(note)
-        if text is None:
-            if copy is None:
-                return
-            if copy in texts:
-                self.deleted[note] = [copy, texts.pop(copy)]
-            elif note not in self.deleted and copy in self.home.saved:
-                # A pass that ended before it was remembered took it away already.
-                self.deleted[note] = [copy, self.home.saved[copy]]
-            return
-        self.deleted.pop(note, None)
-        found = self.home.holder(note, text)
-        if found is None:
-            found = copy if copy is not None and copy in texts else self.home.free_path(note)
-            if found != note and found not in texts:
-                self.made.append(found)
-                # A note of that name in the clone isn't where this text came from.
-                self.copies.setdefault(found, None)
-            texts[found] = text
-        self.copies[note] = found
+    def _is_known(self, note: str, text: str) -> bool:
+        return (text in self.seen.get(note, ())
+                or self.clone.texts(self.was.began).get(note) == text
+                or (note, text) in self.clone.origin_texts(self.was.base))
 
-    def give_back(self, note: str) -> None:
-        copy, text = self.deleted.pop(note)
-        if copy not in self.home.texts and self.home.clash(copy) is None:
-            self.home.texts[copy] = text
+    def _note_seen(self, note: str, text: str) -> None:
+        self.seen.setdefault(note, []).append(text)
 
-    def sent_before(self, note: str, text: str | None, commit: str) -> bool:
-        """After a loss, whether home got this text of a line's `commit` before, or has
-        the one a later commit or the file has in its place."""
-        if not self.held_before and (self.held_before is None or text is None):
+    # -- proof
+
+    def _only_commits(self) -> bool:
+        """Whether HEAD, its log and git's open commands show nothing but commits since the
+        last look."""
+        look, position = self.look, self.was.head
+        if look.head is None or look.opens != frozenset(self.was.opens):
             return False
-        if text is not None and text not in self.held_before:
-            since = {self.look.files.get(note), self.clone.texts(self.look.head).get(note)}
-            if (not any(self.home.holder(note, each) for each in since)
-                    or not self.clone.is_ancestor(commit, self.look.head)):
+        for line in look.lines:
+            if line.kind == "renamed":
+                continue
+            word = line.said.partition(":")[0]
+            if line.old != position or not (
+                    line.made_commit and word in _QUIET_COMMITS
+                    or line.stays and word in ("checkout", "reset")):
                 return False
-        self.copies[note] = self.home.holder(note, text)
-        return True
+            position = line.new
+        return position == look.head
 
-    def made_from(self, note: str, old: str | None) -> str | None:
-        """The copy a text made from `old` replaces when nothing is remembered: the one that
-        holds `old`, else the note itself while home has it as the base does."""
-        same = self.home.texts.get(note) == self.home.base.get(note)
-        return self.home.holder(note, old) or (note if same else None)
+    def _has_proof(self, note: str, state: str | None) -> bool:
+        """Whether the session's hand made a state home has been past."""
+        look, was = self.look, self.was
+        if not self.is_quiet or note in was.unread or note in self.refused:
+            return False
+        if state is None and (note in was.hidden or was.is_first and note in self.head):
+            return False
+        # What puts HEAD's own state back with no trace: a reset to HEAD on a detached HEAD, a
+        # `--skip` of a command that stops again at once, a merge that fails.
+        unnoticed = look.is_detached or look.opens - {_SQUASHED}
+        if state == self.head.get(note) and (
+                note in look.marked or unnoticed and note not in self.touched
+                or any(line.loose and line.stays for line in look.lines)):
+            return False
+        for entry in look.stash:            # the same as the last look's
+            texts, before, _ = self.clone.stashed(entry)
+            if texts.get(note) == state != before.get(note):
+                return False
+        return True
 
     # -- the log
 
-    def differing(self, old: str | None, new: str | None) -> list[str]:
-        """The notes two commits differ in, those the newer one lacks first, so that a
-        folder's place is free before a file takes it."""
-        before, after = self.clone.texts(old), self.clone.texts(new)
-        others = self.clone.others(new)
-        return sorted((note for note in before.keys() | after.keys()
-                       if before.get(note) != after.get(note) and note not in others),
-                      key=lambda note: (note in after, note))
-
-    def read_lines(self) -> None:
-        lines = self.look.lines
-        position = 0
-        while position < len(lines):
-            line = lines[position]
-            if line.kind == "own" and line.step == "start":
-                self.end_rebase()
-                self.rebase = {"before": line.old, "onto": line.new, "tip": line.new}
-            if self.rebase is None:
-                self.read_one(line)
-                position += 1
+    def _read_lines(self) -> None:
+        look, was = self.look, self.was
+        for line in look.lines:
+            if line.kind == "renamed":
                 continue
-            position = self.read_rebase(lines, position)
-        if self.rebase is not None and not self.look.in_rebase:
-            self.end_rebase()
+            if line.step == "start":
+                self._quit_rebase()
+                self.rebase = {"before": line.old, "old": None, "tips": [line.new], "own": 1}
+            elif self.rebase:
+                self._go_on_rebase(line)
+            else:
+                self._take_line(line)
+        if not look.has_log and look.head != was.head:
+            self.tips.append(([look.head], None))
+        if self.rebase and look.in_rebase:
+            # Its commits are read once it is closed; until then only its files are.
+            rebase, last = self.rebase, look.lines[-1] if look.lines else None
+            self.steps.append(Line(
+                rebase["before"] or was.head, rebase["tips"][-1], "", "rebase", step="open",
+                loose=last is not None and last.loose))
+            self.rebase = {**rebase, "before": None, "old": look.rebased_tip or rebase["old"]}
+        else:
+            self._quit_rebase()
 
-    def read_rebase(self, lines: tuple[Line, ...], first: int) -> int:
-        """Read the open rebase's lines from `first` on; returns where the others go on."""
-        rebase = dict(self.rebase)
-        after, last_own, ended = first, first - 1, False
-        for position in range(first, len(lines)):
-            line = lines[position]
-            if line.kind == "own":
-                if line.step == "start" and position > first:
-                    break
-                last_own = position
-                rebase["tip"] = line.new
-                if line.step in ("finish", "abort"):
-                    ended = True
-                    break
-            after = position + 1
-        if ended:
-            after = last_own + 1
-            self.see(lines[first:after])
-            self.rebase = None
-            # An abort ends at the commit before the start, so it made no text.
-            self.merged([rebase["before"], rebase["onto"]], rebase["tip"])
-            return after
-        self.rebase = rebase
-        if after == len(lines) and self.look.in_rebase:
-            self.see(lines[first:after])
-            return after
-        # It was quit: it ended at its last own line.
-        self.see(lines[first:last_own + 1])
-        self.end_rebase()
-        return last_own + 1
+    def _take_line(self, line: Line) -> None:
+        self.steps.append(line)
+        self.tips.append(([line.new], None))
 
-    def end_rebase(self) -> None:
-        if self.rebase is not None:
-            rebase, self.rebase = self.rebase, None
-            self.sources.append(rebase["tip"])
-            self.merged([rebase["before"], rebase["onto"]], rebase["tip"])
+    def _go_on_rebase(self, line: Line) -> None:
+        rebase = self.rebase
+        tips = [*rebase["tips"], line.new]
+        self.after_own.append(line)
+        self.rebase = {**rebase, "tips": tips, "own": len(tips) if line.step else rebase["own"]}
+        if line.step:
+            self.after_own = []
+        if line.step not in ("finish", "abort"):
+            return
+        whole = replace(line, old=rebase["before"] or self.was.head)
+        if line.step == "finish":
+            old = self.clone.old_tip(line) or rebase["old"]
+            self.tips.append((tips, old))
+            whole = replace(whole, same_branch=old is not None and old == rebase["before"])
+        self.steps.append(whole)
+        self.rebase = None
 
-    def see(self, lines: Iterable[Line]) -> None:
-        """Take what git put into the files by these lines as git's."""
-        for line in lines:
-            if line.kind == "loose":
-                self.loose = True
-            if line.kind != "commit" and (line.old != line.new or line.kind != "move"):
-                self.sources.append(line.new)
+    def _quit_rebase(self) -> None:
+        """End a rebase that was quit: at its last own line, or where the last look left it.
+        The lines after that are the session's. What it hadn't replayed yet isn't in its
+        texts, so they don't replace its branch's."""
+        if not self.rebase:
+            return
+        rebase, after, self.rebase, self.after_own = self.rebase, self.after_own, None, []
+        tips = rebase["tips"][:len(rebase["tips"]) - len(after)]
+        self.steps.append(Line(rebase["before"] or self.was.head, tips[-1], "", "rebase",
+                               step="quit"))
+        self.tips.append((tips, None))
+        for line in after:
+            self._take_line(line)
 
-    def read_one(self, line: Line) -> None:
-        self.see((line,))
-        if line.kind == "commit":
-            before = self.clone.texts(line.old)
-            for note in self.differing(line.old, line.new):
-                text = self.clone.texts(line.new).get(note)
-                if text in self.left_behind.get(note, ()):
+    # -- what a file's text was made from
+
+    def _last(self, note: str) -> str | None:
+        """The text the file had at the last look, for what is written into it since."""
+        if note in self.was.hidden or self.was.head is None and note not in self.was.unborn:
+            return None
+        return (self.was.waited[note] if note in self.was.waited else self.before.get(note))
+
+    def _put_there(self, note: str, until: Line | None = None) -> str | None:
+        """The text the file had after git's last move, or its last one before the line
+        `until`. None when that can't be known."""
+        text, position = self._last(note), self.was.head
+        for line in self.steps:
+            if line.old != position:            # git moved with no line, to another commit
+                text = self.clone.texts(line.old).get(note)
+            position = line.new
+            if line is until:
+                break
+            old, new = (self.clone.texts(side).get(note) for side in (line.old, line.new))
+            if line.stays:
+                if line.loose and self._is_added(note):
+                    text = new
+            elif line.loose:
+                if text != new:
+                    return None                 # git may have put its text there, or not
+            elif old != new and (text == old or line.kind in ("commit", "rebase")):
+                text = new
+        if until is not None:
+            if any(self.clone.stash_holds(entry, note)
+                   and self.clone.is_ancestor(self.clone.stashed(entry)[2], until.old)
+                   for entry in self.added):
+                return self.clone.texts(until.old).get(note)
+        elif self._is_added(note) or position != self.look.head:
+            return self.head.get(note)
+        return text
+
+    def _is_added(self, note: str) -> bool:
+        return any(self.clone.stash_holds(entry, note) for entry in self.added)
+
+    def _went_on(self, until: Line | None = None) -> bool:
+        """Whether the branch only went on, up to the line `until`, so that the last look's
+        text is in what stands there."""
+        if not self.stash_stood:
+            return False
+        position = self.was.head
+        for line in self.steps:
+            if line.old != position:
+                return False
+            position = line.new
+            if line is until:
+                return True
+            if not (line.made_commit or line.stays or line.same_branch
+                    or line.kind == "move" and self.clone.is_ancestor(line.old, line.new)):
+                return False
+        return until is not None or position == self.look.head
+
+    def _made_from(self, note: str) -> tuple[list[str | None], str | None]:
+        """The texts the file's text was made from, and the commit it was made on."""
+        put_there = self._put_there(note)
+        texts = [self._last(note) if self._went_on() else None, put_there]
+        if note not in self.was.hidden:
+            texts += [self.clone.texts(commit).get(note) for commit in self.look.brings]
+        for entry in self.popped:
+            stashed, before, stood = self.clone.stashed(entry)
+            if before.get(note) == self.head.get(note) or self.clone.is_ancestor(
+                    stood, self.look.head):
+                texts.append(stashed.get(note))
+        is_heads = put_there is not None and put_there == self.head.get(note)
+        return texts, self.look.head if is_heads else None
+
+    def _had_before(self, note: str) -> tuple[list[str | None], str | None]:
+        """The texts a note had before it was deleted, the newest first, and the last commit
+        that has it."""
+        given, commit = [], None
+        for line in self.steps:
+            text = self.clone.texts(line.new).get(note)
+            if text is not None:
+                commit = line.new
+                if text != self.clone.texts(line.old).get(note):
+                    given.append(text)
+        last = self._last(note)
+        if commit is None and self.clone.texts(self.was.head).get(note) == last:
+            commit = self.was.head
+        return [*reversed(given), last], commit
+
+    # -- the commits
+
+    def _read_commits(self, tips: list[str | None], old_tip: str | None) -> list[_Brought]:
+        """What each commit that no look has read gave the notes, parents first."""
+        tips = [tip for tip in tips if tip]
+        if not tips:
+            return []
+        by_line = {line.new: line for line in self.look.lines if line.kind == "commit"}
+        fresh = self.clone.new_commits(tips, self.was.base)
+        # The session's own that it has pushed already count too.
+        fresh = [tip for tip in tips if tip in by_line and tip not in fresh] + fresh
+        out = []
+        for commit in fresh:
+            if commit in self.commits_read:
+                continue
+            self.commits_read[commit] = None
+            parents = self.clone.parents(commit)
+            texts = self.clone.texts(commit)
+            sides = [self.clone.texts(parent) for parent in parents]
+            self.touched |= {note for side in sides for note in side if note not in texts}
+            for note, text in texts.items():
+                before = [side.get(note) for side in sides]
+                if text in before:
                     continue
                 self.touched.add(note)
-                if not self.sent_before(note, text, line.new):
-                    if self.held_before is not None:
-                        self.copies[note] = self.made_from(note, before.get(note))
-                    self.send(note, text)
-        elif line.kind == "merge":
-            self.merged(self.clone.parents(line.new), line.new)
-        elif line.kind in ("move", "own"):
-            for note in self.differing(line.old, line.new):
-                self.moved(note, line.new)
-        elif is_commit(line.old) and is_commit(line.new):
-            differing = self.differing(line.old, line.new)
-            before = self.clone.texts(line.old)
-            for note in differing:
-                states = self.left_behind.setdefault(note, [])
-                if before.get(note) not in states:
-                    states.append(before.get(note))
-            for note in {*differing, *self.was.differs}:
-                text = self.clone.texts(line.new).get(note)
-                if self.copy_with(note, text, line.new) != self.copy_of(note):
-                    self.copies[note] = None
+                brought = _Brought(note, text, before, is_held=self.home.holder(note, text)
+                                   is not None)
+                if not self._is_known(note, text):
+                    self._note_seen(note, text)
+                    brought.is_new = True
+                    line, made_from, stood = by_line.get(commit), before, set(before)
+                    if line:                    # made from the file, as the session had it
+                        there = self._put_there(note, line)
+                        made_from = [self._last(note) if self._went_on(line) else None, there,
+                                     *(before if len(parents) > 1 else ())]
+                        stood = {there}
+                    brought.made_from = [made_from]
+                    brought.made_on = next(
+                        (parent for parent, had in zip(parents, before, strict=True)
+                         if had is not None and had in stood), None)
+                    if old_tip:
+                        brought.made_from.append([self.clone.texts(old_tip).get(note)])
+                out.append(brought)
+        return out
 
-    def moved(self, note: str, commit: str | None) -> None:
-        self.copies[note] = self.copy_with(note, self.clone.texts(commit).get(note), commit)
+    def _send_commits(self, brought: list[_Brought]) -> None:
+        """Send home the last of the new texts made from one another; it was made from what
+        each of them was made from."""
+        open_edits = {} if self.is_quiet else {
+            note: state for note, state in self.now.items()
+            if state is not None and state != self.head.get(note)
+            and note not in self.look.waits}
+        for position, one in enumerate(brought):
+            if not one.is_new or self._was_sent(one.note, one.text):
+                continue
+            after = [other for other in brought[position + 1:]
+                     if other.note == one.note and one.text in other.before]
+            if any(other.is_new or other.is_held for other in after):
+                continue
+            if after and not self.is_quiet:
+                # An older text was put back over it, by whom isn't known: it goes beside.
+                self._put(one.note, one.text, [], None)
+                continue
+            made_from, made_on = list(one.made_from), one.made_on
+            todo, done = list(one.before), set()
+            while todo:
+                text = todo.pop()
+                for other in brought[:position]:
+                    if other.note == one.note and other.is_new and other.text == text and (
+                            text not in done):
+                        done.add(text)
+                        made_from += other.made_from
+                        todo += other.before
+            edit = open_edits.get(one.note)
+            if edit not in (None, one.text):
+                copy = self.home.holder(one.note, edit)
+                if copy and copy in self._sources(one.note, made_from, made_on):
+                    made_from, made_on = [], None       # the commit left that edit out
+            self._put(one.note, one.text, made_from, made_on)
 
-    def merged(self, parents: list[str], result: str) -> None:
-        """Send home each text a merge or a rebase made, onto the copy that holds a
-        parent's text."""
-        sides = [self.clone.texts(parent) for parent in parents]
-        for note in self.differing(parents[0] if parents else None, result):
-            text = self.clone.texts(result).get(note)
-            self.touched.add(note)
-            if text is None or any(side.get(note) == text for side in sides[1:]):
-                self.moved(note, result)
-            elif not self.sent_before(note, text, result):
-                found = [self.home.holder(note, side.get(note)) for side in sides]
-                found = [copy for copy in found if copy is not None]
-                if found:
-                    self.copies[note] = note if note in found else found[0]
-                else:
-                    self.copies[note] = next(
-                        (copy for side in sides[1:] if (copy := self.copy_with(
-                            note, side.get(note), result)) is not None), None)
-                self.send(note, text)
+    def _was_sent(self, note: str, text: str) -> bool:
+        """Whether home had HEAD's text of `note` already and has the file's in its place: by
+        a pass that ended before it was remembered, or one whose memory was lost."""
+        state = self.now.get(note)
+        return (text == self.head.get(note) and state not in (None, text)
+                and self.home.holder(note, state) is not None
+                and (self.was.is_recovered or not self._is_known(note, state)))
 
     # -- the files
 
-    def is_gits(self, note: str, state: str | None) -> bool:
-        """Whether something git did since the last look holds the note's state."""
-        if state is not None:
-            return (state in self.left_behind.get(note, ())
-                    or any(self.clone.texts(commit).get(note) == state
-                           for commit in self.sources))
-        if self.look.left_lock or not self.look.has_log:
+    def _judge_file(self, note: str) -> None:
+        state, was = self.now.get(note), self.before.get(note)
+        if self._take_back(note, state, was):
+            return
+        if state == was and note not in self.touched:
+            return
+        if not self.is_commands:
+            self.command["differs"][note] = state
+        texts, made_on = self._had_before(note) if state is None else self._made_from(note)
+        if state is not None and not self._is_known(note, state):
+            self._put(note, state, [texts], made_on)
+            self._note_seen(note, state)
+            self.unborn.add(note)
+        elif self.home.holder(note, state):
+            pass
+        elif self._has_proof(note, state):
+            self._put(note, state, [texts], made_on, by_proof=True)
+        elif state is not None or note in self.home.texts:
+            self.refused[note] = state
+
+    def _take_back(self, note: str, state: str | None, was: str | None) -> bool:
+        """Take back at home what git took back in the clone. Returns whether the note needs
+        no further judging."""
+        texts = self.home.texts
+        if self._is_aborted(note, state, was):
+            self._undo(note)
             return True
-        return (any(note not in self.clone.texts(commit) for commit in self.sources)
-                or any(self.stash_removed(stash, note)
-                       for stash in (self.was.stash, self.look.stash) if stash))
-
-    def stash_removed(self, stash: str, note: str) -> bool:
-        if note in self.clone.texts(stash):
-            return False
-        return note in self.clone.texts(self.clone.parents(stash)[0])
-
-    def run(self) -> tuple[Memory, bool]:
-        look, was, clone = self.look, self.was, self.clone
-        earlier = {**clone.texts(was.head), **was.differs}
-        copies_before = dict(was.copies)
-        texts_before = dict(self.home.texts)
-        if look.has_log:
-            self.read_lines()
-        elif look.head != was.head:
-            for note in self.differing(was.head, look.head):
-                self.moved(note, look.head)
-        by_log = self.home.texts != texts_before
-
-        if look.has_log and look.log_end != look.head:
-            self.sources.append(None)           # an orphan branch: no line says so
-        if any(not is_commit(line.old) for line in look.lines):
-            self.sources.append(None)
-        self.sources += look.brings
-        if look.stash != was.stash:
-            self.loose = True
-            self.sources.append(look.head)
-        closed = self.note_command(earlier)
-        if closed is not None:
-            self.sources.append(look.head)
-
-        # A file that can't be read for now leaves its note where the lines brought it.
-        waiting = {*look.unmerged, *look.changing, *look.not_carried,
-                   *(clone.others(look.head) - look.files.keys())}
-        if look.left_lock:
-            waiting |= {note for note, text in look.files.items() if text is None}
-        committed = clone.texts(look.head)
-        differs = dict(look.files)
-        for note in waiting:
-            differs.pop(note, None)
-            if note in earlier or note in committed:
-                differs[note] = (committed if note in self.touched else earlier).get(note)
-        state = {**committed, **differs}
-        for note in sorted((earlier.keys() | state.keys()) - waiting,
-                           key=lambda note: (state.get(note) is not None, note)):
-            self.judge_file(note, state.get(note), earlier.get(note), closed,
-                            copies_before)
-        remembered = replace(
-            was, lines=look.line_count, last_line=look.last_line, head=look.head,
-            differs=differs, stash=look.stash, rebase=self.rebase, command=self.command,
-            left_behind=self.left_behind, deleted=self.deleted, made=self.made,
-            copies={note: copy for note, copy in self.copies.items() if copy != note})
-        return remembered, by_log
-
-    def judge_file(self, note, state, earlier, closed, copies_before) -> None:
-        if closed is not None and note in closed["had"]:
-            before = closed["differs"].get(note, self.clone.texts(closed["last"]).get(note))
-            if self.look.head == closed["head"] and state == before:
-                self.undo(note, closed["had"][note])
-                return
-        if self.loose and state is not None and earlier is None and note in self.deleted:
-            self.give_back(note)
-            self.copies[note] = self.copy_with(note, state, self.look.head)
-        if state == earlier and note not in self.touched:
-            self.copies[note] = copies_before.get(note, note)
-        elif self.is_gits(note, state):
+        up = self.given_up.get(note)
+        back = self.given_back.get(note)
+        if up and state not in (None, was) and was == up["put"] == texts.get(up["copy"]) and (
+                state in up["texts"] or state == self.head.get(note)) and (
+                not self.stash_stood or any(line.loose for line in self.look.lines)):
+            text = state if state in up["texts"] else up["texts"][0]
+            self._place(note, up["copy"], text)
+            del self.given_up[note]
+            if self.added:
+                self.given_back[note] = {"entries": self.added, "text": text, "given_up": up}
+        elif back and state != was and state == back["given_up"]["put"] and (
+                texts.get(back["given_up"]["copy"]) == back["text"]
+                and set(back["entries"]) & set(self.was.stash)
+                and self.look.has_log and self._only_commits()):
+            # The stash brings the hand's change back.
+            self.given_up[note], copy = back["given_up"], back["given_up"]["copy"]
+            del self.given_back[note], texts[copy]
             if state is not None:
-                self.copies[note] = self.copy_with(note, state, self.look.head)
-        else:
-            if self.command is not None and note not in self.command["had"]:
-                self.command["had"][note] = {
-                    "texts": {path: self.home.texts[path] for path in self.home.family(note)},
-                    "copy": copies_before.get(note, note), "deleted": self.deleted.get(note)}
-            self.send(note, state)
+                texts[copy] = state
+            return True
+        return False
 
     # -- a command git stands open in
 
-    def note_command(self, earlier) -> dict | None:
-        """Keep the command git stands open in; returns the one that closed since the last
-        look."""
-        look, open_before = self.look, self.command
-        if open_before is not None and look.in_merge and open_before["head"] != look.head:
-            open_before = self.command = None       # another merge, begun since
+    def _open_command(self) -> dict | None:
+        """The command git stands open in, with what stood before it."""
+        look, was = self.look, self.was
         if not look.in_command:
-            self.command = None
-            return open_before
-        if open_before is None:
-            head = self.rebase["before"] if self.rebase else look.head
-            self.command = {"head": head, "last": self.was.head,
-                            "differs": dict(self.was.differs), "had": {}}
-        else:
-            self.command = {**open_before, "had": dict(open_before["had"])}
-        return None
+            return None
+        if was.command is None:
+            return {"head": look.stood_on or look.head, "last": was.head,
+                    "differs": dict(was.differs), "had": {}}
+        return {**was.command, "had": dict(was.command["had"])}
 
-    def undo(self, note: str, had: dict) -> None:
+    def _is_aborted(self, note: str, state: str | None, was: str | None) -> bool:
+        """Whether a command was closed and took back its change of `note`'s file just now."""
+        command = self.was.command
+        if (command is None or self.command is not None or note not in command["had"]
+                or state == was or not self.stash_stood
+                or self.look.head != command["head"]
+                or any(line.made_commit or line.kind == "move" for line in self.look.lines)):
+            return False
+        stood = (command["differs"][note] if note in command["differs"]
+                 else self.clone.texts(command["last"]).get(note))
+        return state == stood
+
+    def _undo(self, note: str) -> None:
+        had = self.was.command["had"][note]
         for path in self.home.family(note):
-            del self.home.texts[path]
-        self.home.texts.update(had["texts"])
-        self.copies[note] = had["copy"]
-        self.deleted.pop(note, None)
-        if had["deleted"] is not None:
-            self.deleted[note] = had["deleted"]
+            text = self.home.texts.pop(path)
+            if text not in had["texts"].values() and text in self.seen.get(note, ()):
+                self.seen[note].remove(text)    # home lacks it again, so it is new again
+        for path, text in had["texts"].items():
+            self._place(note, path, text)
+        self.given_up.pop(note, None)
+        if had["given_up"]:
+            self.given_up[note] = had["given_up"]
+
+    # -- home's copies
+
+    def _sources(self, note: str, made_from: list[list[str | None]],
+                 made_on: str | None) -> list[str]:
+        """The copies a text was made from: those that hold a text of the first group home
+        has one of, else one whose text stands in the history of the commit it was made on."""
+        for texts in made_from:
+            copies = [copy for text in texts if (copy := self.home.holder(note, text))]
+            if copies:
+                return copies
+        if made_on is None:
+            return []
+        past = self.clone.history(made_on, note)
+        return [copy for copy in self.home.family(note) if self.home.texts[copy] in past][:1]
+
+    def _place(self, note: str, path: str, text: str) -> None:
+        """Give a copy a text; where its path can't stand, a new copy of `note` gets it."""
+        if path not in self.home.texts and self.home.clash(path) is not None:
+            path = self.home.free_path(note)
+        if path != note and path not in self.home.base:
+            self.made.add(path)
+        self.home.texts[path] = text
+
+    def _put(self, note: str, text: str | None, made_from: list[list[str | None]],
+             made_on: str | None, *, by_proof: bool = False) -> None:
+        """Bring a state home: a text onto the copy it was made from or beside, and an absent
+        file as the deletion of the copy that holds what it had."""
+        texts = self.home.texts
+        if self.command and self.is_commands and note not in self.command["had"]:
+            self.command["had"][note] = {
+                "texts": {path: texts[path] for path in self.home.family(note)},
+                "given_up": self.given_up.get(note)}
+        copies = self._sources(note, made_from, made_on)
+        if text is None:
+            if copies:
+                self._give_up(note, copies[0], None)
+                del texts[copies[0]]
+            elif note not in texts and note in self.home.saved and note not in self.given_up:
+                # A pass that ended before it was remembered took it away already.
+                self.given_up[note] = {"copy": note, "texts": [self.home.saved[note]],
+                                       "put": None}
+            return
+        if self.home.holder(note, text):
+            self.given_up.pop(note, None)
+            return
+        if copies:
+            copy = note if note in copies else copies[0]
+        else:
+            copy = self.home.free_path(note)
+            if copy != note:
+                self.made.add(copy)
+        if by_proof:
+            self._give_up(note, copy, text)
+        else:
+            self.given_up.pop(note, None)
+        texts[copy] = text
+        for other in {*copies} - {copy}:        # it was made from these as well
+            if other in self.made:
+                texts.pop(other, None)
+
+    def _give_up(self, note: str, copy: str, put: str | None) -> None:
+        """Keep the text a copy loses to the hand's older text or deletion, after those it
+        lost right before."""
+        had, up = self.home.texts.get(copy), self.given_up.pop(note, None)
+        before = up["texts"] if up and up["copy"] == copy and up["put"] == had else []
+        if had is not None or before:
+            self.given_up[note] = {"copy": copy, "put": put,
+                                   "texts": [*before, *([had] if had is not None else [])]}
+
+
+@dataclass
+class _Brought:
+    """A text a commit gave a note, with those its parents have, and for one nobody had seen
+    the texts it was made from, in groups, and the commit it was made on."""
+
+    note: str
+    text: str
+    before: list[str | None]
+    #: Home has it already.
+    is_held: bool
+    is_new: bool = False
+    made_from: list[list[str | None]] = field(default_factory=list)
+    made_on: str | None = None
 
 
 __all__ = ["INDEX_STILL_S", "LEFT_LOCK_S", "NOTES_DIR", "Clone", "Home", "Line", "Look",
-           "Memory", "NotCounted", "OtherClone", "base_commit", "copied_from", "is_commit",
-           "judge", "read_line", "read_look", "store_files"]
+           "Memory", "NotCounted", "OtherClone", "base_commit", "check_same_clone",
+           "copied_from", "judge", "read_line", "read_look", "store_files"]

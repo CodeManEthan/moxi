@@ -423,7 +423,8 @@ def _work_trees(path: str) -> list[str]:
 #   held, held_at       the files the scan or the committer left out, and when
 #   waiting             the notes whose text isn't pushed: since when, and the pushed text
 #   looked_at, look_why the last look that counted, and why the latest one didn't
-#   unmerged, not_carried, left_lock, no_log   what the last look that counted met
+#   unmerged, not_carried, ignored, left_lock, no_log   what the last look that counted met
+#   refused             the notes whose older text or missing file had no proof
 #   changing            the notes written while they were read, at every look since when
 #   listed              a catalogue the session had listed the clone's export
 #   push_error, push_error_since, pushed_tip, default_asked, reason
@@ -463,10 +464,12 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
     another clone stands there now."""
     clone = notesedits.Clone(info["path"])
     memory = _remembered(info)
+    if memory is not None:
+        # Before a missing tree is made again: a clone made anew here took the tree along.
+        notesedits.check_same_clone(clone, memory)
     tree = notestree.find(_tree_path(env, info)) if info.get("id") else None
-    held_before = None
-    if info.get("id") and tree is None:
-        # Cut off before it was made, or lost: what was in it is read again.
+    if info.get("id") and tree is None and not (memory and memory.is_first):
+        # It is lost: what was in it is read again.
         base = memory.base if memory else notesedits.base_commit(clone, default_ref)
         memory = None
         # Forgotten before the tree is there again, for a look that doesn't count now.
@@ -482,16 +485,17 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
     else:
         base = memory.base if memory else notesedits.base_commit(clone, default_ref)
     tip = clone.commit(f"refs/heads/{tree.branch}") if tree else base
-    if memory is None:
-        memory = notesedits.Memory.first(base)
-        if tree is not None:
-            held_before = notestree.ever_held(tree) if tip != base else frozenset()
-    look = notesedits.read_look(clone, memory)
     base_texts = clone.texts(base)
     before = notestree.load(tree) if tree else dict(base_texts)
+    if memory is None and tree is not None:
+        memory = notesedits.Memory.recovered(clone, base, tip, before)
+    elif memory is None:
+        memory = notesedits.Memory.first(clone, base)
     home = notesedits.Home(dict(before), base_texts, clone.texts(tip),
                            ignores_case=clone.ignores_case())
-    memory, by_log = notesedits.judge(clone, look, memory, home, held_before)
+    look = notesedits.read_look(clone, memory, home.texts)
+    was = memory
+    memory, by_log = notesedits.judge(clone, look, memory, home)
     after = home.texts
     if after != before:
         if tree is None:
@@ -499,12 +503,16 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
                 path: {"since": time.time(), "there": before.get(path)}
                 for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
             info.setdefault("id", _new_branch_id())
+            # A pass cut off from here on is taken again as the first look it was.
+            info["memory"] = dict(was.__dict__)
+            _write_state(env, state)
             tree = notestree.make(clone, env, info["id"], base, mark=info["mark"])
         notestree.write(tree, before, after)
         info["changed_at"] = time.time()
         info.setdefault("unsaved_since", info["changed_at"])
         # A deletion of the files alone waits: a removal of the clone may have made it.
-        if by_log and None not in look.files.values():
+        if by_log and not any(text is None and note in clone.texts(look.head)
+                              for note, text in look.states.items()):
             info["at_once"] = True
         deletions = info.setdefault("deletions", {})
         deletions.update({path: {"text": before[path], "at": info["changed_at"]}
@@ -517,6 +525,10 @@ def _look(env, state: dict, info: dict, default_ref: str) -> None:
     info["changing"] = {note: changing.get(note, time.time()) for note in look.changing}
     info.update(memory=dict(memory.__dict__), looked_at=time.time(),
                 unmerged=list(look.unmerged), not_carried=list(look.not_carried),
+                ignored=list(look.ignored),
+                refused=sorted(note for note, text in memory.refused.items()
+                               if (note in after if text is None
+                                   else home.holder(note, text) is None)),
                 left_lock=look.left_lock, no_log=not look.has_log)
     info.pop("look_why", None)
     _write_state(env, state)
@@ -1127,6 +1139,13 @@ def _of_clone(info: dict) -> list[Said]:
     if info.get("not_carried"):
         out.append(Said(f"{path}: never saved, as only plain files are: "
                         f"{_names(info['not_carried'])}", warns=True))
+    if info.get("refused"):
+        out.append(Said(f"{path}: has an older text or no file there, which git may have "
+                        "brought, so what was saved before stays: "
+                        f"{_names(info['refused'])}"))
+    if info.get("ignored"):
+        out.append(Said(f"{path}: not saved, as git is told to ignore it there: "
+                        f"{_names(info['ignored'])}"))
     out += [Said(f"{path}: {copy} is a second copy of {notesedits.copied_from(copy)}, made "
                  "from another text of it")
             for copy in (info.get("memory") or {}).get("made") or ()]

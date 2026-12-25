@@ -1089,6 +1089,7 @@ def test_a_linked_work_tree_has_a_branch_of_its_own(tmp_path):
 def test_a_work_tree_removed_slowly_deletes_nothing(tmp_path, clock):
     bare, clone = export(tmp_path)
     helper = linked(clone)
+    git("checkout", "-q", "-b", "helper", cwd=helper)
     write(helper, "one.md")
     passes(clone)
     write(helper, "two.md")
@@ -1832,6 +1833,7 @@ def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
     write(clone, "idea.md", "an idea\n")
     (clone / "notes" / "log.md").unlink()
     commit(clone)
+    passes(clone)
     git("checkout", "-q", "main", cwd=clone)
     helper = linked(clone)
     write(helper, "idea.md", "a helper's idea\n")

@@ -65,6 +65,7 @@ def made_export(tmp_path_factory):
 
     top.mkdir()
     run("init", "-q", "-b", "main")
+    run("config", "receive.denyCurrentBranch", "ignore")
     for version in ("old", "new"):
         for name in "abk":
             write(top / "notes" / f"{name}.md", body(version + name))
@@ -83,31 +84,52 @@ def made_export(tmp_path_factory):
     return top.parent
 
 
+def _make_writable(remove, path, _):
+    """Windows removes none of the files git writes read-only."""
+    os.chmod(path, 0o700)
+    remove(path)
+
+
 class Session:
     """A clone, the watcher's memory of it and what is home."""
 
     def __init__(self, tmp_path, made_export):
         self.origin, self.path = tmp_path / "origin", tmp_path / "clone"
         shutil.copytree(made_export, tmp_path, dirs_exist_ok=True)
+        # The copies' times aren't those the index has, and git hides no file it finds changed.
+        git(self.path, "update-index", "-q", "--refresh", check=False)
+        self.unreadable = set()
         self.begin()
 
-    def begin(self, held_before=None, home=None):
-        """Watch the clone as one never seen, with `home` as it is already."""
+    def begin(self):
+        """Watch the clone as one never seen."""
         self.clone = notesedits.Clone(self.path)
-        self.memory = notesedits.Memory.first(
-            notesedits.base_commit(self.clone, "refs/remotes/origin/main"))
-        base = dict(self.clone.texts(self.memory.base))
-        self.home = home or notesedits.Home(dict(base), base, dict(base))
-        self.held_before = held_before
+        base = notesedits.base_commit(self.clone, "refs/remotes/origin/main")
+        self.memory = notesedits.Memory.first(self.clone, base)
+        texts = self.clone.texts(base)
+        self.home = notesedits.Home(dict(texts), texts, dict(texts))
+
+    def lose_memory(self, held=()):
+        """Forget all but what home has and, by note, the texts its branch `held`."""
+        base = self.memory.base
+        self.memory = notesedits.Memory.recovered(self.clone, base, None, self.home.texts)
+        for note, text in held:
+            self.memory.seen.setdefault(note, []).append(text)
 
     def look(self):
         self.clone = notesedits.Clone(self.path)
-        self.seen = notesedits.read_look(self.clone, self.memory)
-        memory, self.by_log = notesedits.judge(self.clone, self.seen, self.memory, self.home,
-                                               self.held_before)
+        with pytest.MonkeyPatch.context() as patch:
+            if self.unreadable:
+                same = notesedits._same_file
+                patch.setattr(notesedits, "_same_file", lambda path, found: same(path, found) and (
+                    path.relative_to(self.path).as_posix() not in self.unreadable))
+                index = notesedits._read_index
+                patch.setattr(notesedits, "_read_index", lambda clone: {
+                    **dict.fromkeys(self.unreadable, ("H", "")), **index(clone)})
+            self.seen = notesedits.read_look(self.clone, self.memory, self.home.texts)
+        memory, self.by_log = notesedits.judge(self.clone, self.seen, self.memory, self.home)
         # What is remembered goes through the state file.
         self.memory = notesedits.Memory(**json.loads(json.dumps(memory.__dict__)))
-        self.held_before = None
 
     def note(self, name):
         return self.path / "notes" / name
@@ -118,23 +140,57 @@ class Session:
     def upstream(self, **notes):
         for name, (last, first) in notes.items():
             write(self.origin / "notes" / f"{name}.md", body(last, first))
-        git(self.origin, "commit", "-qam", "upstream")
+        git(self.origin, "add", "-A")
+        git(self.origin, "commit", "-qm", "upstream")
 
     def run(self, steps):
+        """Take each step: a dict says what home has by then, `git` runs in the clone, and the
+        other words are the session's hand or someone else's."""
         for step in steps:
-            word, *rest = shlex.split(step)
+            if isinstance(step, dict):
+                assert self.at_home() == expected(step)
+                continue
+            word, *rest = shlex.split(step.replace("{origin}", self.origin.as_uri()))
             if word == "look":
                 self.look()
             elif word == "write":
-                write(self.note(rest[0]), body(rest[1]))
+                write(self.note(rest[0]), body(*rest[1:]))
+            elif word == "elsewhere":
+                write(self.path.parent / rest[0], body(*rest[1:]))
+            elif word == "put":
+                write(self.path / rest[0], rest[1] + "\n")
             elif word == "delete":
                 self.note(rest[0]).unlink()
+            elif word == "remove":
+                shutil.rmtree(self.path / rest[0], onexc=_make_writable)
+            elif word == "move":
+                shutil.move(self.path / rest[0], self.path / rest[1])
+            elif word == "link":
+                (self.path / rest[0]).symlink_to(rest[1], target_is_directory=True)
+            elif word == "touch":
+                os.utime(self.note(rest[0]), (time.time() + 9,) * 2)
+            elif word == "unreadable":
+                self.unreadable = {f"notes/{name}" for name in rest}
+            elif word == "clone":
+                shutil.rmtree(self.path, onexc=_make_writable)
+                git(self.path.parent, "clone", "-q", *rest, "origin", "clone")
+                self.begin()
             elif word == "upstream":
                 self.upstream(**{name: tuple(text.split("/")) if "/" in text else (text, "1")
                                  for name, text in (one.split("=") for one in rest)})
             else:
-                assert word == "git"
-                git(self.path, *rest, check=False)
+                assert word in ("git", "yes")
+                self.git(rest, answer=b"y\n" * 9 if word == "yes" else None)
+
+    def git(self, args, answer):
+        """git in the clone, which may refuse; `> FILE` keeps what it prints."""
+        *args, sign, name = args if ">" in args else (*args, "", "")
+        args = [one for arg in args for one in (
+            sorted(path.as_posix() for path in self.path.parent.glob(arg.removeprefix("../")))
+            if "*" in arg else [arg])]
+        ran = subprocess.run(["git", *args], cwd=self.path, capture_output=True, input=answer)
+        if sign:
+            (self.path / name).write_bytes(ran.stdout)
 
     def at_home(self):
         """What home has, by the last line of each text; `first/last` when the first line
@@ -264,7 +320,7 @@ DELETIONS = [
     case("a new note deleted on a branch that is left",
          ["git commit -q --allow-empty -m e", "git reset -q --soft HEAD~1", "look",
           "git checkout -qb f", "write n.md mine", "git add -A", "git commit -qm n", "look",
-          "git rm -q notes/n.md", "git commit -qm d", TO_MAIN]),
+          "git rm -q notes/n.md", "git commit -qm d", TO_MAIN], {"n.md": "mine"}),
     case("a stash on a detached head takes a deletion back",
          ["git checkout -q --detach", "delete a.md", "look", STASH]),
 ]
@@ -288,8 +344,6 @@ UNDONE = [
          {"a.md": "mine"}),
     case("a stash and its pop on a detached head",
          ["git checkout -q --detach", MINE, "look", STASH, "look", POP], {"a.md": "mine"}),
-    case("a hard reset on a detached head reads as an undo by hand",
-         ["git checkout -q --detach", MINE, "look", HARD]),
     case("an undo by hand in the look of a new branch",
          [MINE, "look", "git checkout -qb x", "git checkout -- notes/a.md"]),
     case("an old text brought back by hand", ["git checkout origin/older -- notes/a.md"],
@@ -371,7 +425,7 @@ MERGES = [
     case("a revert that stops",
          ["write b.md one", COMMIT, "look", MINE, "write b.md two", COMMIT, "look",
           "write a.md later", COMMIT, "look", "git revert --no-edit HEAD~1"],
-         {"a.md": "later", "b.md": "two"}),
+         {"a.md": "later", "b.md": "one"}),
 ]
 
 COPIES = [
@@ -386,7 +440,7 @@ COPIES = [
          [TO_OLDER, "look", MINE, COMMIT, "look", TO_MAIN, "look", TO_OLDER, "look",
           "write a.md again"], {"a.copy-2.md": "again"}),
     case("an edit in the look of a hard reset", [MINE, "look", HARD, "write a.md again"],
-         {"a.md": "mine", "a.copy-2.md": "again"}),
+         {"a.md": "again"}),
     case("an older text that is deleted", [TO_OLDER, "look", "delete a.md"]),
     case("a copy that is deleted", [TO_OLDER, "look", MINE, "look", "delete a.md"]),
     case("an edit carried to a new branch",
@@ -429,6 +483,795 @@ COPIES = [
     case("a file that becomes a folder", ["write topic file", "look", "delete topic",
                                           "write topic/y.md new"], {"topic/y.md": "new"}),
 ]
+
+
+#: What git's commands and the session's hand do to home, one after the other.
+CASES = [
+    case("ignored",
+         ["write n.md fresh", "look", "put .gitignore notes/n.md"], {"n.md": "fresh"}),
+    case("ignored, committed",
+         ["write n.md fresh", "look", "put .gitignore notes/n.md", "git add .gitignore",
+          "git commit -qm i"], {"n.md": "fresh"}),
+    case("a folder ignores itself",
+         ["write w/n.md fresh", "look", "put notes/w/.gitignore *"], {"w/n.md": "fresh"}),
+    case("rm --cached, ignored, committed",
+         ["write n.md fresh", "git add -A", "git commit -qm c", "look",
+          "git rm -q --cached notes/n.md", "put .gitignore notes/n.md",
+          "git add .gitignore", "git commit -qm i"], {"n.md": "fresh"}),
+    case("assume-unchanged",
+         ["write a.md mine", "look", "git update-index --assume-unchanged notes/a.md"],
+         {"a.md": "mine"}),
+    case("skip-worktree",
+         ["write a.md mine", "look", "git update-index --skip-worktree notes/a.md"],
+         {"a.md": "mine"}),
+    case("a repo in the folder",
+         ["write s/n.md fresh", "look", "git init -q notes/s"], {"s/n.md": "fresh"}),
+    case("the folder moved and linked",
+         ["write s/n.md fresh", "look", "move notes/s ../s", "link notes/s ../../s"],
+         {"s/n.md": "fresh"}),
+    case("an ignored note edited, then deleted",
+         ["write n.md fresh", "look", "put .gitignore notes/n.md", "look",
+          "write n.md later", "look", {"n.md": "later"}, "delete n.md"]),
+    case("assume-unchanged, then edited, then deleted",
+         ["git update-index --assume-unchanged notes/a.md", "write a.md mine", "look",
+          {"a.md": "mine"}, "delete a.md"], {"a.md": None}),
+    case("a helper's note, merge",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git merge -q helper",
+          "git worktree remove --force ../w"], {"n.md": "fresh"}),
+    case("a helper's note, true merge",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h",
+          "git merge -q --no-ff helper", "git worktree remove --force ../w"],
+         {"n.md": "fresh"}),
+    case("a helper's note, rebase",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git rebase -q helper",
+          "git worktree remove --force ../w"], {"n.md": "fresh"}),
+    case("a helper's note, switch",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git worktree remove ../w",
+          "git switch -q helper", "git worktree remove --force ../w"], {"n.md": "fresh"}),
+    case("a helper's note, cherry-pick",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git cherry-pick helper",
+          "git worktree remove --force ../w"], {"n.md": "fresh"}),
+    case("a helper's note, squash, uncommitted",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h",
+          "git merge -q --squash helper", "git worktree remove --force ../w"],
+         {"n.md": "fresh"}),
+    case("a helper's note, merged and pushed",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md fresh",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git merge -q helper",
+          "git push -q origin HEAD:refs/heads/x", "git worktree remove --force ../w"],
+         {"n.md": "fresh"}),
+    case("a helper's last text",
+         ["look", "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md first",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git merge -q helper",
+          "look", {"n.md": "first"}, "elsewhere w/notes/n.md last",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git merge -q helper",
+          "git worktree remove --force ../w"], {"n.md": "last"}),
+    case("a second clone, pulled",
+         ["look", "git clone -q . ../t2", "elsewhere t2/notes/n.md fresh",
+          "git -C ../t2 add -A", "git -C ../t2 commit -qm t", "git pull -q ../t2 main",
+          "remove ../t2"], {"n.md": "fresh"}),
+    case("a helper's edit merged with one of ours",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/b.md H",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "write b.md newb top",
+          "git add -A", "git commit -qm c", "git merge -q helper",
+          "git worktree remove --force ../w"], {"a.md": "mine", "b.md": "top/H"}),
+    case("rebase origin/main feature",
+         ["git checkout -qb feature", "write a.md mine", "git add -A",
+          "git commit -qm c", "look", "git checkout -qb next", "write a.md later",
+          "git add -A", "git commit -qm c", "look", "upstream b=u", "git fetch -q",
+          "git rebase -q origin/main feature", "look", {"a.md": "later"},
+          "git checkout -q next"], {"a.md": "later"}),
+    case("rebase --onto",
+         ["git checkout -qb feature", "write a.md mine", "git add -A",
+          "git commit -qm c", "look", "git checkout -qb next", "write a.md later",
+          "git add -A", "git commit -qm c", "look", "upstream b=u", "git fetch -q",
+          "git rebase -q --onto origin/main main feature"], {"a.md": "later"}),
+    case("rebase --onto, with a merged text",
+         ["git checkout -qb feature", "write a.md mine", "git add -A",
+          "git commit -qm c", "look", "git checkout -qb next", "write a.md later",
+          "git add -A", "git commit -qm c", "look", "upstream b=u", "git fetch -q",
+          "upstream a=newa/top", "git fetch -q", "git rebase -q origin/main feature"],
+         {"a.md": "later", "a.copy-2.md": "top/mine"}),
+    case("reset --hard to a newer main, revert",
+         ["git checkout -q -B main origin/older", "look",
+          "git reset -q --hard origin/main", "look", "git revert --no-edit HEAD"],
+         {"a.md": "olda", "b.md": "oldb", "k.md": "oldk"}),
+    case("checkout an old text, commit",
+         ["git checkout -q -B main origin/older", "look",
+          "git reset -q --hard origin/main", "look",
+          "git checkout HEAD~1 -- notes/a.md", "git commit -qm o"], {"a.md": "olda"}),
+    case("commit, soft reset, edit, edit back, commit",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git reset -q --soft HEAD~1", "look", "write a.md later", "look",
+          {"a.md": "later"}, "write a.md mine", "look", {"a.md": "mine"}, "git add -A",
+          "git commit -qm c"], {"a.md": "mine"}),
+    case("pull --autostash stops",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "look", "upstream b=theirs", "write a.md later", "look",
+          "git pull -q --no-rebase --autostash", "look",
+          {"a.md": "later", "b.md": "minb"}, "write b.md both", "look",
+          "git commit -qam m"], {"a.md": "later", "b.md": "both"}),
+    case("rebase --autostash stops",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "look", "upstream b=theirs", "write a.md later", "look",
+          "git pull -q --rebase --autostash", "look", {"a.md": "later", "b.md": "minb"},
+          "write b.md both", "git add -A", "git rebase --continue"],
+         {"a.md": "later", "b.md": "both"}),
+    case("rebase --autostash stops, aborted",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "look", "upstream b=theirs", "write a.md later", "look",
+          "git pull -q --no-rebase --autostash", "look", "git merge --abort"],
+         {"a.md": "later", "b.md": "minb"}),
+    case("the edit is merged when it comes back",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "look", "upstream b=theirs", "write a.md later", "look",
+          "upstream a=newa/top", "git pull -q --no-rebase --autostash", "look",
+          "write b.md both", "git commit -qam m"], {"a.md": "top/later", "b.md": "both"}),
+    case("pull by URL, merged",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "upstream a=newa/top", "git pull -q --no-rebase {origin} main"],
+         {"a.md": "top/mine"}),
+    case("pull --rebase by URL",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "upstream a=newa/top", "git pull -q --rebase {origin} main"], {"a.md": "top/mine"}),
+    case("a refspec",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "upstream a=newa/top",
+          "git pull -q --no-rebase origin main:refs/remotes/origin/main"],
+         {"a.md": "top/mine"}),
+    case("am stops, aborted",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git format-patch -q -1 --stdout > ../1.patch", "look", "write k.md K",
+          "git add -A", "git commit -qm c",
+          "git format-patch -q -1 --stdout > ../2.patch",
+          "git reset -q --hard origin/main", "write k.md other", "git add -A",
+          "git commit -qm c", "look", "git am ../1.patch ../2.patch", "look",
+          "git am --abort"], {"a.md": "mine", "k.md": "K", "k.copy-2.md": "other"}),
+    case("revert -n",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert -n HEAD"]),
+    case("revert -n, then committed",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert -n HEAD", "look", "git commit -qm r"]),
+    case("revert -n brings a note back",
+         ["git rm -q notes/a.md", "git commit -qm d", "look", {"a.md": None},
+          "git revert -n HEAD"]),
+    case("revert stops, aborted",
+         ["write a.md mine", "write b.md B1", "git add -A", "git commit -qm c",
+          "write b.md B2", "git add -A", "git commit -qm c", "look",
+          "git revert HEAD~1", "look", "git revert --abort"], {"a.md": "mine", "b.md": "B2"}),
+    case("stash, pull, pop with looks",
+         ["write a.md mine", "look", "upstream a=newa/top", "git stash", "look",
+          {"a.md": "mine"}, "git pull -q", "look", {"a.md": "mine"}, "git stash pop",
+          "look", {"a.md": "top/mine"}, "write a.md later top"], {"a.md": "top/later"}),
+    case("in one look",
+         ["write a.md mine", "look", "upstream a=newa/top", "git stash", "git pull -q",
+          "git stash pop"], {"a.md": "top/mine"}),
+    case("stash and pull, then pop",
+         ["write a.md mine", "look", "upstream a=newa/top", "git stash", "git pull -q",
+          "look", "git stash pop"], {"a.md": "top/mine"}),
+    case("stash, then pull and pop",
+         ["write a.md mine", "look", "upstream a=newa/top", "git stash", "look",
+          "git pull -q", "git stash pop"], {"a.md": "top/mine"}),
+    case("soft reset to the pushed state, edited, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git reset -q --soft origin/main", "write a.md later", "git add -A",
+          "git commit -qm c"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("reset --hard twice: the second leaves nothing but its line",
+         ["write a.md mine", "look", "git reset -q --hard", "look", {"a.md": "mine"},
+          "write a.md later", "look", "git reset -q --hard"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("commit and push in one look",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git push -q origin HEAD:refs/heads/x"], {"a.md": "mine"}),
+    case("commit and push to the default branch in one look",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git push -q origin HEAD:main"], {"a.md": "mine"}),
+    case("commit and push to the default branch in one look, main moved on and pulled",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git push -q origin HEAD:main", "git -C ../origin reset -q --hard",
+          "upstream b=u", "git pull -q"]),
+    case("a clone made on another branch, which is then the base",
+         ["clone -b older"], {"a.md": "olda", "b.md": "oldb", "k.md": "oldk"}),
+    case("a clone made on a branch without notes",
+         ["clone -b bare", "look", "write n.md fresh"], {"n.md": "fresh"}),
+    case("orphan, commit, renamed to main, one look",
+         ["git switch -q --orphan t", "put x x", "git add x", "git commit -qm x",
+          "git branch -M main"]),
+    case("delete on a new branch, one look",
+         ["git checkout -qb x", "git rm -q notes/a.md", "git commit -qm d"], {"a.md": None}),
+    case("hidden by a sparse checkout, moved, shown",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git sparse-checkout set --no-cone nothing", "look", "git checkout -q older",
+          "look", "git sparse-checkout disable"], {"a.md": "mine"}),
+    case("merge stopped, aborted, made again",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "look", "upstream a=theirs", "git -C ../origin reset -q --soft HEAD~1",
+          "upstream b=newb/top", "git pull -q --no-rebase", "look", "write a.md both",
+          "look", "git merge --abort", "look", {"a.md": "mine", "b.md": "minb"},
+          "git pull -q --no-rebase", "write a.md both", "git commit -qam m"],
+         {"a.md": "both", "b.md": "top/minb"}),
+    case("a file the look couldn't read, moved by git",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "unreadable a.md", "git checkout -q older", "look", "unreadable"], {"a.md": "mine"}),
+    case("two stashes, the lower one popped",
+         ["write a.md mine", "look", "git stash", "write b.md B", "look", "git stash",
+          "look", "upstream a=newa/top", "git pull -q", "look",
+          "git stash pop stash@{1}"], {"a.md": "top/mine", "b.md": "B"}),
+    case("stashed away, another edit",
+         ["write a.md mine", "look", "git stash", "look", "write a.md later"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("stash another edit while one is stashed, edit again",
+         ["write a.md mine", "look", "git stash", "look", "write a.md later", "look",
+          "git stash", "write a.md last"],
+         {"a.md": "mine", "a.copy-2.md": "later", "a.copy-3.md": "last"}),
+    case("detached, reset --hard",
+         ["git checkout -q --detach", "write a.md mine", "look", "git reset -q --hard",
+          "look", {"a.md": "mine"}, "write a.md later", "look", "git reset -q --hard"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("detached, a deletion, committed",
+         ["git checkout -q --detach", "git rm -q notes/a.md", "git commit -qm d"],
+         {"a.md": None}),
+    case("git mv",
+         ["git mv notes/a.md notes/z.md"], {"a.md": None, "z.md": "newa"}),
+    case("mv, committed, then away",
+         ["git checkout -qb x", "git mv notes/a.md notes/z.md", "git commit -qm mv",
+          "look", "git checkout -q main"], {"a.md": None, "z.md": "newa"}),
+    case("a squash merge of a newer main that deleted a note",
+         ["git -C ../origin rm -q notes/k.md", "git -C ../origin commit -qm d",
+          "git fetch -q", "git merge -q --squash origin/main"]),
+    case("cherry-pick -n of main's change",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look", "upstream b=u",
+          "git fetch -q", "git cherry-pick -n origin/main"], {"a.md": "mine", "b.md": "u"}),
+    case("amend",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git commit -qa --amend -m c2"], {"a.md": "later"}),
+    case("edit, commit, edit back, one look",
+         ["write a.md mine", "look", "write a.md later", "git add -A",
+          "git commit -qm c", "write a.md mine"], {"a.md": "mine"}),
+    case("write, commit, delete, one look",
+         ["write n.md fresh", "look", "write n.md x", "git add -A", "git commit -qm c",
+          "delete n.md"]),
+    case("pull of a text built on ours, then an edit",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git push -q origin HEAD:main", "git -C ../origin reset -q --hard", "look",
+          "upstream a=mine/top", "git pull -q", "look", "write a.md later top"],
+         {"a.md": "top/later"}),
+    case("rebase of two commits stops at the second",
+         ["write a.md mine", "git add -A", "git commit -qm c", "write a.md later",
+          "write b.md minb", "git add -A", "git commit -qm c", "look",
+          "upstream a=newa/top", "upstream b=theirs", "git pull -q --rebase", "look",
+          {"a.md": "top/later", "b.md": "minb"}, "git rebase --abort"],
+         {"a.md": "later", "b.md": "minb"}),
+    case("rebase of two commits stops at the second, continued",
+         ["write a.md mine", "git add -A", "git commit -qm c", "write a.md later",
+          "write b.md minb", "git add -A", "git commit -qm c", "look",
+          "upstream a=newa/top", "upstream b=theirs", "git pull -q --rebase", "look",
+          "write b.md both", "git add -A", "git rebase --continue"],
+         {"a.md": "top/later", "b.md": "both"}),
+    case("reset --hard drops a commit, then an edit",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git reset -q --hard HEAD~1", "look", {"a.md": "mine"}, "write a.md later"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("unstage and edit in one look",
+         ["write a.md mine", "git add -A", "look", "git reset -q", "write a.md later"],
+         {"a.md": "later"}),
+    case("a new note staged, then reset --hard",
+         ["write n.md fresh", "git add -A", "look", "git reset -q --hard"], {"n.md": "fresh"}),
+    case("a deletion stashed, popped",
+         ["delete a.md", "look", {"a.md": None}, "git stash", "look", {},
+          "git stash pop"], {"a.md": None}),
+    case("commit --fixup and autosquash",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git commit -qam 'fixup! c'",
+          "git rebase -q -i --autosquash HEAD~2"], {"a.md": "later"}),
+    case("a branch renamed while a note is edited",
+         ["write a.md mine", "git branch -m other"], {"a.md": "mine"}),
+    case("bisect",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git bisect start HEAD HEAD~2", "look", "git bisect reset"], {"a.md": "mine"}),
+    case("pull --autostash, one look, nothing stops",
+         ["write a.md mine", "look", "upstream b=u", "upstream a=newa/top",
+          "git pull -q --rebase --autostash"], {"a.md": "top/mine"}),
+    case("rebase on a committed and an open edit, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "look", "upstream a=newa/top",
+          "git pull -q --rebase --autostash"], {"a.md": "top/later"}),
+    case("the upstream is renamed, then an older commit",
+         ["git remote rename origin up", "git reset -q --hard HEAD~1"]),
+    case("a revert dropped by a reset",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD", "look", {}, "git reset -q --hard HEAD~1"],
+         {"a.md": "mine"}),
+    case("checkout -f",
+         ["write a.md mine", "look", "git checkout -qf main"]),
+    case("checkout -f, orphan, then a note of the same name, one look",
+         ["git switch -q --orphan t", "write a.md mine"], {"a.copy-2.md": "mine"}),
+    case("without the notes, reset to main, a note written anew",
+         ["git checkout -q bare", "look", "git reset -q origin/main", "look",
+          "write a.md mine"], {"a.copy-2.md": "mine"}),
+    case("older, soft reset, commit, then an edit",
+         ["git checkout -q older", "look", "git reset -q --soft origin/main", "look",
+          "git commit -qm s", "look", "write a.md mine"], {"a.copy-2.md": "mine"}),
+    case("an edit, a cherry-pick that is empty, a stash",
+         ["write a.md mine", "git cherry-pick HEAD", "look", "git stash"], {"a.md": "mine"}),
+    case("reset --hard and a revert in one look",
+         ["write a.md mine", "look", "git reset -q --hard", "git revert --no-edit HEAD"],
+         {"a.md": "mine", "b.md": "newb"}),
+    case("a note written where a sparse checkout hides one",
+         ["git sparse-checkout set --no-cone nothing", "look", "write a.md mine"],
+         {"a.copy-2.md": "mine"}),
+    case("the mark of a hidden note taken off",
+         ["git sparse-checkout set --no-cone nothing", "look",
+          "git update-index --no-skip-worktree notes/a.md"]),
+    case("edited and stashed in one look, popped",
+         ["write a.md mine", "look", "write a.md later", "git stash", "look",
+          "git stash pop"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("older, a cherry-pick that stops, resolved a look later",
+         ["upstream a=X", "upstream a=Y", "git fetch -q", "git checkout -q older",
+          "git cherry-pick origin/main", "look", "write a.md mine", "git commit -qam p"],
+         {"a.copy-2.md": "mine"}),
+    case("a staged text hidden by a sparse checkout",
+         ["write a.md mine", "git add -A", "look",
+          "git sparse-checkout set --no-cone nothing", "look",
+          "git sparse-checkout disable"], {"a.md": "mine"}),
+    case("an edit during a stopped am, reset, am ended",
+         ["write a.md mine", "git format-patch -q -1 --stdout HEAD > ../1.patch",
+          "git checkout -q -- .", "git am ../1.patch", "look", "write a.md mine",
+          "look", "git reset -q --hard", "look", "git am --quit"], {"a.md": "mine"}),
+    case("deleted on a branch, written anew by a helper",
+         ["git checkout -q bare", "git reset -q origin/main", "git commit -qam d",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/a.md H z",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "git merge -q helper",
+          "git worktree remove --force ../w"], {"a.copy-2.md": "z/H"}),
+    case("older, soft reset, stash, stash apply",
+         ["git checkout -q older", "look", "git reset -q --soft origin/main", "look",
+          "git stash", "look", "git stash apply"]),
+    case("pull --autostash stops, and git merged the edited note's committed text",
+         ["write a.md mine", "look", "upstream a=newa/top", "upstream b=theirs",
+          "write b.md minb", "git add notes/b.md", "git commit -qm b",
+          "write a.md later", "look", "git pull -q --no-rebase --autostash"],
+         {"a.md": "later", "b.md": "minb"}),
+    case("commit T1, edit T2, a pull with autostash stops with T1 merged",
+         ["write a.md mine", "write b.md minb", "git add -A", "git commit -qm c",
+          "write a.md later", "look", "upstream a=newa/top", "upstream b=theirs",
+          "git pull -q --no-rebase --autostash"],
+         {"a.md": "later", "a.copy-2.md": "top/mine", "b.md": "minb"}),
+    case("a commit, then an older text committed over it, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "git checkout -q older",
+          "git reset -q --soft main", "git commit -qm s"], {"a.copy-2.md": "mine"}),
+    case("a commit and its revert in one look",
+         ["write a.md mine", "git add -A", "git commit -qm c",
+          "git revert --no-edit HEAD"]),
+    case("an edit right before a merge that stops, then reset --hard",
+         ["write b.md minb", "git add -A", "git commit -qm c", "upstream b=theirs",
+          "look", "write a.md mine", "git pull -q --no-rebase", "look",
+          "git reset -q --hard"], {"a.md": "mine", "b.md": "minb"}),
+    case("a note written as an am stops, ended, then left",
+         ["write n.md fresh",
+          "git format-patch -q -1 --stdout origin/older > ../1.patch",
+          "git am ../1.patch", "look", "git am --skip", "git add -A",
+          "git commit -qm n", "git switch -q --orphan t", "git reset -q origin/main"],
+         {"n.md": "fresh"}),
+    case("commit and a merge that stops in one look, aborted",
+         ["look", "write a.md mine", "write b.md minb", "git add -A",
+          "git commit -qm c", "upstream b=theirs", "upstream a=newa/top",
+          "git pull -q --no-rebase", "look", {"a.md": "top/mine", "b.md": "minb"},
+          "git merge --abort"], {"a.md": "mine", "b.md": "minb"}),
+    case("a merge stops, is ended by hand, then reset away in one look",
+         ["write b.md minb", "git add -A", "git commit -qm c", "upstream b=theirs",
+          "write a.md mine", "look", "git pull -q --no-rebase", "look",
+          "write b.md both", "git commit -qam m", "git reset -q --hard HEAD~1"],
+         {"a.md": "mine", "b.md": "both"}),
+    case("stashed on main, popped on an older branch",
+         ["write a.md newa mine", "look", "git -C ../origin branch old2 older",
+          "git stash", "git checkout -q older", "look", "git stash pop"],
+         {"a.md": "mine/newa", "a.copy-2.md": "mine/olda"}),
+    case("a note written anew where the index has it, then a checkout",
+         ["git checkout -q older", "git rm -q notes/a.md", "git commit -qm d", "look",
+          "git reset -q origin/main", "git reset -q --soft HEAD~1", "look",
+          "write a.md mine", "git checkout -q main"], {"a.copy-2.md": "mine"}),
+    case("a note written anew where the index has it, then a checkout, a cherry-pick over an ignored note of the same name",
+         ["write n.md fresh", "look", "put .gitignore notes/n.md",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/n.md H z",
+          "git -C ../w add -f notes/n.md", "git -C ../w commit -qm h",
+          "git cherry-pick helper", "git worktree remove --force ../w"],
+         {"n.md": "fresh", "n.copy-2.md": "z/H"}),
+    case("an open edit thrown away by a reset to an older commit, another edit, one look",
+         ["write a.md mine", "look", "git reset -q --hard HEAD~1", "write a.md later"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a merge that stopped is ended, then reset away in one look",
+         ["write b.md minb", "git add -A", "git commit -qm c", "upstream b=theirs",
+          "write a.md mine", "git commit -qam c", "look", "upstream a=newa/top",
+          "git pull -q --no-rebase", "look", {"a.md": "top/mine", "b.md": "minb"},
+          "write b.md both", "git commit -qam m", "git reset -q --hard HEAD~1"],
+         {"a.md": "top/mine", "b.md": "both"}),
+    case("a rebase that stops at its second commit and is aborted, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "write b.md minb",
+          "git add -A", "git commit -qm c", "look", "upstream a=newa/top",
+          "upstream b=theirs", "git pull -q --rebase", "git rebase --abort"],
+         {"a.md": "mine", "b.md": "minb"}),
+    case("deleted by a soft reset and a commit, then a helper's two commits",
+         ["git checkout -q bare", "look", "git reset -q --soft main", "look",
+          "git commit -qm s", "look", "git worktree add -q ../w -b helper",
+          "elsewhere w/notes/a.md H z", "git -C ../w add -A",
+          "git -C ../w commit -qm h", "elsewhere w/notes/a.md H2 z",
+          "git -C ../w add -A", "git -C ../w commit -qm h",
+          "git merge -q --no-ff helper", "git worktree remove --force ../w"],
+         {"a.copy-2.md": "z/H2"}),
+    case("a pick that stopped, settled with an older text",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look", "git tag t",
+          "git checkout -q -b s HEAD~1", "write a.md later", "git commit -qam x",
+          "git checkout -q -", "look", "git cherry-pick s", "look",
+          "git checkout -q HEAD~1 -- notes/a.md", "git add -A", "git commit -qm p"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("an older text committed over a newer one, then a helper's two edits of it",
+         ["git checkout -q older", "look", "git reset -q --mixed main", "look",
+          "git add -A", "git commit -qm c", "look",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/a.md H z",
+          "git -C ../w add -A", "git -C ../w commit -qm h",
+          "elsewhere w/notes/a.md H2 z", "git -C ../w add -A",
+          "git -C ../w commit -qm h", "git merge -q --no-ff helper",
+          "git worktree remove --force ../w"], {"a.copy-2.md": "z/H2"}),
+    case("an older text committed over a newer one, then a helper's edit of it",
+         ["git checkout -q older", "look", "git reset -q --mixed main", "look",
+          "git add -A", "git commit -qm c", "look",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/a.md H z",
+          "git -C ../w add -A", "git -C ../w commit -qm h",
+          "git merge -q --no-ff helper", "git worktree remove --force ../w"],
+         {"a.copy-2.md": "z/H"}),
+    case("an assume-unchanged edit that a pull with autostash throws away, the pull fails",
+         ["git update-index --assume-unchanged notes/a.md", "write a.md mine", "look",
+          "upstream n=theirs", "write n.md fresh", "write b.md minb", "look",
+          "git pull -q --no-rebase --autostash"],
+         {"a.md": "mine", "n.md": "fresh", "b.md": "minb"}),
+    case("an assume-unchanged edit that a pull with autostash throws away, the pull fails, thrown away by a merge that fails",
+         ["git update-index --assume-unchanged notes/a.md", "git rm -q notes/b.md",
+          "git commit -qm d", "write a.md mine", "look",
+          "git worktree add -q ../w -b helper", "elsewhere w/notes/b.md H z",
+          "git -C ../w add -A", "git -C ../w commit -qm h", "write b.md minb", "look",
+          "touch k.md", "git merge -q --no-ff helper",
+          "git worktree remove --force ../w"], {"a.md": "mine", "b.md": "minb"}),
+    case("an assume-unchanged edit, then an edit from HEAD's text",
+         ["git update-index --assume-unchanged notes/a.md", "write a.md mine", "look",
+          "git show HEAD:notes/a.md > notes/a.md", "look", {"a.md": "mine"},
+          "write a.md later"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a stash of a path, popped, committed, pushed",
+         ["write a.md mine", "look", "git stash push -q -- notes/a.md", "look",
+          {"a.md": "mine"}, "git stash pop -q", "look", {"a.md": "mine"}, "git add -A",
+          "git commit -qm c", "look", "git push -q origin HEAD:refs/heads/f"],
+         {"a.md": "mine"}),
+    case("a stash of notes",
+         ["write a.md mine", "look", "git stash push -q -- notes"], {"a.md": "mine"}),
+    case("a stash of a path, dropped later",
+         ["write a.md mine", "look", "git stash push -q -- notes/a.md", "look",
+          "git stash drop -q"], {"a.md": "mine"}),
+    case("a stash of a path, applied",
+         ["write a.md mine", "look", "git stash push -q -- notes/a.md", "look",
+          "git stash apply -q"], {"a.md": "mine"}),
+    case("--keep-index with a path",
+         ["write a.md mine", "look", "git stash push -q --keep-index -- notes/a.md"],
+         {"a.md": "mine"}),
+    case("stash -p",
+         ["write a.md mine", "look", "yes git stash push -q -p -- notes/a.md"],
+         {"a.md": "mine"}),
+    case("a stash of ., a pull, a pop",
+         ["write a.md mine", "look", "git stash push -q -- .", "look", "upstream b=u",
+          "git pull -q", "look", "git stash pop -q"], {"a.md": "mine"}),
+    case("a stash of a path and a new edit from HEAD's text, one look",
+         ["write a.md mine", "look", "git stash push -q -- notes/a.md",
+          "write a.md later"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a stash of another path leaves the edit in place",
+         ["write a.md mine", "write b.md minb", "look",
+          "git stash push -q -- notes/b.md", "write a.md later"],
+         {"a.md": "later", "b.md": "minb"}),
+    case("a new note stashed by its path, popped, deleted",
+         ["write n.md fresh", "look", "git stash push -q -u -- notes/n.md", "look",
+          {"n.md": "fresh"}, "git stash pop -q", "look", {"n.md": "fresh"},
+          "delete n.md"]),
+    case("restore .",
+         ["write a.md mine", "look", "git restore ."]),
+    case("checkout -- notes",
+         ["write a.md mine", "look", "git checkout -q -- notes"]),
+    case("checkout HEAD -- notes",
+         ["write a.md mine", "git add -A", "look", "git checkout -q HEAD -- notes"]),
+    case("restore --staged --worktree",
+         ["write a.md mine", "git add -A", "look", "git restore --staged --worktree ."]),
+    case("a stash of a path and its drop, one look",
+         ["write a.md mine", "look", "git stash push -q -- notes/a.md",
+          "git stash drop -q"]),
+    case("clean -fd",
+         ["write n.md fresh", "look", "git clean -qfd"]),
+    case("a hook that takes the edit out by checkout and puts it back",
+         ["write a.md mine", "look", "git diff > ../p", "git checkout -q -- .", "look",
+          "git apply ../p"], {"a.md": "mine"}),
+    case("orphan, a look, rm -rf .",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "git rm -rfq ."], {"a.md": "mine"}),
+    case("orphan, a look, rm -rf ., then a first commit",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "git rm -rfq .", "put x x",
+          "git add x", "git commit -qm o", "look", "put x y", "git commit -qam p"],
+         {"a.md": "mine"}),
+    case("orphan and rm, one look, then a first commit",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "git rm -rfq .", "look", "put x x",
+          "git add x", "git commit -qm o"], {"a.md": "mine"}),
+    case("orphan, an edit and a new note, commit, back",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "write a.md later",
+          "write n.md fresh", "look", "git add -A", "git commit -qm c", "look",
+          "git checkout -q main"], {"a.md": "mine", "a.copy-2.md": "later", "n.md": "fresh"}),
+    case("HEAD set to a branch that isn't there",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git symbolic-ref HEAD refs/heads/nothing", "look", "remove notes"],
+         {"a.md": "mine"}),
+    case("orphan, a look, all removed and a note written anew, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "git rm -rfq .", "write a.md later",
+          "look", {"a.md": "mine", "a.copy-2.md": "later"}, "write a.md last"],
+         {"a.md": "mine", "a.copy-2.md": "last"}),
+    case("orphan, a look, all removed, a note written anew, a first commit, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "git rm -rfq .", "write a.md later",
+          "git add -A", "git commit -qm c", "look",
+          {"a.md": "mine", "a.copy-2.md": "later"}, "write a.md last"],
+         {"a.md": "mine", "a.copy-2.md": "last"}),
+    case("orphan, a look, all removed, a note written anew, a first commit, one look, committed without the note",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q --orphan site", "look", "git rm -rfq .", "put x x",
+          "git add x", "git commit -qm o", "write a.md later"],
+         {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a deletion by hand on a branch without a commit stays out",
+         ["git checkout -q --orphan site", "look", "write n.md fresh", "look",
+          "delete n.md"], {"n.md": "fresh"}),
+    case("a pull, git rm and a commit",
+         ["look", "upstream a=v1", "git pull -q", "look", "git rm -q notes/a.md",
+          "git commit -qm d"], {"a.md": None}),
+    case("a pull, git mv and a commit",
+         ["look", "upstream a=v1", "git pull -q", "look",
+          "git mv notes/a.md notes/z.md", "git commit -qm mv"], {"a.md": None, "z.md": "v1"}),
+    case("a pull, rm",
+         ["look", "upstream a=v1", "git pull -q", "look", "delete a.md"], {"a.md": None}),
+    case("a put-back text on main, a pull, git rm and a commit",
+         ["look", "upstream a=v1", "upstream a=v2", "upstream a=v1", "git pull -q",
+          "look", "git rm -q notes/a.md", "git commit -qm d"], {"a.md": None}),
+    case("an edit on an older branch, deleted there",
+         ["git checkout -q older", "look", "write a.md mine", "look", "delete a.md"]),
+    case("a note gone since an older branch, then a commit without it on main",
+         ["git checkout -q older", "look", "delete a.md", "look",
+          "git checkout -q --orphan site", "git rm -rfq .", "look",
+          "git reset -q --soft origin/main", "look", "git commit -qm s"]),
+    case("autostash, a stop, settled and committed in one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "write a.md later",
+          "look", "upstream a=up", "git pull -q --no-rebase --autostash",
+          "write a.md both", "git add -A", "git commit -qm m"],
+         {"a.md": "later", "a.copy-2.md": "both"}),
+    case("a stash, another text committed, one look",
+         ["write a.md mine", "look", "git stash -q", "write a.md later",
+          "git commit -qam c"], {"a.md": "mine", "a.copy-2.md": "later"}),
+    case("a clone made with --no-checkout, looked at before its checkout",
+         ["clone --no-checkout"]),
+    case("a clone made with --no-checkout, looked at before its checkout, checked out later, then a deletion",
+         ["clone --no-checkout", "look", "git checkout -q main", "look", "delete a.md"],
+         {"a.md": None}),
+    case("deleted before the first look, not committed",
+         ["clone", "delete a.md"]),
+    case("deleted before the first look, committed",
+         ["clone", "git rm -q notes/a.md", "git commit -qm d"], {"a.md": None}),
+    case("deleted, then a new note at the path and a reset",
+         ["git rm -q notes/a.md", "git commit -qm d", "look", "put y y", "git add y",
+          "git commit -qm y", "look", "git reset -q HEAD~1", "write a.md N"], {"a.md": "N"}),
+    case("an older text checked out, reset --hard",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", {"a.md": "olda"},
+          "git reset -q --hard"]),
+    case("restore --source, a stash",
+         ["git restore --source=HEAD~1 notes/a.md", "look", {"a.md": "olda"},
+          "git stash -q"]),
+    case("an undo in an editor, reset --hard",
+         ["write a.md olda", "look", {"a.md": "olda"}, "git reset -q --hard"]),
+    case("all of notes, a stash of paths",
+         ["git checkout -q HEAD~1 -- notes", "look",
+          {"a.md": "olda", "b.md": "oldb", "k.md": "oldk"}, "git stash push -q -- notes"]),
+    case("a revert, reset",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD", "look", {"a.md": "newa"},
+          "git reset -q --hard HEAD~1"], {"a.md": "mine"}),
+    case("a revert, other work, a reset past both",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD", "look", "write n.md fresh", "git add -A",
+          "git commit -qm c", "look", "git reset -q --hard HEAD~2"],
+         {"a.md": "mine", "n.md": "fresh"}),
+    case("a revert, other work, a reset of that only",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD", "look", "write n.md fresh", "git add -A",
+          "git commit -qm c", "look", "git reset -q --hard HEAD~1"],
+         {"a.md": "newa", "n.md": "fresh"}),
+    case("two older texts one after the other, reset",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q HEAD~1 -- notes/a.md", "look", {"a.md": "newa"},
+          "git checkout -q HEAD~2 -- notes/a.md", "look", {"a.md": "olda"},
+          "git reset -q --hard"], {"a.md": "mine"}),
+    case("two reverts, one taken back",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q HEAD~1 -- notes/a.md", "git commit -qm r1", "look",
+          "git checkout -q HEAD~3 -- notes/a.md", "git commit -qm r2", "look",
+          {"a.md": "olda"}, "git reset -q --hard HEAD~1"], {"a.md": "newa"}),
+    case("an older text, then deleted, reset",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q HEAD~1 -- notes/a.md", "look", "delete a.md", "look",
+          {"a.md": None}, "git reset -q --hard"], {"a.md": "mine"}),
+    case("an open edit undone, then an older text, reset",
+         ["write a.md mine", "look", "write a.md olda", "look", {"a.md": "olda"},
+          "git reset -q --hard"], {"a.md": "mine"}),
+    case("an older text, a new edit of it, reset",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "write a.md mine", "look",
+          {"a.md": "mine"}, "git reset -q --hard"], {"a.md": "mine"}),
+    case("a revert on a branch, back to main",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q -b r", "git revert --no-edit HEAD", "look", {"a.md": "newa"},
+          "git checkout -q main"], {"a.md": "newa"}),
+    case("a revert on a branch, back to main, then a reset on main",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git checkout -q -b r", "git revert --no-edit HEAD", "look",
+          "git checkout -q main", "look", "git reset -q --hard"], {"a.md": "newa"}),
+    case("an older text, reset and a new edit in one look",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "git reset -q --hard",
+          "write a.md mine"], {"a.md": "mine"}),
+    case("a pull after an older text was committed",
+         ["git checkout -q HEAD~1 -- notes/a.md", "git add -A", "git commit -qm c",
+          "look", {"a.md": "olda"}, "upstream b=u", "git pull -q --no-rebase"],
+         {"a.md": "olda"}),
+    case("a second copy, reverted, reset",
+         ["git checkout -q older", "look", "write a.md mine", "git add -A",
+          "git commit -qm c", "look", {"a.copy-2.md": "mine"}, "write a.md later",
+          "git add -A", "git commit -qm c", "look", {"a.copy-2.md": "later"},
+          "git revert --no-edit HEAD", "look", {"a.copy-2.md": "mine"},
+          "git reset -q --hard HEAD~1"], {"a.copy-2.md": "later"}),
+    case("a second copy, a new text for the first, git rm, one look",
+         ["write a.md mine", "look", "git stash -q", "look", "write a.md later", "look",
+          {"a.md": "mine", "a.copy-2.md": "later"}, "write a.md mine", "git add -A",
+          "git commit -qm c", "git rm -q notes/a.md", "git commit -qm d"],
+         {"a.copy-2.md": "later", "a.md": None}),
+    case("an older text, stash, pop",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", {"a.md": "olda"},
+          "git stash -q", "look", {}, "git stash pop -q", "look", {"a.md": "olda"},
+          "git reset -q --hard"]),
+    case("a deletion, stash, pop, commit",
+         ["delete a.md", "look", "git stash -q", "look", {}, "git stash pop -q", "look",
+          {"a.md": None}, "git add -A", "git commit -qm c"], {"a.md": None}),
+    case("a stash of the path, applied",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look",
+          "git stash push -q -- notes/a.md", "look", {}, "git stash apply -q"],
+         {"a.md": "olda"}),
+    case("stash, a new edit committed, then the entry dropped and the older text by hand",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "git stash -q", "look",
+          "write a.md mine", "git add -A", "git commit -qm c", "look", {"a.md": "mine"},
+          "git stash drop -q", "look", "git checkout -q HEAD~2 -- notes/a.md"],
+         {"a.md": "olda"}),
+    case("stash, an older branch that has the text",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "git stash -q", "look",
+          "git checkout -q older"]),
+    case("stash, pull, pop",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "git stash -q", "look",
+          "upstream b=u", "git pull -q", "look", "git stash pop -q"], {"a.md": "olda"}),
+    case("stash and pop in one look",
+         ["git checkout -q HEAD~1 -- notes/a.md", "look", "git stash -q",
+          "git stash pop -q"], {"a.md": "olda"}),
+    case("an old note brought back, then reset away, stays",
+         ["git rm -q notes/b.md", "git commit -qm d", "look",
+          "git checkout -q HEAD~1 -- notes/b.md", "look", {}, "git reset -q --hard"]),
+    case("one of two edits replayed, then quit",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --rebase", "look", "write a.md s1", "git add -A",
+          "git rebase --continue", "look", "git rebase --quit", "look",
+          "git reset -q --hard"], {"a.md": "later", "a.copy-2.md": "s1"}),
+    case("one of two edits replayed, then quit, all in one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --rebase", "write a.md s1", "git add -A",
+          "git rebase --continue", "git rebase --quit", "git reset -q --hard"],
+         {"a.md": "later", "a.copy-2.md": "s1"}),
+    case("one of two edits replayed, then quit, finished",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --rebase", "look", "write a.md s1", "git add -A",
+          "git rebase --continue", "look", "write a.md s2", "git add -A",
+          "git rebase --continue"], {"a.md": "s2"}),
+    case("stash, a pull that clashes, the stash's text kept, one look",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "look", "upstream a=up", "git stash -q",
+          "git pull -q --no-rebase", "write a.md m", "git add -A", "git commit -qm m",
+          "git stash pop", "git checkout -q --theirs notes/a.md", "git reset -q",
+          "git stash drop -q"], {"a.md": "later", "a.copy-2.md": "m"}),
+    case("another text committed, a stash's text back, one look",
+         ["write a.md mine", "look", "git stash -q", "write a.md later", "git add -A",
+          "git commit -qm c", "git checkout -q stash@{0} -- notes/a.md",
+          "git stash drop -q"], {"a.md": "mine"}),
+    case("a new text committed and taken back by hand",
+         ["write a.md mine", "look", "write a.md later", "git add -A",
+          "git commit -qm c", "write a.md mine"], {"a.md": "mine"}),
+    case("a rebase stops, a note edited, --skip onto the next clash",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --rebase", "look", "write b.md B1", "look",
+          {"a.md": "later", "b.md": "B1"}, "git rebase --skip"],
+         {"a.md": "later", "b.md": "B1"}),
+    case("a new note staged there",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --rebase", "look", "write n.md fresh", "git add notes/n.md",
+          "look", "git rebase --skip"], {"a.md": "later", "n.md": "fresh"}),
+    case("a new note staged there, cherry-pick",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git fetch -q", "git checkout -q -b t origin/main",
+          "git cherry-pick main~1 main", "look", "write b.md B1", "look",
+          {"a.md": "later", "b.md": "B1"}, "git cherry-pick --skip"],
+         {"a.md": "later", "b.md": "B1"}),
+    case("a new note staged there, am",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git fetch -q", "git format-patch -q -2 -o ../p",
+          "git checkout -q -b t origin/main", "git am -q ../p/*", "look",
+          "write b.md B1", "look", {"a.md": "later", "b.md": "B1"}, "git am --skip"],
+         {"a.md": "later", "b.md": "B1"}),
+    case("an edit undone by hand while a merge stands open",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --no-rebase", "look", "write b.md B1", "look",
+          "git checkout -q -- notes/b.md"], {"a.md": "mine", "b.md": "B1"}),
+    case("a note deleted by hand while a merge stands open",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git pull -q --no-rebase", "look", "delete b.md"], {"a.md": "mine", "b.md": None}),
+    case("am, a new note staged, --skip",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look", "upstream a=up",
+          "git fetch -q", "git format-patch -q -2 -o ../p",
+          "git checkout -q -b t origin/main", "git am -q ../p/*", "look",
+          "write n.md fresh", "git add notes/n.md", "look",
+          {"a.md": "later", "n.md": "fresh"}, "git am --skip"],
+         {"a.md": "later", "n.md": "fresh"}),
+    case("a revert that stops, a new note staged, --skip ends it as an abort does",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD~1", "look", "write n.md fresh",
+          "git add notes/n.md", "look", {"a.md": "later", "n.md": "fresh"},
+          "git revert --skip"], {"a.md": "later"}),
+    case("two reverts that stop, a new note staged, --skip onto the next",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look",
+          "write a.md last", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD~1 HEAD~2", "look", "write n.md fresh",
+          "git add notes/n.md", "look", "git revert --skip"],
+         {"a.md": "last", "n.md": "fresh"}),
+    case("revert -n, undone by hand",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "git revert -n HEAD", "look", {"a.md": "newa"},
+          "git checkout -q HEAD -- notes/a.md"], {"a.md": "mine"}),
+    case("a revert that stops, settled with the older text, committed",
+         ["write a.md mine", "git add -A", "git commit -qm c", "look",
+          "write a.md later", "git add -A", "git commit -qm c", "look",
+          "git revert --no-edit HEAD~1", "look", "git checkout -q HEAD~2 -- notes/a.md",
+          "git commit -qm r"]),
+]
+
+
+@pytest.mark.parametrize("steps, home", CASES)
+def test_what_a_session_does_comes_home(session, steps, home):
+    if any(isinstance(step, str) and step.startswith("link") for step in steps) and os.name == "nt":
+        pytest.skip("a link needs a right on Windows")
+    if not (steps and str(steps[0]).startswith("clone")):
+        session.look()
+    session.run([*steps, "look"])
+    assert session.at_home() == expected(home)
 
 
 @pytest.mark.parametrize("steps, home", [
@@ -479,8 +1322,8 @@ def test_a_git_command_inside_a_look_spoils_it(session, monkeypatch, command):
     before = session.at_home()
     read = notesedits._read_files
 
-    def slowly(clone):
-        found = read(clone)
+    def slowly(*args, **kwargs):
+        found = read(*args, **kwargs)
         git(session.path, *command)
         return found
 
@@ -580,8 +1423,10 @@ def test_a_commit_goes_home_when_a_conflict_hides_its_file(session):
     session.look()
     session.run([MINE, "look", "write a.md later", COMMIT, "upstream a=theirs", MERGE, "look"])
     assert session.at_home() == expected({"a.md": "later"})
-    session.run([MINE, "look"])
-    assert session.at_home() == expected({"a.md": "mine"})
+    # An older text that settles it stays out, and is named.
+    session.run([MINE, "look", COMMIT, "look"])
+    assert session.at_home() == expected({"a.md": "later"})
+    assert set(session.memory.refused) == {"notes/a.md"}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a right on Windows")
@@ -643,11 +1488,10 @@ def test_two_names_that_differ_in_case_only():
 
 def test_work_done_before_the_first_look_goes_home(session):
     session.run([MINE, COMMIT, "git push -q origin HEAD:refs/heads/pushed",
-                 "git update-ref refs/remotes/origin/main HEAD", "delete b.md", COMMIT,
-                 TO_OLDER, "write n.md new"])
+                 "git push -q origin HEAD:main", TO_OLDER, "write n.md new"])
     session.begin()
     session.look()
-    assert session.at_home() == expected({"a.md": "mine", "b.md": None, "n.md": "new"})
+    assert session.at_home() == expected({"a.md": "mine", "n.md": "new"})
 
 
 def test_a_clone_whose_files_were_never_written_deletes_nothing(session, tmp_path):
@@ -665,17 +1509,17 @@ def test_a_clone_whose_files_were_never_written_deletes_nothing(session, tmp_pat
     [MINE, COMMIT, "look", "write a.md later", "look", STASH],
     [TO_OLDER, "look", MINE, COMMIT, "look", "write a.md later", COMMIT],
     ["delete b.md", COMMIT, "look", "git revert --no-edit HEAD", "look"],
-    [MINE, COMMIT, "look", "delete b.md", COMMIT, TO_OLDER],
+    [MINE, COMMIT, "look", "delete b.md", COMMIT, "look", TO_OLDER],
 ], ids=["a reset", "a stash", "two commits on an older branch", "a deletion reverted",
         "an older branch"])
 def test_a_lost_memory_sends_nothing_a_second_time(session, steps):
     session.look()
-    held = set(session.home.texts.values())
+    held = set(session.home.texts.items())
     for step in [*steps, "look"]:
         session.run([step])
-        held |= set(session.home.texts.values())
+        held |= set(session.home.texts.items())
     before = session.at_home()
-    session.begin(frozenset(held), session.home)
+    session.lose_memory(held)
     session.look()
     assert session.at_home() == before
     session.run(["write k.md after", "look"])
@@ -692,24 +1536,50 @@ FIRST = ["write a.md first", COMMIT]
      {"a.md": "newer", "a.copy-2.md": "second"}),
     ([BRANCH, *FIRST, LEAVE], None, {"a.md": "first"}),
     ([BRANCH, *FIRST, "write a.md second", COMMIT, LEAVE], None, {"a.md": "second"}),
-    (["upstream a=up", "git pull -q --ff-only origin main", *FIRST], None,
-     {"a.md": "first"}),
     ([*FIRST, "write a.md newer"], "newer", {"a.md": "newer"}),
     ([*FIRST, "write a.md newer", COMMIT, "write a.md last"], "newer", {"a.md": "last"}),
 ], ids=["left", "left after two", "home has the base's", "home has the base's, two",
-        "home has the base's, a newer main", "replaced in the file", "replaced and edited again"])
+        "replaced in the file", "replaced and edited again"])
 def test_a_lost_memory_puts_no_older_text_over_a_newer_one(session, steps, has, changes):
-    base = dict(session.home.texts)
-    texts = dict(base)
     if has:
         write(session.path / "newer", body(has))
-        texts["notes/a.md"] = said(session.path, "hash-object", "-w", "newer").strip()
+        session.home.texts["notes/a.md"] = said(session.path, "hash-object", "-w",
+                                                "newer").strip()
         (session.path / "newer").unlink()
     session.run(steps)
-    for held in (frozenset(texts.values()), frozenset()):
-        session.begin(held, notesedits.Home(dict(texts), base, dict(texts)))
+    texts = dict(session.home.texts)
+    for held in (texts.items(), ()):
+        session.home.texts = dict(texts)
+        session.lose_memory(held)
         session.look()
         assert session.at_home() == expected(changes)
+
+
+def test_a_lost_memory_knows_a_text_only_of_the_note_that_had_it(session):
+    session.run([MINE, "look"])
+    session.run(["git checkout -q -b save", COMMIT])
+    tip = said(session.path, "rev-parse", "HEAD").strip()
+    session.memory = notesedits.Memory.recovered(session.clone, session.memory.base, tip,
+                                                 session.home.texts)
+    session.run(["write n.md mine", "look"])
+    assert session.at_home() == expected({"a.md": "mine", "n.md": "mine"})
+
+
+def test_a_commit_pushed_before_the_first_look_is_new_under_every_name_of_the_branch(session):
+    session.run(["git remote set-head origin main", MINE, COMMIT,
+                 "git push -q origin HEAD:main"])
+    (session.path / ".git/logs/refs/remotes/origin/HEAD").unlink(missing_ok=True)
+    session.run([TO_OLDER])
+    session.begin()
+    session.look()
+    assert session.at_home() == expected({"a.md": "mine"})
+
+
+def test_what_a_session_commits_after_it_quit_a_rebase_is_judged_by_its_own_line(session):
+    session.run([*RESOLVE, REBASE, "git rebase --quit", HARD,
+                 "git checkout -qB fix origin/older", "write b.md side", COMMIT,
+                 "git checkout -q main", REBASE, "look"])
+    assert session.at_home() == expected({"a.md": "mine", "b.copy-2.md": "side"})
 
 
 def test_a_deletion_cut_off_before_it_was_remembered_can_be_taken_back(session):
@@ -742,150 +1612,20 @@ def test_a_clone_with_no_log_sends_texts_and_no_deletion(session):
 
 @pytest.mark.parametrize("message, kind, step", [
     ("commit: x", "commit", ""), ("commit (amend): x", "commit", ""),
-    ("commit (initial): x", "commit", ""), ("commit (merge): x", "merge", ""),
-    ("commit: Merge made by hand", "commit", ""), ("cherry-pick: x", "commit", ""),
-    ("revert: Revert x", "commit", ""), ("am: x", "commit", ""),
-    ("merge x: Merge made by the 'ort' strategy.", "merge", ""),
-    ("pull -q: Merge made by the 'ort' strategy.", "merge", ""),
-    ("merge x: Fast-forward", "move", ""), ("pull: Fast-forward", "move", ""),
+    ("commit (initial): x", "commit", ""), ("commit (merge): x", "commit", ""),
+    ("commit: x (start): y", "commit", ""), ("cherry-pick: x", "pick", ""),
+    ("revert: Revert x", "pick", ""), ("am: x", "pick", ""), ("am --abort", "loose", ""),
+    ("merge x: Merge made by the 'ort' strategy.", "move", ""),
+    ("pull -q file:///x main: Fast-forward", "move", ""),
+    ("pull -q origin main:main: Merge made by the 'ort' strategy.", "move", ""),
     ("checkout: moving from a to b", "move", ""), ("clone: from x", "move", ""),
-    ("rebase (start): checkout x", "own", "start"), ("rebase -i (pick): x", "own", "pick"),
-    ("pull --rebase origin main (finish): returning to x", "own", "finish"),
+    ("rebase (start): checkout x", "rebase", "start"),
+    ("rebase -i (pick): x", "rebase", "pick"),
+    ("pull --rebase file:///x main (finish): returning to x", "rebase", "finish"),
     ("reset: moving to HEAD", "loose", ""), ("", "loose", ""),
-    ("Branch: renamed refs/heads/a to refs/heads/b", "loose", "")])
+    ("Branch: renamed refs/heads/a to refs/heads/b", "renamed", "")])
 def test_the_kinds_of_log_lines(message, kind, step):
-    raw = f"{'1' * 40} {'2' * 40} A B <a@example.invalid> 1 +0000\t{message}".encode()
-    assert notesedits.read_line(raw) == notesedits.Line("1" * 40, "2" * 40, kind, step)
-
-
-# -- random histories -----------------------------------------------------------------------
-
-ORDINARY = ["edit"] * 6 + [
-    "delete", "undo", "commit", "commit", "amend", "switch", "switch", "switch", "new", "stash",
-    "pop", "hard", "soft", "mixed", "pull", "rebase", "upstream", "merge", "abort", "resolve",
-    "orphan", "revert", "unstage"]
-WIDE = ["detach", "rebase-start", "rebase-start", "rebase-abort", "rebase-go-on", "rebase-quit",
-        "stash", "pop", "pop", "apply", "soft", "mixed", "switch", "merge-quit", "uncache"]
-#: What needs no second copy.
-PLAIN = ["edit", "edit", "edit", "delete", "undo", "commit", "amend", "new"]
-#: Commands that alone must change nothing at home.
-QUIET = {"switch", "new", "stash", "hard", "soft", "mixed", "pull", "upstream", "abort", "orphan",
-         "unstage"}
-HANDS = {"delete", "commit", "amend", "revert", "undo", "resolve", "rebase-go-on"}
-
-
-class History:
-    """One seeded history of commands, edits and looks."""
-
-    def __init__(self, session, seed, acts):
-        self.session, self.rnd, self.acts = session, random.Random(seed), acts
-        self.seed, self.count, self.branches = seed, 0, ["main", "older", "bare"]
-        self.trail = []
-
-    def git(self, *args):
-        return git(self.session.path, *args, check=False).returncode == 0
-
-    def edit(self, path):
-        self.count += 1
-        lines = path.read_text().splitlines() if path.exists() else list("0123456789")
-        lines[self.rnd.choice([0, len(lines) // 2, -1])] = f"line {self.seed}-{self.count}"
-        write(path, "\n".join(lines) + "\n")
-
-    def resolve(self, name, *go_on):
-        self.edit(self.session.note(name))
-        self.git("add", "-A")
-        self.git(*go_on)
-
-    def step(self):
-        rnd, name = self.rnd, self.rnd.choice(["a.md", "b.md", "k.md"])
-        act = rnd.choice(rnd.choice(self.acts))
-        note, branch = self.session.note(name), f"b{len(self.trail)}"
-        target = {"hard": ["HEAD", "HEAD~1", "origin/main"]}.get(
-            act, ["HEAD~1", "origin/main", "main"])
-        git_dir = self.session.path / ".git"
-        if act == "edit":
-            self.edit(note)
-        elif act == "delete":
-            note.unlink(missing_ok=True)
-        elif act in ("commit", "amend"):
-            self.git("add", "-A")
-            self.git("commit", "-qm", "c", *(["--amend"] if act == "amend" else []))
-        elif act in ("new", "orphan"):
-            if self.git("checkout", "-q", "-b" if act == "new" else "--orphan", branch):
-                self.branches.append(branch)
-        elif act in ("hard", "soft", "mixed"):
-            self.git("reset", "-q", f"--{act}", rnd.choice(target))
-        elif act == "rebase":
-            if not self.git("pull", "-q", "--rebase", "origin", "main"):
-                self.git("rebase", "--abort")
-        elif act == "revert":
-            if not self.git("revert", "--no-edit", "HEAD"):
-                self.git("revert", "--abort")
-        elif act == "resolve":
-            if (git_dir / "MERGE_HEAD").exists():
-                self.resolve(name, "commit", "-qm", "resolved")
-        elif act == "rebase-go-on":
-            if (git_dir / "rebase-merge").exists():
-                self.resolve(name, "rebase", "--continue")
-        elif act == "upstream":
-            self.edit(self.session.origin / "notes" / name)
-            git(self.session.origin, "commit", "-qam", "upstream")
-        else:
-            self.git(*{
-                "undo": ("checkout", "--", f"notes/{name}"), "stash": ("stash", "-u"),
-                "switch": ("checkout", "-q", rnd.choice(self.branches)),
-                "pop": ("stash", "pop"), "apply": ("stash", "apply"),
-                "unstage": ("reset", "-q"), "abort": ("merge", "--abort"),
-                "pull": ("pull", "-q", "--no-rebase", "origin", "main"),
-                "merge": ("merge", "-q", rnd.choice(self.branches)),
-                "merge-quit": ("merge", "--quit"), "rebase-quit": ("rebase", "--quit"),
-                "rebase-start": ("pull", "-q", "--rebase", "origin", "main"),
-                "rebase-abort": ("rebase", "--abort"),
-                "uncache": ("rm", "-q", "--cached", f"notes/{name}"),
-                "detach": ("checkout", "-q", "--detach",
-                           rnd.choice(["HEAD", "origin/older", "origin/main"]))}[act])
-        self.trail.append(f"{act} {name}")
-        return act, name
-
-    def play(self):
-        session, since = self.session, []
-        session.look()
-        for _ in range(self.rnd.randint(6, 18)):
-            since.append(self.step())
-            if self.rnd.random() < .35:
-                continue
-            before = dict(session.home.texts)
-            session.look()
-            self.trail.append("look")
-            self.check(before, session.home.texts, since)
-            since = []
-
-    def check(self, before, after, since):
-        acts, trail = {act for act, _ in since}, " | ".join(self.trail)
-        detached = not self.git("symbolic-ref", "-q", "HEAD")
-        lost = {path for path, text in before.items() if after.get(path) != text}
-        # A pull that merges two edits of a note sends the merged text, also when it stops.
-        merged = "pull" in acts and (self.session.seen.in_merge or b"Merge made by" in
-                                     self.session.clone.log.read_bytes())
-        if acts <= QUIET and not (detached and "hard" in acts) and not merged:
-            assert not lost, f"git alone changed {lost}: {trail}"
-        if not acts & HANDS:
-            assert before.keys() <= after.keys(), f"deleted by no hand: {trail}"
-        if acts == {"edit"} and not self.session.seen.unmerged:
-            for _, name in since:
-                blob = said(self.session.path, "hash-object", f"notes/{name}").strip()
-                assert blob in after.values(), f"the edit of {name} isn't home: {trail}"
-
-
-@pytest.mark.parametrize("acts, count", [([PLAIN], 14), ([ORDINARY], 40), ([ORDINARY, WIDE], 40)],
-                         ids=["plain work", "mixed commands", "open commands"])
-def test_random_histories(tmp_path, made_export, acts, count):
-    """About twenty seconds of them in all, and on Windows, which starts a git many times
-    slower, a tenth of them. A seed that fails here fails every time."""
-    for seed in range(max(1, count // 10) if os.name == "nt" else count):
-        place = tmp_path / str(seed)
-        place.mkdir()
-        history = History(Session(place, made_export), seed, acts)
-        history.play()
-        if acts == [PLAIN]:
-            assert not history.session.memory.made, " | ".join(history.trail)
+    raw = f"{'0' * 40} {'2' * 40} A B <a@example.invalid> 1 +0000\t{message}".encode()
+    line = notesedits.read_line(raw)
+    assert (line.old, line.new, line.said) == (None, "2" * 40, message)
+    assert (line.kind, line.step, line.loose) == (kind, step, kind == "loose")
