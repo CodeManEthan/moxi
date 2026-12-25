@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 from moxi import proc
 
-from moxi_launcher import queue, tick
-from test_queue_marks import (commit, commit_notices, fire, git, run_tick, started,
+from moxi_launcher import queue, queue_store, tick
+from test_queue_marks import (add, commit, commit_notices, fire, git, run_tick, started,
                               write_handoff)
 from test_queue_stop_counts import build_job, real, told, unasked, work_dir
 from test_queue_stop_counts import settle as settle_build
-from test_tick import Comms, Usage, end_row, find, notice_texts
+from test_tick import (HARNESS_A, Comms, Usage, end_row, find, notice_texts,
+                       write_rotation)
 
 
 @pytest.fixture(autouse=True)
@@ -92,6 +93,8 @@ def test_a_finished_job_whose_git_is_silent_settles_by_its_hand_off(
     assert "commits" not in run and "end_head" not in run
     assert commit_notices(comms) == []
     assert len(starts) == 2, "the first read is asked once more, then git is silent"
+    [text] = [one for one in notice_texts(job.seq) if "ended done" in one]
+    assert "Its branch and commits weren't checked: git gave no answer in" in text
 
 
 def test_a_git_that_answers_at_the_second_try_changes_nothing(
@@ -233,6 +236,22 @@ def silent_settles(monkeypatch, which: set[int], hangs=everything) -> None:
     silent(monkeypatch, lambda args: settles["on"] and hangs(args))
 
 
+def picked() -> queue_store.Job:
+    """Job `j` once started again: a tick whose settle met a silent git picks no job, so
+    the next one starts it."""
+    job = find("j")
+    if job.state == "continuing":
+        settle_build()
+        job = find("j")
+    return job
+
+
+def unasked_on(job: queue_store.Job, comms: Comms | None = None) -> queue_store.Job:
+    """`unasked`, then `picked`."""
+    job = unasked(job, comms)
+    return picked() if job.state == "continuing" else job
+
+
 def test_made_progress_is_not_known_for_what_git_gave_no_answer_for():
     unread = {"at": "end", "open": ["branch", "commits"], "said": "x"}
     assert tick._made_progress({"progress": None}) is None
@@ -259,11 +278,11 @@ def test_hand_offs_with_no_progress_fail_at_the_third_git_answered_and_name_thos
     silent_settles(monkeypatch, {2}, trees)
     for n in range(3):
         commit(work_dir(tmp_path), f"empty {n}")
-        job = unasked(find("j"))
+        job = unasked_on(find("j"))
         assert job.state == "running", n
     assert [one["progress"] for one in job.runs[:3]] == [False, None, False]
     comms = Comms()
-    job = unasked(find("j"), comms)
+    job = unasked_on(find("j"), comms)
     assert (job.state, job.reason) == ("failed", "hand-off-loop")
     [text] = [one for one in told(comms) if "hand-off-loop" in one]
     named = text.split("Read their hand-offs first: ")[1]
@@ -275,12 +294,12 @@ def test_three_unread_hand_offs_in_a_row_fail_as_git_unread(tmp_path, monkeypatc
     job = build_job(tmp_path)
     silent_settles(monkeypatch, {1, 2, 3})
     for n in range(2):
-        job = unasked(find("j"))
+        job = unasked_on(find("j"))
         assert job.state == "running", n
         assert job.runs[n]["progress"] is None
         assert job.runs[n]["git_unread"]["open"] == ["branch", "commits", "progress"]
     comms = Comms()
-    job = unasked(find("j"), comms)
+    job = unasked_on(find("j"), comms)
     assert (job.state, job.reason) == ("failed", "git-unread")
     assert job.runs[-1]["end"]["outcome"] == "git-unread"
     [text] = [one for one in told(comms) if "git-unread" in one]
@@ -298,7 +317,7 @@ def test_an_unread_context_end_of_a_build_job_spends_nothing_and_ends_as_git_unr
         write_handoff(find("j"), "state: left")
         end_row(find("j").request_id, 0)
         settle_build()
-        job = find("j")
+        job = picked()
         assert job.state == "running", n
         assert job.runs[n]["context_handoff"] == {"notice_at": 1.0, "spent": False}
         assert any("git gave no answer about its progress: context_handoffs not spent, "
@@ -319,6 +338,7 @@ def test_a_context_stop_with_no_hand_off_counts_in_the_unread_row(tmp_path, monk
         end_row(find("j").request_id, 0)
         comms = Comms()
         settle_build(comms)
+        picked()
     job = find("j")
     assert [one["end"]["outcome"] for one in job.runs] == ["context-stop"] * 2 + \
         ["git-unread"]
@@ -332,6 +352,147 @@ def test_a_run_git_answered_for_breaks_the_unread_row(tmp_path, monkeypatch):
     for n in range(5):
         if n == 2:
             real(work_dir(tmp_path), "slice")
-        job = unasked(find("j"))
+        job = unasked_on(find("j"))
         assert job.state == "running", n
     assert [one["progress"] for one in job.runs[:5]] == [None, None, True, None, None]
+
+
+# -- the start, the lock and the words ------------------------------------------------------
+
+
+def read(starts: list[list[str]]) -> list[list[str]]:
+    return [one for one in starts if "--show-toplevel" not in one]
+
+
+def repo_job(usage, brief, tmp_path, job_id: str) -> None:
+    work = tmp_path / "work" / job_id
+    work.mkdir(parents=True)
+    git(work, "init", "-q", "-b", "main")
+    commit(work, "start")
+    add(brief, tmp_path, "--id", job_id, "--notify", "lead", "--harness", HARNESS_A)
+
+
+def test_a_second_ended_run_is_settled_at_the_next_tick_with_its_own_end(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    for job_id in ("j", "k"):
+        repo_job(usage, brief, tmp_path, job_id)
+    run_tick(usage)
+    jobs = {job_id: find(job_id) for job_id in ("j", "k")}
+    assert {job.state for job in jobs.values()} == {"running"}
+    repo_job(usage, brief, tmp_path, "m")
+    write_handoff(jobs["j"], "state: done")
+    write_handoff(jobs["k"], "state: left")
+    end_row(jobs["j"].request_id, 0)
+    end_row(jobs["k"].request_id, 1)
+    silent_settles(monkeypatch, {1})
+    said = run_tick(usage)
+    assert (find("j").state, find("k").state, find("m").state) == \
+        ("done", "running", "waiting")
+    assert "k: settled at the next tick, after a git that gave no answer" in said.lines
+    run_tick(usage)
+    k = find("k")
+    assert k.runs[0]["end"]["status"] == 1 and "git_unread" not in k.runs[0]
+    assert k.runs[0]["commits"] == []
+    assert find("m").state == "running"
+
+
+def test_a_run_git_gave_no_answer_for_at_its_start_asks_git_nothing_at_its_settle(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_job(usage, brief, tmp_path, "j")
+    starts = silent(monkeypatch, everything)
+    comms = Comms()
+    for n in range(3):
+        run_tick(usage, comms=comms)
+        job = find("j")
+        assert job.state == "running", n
+        run = job.runs[-1]
+        assert "head" not in run and "branch" not in run
+        assert run["git_unread"]["at"] == "start"
+        assert run["git_unread"]["open"] == ["branch", "commits"]
+        # The launch's own trust check (`--show-toplevel`) is no read of the queue's.
+        assert len(read(starts)) == 2 * (n + 1), "two at each start, none at a settle"
+        write_handoff(job, "state: left")
+        end_row(job.request_id, 0)
+        run_tick(usage, comms=comms)
+    job = find("j")
+    assert len(read(starts)) == 6
+    assert (job.state, job.reason) == ("failed", "git-unread")
+    assert [one["git_unread"]["at"] for one in job.runs] == ["start"] * 3
+    said = queue.show("j")
+    assert any(line.startswith("  commits: 0; not known for run 1, 2, 3: git gave no")
+               for line in said.lines)
+    assert said.data["commits_not_known"] == [1, 2, 3]
+    assert said.data["run_details"][0]["git_unread"]["at"] == "start"
+
+
+def test_a_start_git_is_silent_for_starts_no_other_agent_job(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    for job_id in ("j", "k"):
+        repo_job(usage, brief, tmp_path, job_id)
+    silent(monkeypatch, everything)
+    said = run_tick(usage)
+    assert (find("j").state, find("k").state) == ("running", "waiting")
+    assert find("j").runs[0]["git_unread"]["at"] == "start"
+    run_tick(usage)
+    assert find("k").state == "running"
+    assert said.data["launched"] and len(said.data["launched"]) == 1
+
+
+def test_a_branch_switch_after_an_unread_run_is_told_once_and_put_down_to_nobody(
+        usage, brief, tmp_path, monkeypatch):
+    job = started(usage, brief, tmp_path, git_dir=True)
+    work = Path(job.cwd)
+    silent_settles(monkeypatch, {1})
+    write_handoff(job, "state: left")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "continuing"
+    assert job.runs[0]["git_unread"]["open"] == ["branch", "commits"]
+    git(work, "checkout", "-q", "-b", "other")
+    head = commit(work, "by a person")
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running"
+    assert (job.runs[1]["branch"], job.runs[1]["head"]) == ("other", head)
+    assert "commits" not in job.runs[0]
+    moved = [one for one in notice_texts(job.seq) if "is on other" in one]
+    assert len(moved) == 1
+    assert "its run 1 started on main, and git gave no answer about its branch when it " \
+        "ended. Run 2 starts there." in moved[0]
+    write_handoff(job, "state: done")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "done" and job.runs[1]["commits"] == []
+    assert len([one for one in notice_texts(job.seq) if "is on other" in one]) == 1
+
+
+def test_a_build_job_whose_start_work_tree_git_gave_no_answer_for_reads_progress_unknown(
+        tmp_path, monkeypatch):
+    fire(monkeypatch)
+    build_job(tmp_path)
+    real_settle, at_start = tick.settle, {"on": True}
+
+    def settle(*args, **kwargs):
+        at_start["on"] = False
+        try:
+            return real_settle(*args, **kwargs)
+        finally:
+            at_start["on"] = True
+
+    monkeypatch.setattr(tick, "settle", settle)
+    silent(monkeypatch, lambda args: at_start["on"] and not at_start.get("answers")
+           and "write-tree" in args)
+    job = unasked(find("j"))
+    run = job.runs[-1]
+    assert job.state == "running" and "head" in run and "start_work_tree" not in run
+    assert run["git_unread"] == {"at": "start", "open": ["progress"],
+                                 "said": run["git_unread"]["said"]}
+    at_start["answers"] = True
+    job = unasked(job)
+    assert job.runs[1]["progress"] is None and job.runs[1]["commits"] == []
+    assert job.runs[1]["git_unread"]["at"] == "start"

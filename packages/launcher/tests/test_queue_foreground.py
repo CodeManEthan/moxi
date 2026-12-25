@@ -276,7 +276,7 @@ def test_a_failing_git_status_records_and_sends_nothing(usage, brief, tmp_path,
                                                         monkeypatch):
     job = started(usage, brief, tmp_path, git_dir=True)
     (Path(job.cwd) / "x.py").write_text("x\n")
-    monkeypatch.setattr(tick, "uncommitted", lambda work_dir: None)
+    monkeypatch.setattr(tick, "uncommitted", lambda work_dir, reads=None: None)
     end_row(job.request_id, 0)
     comms = Comms()
     run_tick(usage, comms=comms)

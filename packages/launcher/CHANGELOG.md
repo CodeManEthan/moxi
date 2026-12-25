@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A queue run's start reads git through one reader too (20 seconds in all) and starts as
+  before when git gives no answer; a run with no starting HEAD then asks git nothing at
+  its settle. A tick that meets a silent git settles no other ended run and picks no job
+  (after a start, starts no other agent job): the next tick does. The tender is told once
+  when a folder whose branch git didn't read at a run's end is on another branch at the
+  next start. A message about a run whose commits git didn't list says what wasn't
+  checked, and `queue show` names those runs (`commits_not_known` in its data).
 - A queue run whose progress git gave no answer about counts nothing: it adds nothing to
   the hand-off loop, which steps over it and names the three hand-offs it counted, and a
   build or fix job's context end spends nothing of `queue.context_handoffs`. The third

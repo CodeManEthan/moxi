@@ -2048,9 +2048,15 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     from . import tick
 
     made = [] if job.is_command else tick.job_commits(job.runs)
-    if not job.is_command and any("commits" in run for run in job.runs):
+    # The runs whose commits git gave no answer for: the count leaves them out.
+    not_known = [] if job.is_command else [
+        run.get("n") or n for n, run in enumerate(job.runs, 1)
+        if tick.left_unread(run, "commits")]
+    if not job.is_command and (not_known or any("commits" in run for run in job.runs)):
         lines.append(f"  commits: {len(made)}"
-                     + (f" ({', '.join(oid[:12] for oid in made)})" if made else ""))
+                     + (f" ({', '.join(oid[:12] for oid in made)})" if made else "")
+                     + (f"; not known for run {', '.join(str(n) for n in not_known)}: "
+                        "git gave no answer" if not_known else ""))
     run_details: list[dict[str, Any]] = []
     for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
@@ -2118,6 +2124,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "marks": marks,
             "marks_missing": run.get("marks_missing"),
             "commits": list(run.get("commits") or []),
+            "git_unread": run.get("git_unread"),
         })
     lines.append("  events:")
     event_lines = [queue_store.event_line(event) for event in events]
@@ -2134,6 +2141,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
             "commits": made,
+            "commits_not_known": not_known,
             "events": [{**event.as_json(), "line": line}
                        for event, line in zip(events, event_lines)],
             "handoffs": [] if job.is_command else handoffs}
