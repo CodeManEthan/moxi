@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- `moxi usage doctor`, and each text that names a usage command, no longer end in a
-  traceback where turns is installed but the part of it that answers which commands a
-  session is refused can't be loaded: nothing is refused then, as where turns lacks it.
+- `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
+  that names a usage command no longer fails, where turns is installed but the part of it
+  that answers which commands a session is refused can't be loaded: nothing is refused
+  then, as where turns lacks it.
 - The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
   lane, ranked after the live lanes and before the archives. A request a copy shares with
   another lane's file is counted by that file, so a session teleported by hand counts once
