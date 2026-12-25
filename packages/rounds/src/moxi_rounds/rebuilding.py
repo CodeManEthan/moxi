@@ -38,7 +38,11 @@ worktree (`merging`). No other merge rounds makes rebuilds.
    (`pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`); one that refuses
    fails the rebuild.
 
-Any failure is `FAILED`, with a one-line reason and the failing step's whole output, and
+Any failure is `FAILED`, with a one-line reason, the failing step's whole output and the
+step it failed at (`step`): `RESTORE_STEP` (1 and 2's restore), `COMMANDS_STEP` (2),
+`CHECK_STEP` (3 and 4), `STAGE_STEP` (5) or `COMMIT_STEP` (6). The lander takes a rebuild
+that failed at `COMMIT_STEP` for a failed merge, since that commit runs the hooks and the
+signing a merge runs, and any other for a conflict of the build's own. A failure
 leaves the checkout as the failure found it: the caller puts it back (the lander aborts
 and cleans; `merging` restores what `snapshot` saved). A git command that fails, a file
 that can't be read or written (the tag's among them), and an error reading or ending an
@@ -100,6 +104,9 @@ INSTALLED_FILE = "moxi-rounds-installed"
 MERGE_TARGET = "moxi rounds merge-target"
 #: How a rebuild ended: committed, stopped by a source conflict, or failed.
 COMMITTED, SOURCE, FAILED = "committed", "source", "failed"
+#: The steps a rebuild fails at (`Rebuilt.step`), by the module docstring's numbers.
+RESTORE_STEP, COMMANDS_STEP, CHECK_STEP, STAGE_STEP, COMMIT_STEP = (
+    "restore", "commands", "check", "stage", "commit")
 #: The line a rebuilt merge's message carries for its own staged tree.
 CHECK_TRAILER = "Commit-Check:"
 #: How long a tagged leftover gets to end after it is asked to, before it is killed.
@@ -113,7 +120,9 @@ class Rebuilt:
     """What `rebuild` did: `state` (`COMMITTED`, `SOURCE` or `FAILED`); `commit`, the
     merge commit made; `staged`, every path it staged; `sources` and `generated_paths`, the
     unmerged paths outside and inside `paths`; `failure`, one line saying why it failed;
-    `output`, the failing step's whole output; and `no_line`, why the commit carries no
+    `output`, the failing step's whole output; `step`, the step it failed at
+    (`COMMIT_STEP` and the others); `code`, the commit's exit code when that step ran
+    (124 when it gave no answer in time); and `no_line`, why the commit carries no
     `Commit-Check:` line, when it doesn't."""
 
     state: str
@@ -124,10 +133,17 @@ class Rebuilt:
     failure: str | None = None
     output: str = ""
     no_line: str | None = None
+    step: str | None = None
+    code: int | None = None
 
     @property
     def ok(self) -> bool:
         return self.state == COMMITTED
+
+    @property
+    def refused(self) -> bool:
+        """Whether its commit failed: the hooks and the signing a merge runs."""
+        return self.state == FAILED and self.step == COMMIT_STEP
 
 
 @dataclass
@@ -350,8 +366,8 @@ def _said(done) -> str:
                      if isinstance(part, str) and part.strip())
 
 
-def _failed(failure: str, output: str = "", **fields) -> Rebuilt:
-    return Rebuilt(FAILED, failure=failure, output=output, **fields)
+def _failed(failure: str, output: str = "", *, step: str, **fields) -> Rebuilt:
+    return Rebuilt(FAILED, failure=failure, output=output, step=step, **fields)
 
 
 def run_commands(place: Path, generated_files: Mapping) -> tuple[str | None, str]:
@@ -442,6 +458,7 @@ def rebuild(place: str | os.PathLike, generated_files: Mapping,
     git = Git(place)
     globs = list(generated_files["paths"])
     conflicted: tuple[str, ...] = ()
+    at = RESTORE_STEP
     try:
         stopped = unmerged(git)
         sources = tuple(one for one in stopped if not is_generated(one, globs))
@@ -450,46 +467,50 @@ def rebuild(place: str | os.PathLike, generated_files: Mapping,
             return Rebuilt(SOURCE, sources=sources, generated_paths=conflicted)
         restore_conflicts(git, conflicted)
         before = {one: _read(place, one) for one in conflicted}
+        at = COMMANDS_STEP
         why, output = run_commands(place, generated_files)
         if why is not None:
-            return _failed(why, output, generated_paths=conflicted)
+            return _failed(why, output, step=at, generated_paths=conflicted)
+        at = CHECK_STEP
         now = changed(git)
         wrote = [one for one in now if not is_generated(one, globs)]
         if wrote:
             return _failed("a command wrote a path outside generated_files.paths: "
-                           + ", ".join(wrote), generated_paths=conflicted)
+                           + ", ".join(wrote), step=at, generated_paths=conflicted)
         after = {one: _read(place, one) for one in conflicted}
         same = [one for one in conflicted if after[one] == before[one]]
         if same:
             return _failed("the commands left a conflicted path as git's merge left it: "
-                           + ", ".join(same), generated_paths=conflicted)
+                           + ", ".join(same), step=at, generated_paths=conflicted)
         marked = [one for one in conflicted
                   if after[one] is not None and has_conflict_markers(after[one])]
         if marked:
             return _failed("the commands left conflict markers in a conflicted path: "
-                           + ", ".join(marked), generated_paths=conflicted)
+                           + ", ".join(marked), step=at, generated_paths=conflicted)
+        at = STAGE_STEP
         stage(git, now)
         left = unmerged(git)
         if left:
             return _failed("a path is still unmerged after the rebuild: "
-                           + ", ".join(left), generated_paths=conflicted)
+                           + ", ".join(left), step=at, generated_paths=conflicted)
         line, no_line = commit_line(place)
+        at = COMMIT_STEP
         code, said = _commit(place, with_line(message, line))
     except GitError as exc:
-        return _failed(exc.reason, generated_paths=conflicted)
+        return _failed(exc.reason, step=at, generated_paths=conflicted)
     except OSError as exc:
-        return _failed(f"the rebuild could not read or write a file: {exc}",
+        return _failed(f"the rebuild could not read or write a file: {exc}", step=at,
                        generated_paths=conflicted)
     except psutil.Error as exc:
         return _failed(f"the processes of an earlier rebuild could not be read or ended: "
-                       f"{exc}", generated_paths=conflicted)
+                       f"{exc}", step=at, generated_paths=conflicted)
     if code != 0:
         first = _first(said)
         why = "the commit was refused" + (f": {first}" if first else "")
         if no_line is not None:
             why += f" ({no_line})"
-        return _failed(why, said, generated_paths=conflicted, staged=tuple(now),
-                       no_line=no_line)
+        return _failed(why, said, step=COMMIT_STEP, generated_paths=conflicted,
+                       staged=tuple(now), no_line=no_line, code=code)
     head = git._run("rev-parse", "--verify", "HEAD")[1].strip()
     return Rebuilt(COMMITTED, commit=head, staged=tuple(now), generated_paths=conflicted,
                    no_line=no_line)
@@ -576,14 +597,19 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
 
 __all__ = [
     # keep-sorted start
+    "CHECK_STEP",
     "CHECK_TRAILER",
+    "COMMANDS_STEP",
     "COMMITTED",
+    "COMMIT_STEP",
     "FAILED",
     "INSTALLED_FILE",
     "LEFTOVER_GRACE_S",
     "MERGE_TARGET",
+    "RESTORE_STEP",
     "Rebuilt",
     "SOURCE",
+    "STAGE_STEP",
     "Snapshot",
     "TAG_FILE",
     "changed",

@@ -7,6 +7,9 @@
 - The store moves to schema version 10, which adds requests, approvals, declines and the
   messages owed to the operator. `moxi install services` migrates it, and an older services
   refuses it.
+- Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
+  `told.about_json`, which nothing used, are gone, and so are two steps for a core older
+  than the 0.1.14 services needs. What services does is unchanged.
 - `moxi services stop slots/server` and `restart slots/server` ask first. They read what
   is in use in slots' server's slots as the page does; with nothing in use they go
   ahead, and otherwise, or when the slots can't be read, they say how many sessions,

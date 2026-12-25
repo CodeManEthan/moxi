@@ -29,6 +29,9 @@
 //   last; reports heard within one frame are drawn together. A module that goes takes
 //   its component and its report with it. The contract is projects' README, "Facts on the
 //   Projects page".
+// - The GitHub row: when a project opens, and at each read while it is open, the page
+//   reads `/api/github` for it, apart from the list, which never waits on git; once that
+//   answers a repo, `GitHub` shows under `Folder`, a link to it on github.com in a new tab.
 // - The panel (`panel.ts`): `Add a project`, and the `add` address, open the Add panel at
 //   the window's right edge, and the column moves aside where the window has the room.
 //   An opened project's `Edit`, its `Change folder` and the `edit/<key>` address open the
@@ -65,7 +68,9 @@ import { keyIn, listState, noSuchProject, NOTHING_OPEN, parseRoute, pathToWrite,
 import type { Address, ListState } from "./address.ts";
 import { FACTS_COMPONENT, FACTS_EVENT } from "./facts.ts";
 import type { Given } from "./facts.ts";
-import { CHANGED, Feed, parseAdded, parseKinds, parseListing, parseRemoveCheck, parseRemoveStatus, parseWhere } from "./feed.ts";
+import {
+  CHANGED, Feed, parseAdded, parseGithub, parseKinds, parseListing, parseRemoveCheck, parseRemoveStatus, parseWhere,
+} from "./feed.ts";
 import type { Kinds, Listed, Listing, Refusal } from "./feed.ts";
 import { factsModules, FirstOrder, givenOf, HeldReports, presentModules } from "./frame.ts";
 import { HOLD_MS, JOIN, listView, rowAttributes } from "./list-model.ts";
@@ -205,6 +210,8 @@ const STYLES = [BASE, css`
   .orow .ol p { margin: 0; }
   .orow .ol .d { color: var(--moxi-text-dim); }
   .orow .ol strong { font-weight: 600; color: var(--moxi-text); }
+  .orow .ol a.out { color: inherit; text-decoration: underline; text-decoration-color: var(--moxi-border); }
+  .orow .ol a.out:hover { text-decoration-color: currentColor; }
   .orow .oa { padding-left: 18px; color: var(--moxi-text-dim); text-decoration: none; white-space: nowrap; }
   .orow .oa:hover { text-decoration: underline; }
   .orow button.oa { padding: 0 0 0 18px; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
@@ -309,6 +316,10 @@ export class ProjectsPage extends LitElement {
   #removed: Removed | null = null;
   /** A line at the list's top: what a step said of a project no longer listed. */
   #told: string | null = null;
+  /** `/api/github`'s answer for the open project, by its key; null until it is read. */
+  #github: { key: string; repo: string | null } | null = null;
+  /** Counts the GitHub reads sent, so an answer overtaken by a later one is dropped. */
+  #githubReads = 0;
 
   // The list's choices: the find field, the kind filter, the `Earlier` fold shown, and the
   // keys in the order last drawn, so the open row keeps its place, with whether that draw
@@ -402,6 +413,23 @@ export class ProjectsPage extends LitElement {
   #readAll(): void {
     void this.#list?.refresh();
     void this.#kinds?.refresh();
+    if (this.#open !== null) void this.#readGithub(this.#open);
+  }
+
+  /** Reads the GitHub repo `key`'s root names, apart from the list, which never waits on
+   * it; the answer is drawn while `key` is still the open project. */
+  async #readGithub(key: string): Promise<void> {
+    const mine = ++this.#githubReads;
+    let answer;
+    try {
+      answer = await api("projects", `api/github?key=${encodeURIComponent(key)}`);
+    } catch {
+      return;
+    }
+    if (mine !== this.#githubReads || this.#open !== key) return;
+    const value = answer.status === 200 ? parseGithub(answer.data) : null;
+    this.#github = { key, repo: value?.github ?? null };
+    this.requestUpdate();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -559,6 +587,8 @@ export class ProjectsPage extends LitElement {
   #setOpen(key: string | null): void {
     if (key === this.#open) return;
     this.#open = key;
+    this.#github = null;
+    if (key !== null) void this.#readGithub(key);
     for (const element of this.#facts.values()) {
       if (key === null) element.removeAttribute("open");
       else element.setAttribute("open", key);
@@ -923,7 +953,8 @@ export class ProjectsPage extends LitElement {
   #detail(project: Listed) {
     const listing = this.#list?.value;
     const rows = openedRows(project, { home: listing?.home ?? null, notesInstalled: listing?.notes_installed ?? false,
-                                       reports: this.#reports.reports(), installed: presentModules(this.#modules) });
+                                       reports: this.#reports.reports(), installed: presentModules(this.#modules),
+                                       github: this.#github?.key === project.key ? this.#github.repo : null });
     return html`<div class="detail">
       <div class="opened" data-part="opened">${rows.map((item) => this.#openedRow(project, item))}</div>
       <div class="foot" data-part="foot">
@@ -1020,9 +1051,15 @@ export class ProjectsPage extends LitElement {
   }
 
   /** One labelled row: the label dim at the left, its lines, and at the right its link or
-   * `Change folder`. */
+   * `Change folder`. A row with an `href` draws its line as a link there, in a new tab. */
   #openedRow(project: Listed, item: OpenedRow) {
     const link = item.link;
+    if (item.href !== undefined) {
+      return html`<div class="orow" data-label=${item.label}><span class="ok">${item.label}</span>
+        <div class="ol">${item.lines.map((one) => html`<p><a class="out" href=${item.href} target="_blank"
+          rel="noopener noreferrer" data-action="github">${one.parts.map((part) => part.text).join(JOIN)}</a></p>`)}</div>
+      </div>`;
+    }
     return html`<div class="orow" data-label=${item.label}><span class="ok">${item.label}</span>
       <div class="ol">${item.lines.map((one) => html`<p class=${one.dim ? "d" : ""}>${one.parts.map((part, n) =>
         part.heavy ? html`${n > 0 ? html`<span class="d">${JOIN}</span>` : ""}<strong>${part.text}</strong>`

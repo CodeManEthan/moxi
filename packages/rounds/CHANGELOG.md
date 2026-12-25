@@ -8,6 +8,55 @@
   moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
   rounds refuses such a check, says what is missing and sends nothing;
   `moxi rounds check --local` runs it on this machine.
+- The lander's turn is guarded: the config, the pass and the reads of the queue file after
+  it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
+  `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),
+  and the lander stays and tries again each minute. A line of the queue file that can't be
+  read no longer ends the lander. The count is kept in `passes/lander-<repo>.json` in
+  rounds' state directory (`pass_record`), rebuildable. At the third failed pass in a row
+  comms' queue owner and the project's director are told once (with neither, the leads of
+  the waiting rounds), and again once when the failed step goes through or nothing waits
+  any more. A pass counted at `ended` ends when a later pass gets through `pass`. A busy
+  round lock or an install update counts nothing. The doctor's queue row
+  warns with the count, its old words for a bad queue line ("the lander stops at it") now
+  say each pass fails at it, and `moxi rounds queue` prints a `failing:` line.
+- A merge that fails with no conflict blames a build only once another build's merge went
+  through at the same head in the same pass. Every member is tried first, each failed
+  merge aborted and the worktree cleaned; one that failed on top of another is tried again
+  at the batch's base; with none through, up to 5 other waiting members are tried there
+  and dropped. A merge past its time limit with none through makes no trials. Then a
+  hook's refusal (exit 1 with `MERGE_HEAD`) ejects as before, a merge
+  past its time limit is held at once, and any other failure is a new queue event `merge
+  failed`, held at the third in a row with the `hold` event and `cause: merge`. With none
+  through, the pass fails at `merge`, nobody leaves, and the stop goes to the leads of
+  those builds too. The release of holds by comparison passes over `cause: merge`. Before,
+  a hook that failed for every build (signing broken, say) ejected each build in turn.
+- A carry's merge follows the same table at the head it merges onto. A failure still being
+  counted is a new run event of the batch, `carry merge failed`, with the head, counted per
+  head and member and held at the third. A failure only on top of the others, which then
+  merges alone, is that event with `only_on_top` set and is counted for itself: the batch
+  and its green run stay until the third, which ends the carry and holds nobody. The count
+  of failed CI reads passes over the event. With none through, the pass fails at `merge`
+  and the batch and its green run stay.
+- A round that can't be read (no log, a log that can't be read, git failing to read the
+  branch) keeps its member in line, where before it left: no batch with it moves on or
+  lands in that pass. Beside a round that was read it counts as a `merge failed` of its
+  own and is held at the third; with none read, the pass fails at `round`.
+- A rebuild of generated files names the step it failed at (`Rebuilt.step`); a rebuilt
+  merge whose commit a hook refuses is a failed merge, and any other failed rebuild ejects
+  for the conflict with a notice that names the step.
+- The lander removes git's leftover `index.lock` from its own worktrees (`index_lock`)
+  while it holds the lander lock, when the file is over 2 minutes old and no process of
+  the user works in that worktree; else that pass fails at `worktree`. A failed install in
+  the check's worktree, a local check's worktree that can't be reset and a check that
+  can't start fail the pass at `worktree` too.
+- Every `moxi rounds commission` line rounds prints carries `--kind`. Where the round
+  has a kind and that kind's guards pass, the line names it, and adds `--unblocks REF`
+  when the kind names what it unblocks; otherwise it says `--kind KIND` and names the
+  configured kinds, each as `name (level): doc`. `--kind` on the command stays optional.
+  A kind whose level differs from the level the round's kind goes in at needs
+  `--reason`; the round's own kind needs none.
+
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that
@@ -55,8 +104,10 @@
   the carried batch's merge, or a later batch's merge onto it, made ahead. The cap
   then counts only batches whose deciding jobs still run; at a `batches_at_once` of 1
   nothing stacks. A batch on the carried batch's stack that has no place and is sure
-  to end (failures listed, a refused path rule, a failed merge) ends at once and its
-  members are built on the merge. A batch whose base can no longer reach the target
+  to end (failures listed, a refused path rule, or a merge that ends the carry: a
+  conflict, a hook's refusal, a member put aside, or a third failure only on top) ends
+  at once and its members are built on the merge. A failure still being counted leaves
+  the batch. A batch whose base can no longer reach the target
   ends ("the merge it stood on, ... was given up"). A red batch on its lower batch's
   merge compares at that merge after a later move of the target too.
 - `moxi rounds queue` says `on <id>'s merge` for a batch built on its lower batch's

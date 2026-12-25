@@ -845,8 +845,9 @@ held mail, at most `64 or more`. The lines hold no message text and no id, and m
 nothing read, so `check_messages` still returns the mail. Each line goes through
 secrets' chat redaction; while that can't run
 (secrets removed, say) the section is off and the `comms mail section` row of
-`moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
-section.
+`moxi connector status` says why. A connector without provider interface 8, which 0.1.2 is
+the first release to offer, gets none of comms' tools, and its status shows a failed
+`comms` row.
 
 With the connector 0.1.2, comms takes the session id a chat passes to `startup` and keeps
 it as that name's chat address, in `chat-address.json` in comms' state folder. The newest
@@ -894,11 +895,7 @@ four tools takes it as an optional `identifier`, and `startup` hands it to comms
   name, it records the chat's session as `identity`'s chat address, which `identity`'s
   mail then rings until `identity`'s own chat runs `startup` again;
 - an identifier that isn't a Moxi identifier is refused `bad-input`, and nothing is sent
-  or read;
-- on a connector older than provider interface 6, a listed name other than `identity`
-  waits unbound, its mail waiting in comms, and a call naming it is refused
-  `needs-interface-6`. `startup`'s line there names no name, and `startup` records no
-  chat's session while names are listed.
+  or read.
 
 List a name before you give a chat its identifier: until the name is listed, that chat
 acts for `identity`. A name taken out of the list is unbound at the next start and stays

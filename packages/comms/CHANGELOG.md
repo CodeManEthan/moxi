@@ -14,6 +14,13 @@
   with letters outside ASCII gets its right name as the project key, where it was garbled.
   No name, message or record is kept under the project key, so nothing has to be moved; a
   session launched before keeps the old key until it is launched again.
+- comms' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, comms' tools are gone from the chat
+  app and `moxi connector status` shows a failed `comms` row, until connector 0.1.2 or
+  later is installed from its release. Such a connector can give its own version as 0.1.2
+  too, so go by the failed row, not the number. The listed names' wait under it and its
+  refusal, `needs-interface-6`, are gone.
 - `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
   ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
   started before and its adapter waited for the name, so a headless launch's brief went

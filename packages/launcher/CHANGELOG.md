@@ -26,6 +26,26 @@
   `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
   while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
   with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- A continued queue run whose launch is past a size limit (the launch log's cap or the
+  system's command line) no longer fails its job. It is launched once more with the
+  last run's hand-off given by its path, one line that says to read the file first
+  (`handoff_by_path` on the run); still past a limit, the job is held with both sizes in
+  its reason, to be shortened and released. A first run whose brief alone is too long
+  fails as before, and a launch within the limits is unchanged.
+- A check job that ends `done` with no commit is no longer told "ended done with 0
+  commits, where one is expected": a check never commits, so it is told only when it
+  made one or more, now worded "where none is expected". A job is a check when its
+  brief's rounds fixed line has role check or, with no fixed line, when its round step's
+  role is check or checker. Build, fix and merge jobs, and jobs with no role, are told
+  as before.
+- A build job's run that leaves work uncommitted now makes progress: the queue reads its
+  folder's work tree by content at the run's launch and end (`start_work_tree`,
+  `end_work_tree`), untracked files included and ignored ones not, through a second
+  index outside the folder, and a run makes progress when its HEAD's tree or its work
+  tree is none the job's runs started on or left. Such a run no longer spends
+  `queue.context_handoffs` or counts toward the `hand-off-loop`; one that leaves the
+  work tree as an earlier run left it still does. A run launched before this reads by
+  its HEAD's tree alone.
 - A new setting, `watch.queue_stop` (on as shipped), alone decides whether the watch tells
   of a queue stop; `watch.enabled` now turns on only the cold-lead check. **Whoever has
   `watch.enabled` off, as shipped, now hears of a queue stop: `moxi config set launcher

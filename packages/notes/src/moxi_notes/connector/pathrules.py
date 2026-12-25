@@ -145,11 +145,6 @@ def rules(root_dir: str):
 
 # -- the rules, by the root --------------------------------------------------------------
 
-def redaction_changes(rel: str) -> bool:
-    """Whether the chat redaction would change the path `rel`. Raises `RedactionOff`."""
-    return chat_redact(rel) != rel
-
-
 def blocked(parts: tuple[str, ...]) -> bool:
     """Rule 2: whether `parts` hold a dot part, name a secret path, or are a path the chat
     redaction would change. Raises `RedactionOff`."""
@@ -188,5 +183,4 @@ def walk(root_dir: str, *, cap_bytes: int, until: float | None = None, clock=Non
 __all__ = ["Entry", "Judged", "PDF_MAGIC", "RedactionOff", "Refused", "SECRETS",
            "SNIFF_BYTES", "TEXTS", "UNSCANNED", "WALK_SKIPS", "Walked", "blocked",
            "chat_redact", "decode", "judge_dir", "judge_file", "not_text", "notes_root",
-           "parts_of", "read_judged", "redaction_changes", "root_problem", "rules",
-           "text_of", "walk"]
+           "parts_of", "read_judged", "root_problem", "rules", "text_of", "walk"]

@@ -225,6 +225,115 @@ class Declaring:
     systems: tuple[str, ...] = ()
 
 
+#: The word a printed commission line uses where it cannot name the round's kind.
+KIND_WORD = "KIND"
+#: The word a printed line uses for what a kind that names it unblocks.
+UNBLOCKS_WORD = "REF"
+
+
+@dataclass(frozen=True)
+class PrintedKind:
+    """The kind words a printed `moxi rounds commission` line carries.
+
+    `words` is `--kind NAME`, plus `--unblocks REF` when that kind names what it
+    unblocks, or `--kind KIND` when the round's kind can't be named. `kinds` is the
+    sentence naming the configured kinds, set only beside `KIND`."""
+
+    words: str
+    kinds: str | None = None
+
+
+def printed_kind(state, *, settings, stage: str | None = None,
+                 repo: str | None = None, env=None) -> PrintedKind:
+    """The kind words for a commission of `stage` (or of a stage declared in `repo`).
+
+    Names the round's kind when that kind is configured, still has a level, and the
+    guards that can be read from the stage pass: `needs_ruling`, and `needs_target_red`
+    when the stage's repo, or `repo`, is known. A kind that names what it unblocks is
+    named with `--unblocks REF`. Anything else is `--kind KIND`, and, where kinds are
+    configured, the sentence that lists them."""
+    kinds = _configured_kinds(settings)
+    if kinds is None:
+        return PrintedKind(f"--kind {KIND_WORD}")
+    given = level_asks.round_kind(
+        state, configured=levels.configured(settings), kinds=kinds)
+    known = None if given is None else kinds.get(given.kind)
+    if given is None or known is None or given.level is None:
+        return _placeholder(kinds)
+    if kind_guards.ruled(known, name=given.kind, state=state) is not None:
+        return _placeholder(kinds)
+    if repo is None and stage is not None:
+        repo = next((one.repo for one in state.stages
+                     if one.id == stage and one.repo), None)
+    if known.needs_target_red and (
+            repo is None or kind_guards.target_red(
+                known, repo, settings=settings, env=env) is not None):
+        return _placeholder(kinds)
+    words = f"--kind {_token(known.name)}"
+    if known.names_unblocked:
+        words = f"{words} --unblocks {UNBLOCKS_WORD}"
+    return PrintedKind(words)
+
+
+def with_kind(command: str, state, *, settings, stage: str | None = None,
+              repo: str | None = None, env=None) -> str:
+    """`command` followed by the kind words `printed_kind` gives, and the kinds
+    sentence on the same line when there is one."""
+    return _beside(command, printed_kind(
+        state, settings=settings, stage=stage, repo=repo, env=env))
+
+
+def _configured_kinds(settings) -> dict[str, kind_guards.Kind] | None:
+    # Settings from a load has no .get; a test's partial dict may have no kinds key.
+    try:
+        table = settings["kinds"]
+    except (KeyError, TypeError):
+        return None
+    if not hasattr(table, "items") or not table:
+        return None
+    return kind_guards.configured(settings)
+
+
+def _kinds_sentence(kinds: dict[str, kind_guards.Kind]) -> str:
+    listed = ", ".join(
+        f"{kind.name} ({kind.level})" + (f": {kind.doc}" if kind.doc else "")
+        for kind in kinds.values())
+    return f"the kinds are: {listed}"
+
+
+def _placeholder(kinds: dict[str, kind_guards.Kind]) -> PrintedKind:
+    return PrintedKind(f"--kind {KIND_WORD}", _kinds_sentence(kinds))
+
+
+def _beside(command: str, told: PrintedKind) -> str:
+    line = f"{command} {told.words}"
+    if told.kinds:
+        return f"{line}; {told.kinds}"
+    return line
+
+
+def _token(name: str) -> str:
+    quoted = shlex.quote(name)
+    return name if quoted == name else quoted
+
+
+def _at_another_level(kind: str, known: kind_guards.Kind,
+                      given: level_asks.RoundKind | None, reason: str | None,
+                      again: str) -> Unmet | None:
+    """The unmet condition of a kind at another level than the round's, with no reason.
+
+    The round's own kind needs none, and so does a kind at the round's level, a round
+    with no kind or no level, and a reason already given."""
+    if (given is None or given.level is None or given.kind == kind
+            or known.level == given.level
+            or (reason is not None and str(reason).strip())):
+        return None
+    return Unmet(
+        f"kind {kind} gives {known.level}, and the round's kind {given.kind} goes in "
+        f"at {given.level}: a kind at another level needs --reason TEXT",
+        f"{again} --reason TEXT")
+
+
 def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
                slices: Sequence[tuple[str, str, int]] = (),
@@ -256,7 +365,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `kind`: the build's kind, a configured one; with None the build has no kind and
       no level on record, as before kinds. `rank` (from -99 to 99, else the kind's),
       `unblocks` (what a kind that names it unblocks) and `reason` (the lead's, in
-      words; recorded, not demanded) go only with a kind. The kind's guards run once the
+      words) go only with a kind. `reason` is demanded when the kind's level differs
+      from the level the round's kind goes in at, and recorded whenever it is given;
+      the round's own kind needs none. The kind's guards run once the
       stage is found and may be commissioned (`kind_guards.refusals`), and the build goes
       in at the level `level_asks.kind_placed` gives, written in `build.commissioned`
       and in a `build.level` line after it in the same append. A level that asks puts its
@@ -287,10 +398,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                               "give it with --kind KIND")
     elif not isinstance(kind, str) or not kind.strip():
         raise BadArgument("the kind given is blank", "give --kind KIND, a configured kind")
-    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
-                           render_pages=render_pages, systems=systems)
-    project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
+    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
+                           render_pages=render_pages, systems=systems, settings=settings)
+    project, slug = folders.split(name)
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     round_dir = home.round_dir(slug)
@@ -316,9 +427,24 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     act = acts.new_act() if caller_.has_session else None
     looked: dict[int, _Look] = {}
     blocked: on_hold.Hold | None = None
+    kind_noted = False
+
+    def note_kind(view) -> None:
+        # The retry command names a kind once the round is read: the round's kind
+        # where its guards pass, else KIND. A kind the caller gave is already on it.
+        nonlocal again, kind_noted
+        if kind_noted:
+            return
+        kind_noted = True
+        if kind is not None:
+            return
+        again += " " + printed_kind(
+            view.state, settings=settings, stage=stage_id,
+            repo=None if declaring is None else declaring.repo, env=env).words
 
     def look(view) -> _Look:
         # One look for one reading of the log: each gate and the act speak of it.
+        note_kind(view)
         if id(view) not in looked:
             looked[id(view)] = _look(view, name=name, round_dir=round_dir, stage_id=stage_id,
                                      declaring=declaring, builder=builder, by=by,
@@ -345,6 +471,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             f"moxi rounds mark {name} {found.stage} --release --record PTR")
 
     def has_a_pointer(view):
+        note_kind(view)
         if record is None:
             return None
         return pointers.unmet(record, f"{again} --record PTR",
@@ -371,10 +498,16 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         unmet = kind_guards.refusals(kind, name=name, state=state, stage=found.stage,
                                      unblocks=unblocks, rank_value=rank,
                                      settings=settings, env=env)
+        kinds = kind_guards.configured(settings)
+        known = kinds.get(kind)
+        if known is not None:
+            given = level_asks.round_kind(
+                state, configured=levels.configured(settings), kinds=kinds)
+            other = _at_another_level(kind, known, given, reason, again)
+            if other is not None:
+                unmet.append(other)
         if unmet:
             return unmet
-        kinds = kind_guards.configured(settings)
-        known = kinds[kind]
         configured = levels.configured(settings)
         base = {"stage": found.stage, "kind": kind, "by": by}
         for key, value in (("unblocks", unblocks), ("reason", reason)):
@@ -596,26 +729,33 @@ def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
 def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str | None,
                slices: Sequence[tuple[str, str, int]],
                render_pages: Sequence[str] = (),
-               systems: Sequence[str] = ()) -> Declaring | None:
+               systems: Sequence[str] = (), settings) -> Declaring | None:
     """What the form with no stage declares, or None for the form that names one.
     Raises `BadArgument` for a mix of the two forms, a slice that can't be one, a
     render page that is no page's name or is given twice, and a system that is none a
     stage may target or is given twice."""
     if stage_id is not None:
         if repo is not None or branch is not None or slices or render_pages or systems:
+            told = printed_kind(states.State(), settings=settings)
+            fix = (f"moxi rounds commission {name} {stage_id} --builder NAME "
+                   f"{told.words}, or leave the stage out to declare one")
+            if told.kinds:
+                fix = f"{fix}; {told.kinds}"
             raise BadArgument(
                 f"{stage_id} is a stage of the plan, and --repo, --branch, --slice, "
-                "--render-page and --system declare a stage of their own",
-                f"moxi rounds commission {name} {stage_id} --builder NAME, or leave "
-                "the stage out to declare one")
+                "--render-page and --system declare a stage of their own", fix)
         return None
     if not repo or not branch:
+        told = printed_kind(states.State(), settings=settings)
+        left = (f"moxi rounds commission {name} --repo KEY --branch NAME --builder "
+                f"NAME {told.words}")
+        right = f"moxi rounds commission {name} B<n> --builder NAME {told.words}"
+        fix = f"{left}, or name a stage of the plan: {right}"
+        if told.kinds:
+            fix = f"{fix}; {told.kinds}"
         raise BadArgument(
             "no stage is named, so the stage is declared here, and that needs both "
-            "the repo and the branch",
-            f"moxi rounds commission {name} --repo KEY --branch NAME --builder NAME, "
-            f"or name a stage of the plan: moxi rounds commission {name} B<n> "
-            "--builder NAME")
+            "the repo and the branch", fix)
     found: list[dict] = []
     for slice_id, what, minutes in slices:
         if not isinstance(slice_id, str) or not design_block.SLICE_ID.fullmatch(slice_id):
@@ -674,7 +814,7 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
         return found
     if declaring is not None:
         stage = _to_declare(found, state, name=name, declaring=declaring,
-                            builder=builder, by=by)
+                            builder=builder, by=by, settings=settings)
         if stage is None:
             return found
         found.declared = stage
@@ -733,7 +873,8 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
 
 
 def _to_declare(found: _Look, state: states.State, *, name: str,
-                declaring: Declaring, builder: str, by: str) -> states.Stage | None:
+                declaring: Declaring, builder: str, by: str,
+                settings) -> states.Stage | None:
     """The stage the form with no stage declares, or None with what refuses it in
     `found`."""
     if stepping.has_step(state, stages.VERIFIES):
@@ -754,7 +895,8 @@ def _to_declare(found: _Look, state: states.State, *, name: str,
             f"{unbuilt.id} is a stage of {name} in {repo} with no open or finished "
             "build, and a declared stage is commissioned by its id: a second stage "
             "would be the same work twice",
-            f"moxi rounds commission {name} {unbuilt.id} --builder {builder}"))
+            with_kind(f"moxi rounds commission {name} {unbuilt.id} --builder {builder}",
+                      state, settings=settings, stage=unbuilt.id)))
         return None
     return states.Stage(id=stages.next_id(state), repo=repo, branch=declaring.branch,
                         round=None, after=(), slices=declaring.slices, why=None,

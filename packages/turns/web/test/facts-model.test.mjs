@@ -5,7 +5,7 @@ import test from "node:test";
 import { readFacts } from "../../../ui/web/src/home-model.ts";
 import {
   claimOf, factsReport, goodValue, HOME_FACTS_EVENT, homeFacts, LIVE_MAX, liveEntry, liveOf, ORDER, READ_MS,
-  VERSION,
+  sinceOf, VERSION,
 } from "../src/facts-model.ts";
 import { Feed, parseList } from "../src/feed.ts";
 import { stateOf } from "../src/rows-model.ts";
@@ -26,6 +26,8 @@ const session = (key, id, { facts: more, ...extra } = {}, harness = "claude") =>
   ended_at: null, has_box: true, unread_since: null, ...extra,
 });
 const list = (sessions, extra = {}) => ({ listed: true, detail: null, home: "/home/me", reach: null, sessions, ...extra });
+/** The ISO time Home reads for epoch seconds `at`. */
+const iso = (at) => new Date(at * 1000).toISOString();
 
 const WORKING = session("claude-a", CLAUDE, { facts: { turn_open: true, turn_started_at: NOW - 60 } });
 const IDLE = session("codex-b", ROLLOUT, {}, "codex");
@@ -154,10 +156,36 @@ test("a topic event replaces the list after a good read", async () => {
 test("Home gets a fact per session turns can say of, by claim: working in a turn, else idle", () => {
   assert.equal(HOME_FACTS_EVENT, "moxi-home-facts");
   assert.deepEqual(homeFacts(list([WORKING, IDLE])), { facts: [
-    { key: `claude/${CLAUDE}`, mark: "working", words: "working" },
+    { key: `claude/${CLAUDE}`, mark: "working", words: "working", since: iso(NOW - 60) },
     { key: `codex/${ROLLOUT}`, mark: "idle", words: "idle" },
   ] });
   assert.deepEqual(homeFacts(list([])), { facts: [] });
+});
+
+test("an idle session's `since` is when its last turn ended, a working one's when its turn started", () => {
+  const ended = { ...IDLE, ended_at: NOW - 240 };
+  assert.deepEqual(homeFacts(list([WORKING, ended])).facts.map((fact) => fact.since), [iso(NOW - 60), iso(NOW - 240)]);
+  assert.equal(sinceOf(ended, false), NOW - 240);
+  assert.equal(sinceOf(WORKING, true), NOW - 60);
+  // An idle session's open-turn start, left over in its facts, is no end.
+  const leftover = { ...IDLE, facts: { ...IDLE.facts, turn_started_at: NOW - 900 } };
+  assert.equal(sinceOf(leftover, false), null);
+  // A working session's last end is not when its turn started.
+  const tied = { ...WORKING, ended_at: NOW - 240, facts: { ...WORKING.facts, turn_started_at: null } };
+  assert.equal(sinceOf(tied, true), null);
+});
+
+test("with no end known, or no start while its turn waits for its tie, the fact has no `since`", () => {
+  const waiting = { ...WORKING, facts: { ...WORKING.facts, turn_started_at: null } };
+  const facts = homeFacts(list([waiting, IDLE])).facts;
+  assert.deepEqual(facts, [
+    { key: `claude/${CLAUDE}`, mark: "working", words: "working" },
+    { key: `codex/${ROLLOUT}`, mark: "idle", words: "idle" },
+  ]);
+  for (const fact of facts) assert.equal("since" in fact, false);
+  for (const bad of [0, -5, Number.NaN, "2026-11-18T18:59:00Z", undefined]) {
+    assert.equal(sinceOf({ ...IDLE, ended_at: bad }, false), null, String(bad));
+  }
 });
 
 test("Home's facts are the sessions `live` holds, so what turns can't say of is left out", () => {
@@ -176,7 +204,8 @@ test("no list, or one whose first scan hasn't finished, reports nothing to Home"
 });
 
 test("Home reads every fact turns sends as sent", () => {
-  const report = homeFacts(list([WORKING, IDLE]));
+  const report = homeFacts(list([WORKING, { ...IDLE, ended_at: NOW - 240 }]));
+  assert.ok(report.facts.every((fact) => typeof fact.since === "string"));
   assert.deepEqual(readFacts(report), report.facts);
   assert.equal(readFacts(homeFacts(null)), null);
 });
@@ -191,6 +220,6 @@ test("a failed read reports nothing to Home, and the next good read puts the fac
     await feed.refresh();
     out.push(homeFacts(goodValue(feed)));
   }
-  assert.deepEqual(out, [{ facts: [{ key: `claude/${CLAUDE}`, mark: "working", words: "working" }] }, null,
-                         { facts: [{ key: `claude/${CLAUDE}`, mark: "working", words: "working" }] }]);
+  const fact = { key: `claude/${CLAUDE}`, mark: "working", words: "working", since: iso(NOW - 60) };
+  assert.deepEqual(out, [{ facts: [fact] }, null, { facts: [fact] }]);
 });

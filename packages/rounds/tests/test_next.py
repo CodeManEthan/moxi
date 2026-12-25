@@ -23,10 +23,11 @@ from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (answer_block, asking, closing, dropping, exists, freezing, heard,
-                         log, next_step, notices, opening, pointers, report_block, ruling,
-                         showing, steps, verdicts)
+from moxi_rounds import (answer_block, asking, closing, commissioning, dropping, exists,
+                         freezing, heard, log, next_step, notices, opening, pointers,
+                         report_block, ruling, showing, steps, verdicts)
 from moxi_rounds import settings as own
+from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, NoRound, Unreadable
 
@@ -172,6 +173,19 @@ def said(printed: list[str], label: str) -> list[str]:
     return [line[len(label):].strip() for line in printed if line.startswith(label)]
 
 
+def commission_then(command: str) -> list[str]:
+    """The `then` lines a commission prints when the round has no kind."""
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    lines = [f"{command} {told.words}"]
+    if told.kinds:
+        lines.append(told.kinds)
+    return lines
+
+
+def then_lines(commands: list[str]) -> list[str]:
+    return [f"then:  {line}" for line in commands]
+
+
 def do(capsys, command: str, **filled) -> str:
     """Run a command as `next` printed it, each placeholder in `filled` put in, with
     `--said SAID` where the pointer filled in is not a comms message."""
@@ -251,7 +265,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         "waits: nothing",
         "",
         f"round {ROUND}   flow full   stage B1   step commission",
-        f"then:  moxi rounds commission {ROUND} B1 --builder NAME",
+        *then_lines(commission_then(f"moxi rounds commission {ROUND} B1 --builder NAME")),
         "waits: the design is not verified: it stands at none",
         f"  fix: moxi rounds next {ROUND}",
         f"waits: Q1 holds B1: {ASKED}",
@@ -304,9 +318,11 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
     do(capsys, said(printed, "then:")[0], TEXT=SAID, SAID=SAID, PTR=MOMENT)
 
     printed = lines(capsys)
-    assert printed[:3] == [f"round {ROUND}   flow full   stage B1   step commission",
-                       f"then:  moxi rounds commission {ROUND} B1 --builder NAME",
-                       "waits: nothing"]
+    head = [f"round {ROUND}   flow full   stage B1   step commission",
+            *then_lines(commission_then(
+                f"moxi rounds commission {ROUND} B1 --builder NAME")),
+            "waits: nothing"]
+    assert printed[:len(head)] == head
 
 
 def test_a_design_that_builds_nothing_ends_at_no_step(opened, capsys):
@@ -427,11 +443,11 @@ def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, cap
     head = f"round {ROUND}   flow small   stage"
     assert printed == [
         f"{head} B1   step commission",
-        f"then:  moxi rounds commission {ROUND} B1 --builder NAME",
+        *then_lines(commission_then(f"moxi rounds commission {ROUND} B1 --builder NAME")),
         "waits: nothing",
         "",
         f"{head} B2   step commission",
-        f"then:  moxi rounds commission {ROUND} B2 --builder NAME",
+        *then_lines(commission_then(f"moxi rounds commission {ROUND} B2 --builder NAME")),
         f"waits: Q1 holds B2: {ASKED}",
         f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR"]
 
@@ -591,7 +607,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "brief": [exists.RECHECK_LINE]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
-             "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],
+             "then": commission_then(f"moxi rounds commission {ROUND} B1 --builder NAME"),
              "questions": [],
              "causes": [{"kind": "internal", "slot": 0}],
              "waits": [{"reason": "the design is not verified: it stands at none",
@@ -978,9 +994,13 @@ def test_a_light_flow_with_no_stage_names_the_commission_that_declares_one(opene
     printed = lines(capsys)
 
     assert printed[0].startswith(f"round {ROUND}   flow fix   step commission")
-    assert said(printed, "then:") == [
-        f"moxi rounds commission {ROUND} --repo KEY --branch NAME --builder NAME "
-        "[--slice ID=TEXT --minutes N]..."]
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    command = (f"moxi rounds commission {ROUND} --repo KEY --branch NAME --builder NAME "
+               f"{told.words} [--slice ID=TEXT --minutes N]...")
+    expected = [command]
+    if told.kinds:
+        expected.append(told.kinds)
+    assert said(printed, "then:") == expected
     assert "waits: nothing" in printed
 
 
@@ -997,6 +1017,56 @@ def test_five_stages_that_are_builds_point_at_child_rounds_and_four_do_not(round
                        "run as a round of its own")
     data = json.loads(run(capsys, "next", ROUND, "--json"))
     assert [one["what"] for one in data["warnings"]] == [next_step.MANY_STAGES]
+
+
+def _commission_lines(capsys) -> list[str]:
+    return [line for line in said(lines(capsys), "then:")
+            if line.startswith("moxi rounds commission")]
+
+
+def test_a_round_whose_kind_s_guards_pass_is_named_on_the_commission_line(opened, capsys):
+    round_dir = opened("small")
+    rule(build_kind="work", text="Build the export.")
+    fold(round_dir, stage("B1"))
+
+    assert _commission_lines(capsys) == [
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work"]
+    assert not any(line.startswith("the kinds are:") for line in said(lines(capsys), "then:"))
+
+
+def test_a_round_kind_whose_target_is_not_red_is_not_named(opened, capsys):
+    round_dir = opened("small")
+    rule(build_kind="red-main", text="Build the export.")
+    fold(round_dir, stage("B1"))
+
+    printed = said(lines(capsys), "then:")
+    assert _commission_lines(capsys) == [
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND"]
+    assert any(line.startswith("the kinds are:") for line in printed)
+    assert "--kind red-main" not in "\n".join(printed)
+
+
+def test_a_kind_that_names_what_it_unblocks_is_printed_with_the_placeholder(opened, capsys):
+    round_dir = opened("small")
+    rule(build_kind="unblocks", text="Build the export.")
+    fold(round_dir, stage("B1"))
+
+    assert _commission_lines(capsys) == [
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind unblocks --unblocks REF"]
+
+
+def test_a_ruled_kind_taken_back_is_not_named(opened, capsys):
+    round_dir = opened("small")
+    opened_kind = rule(item="kind:ruled")
+    rule(build_kind="ruled", text="Build the export.")
+    rule(item=f"revoke:{opened_kind}")
+    fold(round_dir, stage("B1"))
+
+    printed = said(lines(capsys), "then:")
+    assert _commission_lines(capsys) == [
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND"]
+    assert any(line.startswith("the kinds are:") for line in printed)
+    assert "--kind ruled" not in "\n".join(printed)
 
 
 # -- the launcher's queue ----------------------------------------------------------------

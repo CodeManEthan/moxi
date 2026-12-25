@@ -8,6 +8,9 @@
   commit it lacks, 200 at a time, saying how far it is on a long push. The question may ask
   you to sign in a second time. An address that doesn't answer within 90 s refuses the push,
   unless every ref pushed moves on from a tip this repo holds.
+- Inside notes, `connector.pathrules.redaction_changes` and
+  `connector.chathandoffs.heading_items`, which nothing used, are gone. What notes does
+  is unchanged; `chathandoffs.heading_lists` still gives a handoff's lists.
 - notes' guards file names, in `SETTING_KEYS` beside `GUARDS`, the settings the
   home-paths guard's verdict depends on: `guard.home_paths` and `prefix`.
 - The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes

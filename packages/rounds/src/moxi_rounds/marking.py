@@ -546,8 +546,12 @@ def set_level(target: str, stage: str, *, by: str, kind: str | None = None,
             if builds.current(view.state, stage) is not None:
                 return Unmet(f"{stage} ended; nothing carries its level any more",
                              f"moxi rounds show {name}")
+            from . import commissioning
+
             return Unmet(f"{stage} of {name} has no build to set a level on",
-                         f"moxi rounds commission {name} {stage}")
+                         commissioning.with_kind(
+                             f"moxi rounds commission {name} {stage}",
+                             view.state, settings=settings, stage=stage, env=env))
         unmet = []
         found_kind = None
         now = levels.recorded(view.state, stage)

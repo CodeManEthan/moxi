@@ -7,6 +7,8 @@
 - On Windows, a program named without a folder is looked up on `PATH` by the git hook
   runner, as on Linux and macOS. Programs start with the environment the command was
   given: a git hook piece's `ctx.git` gives git a copy of it.
+- Inside repo, `gitconf.check_shims`, which nothing used, is gone. `add` still refuses a
+  shim it can't place, and `refresh` and `enable` still name it, in the same words.
 - repo's `git()`, `git_env()` and `RefTransaction` run git through the core's `moxi.git`,
   with the same arguments, results and exceptions. Git is looked up on `PATH` on every
   system, and a background process opens no console window for each one on Windows.
