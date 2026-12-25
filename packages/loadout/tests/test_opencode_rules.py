@@ -4,6 +4,7 @@ its rules in an order in which the stricter of two rules for one command holds."
 from __future__ import annotations
 
 import json
+import random
 import re
 from pathlib import Path
 
@@ -628,3 +629,222 @@ def test_a_preview_shows_the_order_the_write_makes(lo):
         ok(install.install(scope))
         assert then == path().read_bytes()
         run = entries.plan(manifest.load(machine.source), machine.source, ledger.read())
+
+
+# -- what the person wrote stays theirs -------------------------------------------------------------------
+
+def edit_curl(action: str) -> bytes:
+    """The person's edit of the rule for curl; the file's bytes after it."""
+    found = permission()
+    found["bash"]["curl *"] = action
+    have(found)
+    return path().read_bytes()
+
+
+def test_an_edit_back_to_another_items_older_rule_is_the_persons(lo):
+    tables = {"a": rule("deny", "curl"), "b": rule("allow", "curl")}
+    items(lo, "b", **tables)
+    ok(install.install())
+    items(lo, "b", "a", **tables)
+    install.install()
+    assert records() == [("permissions:a", ["permission", "bash", "curl *"], "deny", False)]
+    before = edit_curl("allow")
+    assert ("a", "modified") in states(install.status())
+    install.install()
+    assert path().read_bytes() == before
+    out = install.install(replace=["permissions:a@opencode"])
+    assert bash() == [("curl *", "deny")] and len(out.kept) == 1
+
+
+def test_an_edit_back_to_a_dropped_items_rule_is_the_persons(lo):
+    tables = {"a": rule("deny", "curl"), "b": rule("allow", "curl")}
+    items(lo, "a", **tables)
+    ok(install.install())
+    items(lo, "b", **tables)
+    ok(install.install(Scope(item=("permissions", "b"))))
+    assert bash() == [("curl *", "allow")]
+    assert records() == [("permissions:b", ["permission", "bash", "curl *"], "allow", False)]
+    before = edit_curl("deny")
+    out = install.install()
+    assert out.code == 3 and states(out) == {("b", "modified")}
+    assert path().read_bytes() == before
+
+
+def test_an_edited_rule_another_item_wants_as_edited_stays_the_persons(lo):
+    tables = {"a": rule("deny", "curl"), "b": rule("ask", "curl")}
+    items(lo, "a", **tables)
+    ok(install.install())
+    before = edit_curl("ask")
+    items(lo, "b", **tables)
+    install.install()
+    items(lo, "none", none="")
+    install.install()
+    assert path().read_bytes() == before
+
+
+@pytest.mark.parametrize("changed", ["allow", "ask"])
+def test_a_rule_the_person_had_first_waits_for_replace_when_the_item_changes(lo, changed):
+    have({"bash": {"curl *": "deny"}})
+    items(lo, a=rule("deny", "curl"))
+    ok(install.install())
+    items(lo, a=rule(changed, "curl"))
+    before = path().read_bytes()
+    out = install.install()
+    assert out.code == 3 and states(out) == {("a", "blocked")}
+    assert path().read_bytes() == before and out.kept == []
+    out = install.install(replace=["permissions:a@opencode"])
+    ok(out)
+    assert bash() == [("curl *", changed)]
+    assert [Path(k["copy"]).read_bytes() for k in out.kept] == [before]
+
+
+# -- made-up files and items ----------------------------------------------------------------------------
+
+ACTIONS = ("allow", "ask", "deny")
+SHELL = ("*", "git *", "git push *", "git push --force *", "*push*", "g?t *", "curl *", "ls *")
+WILD = ("*", "ba*", "*h", "web*", "webfetch")
+CALLS = [("bash", c) for c in ("git", "git status", "git push", "git push --force x", "got x",
+                               "curl", "curl x", "ls", "ls push", "curlish")] \
+    + [("webfetch", "https://a.example"), ("webfetch", "https://evil.example")]
+
+
+def ruling(permission: dict, tool: str, command: str) -> tuple | None:
+    """The rule that decides over a call, `(tool pattern, pattern, action)`: the last one
+    that matches both."""
+    found = None
+    for name, value in permission.items():
+        for pattern, action in (value if isinstance(value, dict) else {"*": value}).items():
+            if matches(name, tool) and matches(pattern, command):
+                found = (name, pattern, action)
+    return found
+
+
+def flat(permission: dict) -> list[tuple[tuple, object]]:
+    """Each entry's key and value, in the file's order; a `bash` table by its patterns."""
+    return [entry for k, v in permission.items() for entry in (
+        [(("permission", k, p), a) for p, a in v.items()] if k == "bash"
+        else [(("permission", k), v)])]
+
+
+def some_table(rng) -> dict:
+    return {p: rng.choice(ACTIONS) for p in ("*", "https://evil*")}
+
+
+def some_file(rng) -> dict:
+    top = [(k, some_table(rng) if k == "webfetch" and rng.random() < .3 else rng.choice(ACTIONS))
+           for k in rng.sample(WILD, rng.randint(0, 2))]
+    if rng.random() < .8:
+        top.append(("bash", {p: rng.choice(ACTIONS)
+                             for p in rng.sample(SHELL, rng.randint(1, 4))}))
+    rng.shuffle(top)
+    return dict(top)
+
+
+def some_item(rng) -> str:
+    commands = rng.sample(("git", "git push", "git push --force", "curl", "ls"), 3)
+    by: dict[str, list] = {}
+    for command in commands[:rng.randint(1, 3)]:
+        by.setdefault(rng.choice(ACTIONS), []).append(command)
+    text = "".join(rule(decision, *found) for decision, found in by.items())
+    own = []
+    if rng.random() < .3:
+        own.append(f'"{rng.choice(WILD)}" = "{rng.choice(ACTIONS)}"')
+    if rng.random() < .3:
+        own.append(f'bash = {{ "{rng.choice(SHELL)}" = "{rng.choice(ACTIONS)}" }}')
+    if rng.random() < .3 and not any("webfetch" in x for x in own):
+        table = ", ".join(f'"{p}" = "{a}"' for p, a in some_table(rng).items())
+        own.append(f"webfetch = {{ {table} }}")
+    return text + (native(", ".join(own)) if own else "")
+
+
+def some_edit(rng, found: dict) -> dict:
+    """`found` with one rule set anew by the person, there already or not, and moved."""
+    bash = dict(found.get("bash", {}))
+    pattern = rng.choice([*bash, *SHELL])
+    if rng.random() < .5:
+        bash.pop(pattern, None)
+    top = [(k, v) for k, v in found.items() if k != "bash"]
+    top.append(("bash", {**bash, pattern: rng.choice(ACTIONS)}))
+    if rng.random() < .5:
+        rng.shuffle(top)
+    return dict(top)
+
+
+def shown_after(scope) -> bytes:
+    machine = settings.read()
+    run = entries.plan(manifest.load(machine.source), machine.source, ledger.read(),
+                       scope=scope)
+    file = str(path())
+    return entries.preview(run, scope, files=[file]).get(file, (None, None))[1]
+
+
+def written() -> dict[tuple, object]:
+    """What loadout's records say it wrote, by key."""
+    return {tuple(k): v for _, k, v, prior in records() if not prior}
+
+
+def install_and_judge(scope) -> None:
+    """Install, and hold the outcome against OpenCode's own reading of the file."""
+    before, was = permission() if path().exists() else {}, records()
+    ours = {(tuple(k), v if isinstance(v, str) else json.dumps(v)) for _, k, v, p in was if not p}
+    machine = settings.read()
+    plan = entries.plan(manifest.load(machine.source), machine.source, ledger.read())
+    wanted = [(tuple(a.entry.key), a.entry.value) for a in plan.actions if a.entry is not None]
+    would = shown_after(scope)
+    out = install.install(scope)
+    text = "\n".join(out.text())
+    after = permission() if path().exists() else {}
+    if would is not None:
+        assert path().read_bytes() == would
+    theirs = [(k, v) for k, v in flat(before)
+              if (k, v if isinstance(v, str) else json.dumps(v)) not in ours]
+    assert [(k, v) for k, v in flat(after) if k in dict(theirs)] == theirs
+    for tool, command in CALLS:
+        old, new = ruling(before, tool, command), ruling(after, tool, command)
+        rank = 0 if new is None else ACTIONS.index(new[2])
+        if old is not None and old[0] != "*" and old[:2] != ("bash", "*"):
+            key = ("permission", *(old[:2] if old[0] == "bash" else old[:1]))
+            mine = key not in dict(theirs)
+            if not mine or (key, dict(flat(before))[key]) in wanted:
+                assert rank >= ACTIONS.index(old[2]) or (mine and is_named(old, text)), (
+                    tool, command, old, new)
+        for key, value in wanted:
+            if dict(flat(after)).get(key) != value or key == ("permission", "*"):
+                continue
+            table = {key[-1]: value} if key[1] == "bash" else value
+            wants = ruling({key[1]: table}, tool, command)
+            base = wants is not None and wants[:2] == ("bash", "*") and new[0] == "bash"
+            if wants is not None and not base and rank < ACTIONS.index(wants[2]):
+                assert is_named(wants, text), (tool, command, wants, new)
+    now, copies = path().read_bytes() if path().exists() else b"", backups()
+    install.install(scope)
+    assert (path().read_bytes() if path().exists() else b"", backups()) == (now, copies)
+
+
+def is_named(found: tuple, text: str) -> bool:
+    tool, pattern, action = found
+    return any(f"{shown} doesn't hold in full" in text for shown in (
+        f'"{pattern}": "{action}" in {tool}', f'"{tool}": "{action}"')) or (
+        f'your "{tool}": "{action}"' in text)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_no_install_loosens_a_limit_and_each_rule_that_does_not_hold_is_named(lo, seed):
+    rng = random.Random(seed)
+    have(some_file(rng))
+    tables: dict[str, str] = {}
+    for _ in range(3):
+        for name in "abc":
+            if name not in tables or rng.random() < .3:
+                tables[name] = some_item(rng)
+        listed = rng.sample("abc", rng.randint(1, 3))
+        items(lo, *listed, **tables)
+        scope = Scope() if rng.random() < .7 else Scope(item=("permissions", rng.choice("abc")))
+        install_and_judge(scope)
+        if rng.random() < .4:
+            have(some_edit(rng, permission()))
+    ours = written()
+    theirs = [(k, v) for k, v in flat(permission()) if ours.get(k) != v]
+    if all(k in dict(flat(permission())) and (k, ours[k]) in flat(permission()) for k in ours):
+        assert teardown.teardown(say=lambda _: None) == 0
+        assert flat(permission()) == theirs

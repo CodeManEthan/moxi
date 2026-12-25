@@ -45,7 +45,10 @@ too. A rule of loadout's in another place reads `stale`. In a `bash` of the user
 stands after such a wildcard of theirs, a laxer rule isn't written and its item reads
 `blocked`. A rule that a later, laxer one overrules is named in a note. An item's own
 `bash` table is one entry per pattern, so it goes in the same order beside other items'
-rules. Of two items' rules for one key the stricter leads.
+rules. Of two items' rules for one key the stricter leads. Writing a rule ends every other
+record of its key that says otherwise, so loadout takes a rule for its own only while it
+holds what loadout last wrote there. One the user had first is changed only by
+`--replace`, also when its item changes: until then it reads `blocked`.
 
 A hook near-match (its event, matcher and command there, the rest edited) is shown with
 the group found; `--replace` rewrites it only while the group still holds the recorded
@@ -855,10 +858,17 @@ def _claimed(claims: dict, ident: tuple[str, str], harness) -> bool:
     return hit
 
 
+def _locates(record: dict, e: Entry) -> bool:
+    """Whether `record`, of any item, is of the entry `e` names."""
+    return (record.get("file"), record.get("kind"), record.get("key")) == (e.file, e.kind,
+                                                                           e.key)
+
+
 def _shared_prior(records: list, e: Entry) -> bool:
-    """A record finding an entry another item recorded takes that record's `prior`."""
+    """A record finding an entry another item recorded takes that record's `prior`. A rule
+    for OpenCode that holds something else than was recorded is the user's."""
     for r in records:
-        if (r.get("file"), r.get("kind"), r.get("key")) == (e.file, e.kind, e.key):
+        if _locates(r, e) and (e.kind != OPENCODE_RULE or r.get("written") == e.value):
             return bool(r.get("prior"))
     return True
 
@@ -920,7 +930,9 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
             return Action(e, rec, "update", replace=near, over=True)
         return Action(e, rec, "add")
     found = _get(doc, e.kind, e.key)
-    if rec is not None and found is not _MISSING:
+    # A rule for OpenCode the user had first is theirs, whatever an item wants there now.
+    theirs = e.kind == OPENCODE_RULE and rec is not None and rec.get("prior")
+    if rec is not None and found is not _MISSING and not theirs:
         if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
             return Action(e, rec, "ok" if old == value else "update",
@@ -928,8 +940,6 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                           over=old != value and bool(rec.get("prior")))
         if claimed:
             return Action(e, rec, "update", over=True)
-        if _written_for_another(e.file, e.kind, e.key, found, records):
-            return Action(e, rec, "update")
         how = f" permissions:{e.by[0]}@codex" if e.kind == "rules" and e.by else ""
         return Action(e, rec, "modified", f"edited since loadout wrote it; --replace{how} "
                       "rewrites it")
@@ -940,7 +950,9 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
         return Action(e, rec, "update", over=True)
-    if _written_for_another(e.file, e.kind, e.key, found, records):
+    if e.kind == OPENCODE_RULE and any(
+            _locates(x, e) and x.get("written") == found and not x.get("prior")
+            for x in records):   # another item's, which this one's takes the place of
         return Action(e, rec, "update")
     return Action(e, rec, "blocked", "something else is there; --replace takes it over")
 
@@ -981,8 +993,6 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
     same = _holds(kind, found, written)
     if same or claimed:
         return Action(None, r, "remove", over=not same)
-    if _written_for_another(r.get("file"), kind, key, found, records):
-        return Action(None, r, "end")
     how = " permissions:NAME@codex, NAME any permissions item," if kind == "rules" else ""
     return Action(None, r, "modified", f"edited since loadout wrote it; --replace{how} "
                   "removes it")
@@ -1003,13 +1013,6 @@ def _open_bash(run: Run, want: list[Entry], records: list) -> None:
         found = _MISSING if doc is None else _get(doc, OPENCODE_RULE, BASH)
         if isinstance(found, str) and value in (None, found):
             _set(doc, OPENCODE_RULE, BASH, {"*": found})
-
-
-def _written_for_another(file, kind, key, found, records: list) -> bool:
-    """Whether an OpenCode rule holds what loadout wrote there by any item's record."""
-    return kind == OPENCODE_RULE and any(
-        (r.get("file"), r.get("kind"), r.get("key"), r.get("written"))
-        == (file, kind, key, found) and not r.get("prior") for r in records)
 
 
 def _rule_files(run: Run) -> list[str]:
@@ -1431,7 +1434,12 @@ def _record(run: Run, data: dict, scope) -> None:
     for r in shared:
         if r.get("key") not in dropped and not any(x is not r and all(x.get(k) == r.get(k) for k in where) for x in out):
             out.append(r)
-    data["entries"] = out
+    # A rule written for OpenCode ends every record of its key that says otherwise, so what
+    # the user later makes of it is never taken for loadout's.
+    wrote = [a.entry for a in run.actions if a.done and a.op in ("add", "update")
+             and covers(scope, a) and a.entry.kind == OPENCODE_RULE]
+    data["entries"] = [r for r in out if not any(
+        _locates(r, e) and r.get("written") != e.value for e in wrote)]
 
 
 # -- what a run would write, shown --------------------------------------------------------

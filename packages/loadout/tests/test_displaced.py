@@ -348,6 +348,9 @@ def test_an_update_of_an_entry_the_user_had_first_keeps_its_file(lo, kind):
     before = path.read_bytes()
     write(lo, text)
     out = install.install()
+    if kind == "permission":   # a rule of the person's is left until they say otherwise
+        assert out.code == 3 and path.read_bytes() == before and out.kept == []
+        out = install.install(replace=["permissions:git-reads@opencode"])
     assert out.code == 0, out.text()
     assert path.read_bytes() != before
     assert_kept(out, path, before)
