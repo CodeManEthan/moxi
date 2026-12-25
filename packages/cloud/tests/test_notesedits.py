@@ -1812,7 +1812,7 @@ def test_a_look_right_after_or_during_a_git_command_does_not_count(session, monk
 @pytest.mark.parametrize("command", [
     ("checkout", "-q", "older"), ("commit", "-q", "--allow-empty", "-m", "c"),
     ("reset", "-q", "--hard", "HEAD"), ("switch", "-q", "--orphan", "o"),
-    ("add", "notes/a.md"), ("reset", "-q", "--soft", "HEAD"),
+    ("rm", "-q", "--cached", "notes/k.md"), ("reset", "-q", "--soft", "HEAD"),
     ("-C", "../other", "update-ref", "refs/heads/main", "origin/older"), ()])
 def test_a_git_command_inside_a_look_spoils_it(session, monkeypatch, command):
     """The last but one moves the branch from another work tree, which leaves no line in
