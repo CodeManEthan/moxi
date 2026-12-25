@@ -455,6 +455,20 @@ def test_a_whole_table_an_older_loadout_recorded_is_kept_by_pattern(lo, table):
     assert permission() == {}
 
 
+def test_an_exception_holds_when_the_person_writes_both_and_the_item_drops_the_deny(lo):
+    items(lo, a=rule("deny", "git push", "rm") + rule("allow", "git"))
+    ok(install.install())
+    items(lo, a=rule("deny", "rm") + rule("allow", "git"))
+    ok(install.install())
+    mine = {"git push *": "deny", "git push origin *": "allow"}
+    have({"bash": {**permission()["bash"], **mine}})
+    ok(install.install())
+    ok(install.status())
+    assert [(k, v) for k, v in bash() if k in mine] == list(mine.items())
+    assert decides("git push origin x") == "allow" and decides("git push --force") == "deny"
+    assert decides("rm x") == "deny"
+
+
 def test_the_persons_one_action_for_bash_equal_to_an_items_stays_as_written(lo):
     have({"bash": "ask"})
     before = path().read_bytes()
@@ -562,7 +576,7 @@ def test_an_ask_with_no_place_that_fits_lifts_nothing_and_is_named(lo):
 @pytest.mark.parametrize("wide, decision", [("ba*", "deny"), ("*h", "ask")])
 def test_a_bash_loadout_adds_goes_before_the_persons_limit_on_it(lo, wide, decision):
     have({"edit": "ask", wide: decision, "web*": "deny"})
-    items(lo, a=rule("allow", "git") + rule("deny", "curl"))
+    items(lo, a=rule("allow", "git") + rule(decision, "curl"))
     ok(install.install())
     assert list(permission()) == ["edit", "bash", wide, "web*"]
     assert decides("git status") == decision
@@ -605,6 +619,130 @@ def test_an_ask_already_under_the_persons_wildcard_deny_stays(lo):
     items(lo, a=rule("ask", "git push"))
     assert states(install.install()) == {("a", "blocked")}
     assert decides("git push") == "ask"
+    have({**permission(), "*h": "allow"})
+    [note] = named(install.install())
+    assert '"git push *": "ask"' in note and 'your "*h": "allow"' in note
+
+
+# -- an allow and a limit that need `bash` on different sides of a wildcard --------------------------------
+
+RM, LS = ("rm *", "deny"), ("ls *", "allow")
+
+
+def waits_for(outcome, name: str, wildcard: str) -> None:
+    """Item `name` reads `blocked`, naming `wildcard`, and offers no Replace."""
+    [row] = [r for r in outcome.rows if r.state == "blocked"]
+    assert row.name == name and wildcard in row.reason and not row.replaceable
+
+
+@pytest.mark.parametrize("mine", [
+    {"ba*": "ask"}, {"ba*": "ask", "*h": "deny"}, {"*h": "deny", "ba*": "ask"},
+    {"ba*": "allow", "*h": "ask"}], ids=lambda m: " ".join(m.values()))
+@pytest.mark.parametrize("first", [("a",), ("b",), ()], ids=["deny", "allow", "both"])
+def test_an_allow_that_would_cost_a_deny_its_place_is_not_written(lo, mine, first):
+    have(mine)
+    tables = {"a": rule("deny", "rm"), "b": rule("allow", "ls")}
+    if first:
+        items(lo, *first, **tables)
+        ok(install.install())
+    items(lo, **tables)
+    out = install.install()
+    assert out.code == 3
+    [wildcard] = [k for k, v in mine.items() if v == "ask"]
+    if list(mine.values()) == ["ask", "deny"]:
+        wildcard = "*h"   # the nearest above bash
+    waits_for(out, "b", f'your "{wildcard}": "{mine[wildcard]}"')
+    assert permission() == {**mine, "bash": dict([RM])} and list(permission())[-1] == "bash"
+    assert decides("rm x") == "deny" and not named(out)
+    assert {i for i, *_ in records()} == {"permissions:a"}
+    assert states(install.status()) == {("a", "ok"), ("b", "blocked")}
+    before = path().read_bytes()
+    install.install(replace=["permissions:b@opencode"])
+    assert path().read_bytes() == before
+    items(lo, "b", **tables)   # without the deny the allow has its place
+    ok(install.install())
+    assert bash() == [LS] and decides("ls") != "allow"
+
+
+def test_an_allow_and_a_deny_both_stand_after_a_wildcard_the_person_lifts_again(lo):
+    have({"*h": "ask", "ba*": "allow"})
+    tables = {"a": rule("deny", "rm"), "b": rule("allow", "ls")}
+    items(lo, "a", **tables)
+    ok(install.install())
+    items(lo, **tables)
+    ok(install.install())
+    assert list(permission()) == ["*h", "ba*", "bash"] and bash() == [LS, RM]
+    assert decides("rm x") == "deny"
+
+
+@pytest.mark.parametrize("decision", ["ask", "deny"])
+def test_an_ask_stands_after_the_persons_wildcard_deny_they_lift_again(lo, decision):
+    have({"ba*": "deny", "*h": "allow"})
+    items(lo, a=rule(decision, "rm"), b=rule("ask", "ls"))
+    out = install.install()
+    ok(out)
+    assert decides("rm x") == decision and decides("ls") == "ask" and not named(out)
+
+
+def before_the_wildcard(lo) -> dict[str, str]:
+    """The file as an earlier loadout left it: `bash` moved up by its allow."""
+    tables = {"a": rule("deny", "rm"), "b": rule("allow", "ls")}
+    items(lo, **tables)
+    older({"b": dict([LS]), "a": dict([RM])})
+    have({"bash": dict([LS, RM]), "ba*": "ask"})
+    return tables
+
+
+def test_a_bash_put_before_the_wildcard_earlier_reads_stale_and_is_mended(lo):
+    before_the_wildcard(lo)
+    out = install.status()
+    assert ("a", "stale") in states(out) and ("b", "blocked") in states(out)
+    install.install()
+    assert permission() == {"ba*": "ask", "bash": dict([RM])}
+    assert list(permission()) == ["ba*", "bash"] and decides("rm x") == "deny"
+    assert states(install.status()) == {("a", "ok"), ("b", "blocked")}
+
+
+def test_a_scoped_install_holds_back_only_its_own_items_allow(lo):
+    tables = before_the_wildcard(lo)
+    before = path().read_bytes()
+    out = install.install(Scope(item=("permissions", "a")))
+    ok(out)
+    assert path().read_bytes() == before and '"rm *": "deny"' in named(out)[0]
+    install.install(Scope(item=("permissions", "b")))
+    assert list(permission()) == ["ba*", "bash"] and bash() == [RM]
+    items(lo, "a", "c", **tables, c=rule("allow", "ls"))
+    out = install.install(Scope(item=("permissions", "c")))
+    waits_for(out, "c", 'your "ba*": "ask"')
+    assert bash() == [RM]
+
+
+@pytest.mark.parametrize("mine", [{}, {"bash": {"cat *": "ask"}}], ids=["own", "the person's"])
+def test_an_allow_lifts_no_wildcard_another_item_brings(lo, mine):
+    have(mine)
+    tables = {"b": rule("allow", "ls"), "c": native('"ba*" = "ask"'), "a": rule("deny", "rm")}
+    items(lo, "b", "c", **tables)
+    ok(install.install())
+    assert decides("ls") == "ask"
+    items(lo, **tables)
+    for scope in (Scope(item=("permissions", "a")), Scope()):
+        out = install.install(scope)
+        assert decides("ls") == "ask"
+    waits_for(out, "b", '"ba*": "ask"')
+    assert "your" not in out.rows[0].reason
+    assert decides("rm x") == "deny" and list(permission()) == ["ba*", "bash"]
+
+
+def test_a_wildcard_a_scoped_install_adds_overrules_no_deny_that_stands(lo):
+    tables = {"a": rule("deny", "rm"), "b": rule("allow", "ls"), "c": native('"ba*" = "ask"')}
+    items(lo, "a", "b", **tables)
+    ok(install.install())
+    items(lo, **tables)
+    for _ in range(2):
+        out = install.install(Scope(item=("permissions", "c")))
+        assert decides("rm x") == "deny" and '"ba*": "ask"' in named(out)[0]
+    install.install()
+    assert decides("rm x") == "deny" and decides("ls") == "ask"
 
 
 @pytest.mark.parametrize("one, other, meets", [
@@ -703,6 +841,8 @@ def test_a_rule_the_person_had_first_waits_for_replace_when_the_item_changes(lo,
 ACTIONS = ("allow", "ask", "deny")
 SHELL = ("*", "git *", "git push *", "git push --force *", "*push*", "g?t *", "curl *", "ls *")
 WILD = ("*", "ba*", "*h", "web*", "webfetch")
+#: Wildcards for `bash` alone, for files where most of them meet a `bash` of loadout's.
+FOR_BASH = ("ba*", "*h", "b*", "?ash")
 CALLS = [("bash", c) for c in ("git", "git status", "git push", "git push --force x", "got x",
                                "curl", "curl x", "ls", "ls push", "curlish")] \
     + [("webfetch", "https://a.example"), ("webfetch", "https://evil.example")]
@@ -730,17 +870,17 @@ def some_table(rng) -> dict:
     return {p: rng.choice(ACTIONS) for p in ("*", "https://evil*")}
 
 
-def some_file(rng) -> dict:
+def some_file(rng, wild) -> dict:
     top = [(k, some_table(rng) if k == "webfetch" and rng.random() < .3 else rng.choice(ACTIONS))
-           for k in rng.sample(WILD, rng.randint(0, 2))]
-    if rng.random() < .8:
+           for k in rng.sample(wild, rng.randint(0, 2))]
+    if rng.random() < (.8 if wild is WILD else .2):
         top.append(("bash", {p: rng.choice(ACTIONS)
                              for p in rng.sample(SHELL, rng.randint(1, 4))}))
     rng.shuffle(top)
     return dict(top)
 
 
-def some_item(rng) -> str:
+def some_item(rng, wild) -> str:
     commands = rng.sample(("git", "git push", "git push --force", "curl", "ls"), 3)
     by: dict[str, list] = {}
     for command in commands[:rng.randint(1, 3)]:
@@ -748,7 +888,7 @@ def some_item(rng) -> str:
     text = "".join(rule(decision, *found) for decision, found in by.items())
     own = []
     if rng.random() < .3:
-        own.append(f'"{rng.choice(WILD)}" = "{rng.choice(ACTIONS)}"')
+        own.append(f'"{rng.choice(wild)}" = "{rng.choice(ACTIONS)}"')
     if rng.random() < .3:
         own.append(f'bash = {{ "{rng.choice(SHELL)}" = "{rng.choice(ACTIONS)}" }}')
     if rng.random() < .3 and not any("webfetch" in x for x in own):
@@ -783,6 +923,39 @@ def written() -> dict[tuple, object]:
     return {tuple(k): v for _, k, v, prior in records() if not prior}
 
 
+def limit_at(permission: dict, tool: str, command: str) -> int:
+    """How strict a call is judged, `"*"` aside: it is the base, and no limit."""
+    found = ruling(permission, tool, command)
+    base = found is None or found[0] == "*" or found[:2] == ("bash", "*")
+    return 0 if base else ACTIONS.index(found[2])
+
+
+def rank_at(permission: dict, tool: str, command: str) -> int:
+    found = ruling(permission, tool, command)
+    return 0 if found is None else ACTIONS.index(found[2])
+
+
+def every_limit_can_hold(found: dict, own: set) -> bool:
+    """Whether loadout's entries in `found`, its shell allows left out, can stand in some
+    order in which each limit there is holds: the person's, and each entry of loadout's."""
+    shell = {p: a for p, a in found.get("bash", {}).items()
+             if ("permission", "bash", p) not in own or a != "allow"}
+    found = {**found, "bash": shell}
+    mine = [k for k in found if ("permission", k) in own or (
+        k == "bash" and all(("permission", "bash", p) in own for p in shell))]
+    base = {k: v for k, v in found.items() if k not in mine}
+    theirs = {**base, "bash": {p: a for p, a in shell.items()
+                               if ("permission", "bash", p) not in own}}
+    alone = [theirs, *({k: found[k]} for k in mine if k != "bash"),
+             *({"bash": {p: a}} for p, a in shell.items() if ("permission", "bash", p) in own)]
+    least = {c: max(limit_at(x, *c) for x in alone) for c in CALLS}
+    orders = [list(base)]
+    for k in mine:
+        orders = [[*o[:i], k, *o[i:]] for o in orders for i in range(len(o) + 1)]
+    return any(all(rank_at({k: found[k] for k in o}, *c) >= n for c, n in least.items())
+               for o in orders)
+
+
 def install_and_judge(scope) -> None:
     """Install, and hold the outcome against OpenCode's own reading of the file."""
     before, was = permission() if path().exists() else {}, records()
@@ -790,6 +963,10 @@ def install_and_judge(scope) -> None:
     machine = settings.read()
     plan = entries.plan(manifest.load(machine.source), machine.source, ledger.read())
     wanted = [(tuple(a.entry.key), a.entry.value) for a in plan.actions if a.entry is not None]
+    wants = {(a.entry.item, *a.entry.key, json.dumps(a.entry.value)) for a in plan.actions
+             if a.entry is not None}
+    # Whether every item still wants all that was written for it: none changed, none dropped.
+    same_items = all((item, *k, json.dumps(v)) in wants for item, k, v, _ in was)
     would = shown_after(scope)
     out = install.install(scope)
     text = "\n".join(out.text())
@@ -808,14 +985,17 @@ def install_and_judge(scope) -> None:
             if not mine or (key, dict(flat(before))[key]) in wanted:
                 assert rank >= ACTIONS.index(old[2]) or (mine and is_named(old, text)), (
                     tool, command, old, new)
+            if mine and same_items and rank < ACTIONS.index(old[2]):
+                assert not every_limit_can_hold(after, set(written())), (
+                    tool, command, old, new, before, after)
         for key, value in wanted:
             if dict(flat(after)).get(key) != value or key == ("permission", "*"):
                 continue
             table = {key[-1]: value} if key[1] == "bash" else value
-            wants = ruling({key[1]: table}, tool, command)
-            base = wants is not None and wants[:2] == ("bash", "*") and new[0] == "bash"
-            if wants is not None and not base and rank < ACTIONS.index(wants[2]):
-                assert is_named(wants, text), (tool, command, wants, new)
+            limit = ruling({key[1]: table}, tool, command)
+            base = limit is not None and limit[:2] == ("bash", "*") and new[0] == "bash"
+            if limit is not None and not base and rank < ACTIONS.index(limit[2]):
+                assert is_named(limit, text), (tool, command, limit, new)
     now, copies = path().read_bytes() if path().exists() else b"", backups()
     install.install(scope)
     assert (path().read_bytes() if path().exists() else b"", backups()) == (now, copies)
@@ -828,16 +1008,18 @@ def is_named(found: tuple, text: str) -> bool:
         f'your "{tool}": "{action}"' in text)
 
 
+@pytest.mark.parametrize("wild", [WILD, FOR_BASH], ids=["any", "for bash"])
 @pytest.mark.parametrize("seed", range(30))
-def test_no_install_loosens_a_limit_and_each_rule_that_does_not_hold_is_named(lo, seed):
+def test_no_install_loosens_a_limit_and_each_rule_that_does_not_hold_is_named(lo, seed, wild):
     rng = random.Random(seed)
-    have(some_file(rng))
+    have(some_file(rng, wild))
     tables: dict[str, str] = {}
-    for _ in range(3):
+    for step in range(3):
         for name in "abc":
-            if name not in tables or rng.random() < .3:
-                tables[name] = some_item(rng)
-        listed = rng.sample("abc", rng.randint(1, 3))
+            if name not in tables or (wild is WILD and rng.random() < .3):
+                tables[name] = some_item(rng, wild)
+        # Around bash one item joins at a time, so that nothing excuses a laxer command.
+        listed = rng.sample("abc", rng.randint(1, 3)) if wild is WILD else "abc"[:step + 1]
         items(lo, *listed, **tables)
         scope = Scope() if rng.random() < .7 else Scope(item=("permissions", rng.choice("abc")))
         install_and_judge(scope)

@@ -52,15 +52,19 @@ and `moxi loadout status` says what has drifted.
    of two rules for one command the stricter one holds, yours or loadout's: a deny over an
    ask, an ask over an allow. `"*"` is the base that the other rules are exceptions to.
    Your own entries keep their order, and only `--replace` changes one. Rules of loadout's
-   in the wrong order read `stale`, and any install puts them right. Where a later, laxer
+   in the wrong order read `stale`, and an install puts them right. Where a later, laxer
    rule still wins, such as your `"*": "allow"` after `bash`, `status` and `install` name
    both. An allow or ask that would lift your own limit on `bash`, such as `"ba*": "deny"`
-   above it, isn't written into your `bash`, and its item reads `blocked`.
+   above it, isn't written into your `bash`, and its item reads `blocked`. So does an allow
+   that would cost a deny or ask of loadout's its place: with your `"ba*": "ask"`, a deny
+   holds only after it, and an allow there would lift it.
 
    A shell rule for `curl` is written `curl *`, which OpenCode reads as `curl` alone or
    with arguments. An item's own `bash` table under its `opencode` key follows the same
-   order, so an allow in it is no exception to a deny. For an exception, write the deny
-   and then the allow in your own `opencode.json`, where loadout keeps your order.
+   order, so an allow in it is no exception to a deny. For an exception, take the deny out
+   of the item and run `moxi loadout install`, since a deny of loadout's goes last and
+   would still win. Then write both in your own `opencode.json`, the deny and after it the
+   allow; loadout keeps your order.
 5. The global instruction file, `global.md` in your folder, reaches every session in one
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed

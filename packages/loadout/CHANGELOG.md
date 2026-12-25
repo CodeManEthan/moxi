@@ -5,8 +5,10 @@
 - Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
   deny written before it. loadout now places its rules so that the stricter of two rules
   for one command holds, yours or another item's; your own entries keep their order. Rules
-  in the wrong order read `stale`, and the next `moxi loadout install`, of any item, puts
-  them right. Where a later, laxer rule still wins, `status` and `install` name both.
+  in the wrong order read `stale`, and the next `moxi loadout install` puts them right.
+  Where a later, laxer rule still wins, `status` and `install` name both. An allow that
+  can't be written without lifting a deny or ask, because of a wildcard such as
+  `"ba*": "ask"`, is left out and its item reads `blocked`.
 - Fixed: a rule for `curl` in OpenCode also held for `curlish`. loadout now writes
   `curl *`, and the next install rewrites the older form; one you edited waits for
   `--replace`.

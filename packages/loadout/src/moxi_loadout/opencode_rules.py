@@ -125,9 +125,22 @@ def undoes(later: Rule, earlier: Rule) -> bool:
             and overlap(later.pattern, earlier.pattern))
 
 
-def _ordered(node: dict, own: set, *, shell: bool) -> list:
+def _lifts(rule: Rule, before: list[Rule], own: set) -> Rule | None:
+    """The limit `rule` lifts when it stands after `before`: the nearest one. One that a
+    later rule of the person's for the whole tool decides over already is no limit."""
+    for r in reversed(before):
+        if undoes(rule, r):
+            return r
+        if r.key not in own and r.pattern == "*" and (r.tool in ("*", rule.tool) or (
+                rule.tool == BASH[-1] and overlap(r.tool, rule.tool))):
+            return None
+    return None
+
+
+def _ordered(node: dict, own: set, *, shell: bool, after=frozenset()) -> list:
     """The keys of `permission`, or with `shell` of its `bash`, in the order that holds.
-    `own` are the ones loadout places; the others keep their order."""
+    `own` are the ones loadout places; the others keep their order. Those in `after` stay
+    after `bash`, whatever limit of its they lift."""
     def read(key):
         return rules({BASH[-1]: {key: node[key]}} if shell else {key: node[key]})
 
@@ -136,64 +149,115 @@ def _ordered(node: dict, own: set, *, shell: bool) -> list:
         order.insert(0, "*")
     start = order.index("*") + 1 if "*" in order else 0
     limits = [read(k) for k in order]
-    placed = []
-    for key in node:
-        if key not in own or key == "*":
-            continue
+    if not shell and BASH[-1] in own:   # the latest place where it lifts nothing
+        mine = read(BASH[-1])
+        spot = next(i for i in range(len(order), start - 1, -1) if i == start or not any(
+            _lifts(m, [r for x in limits[:i] for r in x], set()) for m in mine))
+        order.insert(spot, BASH[-1])
+        limits.insert(spot, mine)
+    place: dict[str, tuple] = {}
+    mine = [k for k in node if k in own and k not in order]
+    # The strictest first, so that each finds the ones of loadout's it has to go before.
+    for key in sorted(mine, key=lambda k: ranks(node[k])[::-1], reverse=True):
         lax, strict = ranks(node[key])
-        mine = read(key)
-        position = start if strict == 0 and (shell or key != BASH[-1]) else next(
-            (i for i in range(start, len(order))
-             if any(undoes(m, r) for m in mine for r in limits[i])), len(order))
-        placed.append((position, strict, lax, len(placed), key))
-    for position, *_, key in sorted(placed, reverse=True):
-        order.insert(position, key)
+        its = read(key)
+        position = start if strict == 0 else min(
+            [i for i in range(start, len(order))
+             if not (key in after and order[i] == BASH[-1])
+             and any(undoes(m, r) for m in its for r in limits[i])]
+            + [at[0] for k, at in place.items()
+               if any(undoes(m, r) for m in its for r in read(k))], default=len(order))
+        place[key] = position, strict, lax, mine.index(key)
+    for key in sorted(mine, key=place.get, reverse=True):
+        order.insert(place[key][0], key)
     return order
 
 
-def put_in_order(permission: dict, own: set) -> set[tuple]:
+def loadouts_bash(permission: dict, own: set) -> bool:
+    """Whether `bash` holds nothing but loadout's rules, so that loadout places it."""
+    shell = permission.get(BASH[-1])
+    return isinstance(shell, dict) and bool(shell) and all((*BASH, k) in own for k in shell)
+
+
+def _arranged(permission: dict, own: set, *, stays: bool = False, after=frozenset()) -> dict:
+    """`permission` in the order that holds. With `stays` a `bash` of loadout's keeps its
+    place among the person's entries, as theirs does."""
+    shell = permission.get(BASH[-1])
+    if isinstance(shell, dict):
+        mine = {k for k in shell if (*BASH, k) in own}
+        permission = {**permission, BASH[-1]: {
+            k: shell[k] for k in _ordered(shell, mine, shell=True)}}
+    mine = {k for k in permission if (BASH[0], k) in own}
+    if loadouts_bash(permission, own) and not stays:
+        mine.add(BASH[-1])
+    return {k: permission[k] for k in _ordered(permission, mine, shell=False, after=after)}
+
+
+def held_back(permission: dict, own: set, free: set) -> dict[tuple, Rule]:
+    """The rules in `bash` that aren't to be written, each with the limit it would lift.
+    `own` are the keys of loadout's rules, `free` those of them that may be left out.
+
+    One is a rule in a `bash` of the person's that stands after a wildcard of theirs for
+    `bash`. The other is an allow without which a limit of loadout's holds: a wildcard for
+    `bash` is a limit on one side of it and overrules the denies in it on the other, so
+    where an allow and a deny in `bash` want different sides, the deny has its way."""
+    shell = permission.get(BASH[-1])
+    if not isinstance(shell, dict):
+        return {}
+    allows = {k for k, a in shell.items() if a == "allow" and (*BASH, k) in own & free}
+    without = _arranged({**permission, BASH[-1]: {
+        k: a for k, a in shell.items() if k not in allows}}, own)
+    lost = [{(rule, r) for rule, later in overruled(p, own) for r in later}
+            for p in (_arranged(permission, own), without)]
+    if loadouts_bash(permission, own) and lost[0] <= lost[1]:
+        return {}
+    before = []
+    for tool, value in without.items():
+        if tool == BASH[-1]:
+            break
+        before += rules({tool: value})
+    found = {}
+    for rule in rules({BASH[-1]: shell}):
+        if rule.key in own & free:
+            limit = _lifts(rule, before, own)
+            if limit is not None and (rule.rank == 0 or limit.key not in own):
+                found[rule.key] = limit
+    return found
+
+
+def put_in_order(permission: dict, own: set, added=frozenset()) -> set[tuple]:
     """Put loadout's entries in `permission` where they hold, `own` their keys' paths: its
     allows after `"*"`; its denies last; and what else it has as late as it can stand
     without lifting a limit of the person's. A `bash` with nothing but loadout's rules in it
-    is loadout's to place too. Returns loadout's keys that stood wrong."""
-    shell = permission.get(BASH[-1])
+    is loadout's to place too. Returns loadout's keys that stood wrong.
+
+    While an allow is there that isn't to be (`held_back`; a run in a narrower scope leaves
+    another item's), no place of `bash` keeps every limit. It stays where it is then, and
+    so does a wildcard of loadout's after it, unless it is one of `added`, the keys this run
+    adds: nothing that holds stops holding."""
     own = set(own)
-    if isinstance(shell, dict) and shell and all((*BASH, k) in own for k in shell):
+    stays = any(permission[BASH[-1]][key[-1]] == "allow"
+                for key in held_back(permission, own, own))
+    after = set()
+    if stays:
+        keys = list(permission)
+        after = set(keys[keys.index(BASH[-1]) + 1:]) - set(added)
+    then = _arranged(permission, own, stays=stays, after=after)
+    if loadouts_bash(permission, own):
         own.add(tuple(BASH))
     wrong = set()
-    for path, node in ((BASH, shell), (BASH[:1], permission)):
+    for path, node, new in ((BASH, permission.get(BASH[-1]), then.get(BASH[-1])),
+                            (BASH[:1], permission, then)):
         if not isinstance(node, dict):
             continue
-        mine = {k for k in node if (*path, k) in own}
-        order = _ordered(node, mine, shell=path == BASH)
-        now = {k: i for i, k in enumerate(node)}
-        then = {k: i for i, k in enumerate(order)}
-        wrong |= {(*path, k) for k in mine
-                  if any((now[k] < now[j]) != (then[k] < then[j]) for j in node if j != k)}
-        items = [(k, node[k]) for k in order]
+        was = {k: i for i, k in enumerate(node)}
+        now = {k: i for i, k in enumerate(new)}
+        wrong |= {(*path, k) for k in node if (*path, k) in own
+                  and any((was[k] < was[j]) != (now[k] < now[j]) for j in node if j != k)}
+        items = list(new.items())
         node.clear()
         node.update(items)
     return wrong
-
-
-def lifted(permission: dict, own: set) -> dict[tuple, Rule]:
-    """The limit of the person's that each of loadout's rules in `own` lifts where it stands.
-    In the order that holds, that is only a rule in a `bash` of the person's which stands
-    after their own wildcard for `bash`."""
-    found = {}
-    every = rules(permission)
-    for i, rule in enumerate(every):
-        if rule.key not in own:
-            continue
-        for r in reversed(every[:i]):
-            if r.key in own:
-                continue
-            if undoes(rule, r):
-                found[rule.key] = r
-                break
-            if r.pattern == "*" and r.tool in ("*", rule.tool):   # decides over all before it
-                break
-    return found
 
 
 def overruled(permission: dict, keys: set) -> list[tuple[Rule, list[Rule]]]:

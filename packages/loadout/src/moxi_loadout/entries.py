@@ -39,16 +39,18 @@ stricter of two rules for one command holds, whoever wrote it. Every write puts 
 (`opencode_rules.put_in_order`), a scoped run's too. `"*"` is the base the other rules are
 exceptions to; loadout's goes first. loadout's allows go right after it, its denies last,
 and its asks after the user's allows and before each deny of theirs that covers the same
-command. A `bash` loadout adds goes before the user's first ask or deny whose wildcard
-matches `bash`. The user's entries stay as they are and in their order, one an item lists
-too. A rule of loadout's in another place reads `stale`. In a `bash` of the user's that
-stands after such a wildcard of theirs, a laxer rule isn't written and its item reads
-`blocked`. A rule that a later, laxer one overrules is named in a note. An item's own
-`bash` table is one entry per pattern, so it goes in the same order beside other items'
-rules. Of two items' rules for one key the stricter leads. Writing a rule ends every other
-record of its key that says otherwise, so loadout takes a rule for its own only while it
-holds what loadout last wrote there. One the user had first is changed only by
-`--replace`, also when its item changes: until then it reads `blocked`.
+command. A `bash` loadout adds goes before the user's ask or deny whose wildcard matches
+`bash` and that a rule in it would lift. The user's entries stay as they are and in their
+order, one an item lists too. A rule of loadout's in another place reads `stale`. In a
+`bash` of the user's that stands after such a wildcard of theirs, a laxer rule isn't written
+and its item reads `blocked`; so does an allow that would put a `bash` of loadout's where a
+wildcard overrules a deny or ask in it, or that would lift a wildcard of loadout's own
+(`opencode_rules.held_back`). A rule that a later, laxer one overrules is named in a note.
+An item's own `bash` table is one entry per pattern, so it goes in the same order beside
+other items' rules. Of two items' rules for one key the stricter leads. Writing a rule
+ends every other record of its key that says otherwise, so loadout takes a rule for its own
+only while it holds what loadout last wrote there. One the user had first is changed only
+by `--replace`, also when its item changes: until then it reads `blocked`.
 
 A hook near-match (its event, matcher and command there, the rest edited) is shown with
 the group found; `--replace` rewrites it only while the group still holds the recorded
@@ -181,7 +183,7 @@ class Run:
     #: reading Claude's file reads (`moxi_loadout.install`).
     claude_part: bool = False
     #: A line for each file in which loadout's rules for OpenCode stand in the wrong order,
-    #: which any install puts right.
+    #: which an install puts right.
     unordered: list[str] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
@@ -1048,17 +1050,31 @@ def _own_rules(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
 def _put_in_order(run: Run, doc, file: str, done: set[int]) -> set[tuple]:
     """Put the rules in `doc` in the order that holds once the actions in `done` are
     carried out. Returns loadout's keys that stood wrong; none when nothing moved."""
+    added = {a.entry.key[-1] for a in run.actions if id(a) in done and a.op == "add"
+             and a.entry.kind == OPENCODE_RULE and a.entry.file == file
+             and len(a.entry.key) == 2}
     permission = _get(doc, OPENCODE_RULE, BASH[:1])
     if not isinstance(permission, dict):
         return set()
-    return opencode_rules.put_in_order(permission, _own_rules(run, doc, file, done))
+    return opencode_rules.put_in_order(permission, _own_rules(run, doc, file, done), added)
+
+
+def _free_rules(run: Run, file: str, scope) -> set[tuple]:
+    """The keys of the rules in `file` that an install in `scope` may leave out: each an
+    item in it wants, unless an item outside it has written the same there."""
+    here = [a for a in run.actions if (a.entry.kind if a.entry else a.record.get("kind"))
+            == OPENCODE_RULE and (a.entry.file if a.entry else a.record.get("file")) == file]
+    others = [(a.record.get("key"), a.record.get("written")) for a in here
+              if a.record is not None and not covers(scope, a)]
+    return {tuple(a.entry.key) for a in here if a.entry is not None and covers(scope, a)
+            and (a.entry.key, a.entry.value) not in others}
 
 
 def _check_order(run: Run, scope) -> None:
     """Look at each file of rules as an install in `scope` leaves it. A rule that would lift
-    a limit of the person's isn't written, and one that a later, laxer rule overrules is
-    named in a note. Then make each rule of loadout's that stands in the wrong place now an
-    `update`, so it reads `stale`."""
+    a limit isn't written, and one that a later, laxer rule overrules is named in a note.
+    Then make each rule of loadout's that stands in the wrong place now an `update`, so it
+    reads `stale`."""
     import copy
 
     for file in _rule_files(run):
@@ -1067,13 +1083,27 @@ def _check_order(run: Run, scope) -> None:
         done = {id(a) for a in todo} | {id(a) for a, _ in followers}
         _edit_all(then, [a for a in todo if a.op in ("add", "update", "remove")
                          and (a.entry.file if a.entry else a.record.get("file")) == file])
-        _put_in_order(run, then, file, done)
         own = _own_rules(run, then, file, done)
         permission = _get(then, OPENCODE_RULE, BASH[:1])
         permission = permission if isinstance(permission, dict) else {}
-        for key, limit in opencode_rules.lifted(permission, own).items():
-            _hold_back(run, doc, file, list(key), limit)
-            _delete(then, OPENCODE_RULE, list(key))
+        held = opencode_rules.held_back(permission, own, _free_rules(run, file, scope))
+        placed = opencode_rules.loadouts_bash(permission, own)
+        for key, limit in held.items():
+            if limit.key in own:
+                above, way = limit.text, "one of the two has to go from its item"
+            elif placed:
+                above, way = f"your {limit.text}", "take yours out to have this one"
+            else:
+                above, way = f"your {limit.text}", "move yours below bash, or take it out"
+            _hold_back(run, doc, file, list(key), (
+                f"{above} stands above bash, and OpenCode goes by the last rule that matches, "
+                f"so this rule would lift it; {way}"))
+            there = _get(doc, OPENCODE_RULE, list(key))
+            if there in (_MISSING, "allow"):
+                _delete(then, OPENCODE_RULE, list(key))
+            else:   # an ask or deny there stays
+                _set(then, OPENCODE_RULE, list(key), there)
+        _put_in_order(run, then, file, done)
         listed = {tuple(a.entry.key) for a in run.actions if a.entry is not None
                   and a.entry.kind == OPENCODE_RULE and a.entry.file == file
                   and _get(then, OPENCODE_RULE, a.entry.key) == a.entry.value}
@@ -1085,12 +1115,16 @@ def _check_order(run: Run, scope) -> None:
                 f"{'stands' if len(later) == 1 else 'stand'} after it, and OpenCode goes by "
                 "the last rule that matches" + ("; move yours above it" if theirs else ""))
         done = {id(a) for a in run.actions if a.op in ("ok", "end")}
-        wrong = _put_in_order(run, copy.deepcopy(doc), file, done)
+        now = copy.deepcopy(doc)
+        for key in held:   # an allow there already goes, and what stays is put in order
+            if _get(now, OPENCODE_RULE, list(key)) == "allow":
+                _delete(now, OPENCODE_RULE, list(key))
+        wrong = _put_in_order(run, now, file, done)
         if not wrong:
             continue
         run.unordered.append(f"{file}: loadout's permission rules are out of order, and "
                              "OpenCode obeys the last one that matches, so a laxer one can "
-                             "undo a stricter one; any install puts them in order")
+                             "undo a stricter one; install puts them in order")
         for a in run.actions:
             e = a.entry
             if a.op == "ok" and e is not None and e.kind == OPENCODE_RULE \
@@ -1100,12 +1134,10 @@ def _check_order(run: Run, scope) -> None:
                             "laxer one can undo a stricter one; install puts them in order")
 
 
-def _hold_back(run: Run, doc, file: str, key: list, limit) -> None:
-    """Leave the rule at `key` unwritten, since it would lift `limit`, a rule of the
-    person's above their `bash`. An allow loadout has there already is taken out; an ask
-    stays, since without it the command could fall to a laxer rule of theirs."""
-    reason = (f"your {limit.text} stands above bash, and OpenCode goes by the last rule that "
-              "matches, so this rule would lift it; move yours below bash, or take it out")
+def _hold_back(run: Run, doc, file: str, key: list, reason: str) -> None:
+    """Leave the rule at `key` unwritten, since it would lift a limit above `bash`, the
+    person's or loadout's. An allow loadout has there already is taken out; an ask stays,
+    since without it the command could fall to a laxer rule of the person's."""
     for a in list(run.actions):
         e, r = a.entry, a.record
         if (e.kind if e else r.get("kind"), e.file if e else r.get("file"),
