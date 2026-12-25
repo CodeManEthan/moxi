@@ -20,12 +20,14 @@ loses no record, and `rebuild` makes the same rows from the logs again. Four tab
 index's write lock, and other commands writing at once can keep a waiter from it past its
 wait, `WRITE_WAIT_S`; such an update is tried once more, waiting up to `AGAIN_WAIT_S`.
 `refresh` and `rebuild` bring rows up to the logs as they stand; they are for the
-commands that show rounds. No other call writes: `read` and `rounds` open the index
-without creating or changing it, and for a log whose row is missing or stale they fold
-the log themselves and answer from that, leaving the row as it was.
+commands that show rounds. No other call writes: `read`, `rounds` and `glance` open the
+index without creating or changing it, and for a log whose row is missing or stale they
+fold the log themselves and answer from that, leaving the row as it was.
 
 **Stale.** A row is fresh when the log's bytes are the bytes the row was made from (same
 length, same SHA-256) by this version of the code (`DERIVED`). Anything else is stale.
+`glance`, a look over many rounds, takes a row of this version as fresh while its log
+keeps the row's length, and reads in full only the rounds its caller asks for.
 
 **Changed outside this machine.** A log may be written on another machine and arrive
 here, so more lines after the bytes already seen are simply read. But when those bytes
@@ -391,6 +393,30 @@ def rounds(project: str, rounds_dir: Path, *, env=None) -> list[Summary]:
     return found
 
 
+def glance(project: str, rounds_dir: Path, *, whole: Callable[[Summary], bool],
+           env=None) -> list[Summary]:
+    """Every round in the rounds folder `rounds_dir` of the project `project`, by slug,
+    read with no more than a look over many rounds needs. A round whose row is of this
+    version and was readable, and whose log is still the length the row was made from,
+    is given from its row alone: no items, no landings, and the log not read, so a
+    rewrite that keeps the log's length goes unseen. `whole` of that summary says
+    whether it is read in full instead; every other round is as `read` gives it.
+    Writes nothing."""
+    rounds_dir = Path(rounds_dir)
+    found = []
+    with _reading(env) as conn:
+        rows = {} if conn is None else _rows(conn, project)
+        for slug in folders.slugs(rounds_dir):
+            summary = _glanced(rows.get(slug), project, slug, rounds_dir)
+            try:
+                if summary is None or whole(summary):
+                    summary = _read(conn, project, slug, rounds_dir)
+            except NoLog:  # removed since the folder was listed
+                continue
+            found.append(summary)
+    return found
+
+
 def landings(homes: Iterable[folders.Home], *, repo: str, target: str,
              env=None) -> list[Landed]:
     """Every landing on record for a build of the repo `repo` into the branch `target`,
@@ -516,26 +542,31 @@ def _plain(body: Mapping) -> dict:
     return json.loads(json.dumps(body))
 
 
-def _fresh(stored: _Stored | None, path: Path, data: bytes) -> bool:
+def _fresh(stored: _Stored | None, path: Path, data: bytes, *,
+           digest: str | None = None) -> bool:
     """Whether the row `stored` was made from exactly the bytes `data` of `path`, by
-    this version's rules."""
+    this version's rules. `digest` is the SHA-256 of `data` where the caller has it."""
     return (stored is not None and stored.derived == DERIVED
             and stored.row.path == str(path) and stored.row.length == len(data)
-            and stored.row.sha256 == hashlib.sha256(data).hexdigest())
+            and stored.row.sha256 == (digest or hashlib.sha256(data).hexdigest()))
 
 
-def _changed_since(stored: _Stored | None, path: Path, data: bytes) -> str | None:
+def _changed_since(stored: _Stored | None, path: Path, data: bytes, *,
+                   digest: str | None = None) -> str | None:
     """Since when the log `path`, now holding `data`, is known to have changed outside
     this machine, or None: the time already kept, else the time the row's bytes were
-    seen when they are no longer how the file starts."""
+    seen when they are no longer how the file starts. `digest` is the SHA-256 of `data`
+    where the caller has it, which is the start's when the length is the row's."""
     if stored is None or stored.row.path != str(path):
         return None
     if stored.changed_since is not None:
         return stored.changed_since
     known = stored.row.length
-    if len(data) < known or hashlib.sha256(data[:known]).hexdigest() != stored.row.sha256:
+    if len(data) < known:
         return stored.seen_at
-    return None
+    start = (digest if digest is not None and len(data) == known
+             else hashlib.sha256(data[:known]).hexdigest())
+    return stored.seen_at if start != stored.row.sha256 else None
 
 
 def _summary(row: _Row, error: Unreadable | None, rounds_dir: Path,
@@ -557,8 +588,9 @@ def _read(conn, project: str, slug: str, rounds_dir: Path) -> Summary:
             raise NoLog(path) from None
         return Summary(project, None, rounds_dir)
     stored = None if conn is None else _stored(conn, project, slug)
-    changed_since = _changed_since(stored, path, data)
-    if _fresh(stored, path, data) and stored.row.readable:
+    digest = hashlib.sha256(data).hexdigest()
+    changed_since = _changed_since(stored, path, data, digest=digest)
+    if _fresh(stored, path, data, digest=digest) and stored.row.readable:
         return _summary(stored.row, None, rounds_dir, changed_since)
     # Stale, or a log that could not be read (its error is not kept): the log itself
     # answers, and the row stays as it is.
@@ -644,6 +676,39 @@ def _stored(conn, project: str, slug: str) -> _Stored | None:
                         items, ended, landed, lead), derived, seen_at, changed_since)
 
 
+def _rows(conn, project: str) -> dict[str, tuple]:
+    """Each log's row of the project `project` as the index holds it, by slug, without
+    its items or landings; none where the index can't be read."""
+    try:
+        return {found[0]: found[1:] for found in conn.execute(
+            "SELECT logs.slug, logs.path, logs.length, logs.readable, logs.derived, "
+            "logs.changed_since, rounds.status, rounds.flow, rounds.ended, rounds.lead "
+            "FROM logs LEFT JOIN rounds USING (project, slug) WHERE logs.project = ?",
+            (project,))}
+    except sqlite3.Error:
+        return {}
+
+
+def _glanced(row: tuple | None, project: str, slug: str, rounds_dir: Path) -> Summary | None:
+    """One round's summary from its row `row` alone, or None where the row can't stand
+    for the log unread: no row, one of another version or file, a log that could not be
+    read, or one no longer of the row's length."""
+    if row is None:
+        return None
+    path, length, readable, derived, changed_since, status, flow, ended, lead = row
+    log_path = _log_path(rounds_dir, slug)
+    if derived != DERIVED or not readable or path != str(log_path):
+        return None
+    try:
+        if log_path.stat().st_size != length:
+            return None
+        ended = None if ended is None else json.loads(ended)
+    except (OSError, ValueError):
+        return None
+    return Summary(project=project, slug=slug, log_dir=rounds_dir / slug, status=status,
+                   flow=flow, changed_since=changed_since, ended=ended, lead=lead)
+
+
 def _refresh(conn, project: str, slug: str, rounds_dir: Path, *, wrote: bool) -> Summary | None:
     """Make one log's rows what the log says now, inside the caller's transaction, and
     answer from them; None, with its rows removed, when the log is not there. `wrote`
@@ -699,5 +764,5 @@ __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREA
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD",
            "SPAN",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
-           "refresh", "rebuild", "read", "rounds", "landings", "usable",
+           "refresh", "rebuild", "read", "rounds", "glance", "landings", "usable",
            "disagreements"]

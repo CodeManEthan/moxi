@@ -29,7 +29,7 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
     assert modules.load("launcher", interface=7).api is api
     assert callable(api.stage_jobs)
     assert "stage_jobs" in api.__all__
@@ -66,16 +66,16 @@ def test_the_launcher_offers_who_may_answer_on_interface_12(found):
     assert api.words_limit() == 140000
 
 
-def test_the_launcher_offers_queue_notices_on_interface_13_and_not_17(found):
+def test_the_launcher_offers_queue_notices_on_interface_13_and_not_18(found):
     assert modules.load("launcher", interface=13).api is api
-    assert not modules.load("launcher", interface=17).ok
+    assert not modules.load("launcher", interface=18).ok
     for name in ("NOTICE_NEEDS", "queue_notices"):
         assert name in api.__all__ and hasattr(api, name)
 
 
-def test_the_launcher_offers_a_seats_handoff_on_interface_15_and_not_17(found):
+def test_the_launcher_offers_a_seats_handoff_on_interface_15_and_not_18(found):
     assert modules.load("launcher", interface=15).api is api
-    assert not modules.load("launcher", interface=17).ok
+    assert not modules.load("launcher", interface=18).ok
     for name in ("seat_handoff", "start_skipped"):
         assert name in api.__all__ and callable(getattr(api, name))
 
@@ -193,3 +193,8 @@ def test_the_run_files_declared_age_is_the_keep_days_default():
 def test_the_launcher_offers_stage_jobs_reason_and_requeues_on_interface_16(found):
     assert 16 in module.INTERFACES
     assert modules.load("launcher", interface=16).api is api
+
+
+def test_the_launcher_offers_stage_jobs_requeued_and_requeue_at_on_interface_17(found):
+    assert 17 in module.INTERFACES
+    assert modules.load("launcher", interface=17).api is api

@@ -22,8 +22,9 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_19():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20})
+def test_the_announcement_offers_interfaces_2_to_21():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                                           21})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -98,7 +99,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=18).ok
     assert modules.load("sessions", interface=19).ok
     assert modules.load("sessions", interface=20).ok
-    assert not modules.load("sessions", interface=21).ok
+    assert modules.load("sessions", interface=21).ok
+    assert not modules.load("sessions", interface=22).ok
 
 
 def test_interface_16_adds_uploads():
@@ -295,7 +297,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     assert list(schema.keys) == ["claude.projects", "claude.account_dirs",
                                  "claude.archives", "codex.sessions", "codex.archives",
                                  "opencode.database", "muse.sessions", "grok.sessions",
-                                 "antigravity.sessions", "pi.root",
+                                 "antigravity.sessions", "pi.root", "copilot.sessions",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs",
@@ -320,7 +322,7 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     key = schema.keys["list.recent_s"]
     assert (key.type, key.default, key.read, key.env) == ("int", 3600, "use", None)
     for name in ("claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
-                 "grok.sessions", "antigravity.sessions", "pi.root"):
+                 "grok.sessions", "antigravity.sessions", "pi.root", "copilot.sessions"):
         key = schema.keys[name]
         assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     key = schema.keys["guard.transcript_read"]

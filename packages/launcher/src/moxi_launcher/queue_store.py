@@ -20,7 +20,8 @@ yet ended, compared without case; an ended job's id may be taken again.
 `shared_order` merges the walk's order project by project, so each lane's places are
 shared between projects (`share`), and `positions` numbers the walked jobs in it.
 
-A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
+A job's states: `waiting`, `held` (by hand, or put aside by the tick, its reason
+`put aside: <words>`), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
 and the end states `done`, `failed` and `removed`. `reason` says why a job is held or how
 it ended.
@@ -96,6 +97,8 @@ FIRST_RANK = "first_rank"
 #: `requeues` was re-queued 0 times.
 REQUEUES = "requeues"
 REQUEUE_AT = "requeue_at"
+#: The key a re-queued run's end records its cause under (`requeue.py`).
+RUN_MARK = "requeued"
 #: A running command job's run-wait mark and its counted-apart flag (`counting`).
 COUNT_APART = "count_apart"
 COUNT_WAIT = "count_wait"
@@ -104,6 +107,14 @@ COUNT_KEYS = (COUNT_APART, COUNT_WAIT)
 KEPT = (FIRST_RANK, *COUNT_KEYS)
 #: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
 URGENT = "urgent"
+#: The settings key of the step a job faults at pass after pass (the tick's
+#: `_Tick._keep_faults`): the step, the passes in a row it faulted there (`passes`),
+#: since when (`since`, UTC), the last fault's words, and whether another job went
+#: through that step in a pass of the streak (`others_through`). A pass that takes the
+#: job through the step, `queue release` and an `--again` copy each leave it behind.
+FAULTS = "faults"
+#: The reason of a job the tick put aside starts with it: `put aside: <words>`.
+PUT_ASIDE = "put aside"
 
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
@@ -451,16 +462,22 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     The rows hold only the fields another module needs to tie a job to a round's work.
     A job not added for a round's step has None for `round`, `stage` and `step`. `reason`
     is the job's reason (None for none), and `requeues` how many times the queue has
-    re-queued it, 0 for a job with none recorded.
+    re-queued it, 0 for a job with none recorded. `requeued` says whether the job waits
+    because the queue re-queued it (its last run's end bears `RUN_MARK`), whatever the
+    cause, a cause not counted included; `requeue_at` is the earliest time such a job may
+    run again, None for a job that doesn't wait re-queued or whose wait has no time.
     """
     fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at",
-              "reason", REQUEUES)
+              "reason", REQUEUES, REQUEUE_AT, RUN_MARK)
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "
         "json_extract(settings_json, '$.round_step.stage'), "
         "json_extract(settings_json, '$.round_step.step'), ended_at, reason, "
-        f"json_extract(settings_json, '$.{REQUEUES}') "
+        f"json_extract(settings_json, '$.{REQUEUES}'), "
+        f"json_extract(settings_json, '$.{REQUEUE_AT}'), "
+        "CASE WHEN json_array_length(runs_json) > 0 THEN json_extract(runs_json, "
+        f"'$[' || (json_array_length(runs_json) - 1) || '].end.{RUN_MARK}') END "
         "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
         "OR ended_at > ? ORDER BY seq",
         (ended_since,),
@@ -469,6 +486,10 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     for one in found:
         count = one[REQUEUES]
         one[REQUEUES] = count if isinstance(count, int) else 0
+        waits = one["state"] == "waiting" and bool(one.pop(RUN_MARK))
+        at = one.pop(REQUEUE_AT)
+        one["requeued"] = waits
+        one[REQUEUE_AT] = at if waits and isinstance(at, str) and at else None
     return found
 
 
@@ -1581,6 +1602,7 @@ __all__ = [
     "DRIVE_OWED_TRIES",
     "Demand",
     "ENDED",
+    "FAULTS",
     "FIRST_RANK",
     "FirstRefused",
     "HELD",
@@ -1599,9 +1621,11 @@ __all__ = [
     "NewEvent",
     "NewJob",
     "PICKABLE",
+    "PUT_ASIDE",
     "QueueEvent",
     "REQUEUES",
     "REQUEUE_AT",
+    "RUN_MARK",
     "Ranked",
     "STATES",
     "UNCLASSED",

@@ -22,6 +22,81 @@
   `queue.context_handoffs` or counts toward the `hand-off-loop`; one that leaves the
   work tree as an earlier run left it still does. A run launched before this reads by
   its HEAD's tree alone.
+- One job that faults no longer stops the run queue. Each read or act on one job in a tick
+  goes through one guard, and its work is split into acts, each a part that can fail for a
+  reason of its own (`reap`, `settle`, `check`, `holds` with `after`, `scope` and `place`
+  inside it, `room <entry>`, `walk`, `fork base <entry>`, `start <harness>`, `command`, `base build`, `base entry`, `displace`, `wrap-up`,
+  `notice`, `stall`, `no-entry`, `reminder`); the fault is kept on the job that was read
+  under the name of the act it was raised in, and the tick goes on with the rest. A job whose holds can't be read is passed over
+  by the walk, the displacement pass and the share of lanes alike. A store that can't be
+  used ends the pass, and a launch it stops leaves its job `launching` where it ended
+  `failed`; the store's refusals of one request end or hold that job as before.
+- A job that faults three ticks in a row at an act another job finished is put aside:
+  held with reason `put aside: <words>`, and its notify name gets one notice with the error
+  and `moxi launcher queue release ID`. A launching or running job keeps its state and is
+  told once. The count is the job's `faults` settings key, which `queue show` prints,
+  `queue release` clears and a `queue add --again` copy leaves behind. The held-job
+  reminder says "put aside" for such a job, with the release command. A job finishes an act
+  only where the code says so: one that only waited (held, passed over, held by the memory
+  gate or a full lane) has not, nor has a running job whose run has not ended for `settle`,
+  nor a job with no binding, no lost last run or no place for `after`, `scope` or `place`,
+  and a launching job started again at the reap counts at its start.
+- A fault no job is to blame for (no other job finished that act, another job faulted at
+  that act in the same tick or is put aside for a fault there, one raised in no act, or
+  a step that belongs to no job) fails the tick, so at most one job is put aside or told
+  for an act at a time; a job alone at its act again is blamed once its count allows. A
+  job's fault that fails the tick is named in its words, three job ids at most, then how
+  many more, and the tick's other steps still run; with the
+  rotation unreadable, command jobs still start. Each fork-base build is guarded on its
+  own. A failed tick prints `this tick failed at <step>: <words>`, and `queue-tick.json`
+  reads `raised` with `step`, `words`, `launched`, `launched_in_row`, `since` and
+  `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0 while
+  `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;** with it
+  off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- A new setting, `watch.queue_stop` (on as shipped), alone decides whether the watch tells
+  of a queue stop; `watch.enabled` now turns on only the cold-lead check. **Whoever has
+  `watch.enabled` off, as shipped, now hears of a queue stop: `moxi config set launcher
+  watch.queue_stop false` ends that.** The watch also reads a stop from the tick's stamp,
+  `watch.queue_failed_runs` failed passes in a row, and its words name the step and the
+  error; when the failed ticks still launched jobs it says the ticks fail at one step and
+  the rest goes on. With no queue owner and no `watch.queue_stop_to`, a stop goes to the
+  notify names of the jobs that wait or hold a lane, each once, and its end to the same
+  names. `--json` adds `queue_checked` and `leads_checked`.
+- `moxi doctor launcher`'s `queue` row warns from the first failed tick (how many in a
+  row, since when, the step and its words), where it read `ok`, and with nobody named to
+  hear of a stop it names `policy.queue_owner` and `watch.queue_stop_to`. It no longer
+  names `watch.enabled`. A new `queue.put-aside` row lists the jobs put aside with
+  `moxi launcher queue release ID`.
+- A Grok launch on `--target acp` that a person starts, from the launcher page or a
+  `moxi launcher run`, `preview` or `resume` typed in their own terminal, takes
+  `[defaults] permission_mode` as its mode, as Grok's other targets do: `auto` and
+  `bypassPermissions` go to turns' ACP host with no `--off-posture`, the row records
+  `mode_from_defaults: true`, and the launch says so in one line. Where the launcher can't
+  tell a person started it, the saved mode is left out with a line that says so. A resume
+  or relaunch of a marked row asks again about whoever makes it. A saved
+  `bypassPermissions` skips the check of the files that set a mode and gives the host
+  `--off-posture`. `moxi launcher show` prints an ACP launch's recorded mode and mark.
+  `LaunchRequest` takes `from_cli`, and `ReplayRequest` and `resume.resume` take
+  `from_cli` and `from_page`.
+- A `model` now goes to turns' ACP host on `--target acp` for Codex, OpenCode, Grok and
+  Muse, as it did for Copilot and Antigravity: typed, from a preset, or from `[defaults]`,
+  which used to refuse every such launch. The host sets it on the open session and reads it
+  back before any prompt; a name the harness doesn't list or doesn't take fails the launch
+  with the names it offers, and the reason ends "type --model, or --leave-out model".
+  `moxi doctor` doesn't expect the host's `--model` in `opencode acp --help`.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- On Windows, a queued command's bare name searches `PATH`, as documented; write
+  `.\name` for a program in the job's folder. A job already waiting with such a name is
+  refused at its turn, and the refusal gives the name to write.
+- The watch leaves a told queue stop open while the queue's run lines read `paused`,
+  rather than telling that the queue runs again, and a pause record the queue's ticks
+  can't read is named, with `moxi services resume launcher/queue` as the fix.
+- Home's running rows of Grok Build, Muse Code and Antigravity sessions show the time and
+  first line of the latest message, read through sessions' own finding and reading as
+  for the other tools, where they showed when the session was launched. Without sessions
+  nothing changes. An Antigravity row needs sessions' interface 15, which maps its
+  prompts and answers; with an older sessions it still shows its launch time.
 - `queue_notices` leaves out a notice still held for its round's drive, until the tick
   releases it with its settled class. A release that raises again at the tenth try
   keeps the job's mark for the next tick.
@@ -53,6 +128,10 @@
   entry has a `fork_base` table. The page server started `git` sharing its own stdin,
   and there that `git` never came back. Every `git` the launcher starts now gets its
   stdin closed.
+- Interface 17 adds `requeued` and `requeue_at` to each `stage_jobs` row: whether the
+  job waits because the queue re-queued it, for any cause, a quota card included, and
+  the earliest time it may run again (None where it has none). Both go once the job
+  launches or ends.
 - A queued job whose run fails for a reason not its work's fault (a quota card, a turn
   still rate-limited after its retries, an outage in the harness's own error line, a
   lost run, a round command's exit 75) goes back into the queue by itself, as the same

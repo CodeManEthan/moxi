@@ -839,6 +839,8 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step,
                                              run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
+            answered = _lead_answered(state, build, now.status, git, head=head,
+                                      settings=settings, run_trial=run_trial, ran=ran)
             private = _private_held(settings, build, commissioned, git, head)
             first_at = first_commit_at(git, build.base, head)
             head_at = committed_stamp(git, head)
@@ -869,7 +871,7 @@ def seen_of(state: states.State, name: str, *, settings,
             check_by=(own.CHECK_BY_CI if by_ci(settings, build.repo)
                       else own.CHECK_BY_CLOUD if by_cloud(settings, build.repo)
                       else own.CHECK_BY_LOCAL),
-            head=head, since=since, drift=moved, reported=reported,
+            head=head, since=since, drift=moved, reported=reported, answered=answered,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
@@ -925,14 +927,24 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
                    step: str = findings.VERIFY_BUILD, run_trial: bool = False,
-                   ran: dict | None = None):
+                   ran: dict | None = None, from_head: str | None = None,
+                   from_base: str | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
     it has no verdict or git does not hold that head; and the build's drift (`drift`),
     its trial merge run with `run_trial`, once for each tip and target `ran` holds
     (`drift.with_trial`). With `step` a report step of the user's own, the same against
-    that step's newest verdict: each step is read on its own reports."""
+    that step's newest verdict: each step is read on its own reports. `from_head` and
+    `from_base` read from that head and merge-base instead of the verdict's."""
     from . import drift
 
+    if from_head is not None:
+        if head is None:
+            return None, None
+        since = (tuple(git.between(from_head, head))
+                 if git.present([from_head]) else None)
+        return since, drift.of_build(
+            state, build, status, git, settings=settings, step=step,
+            run_trial=run_trial, ran=ran, from_head=from_head, from_base=from_base)
     verdict = drift.newest_verdict(state, build, step)
     if verdict is None or head is None:
         return None, None
@@ -940,6 +952,24 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
              if verdict.head and git.present([verdict.head]) else None)
     return since, drift.of_build(state, build, status, git, settings=settings, step=step,
                                  run_trial=run_trial, ran=ran)
+
+
+def _lead_answered(state: states.State, build: builds.Build, status: builds.Status,
+                   git: Git, *, head: str | None, settings, run_trial: bool = False,
+                   ran: dict | None = None):
+    """The commits since the lead's newest done-when answer of `build`, and the ones a
+    merge of the target covered, `(since, covered)`; None where no such answer was
+    given. `since` is None where git could not give the commits."""
+    from . import done_when
+
+    answer = done_when.lead_answer(state, build)
+    if answer is None or not isinstance(answer.get("head"), str):
+        return None
+    since, moved = _since_verdict(
+        state, build, status, git, head=head, settings=settings, run_trial=run_trial,
+        ran=ran, from_head=answer["head"], from_base=answer.get("merge_base"))
+    covered = () if moved is None else tuple(moved.covered)
+    return since, covered
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None,
@@ -1718,13 +1748,13 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     `ask_again` records one request and ends, and is refused beside either of them.
 
     `first` puts the run's tickets ahead of every other waiting check of its build's
-    level and rank, as `moxi rounds line --first` does, and in the line of the checks that
-    wait to be sent to the cloud, whose tickets carry no level, ahead of every other, where
-    the cloud is in the project's list; any other check that takes no place here is not
-    changed by it.
+    level and rank, as `moxi rounds line --first` does, and so in the line of the checks
+    that wait to be sent to the cloud where rounds sends them (`cloud_send`); any other
+    check that takes no place here is not changed by it.
 
     Each ticket the run takes carries its build's urgency level and rank as the round's
-    log has them then (`_LevelWatch`). The check of a parked build, one whose level runs
+    log has them then (`_LevelWatch`), its ticket in the line of the checks that wait to
+    be sent to the cloud too. The check of a parked build, one whose level runs
     `never`, is refused at the start, before anything runs, is pushed or is asked for;
     with `if_due` a run recorded at the tip still answers first. A run that waits in the
     line reads the level again at most every `LEVEL_READ_S`: parked meanwhile, it leaves
@@ -1851,7 +1881,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         return cloud_send.Checked(
             name, stage, repo=cloud_repo, by=by, settings=settings, home=home, slug=slug,
             stamp=gate.stamp, wait_s=wait_s, at=at, env=env, say=say, among_places=True,
-            **more)
+            level=watch, **more)
 
     if cloud_listed:
         from . import cloud_place, cloud_send
@@ -1908,7 +1938,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed}
+        options = ({"repo": cloud_repo, "stamp": gate.stamp, "listed": cloud_listed,
+                    "first": first, "level": watch}
                    if sends
                    else {"quiet_gate": gate})
         try:
@@ -2726,9 +2757,10 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     waiting in line (refused at once where `held.wait` is false). With `found.choice`, the
     places are its places in their order, this machine tried first only where it is named
     first, and not at all where it isn't named. With `found.cloud`, a `CloudPlace`, the
-    cloud is one of them: while it takes checks only the machines named ahead of it are
-    asked, once, and where none starts the run, `ReadAgain` is raised with the
-    check sent. What `_run` gives,
+    cloud is one of them: while it takes checks and may take this one, full or not, only
+    the machines named ahead of it are polled (`CloudPlace.keeps`), and it is tried when
+    a place there is free and no earlier check waits for it. Where it takes nothing, is
+    out or cut the check once, every machine is polled. What `_run` gives,
     with an `_OnLane` in place of the place held for a run on a lane, or a `_LostRun` for
     one lost there in a project that names its places. Raises
     `quiet.Blocked` where an update of the install is pending or was made: before a place
@@ -2757,7 +2789,11 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         held.level.fields_now(wait=held.wait, look=held.on_look,
                               before_waiting=None if held.count is None
                               else held.count.leave)
-    if cloud is not None and cloud.goes_first(choice):
+    if cloud is not None and choice is not None and choice.cloud:
+        # A takes-nothing note is learned before the check is offered a machine.
+        cloud.is_open(choice)
+    if cloud is not None and choice is not None and (
+            cloud.keeps(choice) or cloud.goes_first(choice)):
         machines = choice.before_cloud()
     if choice is None or HERE in _takes_now(machines):
         try:
@@ -2878,10 +2914,14 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     reads its build's level as a plain one does (`_LevelWatch.poll`): a build parked
     meanwhile gives up its lanes' polls and ownership and waits out of the line, and its
     ticket taken again starts the stall clock again. With `ahead`,
-    the choice among the machines named before the cloud, those are asked once and the
-    check then goes to the cloud; where that takes nothing it goes on with every machine,
-    and to the cloud again once that may take checks and no machine named before it can
-    start the check."""
+    the choice among the machines named before the cloud, those are asked once. The check
+    then goes to the cloud where it has room and no earlier check waits for it, waiting
+    for the turn; else it waits in this line. While the cloud takes checks and may take
+    this one, full or not, only those machines are polled, and the cloud is tried once a
+    place is free, the turn is free and no earlier check waits for it. Where it takes
+    nothing, every machine is, and the cloud is tried again once it may and no machine
+    named before it can start the check. A session that ends, or one that is counted,
+    starts the stall clock again."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -2892,9 +2932,15 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     cloud = found.cloud
 
     def for_cloud() -> bool:
-        """Whether the check waits for the cloud to take checks again, beside machines."""
+        """Whether the ticket says the check waits for a place in the cloud, beside
+        machines: it may send, and the cloud has not cut this check once."""
         return (cloud.sends and choice.cloud
                 and not choice.cloud_waits(_monotonic()))
+
+    def staying() -> bool:
+        """Whether only the machines named ahead of the cloud are asked at this poll: the
+        cloud takes checks and may take this one (`CloudPlace.keeps`)."""
+        return choice is not None and cloud is not None and cloud.keeps(choice)
 
     # The one item is the check's ticket in the line, replaced where a lane that ran
     # nothing gives it a new one.
@@ -2914,13 +2960,23 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     figures = check_line.FiguresSaid()
 
     def here_counts() -> bool:
-        """Whether the check would start here now, its ticket saying so first."""
+        """Whether the check would start here now, its ticket saying so first. While it
+        stays with the cloud, only a machine named ahead of the cloud counts."""
         if choice is None:
             return True
-        takes = _takes_now(choice, on_silent=tell)
+        picked = choice.before_cloud() if staying() else choice
+        takes = _takes_now(picked, on_silent=tell)
         return check_line.rewrite_takes(
             lock_path, mine[0], takes,
             for_cloud=None if cloud is None else for_cloud()) and HERE in takes
+
+    def lanes_now() -> tuple[str, ...]:
+        """The lanes this poll asks. While the check stays with the cloud, a lane named
+        after it is left out."""
+        if not staying():
+            return found.lanes
+        ahead_lanes = set(choice.before_cloud().lanes)
+        return tuple(lane for lane in found.lanes if lane in ahead_lanes)
 
     def on_local_wait(reason: tuple, words: str) -> None:
         if choice is not None:
@@ -2992,7 +3048,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if ran is not None:
                     return ran
             _look_at_gate(held)
-            cloud.go(choice, mine[0], wait=True)
+            # A full cloud, and a place an earlier check waits for, are waited for in
+            # the loop below, with the turn left free. Where the cloud has room and no
+            # earlier check waits for it, wait for the turn and send, as before.
+            if not cloud.sends or (cloud.has_room() and cloud.is_open(choice, mine[0])):
+                cloud.go(choice, mine[0], wait=True)
         if one_cycle:
             ran = _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
                                     mine=mine, output=output, why=why, say=say,
@@ -3008,6 +3068,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             limits = held.limits()
             for line in figures.note(limits):
                 say(line)
+            if cloud is not None and choice is not None:
+                cloud.is_open(choice, mine[0])
+            if cloud is not None and staying() and not cloud.has_room():
+                cloud.note_full(mine[0])
             if cloud is not None and cloud.is_next(choice, mine[0]):
                 # A machine named ahead of the cloud goes first. A lane there was asked
                 # all through the wait; this machine is asked now.
@@ -3027,12 +3091,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 local = here_now(limits)
                 if local is not None:
                     return local
+            asking = lanes_now()
             owned = set(check_line.own_lanes(lock_path, mine[0]))
             for lane in tuple(polls):
-                if lane not in owned:
+                if lane not in owned or lane not in asking:
                     polls.pop(lane).close()
             now = _monotonic()
-            for lane in found.lanes:
+            for lane in asking:
                 if lane not in owned:
                     if choice is not None and lane in choice.takes(now):
                         choice.said(lane, "an earlier check waits for it")
@@ -3095,11 +3160,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         return local
                 active = frozenset(one.n for one in check_line.tickets(lock_path)
                                    if not one.dead)
+                sessions = () if cloud is None else cloud.going()
                 state = (check_line._shared_state(lock_path, active, limits.at_once),
                          tuple(sorted((lane, owner["wait"], owner["turn"])
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
-                         tuple(sorted(last_reason.items())))
+                         tuple(sorted(last_reason.items())),
+                         sessions)
                 now = _monotonic()
                 if previous_state is not None and state != previous_state or (
                         no_machine and cloud.takes_nothing):
@@ -3122,6 +3189,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     _sleep(remaining)
                 continue
             lane, poll = placed
+            if cloud is not None and choice is not None and cloud.is_next(choice, mine[0]):
+                polls.pop(lane, None)
+                poll.close()
+                close_all()
+                cloud.go(choice, mine[0], wait=False)
+                continue
             if choice is None or (choice.is_here_before(lane) and here_counts()):
                 local = here_now(limits)
                 if local is not None:
@@ -3659,6 +3732,59 @@ def _git_out(found: _Look, argv: list[str]) -> str | None:
     return (done.stdout or b"").decode(errors="replace")
 
 
+#: The way on for a push of rounds' own that ran past its time limit.
+BY_HAND = "push it once by hand, which has no time limit"
+
+
+def _pasted(word: str) -> str:
+    """`word` as one word of a command a person pastes on this system: by repo's
+    `quote_arg` where the optional repo link loads, else in double quotes on Windows
+    (`subprocess.list2cmdline`) and by `shlex.quote` elsewhere."""
+    from moxi import modules
+
+    found = modules.load("repo", interface=1)
+    quote = getattr(found.api, "quote_arg", None) if found.ok else None
+    if quote is not None:
+        return str(quote(word))
+    if os.name == "nt":
+        return subprocess.list2cmdline([word])
+    return shlex.quote(word)
+
+
+def by_hand(repo_dir: Path | str, argv: Sequence[str], *, env_names: Sequence[str] = (),
+            env_from: str = "") -> str:
+    """The words that send a push which ran past its time limit once by hand: `argv`
+    (`git push ...`) as one command for this system, run in the repo at `repo_dir` by
+    `git -C`, each word quoted to be pasted as it stands. `env_names` are variables the
+    push had set, as the setting `env_from` gives them, named without their values."""
+    words = [argv[0], "-C", os.fspath(repo_dir), *argv[1:]]
+    command = " ".join(_pasted(str(word)) for word in words)
+    named = ""
+    if env_names:
+        listed = sorted(env_names)
+        named = (f", with {', '.join(listed[:-1])} and {listed[-1]} set as {env_from} gives "
+                 "them" if len(listed) > 1 else f", with {listed[0]} set as {env_from} gives it")
+    return f"{BY_HAND}{named}: {command}"
+
+
+def repo_line_first(said: str) -> str:
+    """A refused push's words with the first line a git hook piece wrote (`repo: ...`)
+    moved to the front, so a shortened quote keeps the refusal rather than a line of
+    progress; as they are when no line starts so."""
+    lines = said.splitlines()
+    at = next((n for n, line in enumerate(lines) if line.strip().startswith("repo:")), None)
+    if at is None:
+        return said
+    return "\n".join([lines[at], *lines[:at], *lines[at + 1:]])
+
+
+def refusal_line(said: object) -> str | None:
+    """The one line that quotes a refused push: its first `repo:` line, else its first
+    line that isn't blank; None when it has none."""
+    text = repo_line_first(str(said or ""))
+    return next((line.strip() for line in text.splitlines() if line.strip()), None)
+
+
 def _at_tip(found: _Look, remote: str, name: str) -> bool:
     """Whether the remote's branch `name` is already at the tip at every URL `git push`
     sends to: each push URL `git remote get-url --push --all` lists is read with
@@ -3701,7 +3827,8 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
                         cwd=found.worktree)
     except subprocess.TimeoutExpired:
         raise Refused([Unmet(f"{shlex.join(argv)} ran past {PUSH_TIMEOUT_S:g} s, so CI "
-                             "was not read and nothing is recorded", again)]) from None
+                             "was not read and nothing is recorded",
+                             f"{by_hand(found.worktree, argv)}; then {again}")]) from None
     if done.returncode == 0:
         return ref, False
     said = (done.stderr or b"").decode(errors="replace").strip()
@@ -4555,6 +4682,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "BY_CI",
            "BY_CLOUD",
+           "BY_HAND",
            "HERE",
            "MAIN",
            "ReadAgain",
@@ -4562,6 +4690,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "as_written",
            "by_ci",
            "by_cloud",
+           "by_hand",
            "checked_elsewhere",
            "decides",
            "deciding",
@@ -4573,6 +4702,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "moved_since",
            "newest_by_ci",
            "place_of",
+           "refusal_line",
+           "repo_line_first",
            "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 from moxi_repo.run import DEFAULT_ORDER, EVENTS, REGISTRATION_KEYS, can_refuse
 
@@ -178,12 +179,19 @@ class HookContext:
         `stdin_data` is fed on stdin (else stdin is closed). Returns the finished process with
         `stdout` and `stderr` as text (UTF-8; bytes that aren't are kept as surrogates);
         with `binary`, `stdout` is the bytes git wrote. The exit status is not checked.
-        `timeout_s` raises `subprocess.TimeoutExpired`.
+        `timeout_s` raises `subprocess.TimeoutExpired`, with everything the call started
+        ended by then on every system (on Windows through `moxi.proc.run`, which ends the
+        whole process tree).
         """
         data = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
-        proc = subprocess.run(["git", *args], input=data,
-                              stdin=subprocess.DEVNULL if data is None else None,
-                              capture_output=True, timeout=timeout_s)
+        if timeout_s is not None and sys.platform == "win32":
+            from moxi import proc as _proc
+
+            proc = _proc.run(["git", *args], timeout_s=timeout_s, stdin_data=data)
+        else:
+            proc = subprocess.run(["git", *args], input=data,
+                                  stdin=subprocess.DEVNULL if data is None else None,
+                                  capture_output=True, timeout=timeout_s)
         return subprocess.CompletedProcess(
             proc.args, proc.returncode,
             proc.stdout if binary else proc.stdout.decode("utf-8", "surrogateescape"),

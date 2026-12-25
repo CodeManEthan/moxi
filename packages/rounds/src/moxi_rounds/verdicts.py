@@ -68,7 +68,8 @@ a later report of the same build may list an item again with the sentence on rec
 and it is the same item (`waits`). The report answers the stage's done-when line in
 `[done_when]` where the checker is its owner, and only there (`done_when.report_unmet`);
 a `wait` is recorded as one more waiting item, `W<k>` the next id free in the stage,
-or the one an earlier report of the build gave the same `until` (`done_when.fields`).
+or the one an earlier answer of the build, a report's or the lead's, gave the same
+`until` (`done_when.fields`).
 Each decision it lists is a record of the round in a question's basic form, and stays on it: a decision listed again keeps its sentence and
 may be as heavy or heavier, never lighter (`decisions`). A report whose model the
 `models` setting places in a weaker tier than the `verify-build` step names for its
@@ -82,7 +83,8 @@ row's id is another stage's switch, or one with another key; a row with a new id
 the key of another stage's open switch; a row says `needs = "lead"` for a key the core
 keeps for the operator (`switches.is_fenced`); or the scan of the build's settings
 (`switch_scan`) finds a key left off by default that no row names and no other stage's
-open switch names.
+open switch names. A row that changes the `how` of a switch on record is recorded, and
+the result names each such switch with the text it held (`Recorded.hows`).
 The scan compares `head` with its merge-base, or with the target's head when git gives
 none or several; a module's `settings.toml` the core's reader refuses at `head` is
 named in the refusal with the reader's words.
@@ -181,6 +183,9 @@ class Recorded:
     #: operator's to rule and the command that records the operator's ruling
     #: (`decisions.open_line`).
     open_as: Mapping[str, str] = field(default_factory=dict)
+    #: For a report of a build: each switch on record whose `how` one of its rows
+    #: changed, with the text it held before (`switches.hows_changed`).
+    hows: tuple[switches.HowChange, ...] = ()
 
 
 @dataclass
@@ -365,6 +370,12 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
     # A report restates its lists in full, so an item an earlier report of this build
     # declared may be listed again; its id then names that item and no other.
     declared = {one.id: one for one in waits.of_build(state, build)}
+    # A lead's done-when wait has no report. A later report that lists it back keeps
+    # the id, and one that gives that id a new sentence is refused.
+    for one in waits.of_round(state):
+        if (one.stage == stage and one.report is None and one.raised
+                and findings.within(state, build, one.raised)):
+            declared.setdefault(one.id, one)
     for one in block.waits:
         was = declared.get(one.id)
         if was is not None:
@@ -927,11 +938,12 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
         raise NoRound(name) from None
     after = states.fold(written.round_events)
     one = after.verdicts[-1]
-    held, finish, opened = (), (), ()
+    held, finish, opened, hows = (), (), (), ()
     if one.kind in (report_block.BUILD, report_block.STEP):
         held = findings.of_stage(after, one.stage)
         finish = finish_waits(after, one.stage, name=name, settings=settings)
         opened = tuple(wait for wait in waits.of_round(after) if wait.raised == one.n)
+        hows = switches.hows_changed(after, one.n)
     declared = tuple(decision for decision in decisions.of_round(after)
                      if decision.key in {f"{stage}.{entry['id']}" for stage, entry in
                                          decisions.listed(written.events[0])})
@@ -943,7 +955,8 @@ def _record_gated(name: str, report: Path | str, *, by: str, settings=None,
                for decision in declared if decision.key in why}
     return Recorded(name=name, verdict=one, standing=versions.standing(after),
                     event=written.events[0], failed=written.failed, findings=held,
-                    waits=finish, opened=opened, decisions=declared, open_as=open_as)
+                    waits=finish, opened=opened, decisions=declared, open_as=open_as,
+                    hows=hows)
 
 
 def finish_waits(state: states.State, stage: str, *, name: str,

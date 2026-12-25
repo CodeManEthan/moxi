@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- Home can show a collapsible panel at each side. Nothing is drawn until a section fills
+  a side, so Home is unchanged until then. With one installed, each side opens and closes
+  to a 44 px strip, the page area is the window less what the sides take, and
+  `panels.shows` and `panels.open` in `/m/ui/client.js` report and open the right side.
+- The second half of the kit. `<moxi-ui-row layout="table">` is a row of a dense table:
+  the page's cells in a slot on the columns of `--moxi-row-columns`, a chevron that is the
+  row's one control, the problem line under it, and a card at 720 px and under.
+  `<moxi-ui-mark plain>` draws a state's shape alone before its word, and marks gain the
+  row states `running`, `scheduled`, `idle`, `held` and `off`. New `<moxi-ui-empty>` and
+  `<moxi-ui-notice>`, and `kitStyles`, a stylesheet for a page's header, sections, tables,
+  chips, buttons, tiles and links. No page uses them yet; the kit page shows each.
+
+- An icon whose name isn't in the set now takes no room in a flex or grid row either; it
+  took the parent's gap before.
+
+- Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
+  `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
+  each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
+  which read as states. Each holds 3:1 on `--moxi-bg-raised`.
+
+- `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`. The kit page shows each beside its
+  name.
+
+- The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
+  scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
+  `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
+- On a cold or loaded machine, the shell's first module listing no longer leaves every
+  module's address answering 404 for minutes. Each `moxi modules --json` now has 30 s,
+  not 10 s, until one has listed the modules; later ones keep 10 s. Until then a module's
+  address answers 503 `{"error": "listing"}` with `Retry-After: 2`, and an address of no
+  module answers 404 once there is a listing. For module authors: `TestShell.start` (and
+  so `ui_shell`) waits until the shell has listed its modules without an error, and
+  raises `ShellError` with that error when it hasn't in its `start_timeout`.
+- For module authors: Home has a desk layout, drawn on the desk while an installed component
+  declares `home_as: "tools"`: the title and a count line (`12 running · 6 need you · 2 jobs
+  running, 110 waiting · 3 checks failing`), whose button opens the counted items in place,
+  grouped by sender; then the main piece and the sections `agents`, `projects`, `tools` and
+  `log`, each component drawing itself at the column's full width. Rows draw no line there
+  and reach the page only through the count line. Without a `tools` component, and on the
+  phone, Home is the rows as before. A row's report may carry `also` (`{text, href}`) and
+  `unread: true`; `about` may be a list (`["session", "harness"]`) and is sent as a list in
+  the modules list; a fact may carry `figures`, `work` and `since`, and a harness's facts
+  gain `notes`, its items at `needs` 40 or more. A refused component's entry carries its
+  `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
+  it. See docs/home.md.
+
+- The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
+  that starts cold, or a link from `--print` typed into another browser, gets there in
+  time. It still works once, and an unused one is still removed once its time is over.
 - For module authors: `ui_days` and `moxi_ui.testing.days` wait out a close midnight only
   as long as the test's pytest-timeout bound leaves room for, after half a minute kept for
   the test's own steps (`margin_for`), and two minutes at most as before. A test ended at

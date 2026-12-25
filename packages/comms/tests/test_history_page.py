@@ -6,6 +6,8 @@ steps the page spans are kept."""
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from conftest import same_history_lines
@@ -22,13 +24,16 @@ BUSY = "busy@proj-a"
 
 @pytest.fixture
 def steps(monkeypatch, rig):
-    """A small read step, and every step's size as the record was asked for it."""
+    """A small read step, and every step's size as the record was asked for it by the
+    test's own thread: the rig's daemon reads the same record in threads of its own."""
     monkeypatch.setattr(history_page, "READ_STEP", 3)
     asked = []
     real = rig.record.history
+    reader = threading.get_ident()
 
     def history(channel_id, **kw):
-        asked.append(kw.get("limit"))
+        if threading.get_ident() == reader:
+            asked.append(kw.get("limit"))
         return real(channel_id, **kw)
 
     monkeypatch.setattr(rig.record, "history", history)
@@ -201,15 +206,20 @@ def test_the_quick_test_passes_over_only_what_the_full_reading_would(rig):
 
 def test_a_message_that_cant_be_the_names_is_neither_parsed_nor_attributed(
         rig, steps, monkeypatch):
+    """Only the test's own thread is counted: the rig's daemon routes the busy room's
+    posts in threads of its own, and its routing parses and attributes them."""
     calls = {"parse": 0, "author": 0}
     parse, from_record = machine_line.parse, attribution.from_record
+    reader = threading.get_ident()
 
     def counted_parse(body):
-        calls["parse"] += 1
+        if threading.get_ident() == reader:
+            calls["parse"] += 1
         return parse(body)
 
     def counted_from_record(db, m):
-        calls["author"] += 1
+        if threading.get_ident() == reader:
+            calls["author"] += 1
         return from_record(db, m)
 
     busy_room(rig, 12)

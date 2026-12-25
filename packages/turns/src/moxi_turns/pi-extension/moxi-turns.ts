@@ -12,8 +12,8 @@
 // Else the `endpoint` argv of SETTINGS_FILE beside this file, which turns' setup writes:
 // `{"endpoint": [argv...], "guards_seen": path, "hook_results": dir}`. With neither, Pi
 // runs on with one notice and the guards' stand-in (below), as it does when the
-// endpoint's first line is `failed`, which says why it could not start (on Windows the
-// Python has no server for `mod.sock`). The extension adds
+// endpoint's first line is `failed`, which says why it could not start (on Windows, that
+// Node can't open `mod.sock`). The extension adds
 // `--harness pi`, and `--headless` when Pi runs in its print or JSON mode, which nobody
 // attends; an RPC session is driven by a program that a person may be watching, so it is
 // not headless.

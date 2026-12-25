@@ -57,6 +57,8 @@
     moxi rounds mark ROUND B<n> --brief FILE [--as NAME]
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
+    moxi rounds mark ROUND B<n> --done-when yes|wait --ran TEXT --saw TEXT
+                     [--until TEXT] --record PTR [--as NAME]
     moxi rounds mark ROUND B<n>.W<k>|B<n>.M<k> --done --record PTR [--as NAME]
     moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR [--as NAME]
     moxi rounds mark ROUND B<n>.M<k> --accept|--reject|--major --record PTR [--as NAME]
@@ -192,7 +194,11 @@ finding fixed without a re-check, `mark ROUND B<n>.L<k> --fixed --commit SHA...
 behaviour. A build's verification counts at its tip when its newest report is
 `publishable` and every commit since the head it read is named by such a mark or is a
 merge of the target that brought no change to the build's paths; otherwise a re-check
-of the commits since is owed. Each `[[wait]]` of a build's report, work that waits on
+of the commits since is owed. Where the step that would answer a stage's done-when
+line is skipped or absent, the lead answers it with `mark ROUND B<n> --done-when
+yes|wait --ran TEXT --saw TEXT [--until TEXT] --record PTR`, and finish refuses the
+landing until that answer counts at the tip by the same rule. A `wait` is a waiting
+item that holds the close. Each `[[wait]]` of a build's report, work that waits on
 the operator, is an open waiting item of the round, `B<n>.W<k>`, from the moment the
 report is recorded. It holds the round's close and is listed by `list --waiting` until
 `mark ROUND B<n>.W<k> --done --record PTR` names what shows it done, PTR a pointer
@@ -1370,7 +1376,7 @@ def _declare_mark(verbs) -> None:
             "question of a round hold up more stages, reopen a parked one or one "
             "marked answered, make a "
             "stage wait for more stages, park or release a stage or a project, "
-            "mark a minor finding of a build fixed, mark "
+            "mark a minor finding of a build fixed, answer a stage's done-when line, mark "
             "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
@@ -1382,7 +1388,8 @@ def _declare_mark(verbs) -> None:
     parser.add_argument("target", metavar="ROUND|PROJECT",
                         help="the round, <project>/<slug>")
     parser.add_argument("id", metavar="ID", nargs="?",
-                        help="what is marked: a question, Q<n>; with --after, a "
+                        help="what is marked: with --done-when, a stage, B<n>; a question, "
+                             "Q<n>; with --after, a "
                              "stage, B<n>; with --fixed, a build's finding, "
                              "B<n>.L<k>; with --done, a waiting item, "
                              "B<n>.W<k>, a rejected decision's fix, "
@@ -1448,6 +1455,10 @@ def _declare_mark(verbs) -> None:
                       help="the lead's mark that a minor or note finding of a build "
                            "is fixed, with no re-check; needs every commit of the fix "
                            "as --commit and --no-behaviour-change")
+    form.add_argument("--done-when", choices=("yes", "no", "wait"),
+                      help="the lead's answer to the done-when line of the stage B<n>, "
+                           "where the step that would answer it is skipped or absent; "
+                           "needs --ran, --saw and --record, and --until with a wait")
     form.add_argument("--done", action="store_true",
                       help="a waiting item is done: the work a build's report said "
                            "waits on the operator; needs --record, a pointer or "
@@ -1569,8 +1580,16 @@ def _declare_mark(verbs) -> None:
                              "changes nothing a command, hook or page reads, "
                              "decides, writes, refuses or accepts; a fix that does "
                              "gets a re-check of its diff")
+    parser.add_argument("--ran", metavar="TEXT",
+                        help="with --done-when, what was run, in one line")
+    parser.add_argument("--saw", metavar="TEXT",
+                        help="with --done-when, what was seen, in one line")
+    parser.add_argument("--until", metavar="TEXT",
+                        help="with --done-when wait, what the answer waits for, "
+                             "in one line")
     parser.add_argument("--record", metavar="PTR",
-                        help="with --done, a pointer to the report, commit or "
+                        help="with --done-when, a pointer to where the lead gave the "
+                             "answer; with --done, a pointer to the report, commit or "
                              "message that shows the waiting item done, to where "
                              "a switch was turned on or off, or to where an "
                              "install step's landing was installed elsewhere; "
@@ -1615,10 +1634,16 @@ def _mark(args, out) -> int:
         raise BadArgument("--worker, --queued and --harness go with --step",
                           f"{args.prog} mark ROUND [B<n>] --step STEP "
                           "(--worker NAME|none | --queued --brief FILE)")
+    if args.done_when is None and any(
+            value is not None for value in (args.ran, args.saw, args.until)):
+        raise BadArgument("--ran, --saw and --until go with --done-when",
+                          f"{args.prog} mark ROUND B<n> --done-when yes --ran TEXT "
+                          "--saw TEXT --record PTR")
     other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
                  args.fixed, args.done, args.misfiled, args.accept, args.reject,
                  args.major, args.flow is not None, args.lead is not None, args.close,
                  args.needs is not None, args.tags is not None,
+                 args.done_when is not None,
                  args.accept_risk, args.resync, args.reread, args.restamp))
     if not other and args.brief is None:
         raise BadArgument("nothing says what mark to make",
@@ -1635,6 +1660,10 @@ def _mark(args, out) -> int:
     if args.tags is not None:
         return _mark_tags(args, out)
     if args.id is None:
+        if args.done_when is not None:
+            raise BadArgument("a done-when answer names the stage",
+                              f"{args.prog} mark {args.target} B<n> --done-when "
+                              f"{args.done_when} --ran TEXT --saw TEXT --record PTR")
         raise BadArgument("nothing says what is marked",
                           "name the question, Q<n>, with --after the stage, B<n>, "
                           "with --fixed the finding, B<n>.L<k>, with --done the "
@@ -1643,6 +1672,8 @@ def _mark(args, out) -> int:
         raise BadArgument("--commit and --no-behaviour-change go with --fixed, the "
                           "lead's mark of a finding", "leave them out, or mark the "
                           "finding with --fixed")
+    if args.done_when is not None:
+        return _mark_done_when(args, out)
     if args.resync or args.reread:
         return _mark_repair(args, out)
     if args.accept or args.reject or args.major:
@@ -1691,7 +1722,8 @@ def _mark_level(args, out) -> int:
         ("--put", args.put), ("--after", args.after is not None),
         ("--needs", args.needs is not None), ("--park", args.park),
         ("--release", args.release), ("--step", args.step is not None),
-        ("--fixed", args.fixed), ("--done", args.done), ("--misfiled", args.misfiled),
+        ("--fixed", args.fixed), ("--done", args.done),
+        ("--done-when", args.done_when is not None), ("--misfiled", args.misfiled),
         ("--accept", args.accept), ("--reject", args.reject), ("--major", args.major),
         ("--flow", args.flow is not None), ("--lead", args.lead is not None),
         ("--close", args.close), ("--accept-risk", args.accept_risk),
@@ -1839,6 +1871,19 @@ def _mark_decision(args, out) -> int:
         print(f"a fix is owed: moxi rounds mark {done.name} {one.key} --done --record "
               "PTR", file=out)
     _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_done_when(args, out) -> int:
+    """`mark B<n> --done-when yes|wait`: the lead's answer to the stage's line."""
+    from . import done_when
+
+    marked = done_when.answer(
+        args.target, args.id, args.done_when, ran=args.ran, saw=args.saw,
+        record=args.record, until=args.until, by=_actor(args))
+    print(f"{marked.name} {marked.stage}: done-when {marked.answer} at "
+          f"{marked.head[:12]}", file=out)
+    _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -2250,7 +2295,7 @@ def _declare_verdict(verbs) -> None:
 
 
 def _verdict(args, out) -> int:
-    from . import decisions, verdicts, versions, waits
+    from . import decisions, switches, verdicts, versions, waits
 
     done = verdicts.record(args.round, args.report, by=_actor(args))
     one = done.verdict
@@ -2294,6 +2339,13 @@ def _verdict(args, out) -> int:
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
         if done.event.get("waits"):
             print(waits.NOTE, file=out)
+        for changed in done.hows:
+            print(f"switch {changed.id}: this report changed its how", file=out)
+            print(f"  was: {changed.before}", file=out)
+            print(f"  now: {changed.now}", file=out)
+            print(f"  to put the old one back: "
+                  f"{switches.how_line(done.name, changed.id, changed.before)}",
+                  file=out)
         if done.waits:
             print(f"finish of {one.stage} waits for:", file=out)
             for line in done.waits:
@@ -2355,6 +2407,19 @@ def _declare_commission(verbs) -> None:
                              "place of cutting it; refused when it overlaps another "
                              "open build (a branch inside or around one is taken), or "
                              "came onto the target by another build's finish")
+    parser.add_argument("--kind", metavar="KIND",
+                        help="the build's kind, a configured one; it sets the level the "
+                             "build goes in at, after its guards run; a level that asks "
+                             "the operator first puts the question on the round's record")
+    parser.add_argument("--rank", metavar="N",
+                        help="with --kind, the build's rank within its level, a whole "
+                             "number from -99 to 99, higher first; the kind's when left "
+                             "out")
+    parser.add_argument("--unblocks", metavar="REF",
+                        help="with --kind, what a kind that names what it unblocks "
+                             "unblocks: B<n>, Q<n>, <round>:B<n> or <round>:Q<n>")
+    parser.add_argument("--reason", metavar="TEXT",
+                        help="with --kind, why, in words; recorded with the build")
     _writes(parser)
 
 
@@ -2377,8 +2442,12 @@ def _commission(args, out) -> int:
                                     branch=args.branch, slices=slices,
                                     render_pages=args.render_pages,
                                     systems=args.systems,
-                                    record=args.record, existing=args.existing)
+                                    record=args.record, existing=args.existing,
+                                    kind=args.kind, rank=args.rank,
+                                    unblocks=args.unblocks, reason=args.reason)
     for line in made.block.lines:
+        print(line, file=out)
+    for line in made.notes:
         print(line, file=out)
     print("", file=out)
     print(f"commissioned for {made.builder}   build {made.build}   host {made.host}",
@@ -2664,9 +2733,8 @@ def _declare_check(verbs) -> None:
                         help="put this run ahead of every other waiting check in this "
                              "machine's check line among tickets of its own level and "
                              "rank, its pre-check parts too, as moxi rounds line --first "
-                             "does, and of those that wait to be sent to the cloud where "
-                             "the project's check_places names it; a running check is not "
-                             "changed")
+                             "does, and of those that wait to be sent to a cloud "
+                             "session; a running check is not changed")
     _writes(parser)
 
 

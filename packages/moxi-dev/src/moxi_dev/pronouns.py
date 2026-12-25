@@ -33,11 +33,11 @@ from __future__ import annotations
 import bisect
 import io
 import re
-import subprocess
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gitcalls
 from .contract import CORE
 from .contract import VENDORED as _CORE_VENDORED
 from .marks import marked_lines
@@ -83,12 +83,6 @@ class Hit:
             return (f"{self.path}:{self.line}: pronouns: the {CODE} mark lets nothing stand; "
                     "remove it")
         return f"{self.path}:{self.line}: {self.word} — fix: {FIX}"
-
-
-def _files(root: Path) -> list[str]:
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
-                           "--exclude-standard"], cwd=root, capture_output=True, check=True)
-    return sorted({p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
 
 
 def kind(path: str) -> str | None:
@@ -265,7 +259,7 @@ def scan(root: Path | str) -> list[Hit]:
     """Every refused word, mark with no reason and unused mark in the repository at `root`."""
     root = Path(root)
     hits = []
-    for path in _files(root):
+    for path in gitcalls.files(root):
         how = kind(path)
         if how is None or not (root / path).is_file():
             continue

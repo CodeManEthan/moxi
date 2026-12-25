@@ -13,7 +13,7 @@ module is off and quiet.
 ## Modules
 
 This package is the core: names, paths, one config file per module, module discovery,
-and the `moxi` command. Every other module is its own package, installed with
+the GitHub repository a git remote names (`moxi.github`), and the `moxi` command. Every other module is its own package, installed with
 `moxi install <module>`. The repository's README lists every package with its PyPI name
 and what it does:
 [github.com/CodeManEthan/moxi](https://github.com/CodeManEthan/moxi#packages).
@@ -102,9 +102,18 @@ commands:
   default, one line counts the choices left for the Settings page or `moxi config set`,
   and a later install at a terminal asks them. A question whose setting `needs` a module
   that isn't installed waits for that module: it isn't asked or counted until then.
+  In a plain environment `moxi install` runs the same from every folder: it reads your
+  own uv settings, and a relative `--from` path still starts where you are. An index
+  named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
+  install`; name it in your own uv settings, and write a path in them in full.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
-  unless `--purge` is given (`--yes` answers its questions).
+  unless `--purge` is given (`--yes` answers its questions). In a uv tool environment it
+  first checks that it can remove the package: uv on PATH, a uv new enough for the call,
+  and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
+  changed and says what to fix. If removing the package fails all the same, the module
+  stays installed without its teardown's work, units and skills, and
+  `moxi install <module>` sets them up again.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
@@ -191,7 +200,7 @@ commands:
 
 An environment installed from a source tree (a checkout of this repository, installed with
 uv) can record which tree and commit it came from. Run with the environment's own Python
-after each update, `python -m moxi.source write --root ~/src/moxi` writes
+after each update, `python -P -m moxi.source write --root ~/src/moxi` writes
 `moxi-source.json` in the environment's root: each tree's path, the repo it follows (its
 origin when that is a local path, else the tree itself), the branch it follows there, its
 commit, whether it held uncommitted changes under the installed paths, and those paths
@@ -200,7 +209,7 @@ commit, whether it held uncommitted changes under the installed paths, and those
 them, so one write records an environment built from several trees, each with its own:
 
 ```
-python -m moxi.source write \
+python -P -m moxi.source write \
     --root ~/src/moxi --branch main --paths packages/moxi pyproject.toml uv.lock \
     --root ~/src/addons --branch main --paths addon
 ```
@@ -253,6 +262,13 @@ that clears its environment and runs outside the agent's process tree is not cau
 Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `agent()`
 names no harness, so a test run started in an agent's session answers as one in CI; a
 process merely called `pytest` passes nothing.
+
+A command a module gives the person to run, such as the one a refusal prints, is
+`moxi.terminal.pasted_line(words)`: one line that runs those words when pasted into this
+system's shell, a POSIX shell on Linux and macOS and PowerShell on Windows, where the line
+reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One word reads back the
+same in PowerShell 7 only: one with a space after an odd number of double quotes that each
+come right after a backslash. An empty list of words has no line (`ValueError`).
 
 ## The harness table
 
@@ -398,6 +414,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  Each run of a timer goes through the core's gate, `moxi run`, which also reads the
+  timer's pause record, `pauses/<module>-<name>.json` in the core's state directory.
+  While an entry of it is kept, or its end is still ahead, the gate runs nothing and
+  writes one run line with the result `paused` and exit 0 (a skip, not a failure, to
+  systemd for a wrapped timer); past the end the next run goes on with nobody acting.
+  The schedule itself stays on, and no switch changes. A record that can't be read runs
+  nothing either: its run line reads `unreadable` with exit 3, as for a switch that
+  can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
+  A daemon's gate never reads a pause record.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
@@ -446,6 +471,12 @@ command runs in a job object, and elsewhere under a watching process. Every cap 
 off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
 names the backend this machine gets.
 
+A module that runs git does it with `moxi.git.run(root, *args)`. Its answer's `state` says
+whether git did it, refused, found no repository, ran out of time or couldn't be started,
+and `said` holds the reason in one line. The folder given decides the repository: git's own
+variables in the shell (`GIT_DIR`, `GIT_INDEX_FILE` and the rest) are left out. git asks for
+no password unless the call says a person may answer (`asks=True`).
+
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 
 ## Install
@@ -455,8 +486,8 @@ uv tool install moxi
 moxi install <module>
 ```
 
-`moxi install comms`, for example, installs comms with turns, which it requires, runs
-their setup, and asks about comms' optional extras.
+`moxi install memory`, for example, installs memory with turns, sessions and secrets,
+which it requires, runs their setup, and asks about memory's optional extras.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as

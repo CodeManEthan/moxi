@@ -27,9 +27,9 @@ A failed install, or one that ran out of time, prints one line naming the comman
 (repo prints it on stderr), and leaves a doctor record, `loadout`'s `reinstall`, which the
 next clean install clears.
 
-At module level this imports `os` alone, and `moxi.proc` only once an install runs: the
-git hook runner imports it to call a piece, and repo imports it to read the
-declarations. A test holds that import under ten milliseconds.
+At module level this imports `os` alone, and `moxi.git` and `moxi.proc` only once an
+install runs: the git hook runner imports it to call a piece, and repo imports it to read
+the declarations. A test holds that import under ten milliseconds.
 """
 
 from __future__ import annotations
@@ -206,9 +206,9 @@ def _head(link, root: str) -> str | None:
 def clean_env() -> dict[str, str]:
     """This process's environment less git's local variables and its four pathspec
     variables, which a git hook is given and the child install must not see."""
-    from moxi_loadout import ignores
+    from moxi import git
 
-    return dict(ignores.Git(timeout=GIT_SECONDS).env())
+    return git.without_repo(keep_config=False)
 
 
 def _install() -> str | None:
@@ -217,7 +217,7 @@ def _install() -> str | None:
 
     from moxi import paths, proc
 
-    argv = [os.fspath(paths.python()), "-m", "moxi_loadout", "install"]
+    argv = [os.fspath(paths.python()), "-P", "-m", "moxi_loadout", "install"]
     try:
         done = proc.run(argv, timeout_s=INSTALL_SECONDS, env=clean_env())
     except subprocess.TimeoutExpired:

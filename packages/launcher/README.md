@@ -558,9 +558,19 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 `acp`) rather than minting one, and turns finds the session by the host's process for
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
-only when the profile offers neither resume nor load. A model the harness's ACP mode
-doesn't take, flags passed on and a fork are refused on this target for now, never
-dropped. A resume of a launch with a comms name runs comms' ACP wrapper again with the
+only when the profile offers neither resume nor load. Every harness with an `acp` mode
+takes `model`, the harness's own id for it (`gpt-6-luna`, `provider/model`, `grok-4.7`,
+`muse-wonder-1.0`), typed, from a preset, or from `[defaults]` as on every other target:
+turns' ACP host sets it once the session is open and reads it back before any prompt. The
+row's `values` are only the form's suggestions; the list the harness gives as the session
+opens decides, and Moxi translates no name. A name the harness doesn't list, or doesn't
+take, fails the launch with the names it offers, the row ends `failed` with the reason in
+its run log, and the reason ends "type --model, or --leave-out model". Copilot is the one
+exception: it may not list a model your own provider serves, so it is sent all the same
+and the read-back decides. A resume and a relaunch set the row's model again; a resume of a
+launch with none sends none. OpenCode's `provider/model/variant` form isn't in its list,
+so it is refused. Effort is not carried this way. turns' README has the rest. Flags passed
+on and a fork are refused on this target for now, never dropped. A resume of a launch with a comms name runs comms' ACP wrapper again with the
 row's name, scope, directors and posture, and hands it `--resume`; a comms whose wrapper
 doesn't hand `--resume` on is refused (upgrade moxi-comms). So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
 turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
@@ -573,26 +583,61 @@ Antigravity's takes the model, effort, mode and extra folders. With no mode chos
 in agy's `default`, where commands ask; any other mode needs `--off-posture`. Its identity
 block, instructions and start posture go in the host's instructions file, which turns sends
 in the session's `_meta.antigravity.systemPrompt.append`, never in a prompt.
-Grok's `acp` mode takes the folder and `permission_mode`, and
+Grok's `acp` mode takes the folder, the model and `permission_mode`, and
 keeps a `GROK_SANDBOX` you export. Its `permission_mode` takes `default`, `auto` or
-`bypassPermissions` over ACP, only when the preset or your flags choose it for the launch:
-another value chosen is refused, and one from `[defaults]` alone is left out and recorded
-(with `--off-posture`, with a warning), since a default you set for Grok's other launches
-never turns its asking off here. `auto` and `bypassPermissions` ask nobody, so they need
-`--off-posture` even where `[defaults]` holds the same value; turns' prompts-off grant never
-lets Grok run in them without it, because a file named with `@` in a message is attached
-without a tool call, so no guard judges it. In `auto` Grok judges each shell command with a
-model call of its own and refuses one it finds unsafe, with no question to you; the launch
-and its preview say so. A resume and a relaunch carry the mode again. A launch is also refused, without `--off-posture`, when a
+`bypassPermissions` over ACP: another value chosen is refused, and one from `[defaults]`
+is left out and recorded, with the line `permission_mode X from your saved defaults is not
+applied: Grok over ACP takes default, auto or bypassPermissions`. In a launch you start
+yourself, your `[defaults] permission_mode` is the launch's mode, as on Grok's other
+targets: `auto` and `bypassPermissions` go to the host with no `--off-posture`, the launch
+records `mode_from_defaults: true` beside the mode, and it says so in one line
+(`permission_mode bypassPermissions, from your saved defaults: Grok runs tools without
+asking you`, or `permission_mode auto, from your saved defaults`). The saved mode is then
+the launch's default: a mode typed or set by the preset at the same value needs no
+`--off-posture`, and any other, Grok's own `default` included, does. Where Moxi can't tell
+that a person started the launch, the saved mode is left out and recorded, with the line
+`permission_mode X from your saved defaults is not applied: Moxi can't tell that a person
+started this launch`, and `auto` or `bypassPermissions` chosen for it needs `--off-posture`
+whatever `[defaults]` holds; with `--off-posture` and a saved mode nobody chose, the mode is
+left out too. Turns' prompts-off grant never lets Grok run in a mode where nothing asks
+without it, because a file named with `@` in a message is attached without a tool call, so
+no guard judges it. In `auto` Grok judges each shell command with a model call of its own
+and refuses one it finds unsafe, with no question to you; the launch and its preview say
+so. Grok gives no mode back over ACP, so these lines say what Moxi asked the host for.
+
+A launch you start yourself is one from the launcher page (its preview and a recent launch
+started again there included, and a resume there), or a `moxi launcher run`, `preview` or
+`resume` typed in your own terminal, with or without a preset, whose environment carries no
+queue stamp and where the core's person test holds: a terminal on both standard streams,
+and no harness and nothing Moxi started above the process. A child, a queued run, a launch
+asked from another machine, a relaunch, recycle, keep-warm or restore the launcher makes
+itself, and a launch through the Python API are nobody's, and so is any launch where the
+process walk fails. Its limits: an agent that types into your own open shell, or opens a
+pane in your own tmux server, looks like you. Two of your own shells read as nobody's: one
+in a Moxi slot, and one in your own tmux where Moxi's slots run without a service unit; so
+does a command whose output goes to a pipe or a file. The saved mode is left out there,
+which is the safe side.
+
+A resume or a relaunch of a launch whose row has `mode_from_defaults` asks again, about
+whoever makes it: for you, the row's recorded mode goes to the host again, even where
+`[defaults]` has changed since; for anyone else it is left out with the line above, and the
+new row keeps both values, so your next resume has the mode again. A row whose launch
+carried `--off-posture` replays its mode whoever asks, and a clear stays in the same host
+and keeps the mode. `moxi launcher show` prints the recorded mode and `mode_from_defaults`.
+
+A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
-when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch
-read those files again, and so does the host before the new session a clear opens.
-OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
+when that `config.toml` can't be read; the refusal names the file. A saved
+`bypassPermissions` in a launch you start yourself skips that check and tells the host
+`--off-posture`, since no file can make Grok ask less; the row still records
+`off_posture: false`. A resume and a relaunch read those files again, and so does the host
+before the new session a clear opens.
+OpenCode's takes none of its rows but the directory and the model; with `compaction.enabled` off, it
 also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
 launch before anything starts when a call-step guard that is on covers one of OpenCode's own
 tools and turns' OpenCode plugin won't load in it; turns' README has the rule. The first
-launch after the plugin is placed can take a minute or more. Muse's takes `trust_cwd`,
+launch after the plugin is placed can take a minute or more. Muse's takes the model, `trust_cwd`,
 `disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
 before a tool runs; left at its default, Muse
 asks on request, or keeps a stricter mode you set in Muse yourself.
@@ -603,7 +648,7 @@ set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, 
 would turn the asking off unseen. While a guard covers a shell command or a file write, a
 launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
 visible settings, feature-flags variable or `acp.commands` words.
-Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
+Codex's takes the model and `access_mode`, a posture row with `agent` as its default; its adapter uses
 your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
 **Prompts off, unattended.** On this target the mode row (Codex's `access_mode`, Copilot's
@@ -1920,7 +1965,13 @@ the levels can't be read or rounds offers none. The levels are read once the lau
 is closed, one call per round, and a failure to read them fails nothing; a reader
 checks whether the key is there. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
-`launching`, `running` and `continuing`.
+`launching`, `running` and `continuing`. From interface 16 each item also holds `reason`,
+the job's reason or None, and `requeues`, how many times the queue re-queued it for a
+cause that counts. From interface 17 it holds `requeued`, True
+while the job waits because the queue re-queued it for any cause, a quota card included,
+and `requeue_at`, the earliest time such a job may run again: None for any other job,
+for a quota card's re-queue, which sets no time, and once `queue release` let it go.
+Both go once the job launches or ends.
 
 The read opens an existing launch log read-only and does not migrate it. With no launch
 log, or one from before the queue existed, it returns an empty tuple and creates no file
@@ -4250,8 +4301,8 @@ when its run never claimed it; a job queued by hand that never claimed ends as b
 **The tick.** The launcher's timer `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
 (`moxi config set launcher queue.enabled true`, refused from inside an agent's session; off
-is never refused). Turn on `watch.enabled` too to have the queue owner told when the
-queue stops (see "The watch"). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
+is never refused). While `watch.queue_stop` is on, as shipped, the watch tells the queue
+owner when the queue stops (see "The watch"). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
 launcher`'s `queue.path` row says when one is missing there. What a tick starts outlives it on every system (the timer's
 `stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
 without waiting, so a slow tick never runs twice, and writes `queue-tick.json` beside
@@ -4294,6 +4345,64 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    that would take its work. Where comms offers a tell's `heads_up` (its interface 6),
    a stall notice passes its subject as one, so a notify name whose session is cold
    gets the heads-up name a line saying so.
+
+**A fault in a tick.** Each read or act on one job goes through one guard, and the work on
+a job is split into acts, each a part that can fail for a reason of its own: `reap` (its
+run's row and end read), `settle`, `check`, `holds` with three acts inside it for the
+reads only some jobs make there (`after`, a binding not yet released; `scope`, a lost last
+run's job scope; `place`, the job's place), `room <entry>` (that entry's room read for the
+job), `walk` (it came out with an entry), `fork base <entry>`, `start
+<harness>` (one for each harness), `command`, `base build`, `base entry`, `displace`,
+`wrap-up`, `notice`, `stall`, `no-entry` and `reminder`. A fault is kept on the job that
+was read under the name of the act it was raised in, and the pass goes on with the rest. Only a store that can't be used (busy, no
+launch log, too new, or an SQLite error of the store itself) is the pass's fault at once;
+it ends the pass where it is met, and a launch it stops leaves its job `launching`, never
+`failed`. The store's refusals of one request (too large, a session taken or live, a
+declaration used, a run open) end or hold that job as before. A job counts its faults on
+its `faults` settings key: the step, the passes in a row it faulted there, since when, the
+words, and whether another job finished that act in the streak. A pass that takes the job
+through the act removes the key, and `queue show` prints it. A job goes through an act only
+where the code that does it says the act is finished: a start only when it launches (a
+launching job started again from the reap counts as its start), a walk only when it comes
+out with an entry, a reap only once its row and end were read, a settle only once it came
+back, a notice only once it was told, an `after`, a `scope` or a `place` only for a job
+that made that read. Nothing counts by itself: a job that only waited
+there (held, passed over, held by the memory gate or a full lane) goes through nothing and
+keeps its key as it is. A part that only some jobs do and that is no act (keeping why a job
+waits, failing a job whose launch failed, latching a base's generation) has no job to blame:
+a fault there is the pass's.
+
+At the third fault in a row at an act another job finished, a waiting or continuing
+job is put aside: held as `queue hold` holds it, reason `put aside: <words>`, and its
+notify name gets one notice with the error and `moxi launcher queue release ID`. A
+launching or running job, whose run may be alive, keeps its state and is told once in the
+streak, and so is an ended job a check is owed for; each is tried again at every later
+tick. A job already held when it is read again is left as it is. Jobs `after` a job put
+aside wait, as they do behind one held by hand, and the reminder after
+`queue.stall_notice_minutes` says it remains put aside, with the release command.
+
+While no other job has finished the act, the fault is the pass's: nothing is held or
+told, the job keeps its state and its count, and the tick has failed. At most one job is
+blamed for an act at a time: a job is put aside or told only while it is the only one at
+that act (by its full name, `room a1`). While another job faulted there in the same tick,
+or is put aside already for a fault there (until `queue release` or its removal), the
+fault is the tick's for each job that faulted there: nothing is held or told, each keeps
+its state and goes on counting, the rest of the queue goes on, and the tick has failed. A
+job alone there again is blamed in that tick once its count allows. So a fault of the
+machine that reaches only some jobs holds one job for each act at most. So do faults in the
+steps that belong to no job (the marks' sweep, the store's sweep, rounds' pull, results,
+the allow list's answers, the room file and the like), each guarded on its own so the
+later steps still run. When the rotation can't be read the pick runs as with a
+presets.toml that can't be: command jobs start, and what needs an entry waits. Each
+fork-base build is guarded on its own, so one that breaks holds up no other. A failed tick
+prints `this tick failed at <step>: <words>` (with `; it still launched N job(s)` when it
+did; for a job's fault the words end with the jobs that faulted there, `(jobs a, b, c and
+2 more)`, since no lead hears of it alone), and `queue-tick.json` reads outcome `raised` with the first fault's `step` and
+`words`, `launched`, `launched_in_row`, `since` (the first failed tick's time) and
+`failed_passes`, the ticks in a row that failed (0 after a clean one). It exits 0 while
+`watch.queue_stop` is on, since the watch then tells it, so services' alerts don't tell it
+twice, and 1 while it is off. A tick that can't run its pass at all stamps `raised` at step
+`tick` and ends non-zero.
 
 **Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
 when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks
@@ -4434,9 +4543,11 @@ jobs marked `first`, and held jobs with no position) and the last ended.
 whether it was moved first, its declared name and declaration when it has one, its runs (each with its hand-off file and that file's first
 line, or `none written`) and its events; `--json` gives them as `handoffs`. A command has
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
-Launching, running and ended jobs have no position.
+Launching, running and ended jobs have no position. A job that faults tick after tick at
+one step shows a `faults:` line (see "A fault in a tick"), and a `queue add --again` copy
+starts without it.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go, a job the queue held for a launch past a size limit too; for a job waiting re-queued it clears the wait, and any other waiting job is
+it go, a job the queue held for a launch past a size limit too, or a job the tick put aside, its `faults` key cleared; for a job waiting re-queued it clears the wait, and any other waiting job is
 refused `not-held`. `queue release --room ENTRY` clears an active quota-card hold for that rotation
 entry's harness and account, for example after an upgrade or an early reset. `queue
 remove JOB` takes out a job with no run going; a running one is refused
@@ -4449,16 +4560,19 @@ queue's events, newest first.
 
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
-when its launched session goes cold with work out. Those two checks act only while
-`watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
+when its launched session goes cold with work out. The queue's check acts while
+`watch.queue_stop` is on, as shipped (`moxi config set launcher watch.queue_stop false`
+turns it off), and the cold-lead check only while `watch.enabled` is on (`moxi config set
+launcher watch.enabled true`, off as shipped). Every pass also
 reads each live launch keep-warm is on for and tells an unread-cache spell as described
 under "What a timer ask writes," even while `watch.enabled` is off, and tells a launch's
 directors when its session runs on a model usage can't price (below), on or off too. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
-writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, cold: [{lead,
-session, since, told}], cold_failed}` on stdout, where `cold_failed` is null or why the
+writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, queue_checked,
+leads_checked, cold: [{lead, session, since, told}], cold_failed}` on stdout, where
+`queue_checked` and `leads_checked` say whether each check was made, where `cold_failed` is null or why the
 cold-lead half failed, and `tells` lists what the pass told or, in a dry run, would
 tell; the lines the pass says go to stderr.
 
@@ -4481,7 +4595,9 @@ lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends
 2. the last `watch.queue_failed_runs` ticks (default 3, 1 to 60) failed, or couldn't read
    the launcher's config; or ticks run while the config holds a value of the wrong type
    (the gate reads only the switch, but a tick reads the whole file, takes the queue as
-   off and launches nothing);
+   off and launches nothing); or the newest tick ran and its fresh `queue-tick.json`
+   counts `watch.queue_failed_runs` failed passes in a row (see "A fault in a tick"),
+   which a tick that tells its own fault exits 0 for;
 3. ticks run but none has taken the queue's lock for `watch.queue_stop_minutes`;
 4. the queue was switched off (`queue.enabled`), after the watch has seen it run.
 
@@ -4499,13 +4615,24 @@ told under the new reading.
 `launcher: the queue has stopped: <why>. Jobs waiting: <n>. Check: moxi launcher queue
 list` goes once per stop, under `console`, to the queue owner and each name in
 `watch.queue_stop_to` (default none); a name that is both is told once, and with no queue
-owner set only those names hear. When the queue runs again they get one more line,
-`launcher: the queue runs again (stopped <how long>).` With no run line at all nothing
-reads as a stop. What the watch can't cover: with the system's supervisor down, the
+owner set only those names hear. A failed tick's `<why>` names its step and words. When
+the failed ticks still launched jobs, the line reads `launcher: the queue's ticks fail at
+one step, and the rest goes on: <why>`, and `<why>` ends `; they still launched <n>
+job(s)`. With no queue owner and no `watch.queue_stop_to`, the stop goes to the notify
+names of the jobs that wait or hold a lane (waiting, continuing, launching or running),
+each once; with none of those it goes to nobody. The names a stop went to are kept with
+it, and when the queue runs again they get one more line, `launcher: the queue runs again
+(stopped <how long>).` (`launcher: the queue's ticks get through again (they failed for
+<how long>).` for ticks that still launched). With no run line at all nothing reads as a
+stop. What the watch can't cover: with the system's supervisor down, the
 machine asleep, or an install so broken neither script runs, both timers stop and nothing
-is told; with comms down nothing can be sent. `moxi doctor launcher`'s `queue` row says
-`on; nobody is told if it stops (watch.enabled is off)` while the queue is on and the
-watch off.
+is told; with comms down nothing can be sent. `moxi doctor launcher`'s `queue` row warns
+from the first failed tick, by the run lines or `queue-tick.json`: how many in a row,
+since when, the step and its words. It warns too while `watch.queue_stop` is off (`on;
+nobody is told if it stops`), and while nobody is named to hear (no queue owner, no
+`watch.queue_stop_to`, no job's notify name), when it names `policy.queue_owner` and
+`watch.queue_stop_to`. Its `queue.put-aside` row is there while the tick has put jobs
+aside, and lists each one's id and words with `moxi launcher queue release ID`.
 
 **A cold lead.** With rounds installed, each launch running now whose comms name leads an
 open round is read: when cache reads its session cold for `watch.cold_notice_minutes`
@@ -4916,7 +5043,9 @@ behind it. The cache, the latest message and what a session waits on are read by
 server apart from them, in a pass over the 24 newest running sessions every 15 seconds and
 whenever a session starts, ends or changes its id: the cache from cache's own reading of the
 transcript, the message from the transcript's newest turn, read again only when the
-transcript changed. A read that takes longer than 8 seconds is left for the next pass,
+transcript changed. The message is read for every tool whose transcripts sessions reads:
+Claude Code, Codex, OpenCode and Pi, and Grok Build, Muse Code and Antigravity, which have
+no cache to read and are found where sessions itself looks for them. A read that takes longer than 8 seconds is left for the next pass,
 and the session keeps what was read before for up to 45 seconds. A slow or missing module
 never holds up the count. The first look after the page server starts waits up to 3
 seconds for these reads.

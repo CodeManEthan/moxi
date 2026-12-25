@@ -251,17 +251,29 @@ def test_an_old_ticket_is_unmarked(tmp_path):
     assert tickets.redeem_with_person(ticket) is False
 
 
+def test_a_ticket_outlives_a_browser_that_starts_cold(tmp_path):
+    """A link works for 5 minutes: a cold browser took about 44 s, and a printed link may
+    be typed into another browser."""
+    clock = Clock()
+    tickets = Tickets(tmp_path / "tickets", clock=clock)
+    slow, late = tickets.mint(), tickets.mint()
+    clock.now += 5 * 60 - 1
+    assert tickets.redeem(slow) is True
+    clock.now += 1
+    assert tickets.redeem(late) is False
+
+
 def test_tickets_expire_and_are_swept(tmp_path):
     clock = Clock()
     tickets = Tickets(tmp_path / "tickets", clock=clock)
     old, kept = tickets.mint(), None
-    clock.now += 31
+    clock.now += session.TICKET_TTL + 1
     kept = tickets.mint()
     assert tickets.redeem(old) is False
     assert tickets.redeem("x" * 43) is False
     assert tickets.redeem(kept) is True
     stale = tickets.mint()
-    clock.now += 31
+    clock.now += session.TICKET_TTL + 1
     tickets.redeem("not a ticket")
     assert list((tmp_path / "tickets").iterdir()) == []
     assert tickets.redeem(stale) is False

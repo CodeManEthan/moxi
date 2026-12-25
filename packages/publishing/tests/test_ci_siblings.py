@@ -6,6 +6,7 @@ as a test sets; the site-packages check runs for real in its own pytest.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -111,7 +112,10 @@ def tagged(released_repo, fake, monkeypatch, tmp_path):
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "Test tools")
     git(repo, "tag", "-a", TAG, "-m", "proj-a-extra 0.2.0")
-    monkeypatch.setattr("shutil.which", lambda name: f"/fake/bin/{name}")
+    # The repository is read with the machine's own git.
+    found = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: found(name, *a, **k)
+                        if name == "git" else f"/fake/bin/{name}")
     monkeypatch.delenv("MOXI_PUBLISHING_PYPI_URL", raising=False)
     wheel(tmp_path / "dist")
     return repo, tmp_path / "dist"
@@ -378,6 +382,18 @@ def test_an_extra_whose_ready_sibling_the_index_lacks_is_built_from_the_tree(tag
     assert "lowest-direct: installed from the tagged tree: proj-b 0.3.0" in result.lines
     # The floor report reads only the siblings the index serves.
     assert not any(line.startswith("floor raised: proj-b") for line in result.lines)
+
+
+def test_a_tree_sibling_is_built_with_the_trees_build_constraints(tagged, fake):
+    repo, artifact = tagged
+    write(repo, release.BUILD_CONSTRAINTS, "hatchling==1.27.0 --hash=sha256:" + "0" * 64 + "\n")
+    tree(repo, {"bee": ["proj-b>=0.3,<0.4"]})
+    runner = Runner({"proj-a": ["0.0.9", []], "proj-b": ["0.3.0", []]})
+    assert siblings(repo, artifact, fake, runner).code == 0
+    (build,) = runner.of("build")
+    flag, pins, hashes = build["argv"][-3:]
+    assert (flag, hashes) == ("--build-constraints", "--require-hashes")
+    assert Path(pins) == repo / ".github" / "build-constraints.txt"
 
 
 def test_a_tree_siblings_required_member_the_index_lacks_is_built_too(tagged, fake):

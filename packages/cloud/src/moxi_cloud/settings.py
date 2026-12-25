@@ -34,9 +34,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from moxi import config, names
+from moxi import config, github, names
 
-from . import github
 
 MODULE = "cloud"
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "settings.toml")

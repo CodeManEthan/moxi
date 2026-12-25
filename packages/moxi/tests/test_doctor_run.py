@@ -19,6 +19,7 @@ import pytest
 import moxi.config
 import moxi.paths
 import moxi.proc
+import moxi.run
 from moxi import cli, doctor, files, modules, place, strays, terminal, units
 from moxi.doctor import Row, _run
 from moxi.units import _backend, _path, _state
@@ -1089,6 +1090,85 @@ def test_a_wrap_whose_timer_is_gone_or_failed(d, seen, state):
     assert [r.name for r in rows] == ["wrap backup.timer", "wrap backup.timer switch",
                                       "wrap backup.timer last run"]
     assert rows[0].state == state
+
+
+# -- a timer's pause ---------------------------------------------------------------------------
+
+PAUSER = {"name": "agent-a"}
+
+
+def test_a_paused_timer_shows_its_pause_after_its_switch(d):
+    time_settings("UTC", "24-hour")
+    d.installed(TIMERS=TIMER)
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")
+    until = time.time() + 3600
+    units.put_pause("demo", "snapshot", until=until, by=PAUSER, why="update")
+    [state] = [s for s in units.status("demo") if s.name == "snapshot"]
+    assert state.pause.level == "off" and state.pause.text.startswith("paused until ")
+    names = [r.name for r in d.run("demo") if r.name.startswith("timer snapshot")]
+    assert names == ["timer snapshot", "timer snapshot switch", "timer snapshot pause",
+                     "timer snapshot last run"]
+    row = d.rows("demo")[("demo", "timer snapshot pause")]
+    assert (row.state, row.detail, row.fix) == ("off", state.pause.text, None)
+    units.put_pause("demo", "snapshot", until=None, by=PAUSER, why="the proof failed")
+    row = d.rows("demo")[("demo", "timer snapshot pause")]
+    assert row.state == "warn" and row.detail.endswith(
+        "; kept off by agent-a: the proof failed")
+    units.end_all_pauses("demo", "snapshot")
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")
+    units.put_pause("demo", "snapshot", until=time.time() - 1, by=PAUSER, why="")
+    assert ("demo", "timer snapshot pause") not in d.rows("demo")     # it ran out
+
+
+def test_a_pause_record_that_cant_be_read_fails_and_names_its_file(d):
+    time_settings("UTC", "24-hour")
+    d.installed(TIMERS=TIMER)
+    path = moxi.run.pause_path("demo", "snapshot")
+    files.atomic_write(path, "{")
+    files.append_record(d.state_dir() / "runs.jsonl",
+                        {"unit": "demo/snapshot", "at": "2026-10-30T11:00:00Z",
+                         "seconds": 0.0, "result": "unreadable", "exit": 3,
+                         "pause_file": str(path)})
+    got = d.rows("demo")
+    pause = got[("demo", "timer snapshot pause")]
+    assert (pause.state, pause.fix) == ("fail", f"fix or remove {path}")
+    assert str(path) in pause.detail
+    last = got[("demo", "timer snapshot last run")]
+    assert last.state == "fail" and last.fix == f"fix or remove {path}"
+    assert last.detail == (f"at 2026-10-30 11:00: its pause record {path} could not be "
+                           "read, so it did not run")
+
+
+def test_a_paused_run_line_is_no_failure():
+    time_settings("UTC", "24-hour")
+    row = _run._last_row("demo", "timer t", {"result": "paused", "exit": 0,
+                                             "at": "2026-10-30T10:00:00Z"}, None)
+    assert (row.state, row.detail) == ("ok", "at 2026-10-30 10:00: paused, so it did not run")
+
+
+def test_a_wrap_s_pause_is_read_under_its_record_name(d):
+    d.installed(DAEMONS=DAEMON)
+    d.sup.extra |= {"backup.timer", "backup-run.service"}
+    d.sup.triggers["backup.timer"] = "backup-run.service"
+    d.sup.reload()
+    d.sup.state("backup.timer").update(active=True, enabled=True)
+    assert units.wrap("backup.timer", module="demo", key="rows.backup", name="backup").ok
+    units.put_pause("demo", "backup", until=None, by=PAUSER, why="held")
+    names = [r.name for r in d.run("demo") if r.name.startswith("wrap")]
+    assert names == ["wrap backup.timer", "wrap backup.timer switch",
+                     "wrap backup.timer pause", "wrap backup.timer last run"]
+    row = d.rows("demo")[("demo", "wrap backup.timer pause")]
+    assert (row.state, row.detail) == ("warn", "kept off by agent-a: held")
+
+
+def test_with_no_state_read_the_pause_comes_from_the_record(d):
+    d.module()
+    units.put_pause("demo", "backup", until=None, by=PAUSER, why="held")
+    wrapped = Wrapped("demo", "rows.backup", "backup")
+    rows = _run._wrap_rows("demo", "backup.timer", wrapped, None)
+    assert [r.name for r in rows] == ["wrap backup.timer", "wrap backup.timer switch",
+                                      "wrap backup.timer pause",
+                                      "wrap backup.timer last run"]
 
 
 # -- 5. stores ---------------------------------------------------------------------------------

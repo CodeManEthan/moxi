@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- comms asks git for the project's folder through the core's `moxi.git.run`, so it needs
+  the core version that has it. The folder decides, not a `GIT_DIR` in the environment. A
+  git that gives no answer in 5 seconds, or can't start, no longer makes the project
+  `global`: the session then carries no `MOXI_COMMS_PROJECT`. On Windows, a project folder
+  with letters outside ASCII gets its right name as the project key, where it was garbled.
+  No name, message or record is kept under the project key, so nothing has to be moved; a
+  session launched before keeps the old key until it is launched again.
+- The README says how to install comms today, from the repository's main branch with
+  `--from`, and that `uv tool install moxi` and `moxi install comms` work as written once
+  comms is released. Before, it gave only those, which `moxi install` refuses until then.
+- `moxi comms pi --name NAME` starts no Pi under a name a live session holds: the launch
+  ends before `pi` starts, with the words and exit code 3 of the other wrappers, where Pi
+  started before and its adapter waited for the name, so a headless launch's brief went
+  to nobody.
+- A child's streamed finding that reaches a Codex, OpenCode, ACP or Pi session between
+  turns goes to turns as a finding, and only the final report ends the call; such a
+  finding ended the call before, as a report.
+- The chat tools' answers set out each message as the session's mail does: in the text
+  of `check_messages`, `send_and_wait` and the mail put first on `send`, a message's
+  text is indented two spaces on every line, whatever line breaks it holds, and ends
+  with `End of msg <id>.` at the left margin. Names, tiers and harnesses from the roster,
+  and a quoted ask's first line, stay on one line. The structured value is unchanged.
+- Helper processes start with `-P`, so they run the same from every folder.
+- Programs start with the environment the command was given.
+- When an ACP or Pi session's adapter fails to start, its adapter log names that harness
+  ("the Antigravity adapter for NAME failed during startup"); before, every wrapper's
+  line said Codex. The line now logs as `comms.wrapper`, not `comms.codex.wrapper`.
 - `moxi comms history NAME` and the session's `history` tool read a long record quickly
   for a name with few messages or none: a message that can't be the name's is passed
   over before it is parsed or its author looked up, and only the part of the record the

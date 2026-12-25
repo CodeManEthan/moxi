@@ -346,17 +346,17 @@ def git_facts(sources: list[Path], git) -> dict[str, SourceFacts]:
     for top, pairs in grouped.items():
         paths = list(dict.fromkeys(relative for _, relative in pairs))
         try:
-            status = git.run(["git", "--no-optional-locks", "-C", os.fspath(top), "status",
-                              "--porcelain", "-z", "--untracked-files=all", "--", *paths], None)
-            log = git.run(["git", "--no-optional-locks", "-C", os.fspath(top), "log",
-                           f"--max-count={LOG_COMMITS_MAX}", "--format=%x1e%cI%x1f%s%x00",
-                           "--name-only", "-z", "--", *paths], None)
+            status = git.run(top, "--no-optional-locks", "status", "--porcelain", "-z",
+                             "--untracked-files=all", "--", *paths)
+            log = git.run(top, "--no-optional-locks", "log",
+                          f"--max-count={LOG_COMMITS_MAX}", "--format=%x1e%cI%x1f%s%x00",
+                          "--name-only", "-z", "--", *paths)
         except GitError:
             continue
-        if status.returncode != 0 or log.returncode != 0:
+        if not status.ok or not log.ok:
             continue
-        changed = _status_paths(status.stdout.decode("utf-8", "surrogateescape"))
-        commits = _commits(log.stdout.decode("utf-8", "replace"))
+        changed = _status_paths(status.text)
+        commits = _commits(log.shown)
         for source, relative in pairs:
             item_commits = [commit for commit, names in commits
                             if any(_covers(relative, path) for path in names)]

@@ -367,10 +367,14 @@ def probe_transcripts_root(harness, monkeypatch):
 
 
 def probe_joiner_work(harness, monkeypatch):
-    """Home reads a launch when either cache or turns can give it facts."""
-    monkeypatch.setattr(joiner, "READS", ())
+    """Home makes a launch's reads when either cache or turns can give it facts; a plain
+    harness's launch gets at most the activity read (`joiner.reads_activity`)."""
+    made = []
+    monkeypatch.setattr(joiner, "READS", (lambda each, launch: made.append(1) or {},))
+    monkeypatch.setattr(joiner, "read_activity", lambda each, launch: {})
     launch = SimpleNamespace(session_id=SID, row=launch_row(harness))
-    return bool(joiner.work(SimpleNamespace(), launch))
+    joiner.work(SimpleNamespace(), launch)
+    return bool(made)
 
 
 def probe_name_sequence(harness, monkeypatch):

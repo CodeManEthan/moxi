@@ -37,7 +37,7 @@ from . import (board, brake, builds, check_line, check_places, checking, cloud_c
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
-from .gitreads import Git, GitError, git_env
+from .gitreads import Git, GitError
 
 
 def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
@@ -472,6 +472,8 @@ STAGE_STATES = (builds.BUILDING, builds.EMPTY, builds.GONE, builds.MERGED, build
                 NO_SUCH_STAGE, UNREADABLE)
 #: How long `git remote get-url origin` may take, in seconds.
 ORIGIN_TIMEOUT_S = 5.0
+#: The exit code of `git remote get-url` for a remote the repo doesn't have.
+_NO_SUCH_REMOTE = 2
 
 
 def _open_dirs(state, build) -> tuple[str | None, str | None]:
@@ -555,24 +557,18 @@ def stage_build(name: str, stage: str, *, settings=None) -> dict:
 
 def _origin(repo: str | None) -> tuple[str | None, str | None]:
     """The `origin` URL of project `repo`'s root, or None and why."""
-    import subprocess
-
-    from moxi import proc
-
     if repo is None:
         return None, "the stage names no repo"
     try:
         _key, root = folders.root(repo)
     except RoundsError as exc:
         return None, exc.reason
-    argv = ["git", "-C", str(root), "remote", "get-url", "origin"]
-    try:
-        done = proc.run(argv, timeout_s=ORIGIN_TIMEOUT_S, env=git_env(), stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"git could not read the origin of {root}: {exc}"
-    url = (done.stdout or "").strip()
-    if done.returncode != 0 or not url:
+    answer = Git(root).answer("remote", "get-url", "origin", timeout_s=ORIGIN_TIMEOUT_S)
+    url = answer.shown.strip()
+    if answer.code == _NO_SUCH_REMOTE or (answer.ok and not url):
         return None, f"{root} has no origin remote"
+    if not answer.ok:
+        return None, f"git could not read the origin of {root}: {answer.said}"
     return url, None
 
 
@@ -688,8 +684,12 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
     is none.
 
     `steps` maps an asked id to the `round_step` mark (`{"round", "stage", "step"}`) its
-    job was queued with: an id there that no claim names is answered with `claimed` and
-    `result` None when the mark's step records its own result, and not at all otherwise.
+    job was queued with: an id there that no claim names is answered with `claimed` None
+    when the mark's step records its own result, and not at all otherwise. Its `result`
+    is the first verdict of the mark's round for the mark's step and stage that is
+    stamped with this very id, as a run that recorded its verdict without claiming the
+    step leaves it; never one stamped with another id or with none. None when there is
+    none.
 
     A round that can't be read is skipped. It takes no lock, writes nothing and starts
     no process.
@@ -706,6 +706,7 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
     homes, _unresolved = folders.homes(settings)
     found: dict[str, dict] = {}
     states_of: dict[str, states.State | None] = {}
+    events_of: dict[str, list[dict]] = {}
     marked_rounds = {str(mark.get("round")) for mark in marks.values()}
     for home in homes:
         for summary in index.rounds(home.project, home.rounds_dir):
@@ -728,6 +729,7 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
                 continue
             if wanted:
                 states_of[summary.name] = states.fold(events)
+                events_of[summary.name] = events
             if holds:
                 for launch, answer in _answers(summary.name, events, asked).items():
                     if found.get(launch, {}).get("result") is None:
@@ -738,8 +740,24 @@ def launch_results(launches, since=None, steps=None, *, settings=None) -> dict:
         name = str(mark.get("round"))
         if _records_result(mark.get("step"), states_of.get(name)):
             found[launch] = {"round": name, "step": mark.get("step"),
-                             "stage": mark.get("stage"), "claimed": None, "result": None}
+                             "stage": mark.get("stage"), "claimed": None,
+                             "result": _unclaimed_result(events_of.get(name, []), launch,
+                                                         mark)}
     return found
+
+
+def _unclaimed_result(events: list[dict], launch: str, mark: Mapping) -> dict | None:
+    """The result of the first verdict in `events` stamped with `launch` for the step and
+    stage of `mark`; None when there is none. A step of the round has no stage, so the
+    mark's stage doesn't count for it."""
+    for event in events:
+        if event.get("type") != "verdict.recorded" or event.get("launch") != launch:
+            continue
+        made, made_stage = board.event_step(event)
+        if made == mark.get("step") and (made_stage is None
+                                         or made_stage == mark.get("stage")):
+            return _result_of(event)
+    return None
 
 
 __all__ = ["DUE_REASONS", "NOT_COMMISSIONED", "NO_SUCH_STAGE", "RESULT_STEPS",

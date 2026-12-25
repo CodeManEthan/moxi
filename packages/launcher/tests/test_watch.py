@@ -195,7 +195,7 @@ def test_restart_runs_the_outside_check_with_watch_enabled_off(monkeypatch):
     monkeypatch.setattr(outside, "watch_runs",
                         lambda conn, **options: seen.append(options) or ())
     found = watch.run(now=NOW, comms=None, cache=None, rounds_api=None)
-    assert not found.enabled and len(seen) == 1
+    assert not found.leads_checked and len(seen) == 1
     assert seen[0]["current"]["relaunch.stuck"] == "restart"
 
 
@@ -447,12 +447,13 @@ def test_the_stop_names_the_jobs_waiting():
         "Jobs waiting: can't be read. Check: moxi launcher queue list")
 
 
-def test_a_pass_with_the_watch_off_copies_its_settings_and_tells_nothing():
+def test_a_pass_with_both_checks_off_copies_its_settings_and_tells_nothing():
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
     write_runs(*every_minute(60, 20))
     comms = teller()
     found = queue_pass(comms)
     assert not found.enabled and comms.api.tells == []
-    assert watch.read_record().settings == watch.Settings()
+    assert watch.read_record().settings == watch.Settings(queue_stop=False)
 
 
 def test_a_pass_never_takes_the_queue_s_lock():
@@ -496,7 +497,8 @@ def test_moxi_launcher_watch_json_prints_the_pass(capsys):
 
     assert cli.main(["watch", "--dry-run", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["enabled"] is False and set(data) >= {"queue", "cold"}
+    assert data["enabled"] is True and set(data) >= {"queue", "cold"}
+    assert data["queue_checked"] is True and data["leads_checked"] is False
     assert set(data["queue"]) == {"reading", "at", "told"}
 
 
@@ -507,6 +509,173 @@ def test_without_comms_a_stop_is_said_and_kept_as_told():
     found = queue_pass(None, say=said.append)
     assert found.stop.told
     assert any("comms is not available" in line for line in said)
+
+
+# -- the stamp's count, watch.queue_stop and who hears -----------------------------------
+
+
+def failed_stamp(passes, *, minutes_ago=0.5, since=3.0, launched=0, step="marks",
+                 words="the marks can't be swept"):
+    return {"at": at(minutes_ago), "outcome": "raised", "enabled": True,
+            "failed_passes": passes, "step": step, "words": words, "launched": 0,
+            "launched_in_row": launched, "since": at(since)}
+
+
+def write_failed_stamp(passes, **kw) -> None:
+    files.atomic_write(tick.stamp_path(), json.dumps(failed_stamp(passes, **kw)))
+
+
+def read_stamped(stamp, lines=None, **kw):
+    return watch.stop_reading(every_minute(30) if lines is None else lines, stamp,
+                              now=NOW, stop_minutes=10, failed_runs=3, seen_on=True, **kw)
+
+
+def test_ticks_whose_stamp_counts_failed_passes_read_failing_at_the_step():
+    found = read_stamped(failed_stamp(3))
+    assert found.code == watch.FAILING and not found.going
+    assert found.words == ("the queue's last 3 ticks failed at marks: the marks can't be "
+                           "swept")
+    assert found.at == found.anchor == at(3)
+    assert watch.stop_text(found, 2).startswith(
+        "launcher: the queue has stopped: the queue's last 3 ticks failed at marks: ")
+    assert read_stamped(failed_stamp(2)) is None
+    assert read_stamped({**failed_stamp(5), "outcome": "ticked"}) is None
+
+
+def test_failed_ticks_that_still_launch_say_the_rest_goes_on():
+    found = read_stamped(failed_stamp(4, launched=2))
+    assert found.code == watch.FAILING and found.going
+    assert found.words.endswith("; they still launched 2 job(s)")
+    text = watch.stop_text(found, 0)
+    assert text.startswith("launcher: the queue's ticks fail at one step, and the rest "
+                           "goes on: the queue's last 4 ticks failed at marks: ")
+    assert "has stopped" not in text
+    stop = watch.Stop(found.code, found.anchor, found.at, found.words, going=True)
+    assert watch.runs_text(stop, NOW).startswith(
+        "launcher: the queue's ticks get through again (they failed for ")
+
+
+def test_a_stale_failed_stamp_reads_lock_held_and_off_lines_switched_off():
+    assert read_stamped(failed_stamp(9, minutes_ago=25)).code == watch.LOCK_HELD
+    lines = every_minute(30, 6) + every_minute(5, 0, "off")
+    assert read_stamped(failed_stamp(9), lines).code == watch.SWITCHED_OFF
+
+
+def test_failed_run_lines_name_the_stamp_s_step():
+    lines = every_minute(30, 3) + [run_line(m, "ran", 1) for m in (2, 1, 0)]
+    found = read_stamped(failed_stamp(3, step="tick", words="boom"), lines)
+    assert found.words == "the queue's last 3 ticks failed (ran, exit 1) at tick: boom"
+
+
+def test_watch_queue_stop_ships_on_and_a_copy_without_it_reads_on():
+    assert watch.read_settings().queue_stop is True
+    assert watch.settings_of({}).queue_stop is True
+    assert watch.settings_of({"enabled": False}).queue_stop is True
+    assert watch.settings_of({"watch.queue_stop": False}).queue_stop is False
+    assert watch.Settings().as_dict()["queue_stop"] is True
+
+
+def test_a_stop_is_told_with_watch_enabled_off():
+    write_runs(*every_minute(30))
+    write_failed_stamp(3)
+    comms = teller()
+    found = queue_pass(comms)
+    assert found.enabled and found.queue_checked and not found.leads_checked
+    [told] = comms.api.tells
+    assert told.key == ("queue-stop", "failing", at(3))
+    assert "failed at marks: the marks can't be swept" in told.text
+    assert watch.lines(found)[-1] == "leads: not checked (watch.enabled is off)"
+
+
+def test_watch_queue_stop_off_tells_no_stop():
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
+    write_runs(*every_minute(60, 20))
+    comms = teller()
+    found = queue_pass(comms)
+    assert not found.enabled and comms.api.tells == []
+    assert ("queue-stop",) not in comms.api.retried
+    turn_on()
+    found = queue_pass(comms)
+    assert found.enabled and not found.queue_checked and found.reading is None
+    assert comms.api.tells == [] and ("queue-stop",) not in comms.api.retried
+    assert watch.lines(found)[0] == "queue: not checked (watch.queue_stop is off)"
+
+
+class OwnerTeller(FakeTeller):
+    def __init__(self, owner=""):
+        super().__init__()
+        self.owner = owner
+
+    def queue_owner(self):
+        return self.owner
+
+
+def job(job_id, notify, state="waiting"):
+    conn = store.connect()
+    try:
+        made = queue_store.add(conn, job_id=job_id, by="ann", work="build",
+                               harness="any", chain=job_id, notify=notify, cwd="/work",
+                               brief="b", settings={})
+        if state != "waiting":
+            queue_store.update(conn, made.seq, state=state)
+    finally:
+        conn.close()
+
+
+def test_with_nobody_named_the_stop_goes_to_the_leads_of_the_jobs_that_wait_or_run():
+    job("a", "lead-a")
+    job("b", "lead-b", "running")
+    job("c", "lead-a", "continuing")
+    job("d", "lead-d", "held")
+    job("e", "lead-e", "done")
+    job("f", None)
+    write_runs(*every_minute(60, 20))
+    comms = watch.Comms(OwnerTeller(), watch.HEADS_UP_INTERFACE)
+    found = queue_pass(comms)
+    [told] = comms.api.tells
+    assert told.to == ["lead-a", "lead-b"] and "to_queue_owner" not in told.options
+    assert found.stop.to == ("lead-a", "lead-b") and found.stop.owner is False
+    assert watch.read_record().stop.to == ("lead-a", "lead-b")
+    job("g", "lead-g")
+    write_runs({**run_line(0), "at": watch.iso(NOW + 540)})
+    write_stamp(-9)
+    queue_pass(comms, now=NOW + 600)
+    clear = comms.api.tells[1]
+    assert clear.key[0] == "queue-runs" and clear.to == ["lead-a", "lead-b"]
+    assert "to_queue_owner" not in clear.options
+
+
+def test_with_an_owner_named_the_leads_of_the_jobs_are_not_told():
+    job("a", "lead-a")
+    write_runs(*every_minute(60, 20))
+    comms = watch.Comms(OwnerTeller("fleet-helper"), watch.HEADS_UP_INTERFACE)
+    queue_pass(comms)
+    [told] = comms.api.tells
+    assert told.to == [] and told.options["to_queue_owner"] is True
+
+
+def test_with_nobody_at_all_nothing_is_sent():
+    write_runs(*every_minute(60, 20))
+    comms = watch.Comms(OwnerTeller(), watch.HEADS_UP_INTERFACE)
+    said = []
+    found = queue_pass(comms, say=said.append)
+    assert comms.api.tells == [] and [t.state for t in found.told] == ["nobody"]
+    assert any(line.startswith("nobody to tell") for line in said)
+
+
+def test_a_stop_an_older_watch_kept_ends_to_the_names_set_now():
+    turn_on(queue_stop_to=["ops"])
+    old = {"v": 1, "settings": None, "queue_seen_on": True, "cold": [], "holder": None,
+           "stop": {"code": "no-tick", "anchor": at(20), "at": at(20), "words": "w",
+                    "told": True}}
+    files.atomic_write(watch.path(), json.dumps(old))
+    assert watch.read_record().stop.to is None
+    write_runs(*every_minute(5))
+    comms = teller()
+    queue_pass(comms)
+    [clear] = comms.api.tells
+    assert clear.key == ("queue-runs", "no-tick", at(20)) and clear.to == ["ops"]
+    assert clear.options["to_queue_owner"] is True
 
 
 # -- a broken config ---------------------------------------------------------------------
@@ -540,7 +709,8 @@ def test_a_broken_config_with_no_good_read_before_tells_nothing():
     assert not found.enabled and found.source is None and comms.api.tells == []
 
 
-def test_a_broken_config_after_a_read_with_the_watch_off_tells_nothing():
+def test_a_broken_config_after_a_read_with_both_checks_off_tells_nothing():
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
     assert not queue_pass(teller()).enabled
     break_config()
     write_runs(*[run_line(m, "unreadable", 3) for m in (3, 2, 1)])
@@ -610,6 +780,39 @@ def test_an_open_stop_gets_no_runs_again_line_while_the_config_is_wrong_typed():
     found = queue_pass(comms, now=NOW + 200)
     assert found.reading.code == watch.FAILING and found.stop.code == watch.NO_TICK
     assert [t.key[0] for t in comms.api.tells] == ["queue-stop"]
+
+
+def test_a_told_stop_stays_open_while_paused_lines_come():
+    turn_on()
+    write_runs(*every_minute(30, 3), *[run_line(m, "not-started", 127) for m in (2, 1, 0)])
+    write_stamp(3)
+    comms = teller()
+    assert queue_pass(comms).reading.code == watch.FAILING
+    write_runs(*[run_line(-m, "paused") for m in (1, 2)])
+    found = queue_pass(comms, now=NOW + 150)
+    assert found.reading is None and found.stop is not None and found.stop.told
+    assert [t.key[0] for t in comms.api.tells] == ["queue-stop"]
+    write_runs(run_line(-3))
+    queue_pass(comms, now=NOW + 200)
+    assert [t.key[0] for t in comms.api.tells] == ["queue-stop", "queue-runs"]
+
+
+def test_paused_lines_with_no_stop_open_read_as_no_stop():
+    turn_on()
+    write_runs(*every_minute(30, 1), *[run_line(0, "paused")])
+    write_stamp(1)
+    comms = teller()
+    assert queue_pass(comms).reading is None and comms.api.tells == []
+
+
+def test_unreadable_pause_records_name_the_file_and_the_operators_resume():
+    lines = [{**run_line(m, "unreadable", 3), "pause_file": "/s/pauses/launcher-queue.json"}
+             for m in (2, 1, 0)]
+    found = watch.stop_reading(lines, None, now=NOW, stop_minutes=10, failed_runs=3,
+                               seen_on=True)
+    assert found.code == watch.FAILING
+    assert "/s/pauses/launcher-queue.json" in found.words
+    assert "moxi services resume launcher/queue" in found.words
 
 
 # -- a tick module that won't import -----------------------------------------------------
@@ -734,20 +937,110 @@ def test_a_tick_finding_the_lock_held_writes_no_stamp():
     assert tick.read_stamp() is None
 
 
-def test_the_doctor_s_queue_row_names_watch_enabled_when_the_queue_is_on():
+def test_the_doctor_s_queue_row_names_who_hears_of_a_stop():
     assert doctor.queue_row().state == "off"
     config.set_value("launcher", "queue.enabled", value=True, by="test")
     row = doctor.queue_row()
-    assert (row.state, row.detail) == ("warn", "on; nobody is told if it stops "
-                                               "(watch.enabled is off)")
-    turn_on()
+    assert (row.state, row.detail) == (
+        "warn", "on; nobody is named to hear if it stops: set policy.queue_owner (comms) "
+                "or watch.queue_stop_to")
+    assert row.fix == "moxi config set comms policy.queue_owner NAME"
+    config.set_value("launcher", "watch.queue_stop_to", ["ops"], by="test")
+    assert doctor.queue_row().detail == "on; the watch tells ops if it stops"
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "ok", "on; the watch tells the queue owner, ops if it stops")
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "warn", "on; nobody is told if it stops (watch.queue_stop is off)")
+    assert row.fix == "moxi config set launcher watch.queue_stop true"
+
+
+def test_with_no_owner_the_doctor_s_queue_row_names_the_jobs_leads():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    job("a", "lead-a")
+    job("b", "lead-b", "held")
+    row = doctor.queue_row()
+    assert (row.state, row.detail) == (
+        "ok", "on; no queue owner is named, so the watch tells the leads of the jobs that "
+              "wait or run (lead-a) if it stops")
+
+
+def raised_stamp(minutes_ago, *, failed_passes, step="walk", words="boom", launched=0):
+    files.atomic_write(tick.stamp_path(), json.dumps(
+        {"at": at(minutes_ago), "outcome": "raised", "enabled": True,
+         "failed_passes": failed_passes, "step": step, "words": words,
+         "launched": launched, "launched_in_row": launched,
+         "since": at(minutes_ago + failed_passes - 1)}))
+
+
+def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_stamp():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    write_runs(run_line(0))
+    raised_stamp(0, failed_passes=1, launched=2)
+    row = doctor.queue_row()
+    assert row.state == "warn"
+    assert row.detail.startswith("on; the last tick failed at walk: boom since ")
+    assert row.detail.endswith("; they still launched 2 job(s); the watch tells the "
+                               "queue owner if it stops")
+    raised_stamp(0, failed_passes=4)
+    assert doctor.queue_row().detail.startswith(
+        "on; the last 4 ticks in a row failed at walk: boom since ")
+    write_stamp(0)
     assert doctor.queue_row().state == "ok"
 
 
-def test_queue_enabled_s_doc_names_watch_enabled():
+def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_run_lines():
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
+    write_runs(run_line(3), run_line(2, exit_code=1))
+    row = doctor.queue_row()
+    assert row.state == "warn"
+    assert row.detail.startswith("on; the last tick failed (ran, exit 1) since ")
+    write_runs(run_line(1, exit_code=1))
+    assert doctor.queue_row().detail.startswith(
+        "on; the last 2 ticks in a row failed (ran, exit 1) since ")
+    write_runs(run_line(0))
+    assert doctor.queue_row().state == "ok"
+
+
+def test_failed_ticks_counts_the_larger_of_the_lines_and_the_stamp():
+    lines = [run_line(3), run_line(2, exit_code=1), run_line(1, exit_code=1)]
+    stamp = {"at": at(1), "outcome": "raised", "failed_passes": 1, "step": "pick",
+             "words": "w", "launched": 0}
+    found = watch.failed_ticks(lines, stamp)
+    assert (found["count"], found["step"], found["words"]) == (2, "pick", "w")
+    assert watch.failed_ticks([run_line(1)], {"at": at(1), "outcome": "ticked"}) is None
+    assert watch.failed_ticks([], None) is None
+
+
+def test_the_doctor_lists_the_jobs_the_tick_put_aside_with_the_release_command():
+    assert doctor.queue_aside_row() is None
+    job("a", "lead-a")
+    job("b", "lead-b")
+    job("c", "lead-c")
+    conn = store.connect()
+    try:
+        for found in queue_store.jobs(conn):
+            reason = {"a": "put aside: walk: boom", "b": "by hand"}.get(found.job_id)
+            if reason is not None:
+                queue_store.update(conn, found.seq, state="held", reason=reason)
+    finally:
+        conn.close()
+    row = doctor.queue_aside_row()
+    assert (row.name, row.state) == ("queue.put-aside", "warn")
+    assert row.detail == ("a job is put aside after faulting three ticks in a row: "
+                          "a (walk: boom)")
+    assert row.fix == "moxi launcher queue release a"
+
+
+def test_queue_enabled_s_doc_names_watch_queue_stop():
     from moxi_launcher import settings
 
-    assert "watch.enabled" in settings.schema().keys["queue.enabled"].doc
+    assert "watch.queue_stop" in settings.schema().keys["queue.enabled"].doc
 
 
 # -- the cold lead -----------------------------------------------------------------------
@@ -851,7 +1144,7 @@ def test_the_watch_tells_an_unread_keep_warm_cache_once_until_a_read_succeeds():
     launch()
 
     first = watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
-    assert not first.enabled
+    assert not first.leads_checked
     conn = store.connect()
     try:
         [opened] = store.events(conn, "r1")
@@ -1338,7 +1631,7 @@ def test_a_kept_unsent_tell_goes_out_on_a_later_pass(broken, monkeypatch):
     comms, sent = real_or_kept_teller(monkeypatch)
     usage = FakeUsage({SID: ["claude-opus-5-6"]})
     first = unknown_pass(comms, usage)
-    assert not first.enabled and first.source == (None if broken else "config")
+    assert not first.leads_checked and first.source == (None if broken else "config")
     assert sent() == []
     unknown_pass(comms, usage, now=NOW + 300)
     assert sent() == [("director",)]
@@ -1427,7 +1720,7 @@ def test_every_pass_retries_the_kept_unknown_model_tells(broken):
         break_config()
     comms = teller()
     found = unknown_pass(comms, None)
-    assert not found.enabled
+    assert not found.leads_checked
     assert comms.api.retried.count(("unknown-model",)) == 1
 
 

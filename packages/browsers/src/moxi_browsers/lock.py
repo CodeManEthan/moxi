@@ -10,6 +10,8 @@ past the bound raises `Busy`, naming that process. Threads of one process (an ag
 supervisor and its watch) take a mutex in turn.
 
 `locks/<name>.json` holds one `OpenRecord`, written whole by `publish` under the mutex.
+`read_open` reads it through `read_text`, which on Windows tries a read again for a
+moment while another process replaces the file.
 `new_generation` names an open; `release` removes the record only while it still holds
 the generation its caller examined, so a second command can't remove the first's.
 
@@ -227,13 +229,32 @@ def new_generation() -> str:
     return uuid.uuid4().hex
 
 
-def read_open(places: Places, name: str) -> OpenRecord | None:
+def read_text(path: Path, until: float | None = None) -> str:
+    """`path`'s text, as UTF-8. On Windows a read is refused (`PermissionError`) for a
+    moment while another process replaces the file, so a refused read is tried again
+    every `moxi.files.POLL` seconds until `until`, a `time.monotonic()` time, or for
+    `moxi.files.REPLACE_RETRY` seconds with none; past it the refusal is raised. A
+    caller with a deadline of its own passes it. Every other error, and any error
+    elsewhere, is raised at once."""
+    if until is None:
+        until = time.monotonic() + files.REPLACE_RETRY
+    while True:
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if not _WINDOWS or time.monotonic() >= until:
+                raise
+            time.sleep(files.POLL)
+
+
+def read_open(places: Places, name: str, until: float | None = None) -> OpenRecord | None:
     """Profile `name`'s open record, or None when it has none. Raises `RecordError` for
-    one that doesn't hold to its shape, and `OSError` for one that can't be read."""
+    one that doesn't hold to its shape, and `OSError` for one that can't be read, read as
+    `read_text` reads (`until` is its bound)."""
     import json
 
     try:
-        text = record_path(places, name).read_text(encoding="utf-8")
+        text = read_text(record_path(places, name), until)
     except FileNotFoundError:
         return None
     try:
@@ -501,6 +522,7 @@ __all__ = [
     "profile_mutexes",
     "publish",
     "read_open",
+    "read_text",
     "record_path",
     "recover",
     "release",

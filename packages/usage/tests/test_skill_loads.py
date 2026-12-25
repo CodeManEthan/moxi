@@ -571,6 +571,25 @@ def test_kept_names_a_claude_code_retention_shorter_than_the_window(conn, roots)
     assert (item["count"], item["date"]) == (None, None)
 
 
+def test_kept_reads_the_environments_account_when_several_are_listed(conn, roots, tmp_path):
+    import moxi.config
+
+    settings = roots["claude"].parent / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"cleanupPeriodDays": 14}))
+    other = tmp_path / "claude-other"
+    other.mkdir()
+    (other / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 45}))
+    moxi.config.set_value("moxi", "accounts", [{
+        "id": "other", "harness": "claude", "name": "Other", "home": str(other),
+        "default": False}], by="test")
+    assert [item.value for item in sessions.retention()
+            if item.harness == "claude"] == [14, 45]
+    lanes(conn, claude={"state": "online", "checked_at": NOW, "unreadable": []})
+    [item] = [item for item in counted(conn).total["missing"] if item["code"] == "kept"]
+    assert item["count"] == 14
+
+
 def test_archived_counts_codex_rollouts_archived_in_the_window(conn, roots):
     archive = roots["codex"].parent / "archived_sessions"
     archive.mkdir(parents=True)

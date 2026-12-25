@@ -11,9 +11,12 @@
                            [--doc TEXT]
     moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
-    moxi services start|stop|restart ID...
+    moxi services start ID...
+    moxi services stop|restart ID... [--force]
     moxi services enable ID... | enable ID --approved comms:<id> | enable ID --request RID
     moxi services disable ID...
+    moxi services pause ID... [--for 1h | --keep "WHY"]
+    moxi services resume ID... [--kept]
     moxi services approve|decline|revoke ID
     moxi services watch [ID...] [--every-s SECONDS] [--json]
     moxi services alerts [--dry-run] [--json]
@@ -33,6 +36,17 @@ A verb given several ids acts on each, prints its lines, and exits with the wors
 code: 0 done; 1 an act or a write failed, or the state read after it does not match;
 2 asked wrongly; 3 refused; 75 the store or the core lock stayed busy (try again). A
 failure prints its lines and the command that fixes it to stderr.
+
+`stop` and `restart` of slots' server (`slots/server`) end every session, open slot and
+job in its slots, so before acting on any id they read through slots' API what is in use
+there (`moxi_services.slotsuse`). With nothing in use they go ahead. Otherwise, or when
+the slots can't be read, the operator's own run (`approvals.is_person()`, the test
+`approve` asks under) is told what ends and asked `[y/N]` (the end of the input is a no),
+and after a yes the slots are read again: the act goes ahead only when no more is in use
+than was shown, else the new count is shown and asked again. Every other run is refused
+(exit 3) with nothing stopped, and `--force` goes ahead without reading. With several
+ids, the question or the refusal comes before any of them is acted on; `--force` changes
+nothing for other rows.
 
 `--triggered` adopts a systemd `.service` that another unit's run starts. It takes no
 `--enable`, `--disable`, `--timer`, schedule, `--health` or `--launches-session`, and the
@@ -63,6 +77,24 @@ revoked, declined or removed. A `disable` from any other run is a pause: the row
 turned on again on the same approval. `show` and `list --json` give each timer's and
 daemon's approval state.
 
+`pause` holds a timer's runs: its gate skips them while the pause stands, and nothing is
+turned off, so what runs afterwards is what was on before. `--for` is how long, from `1m`
+to `24h`, an hour when not given; `--keep "WHY"` has no end, and only `resume --kept` ends
+it. Every id is checked first and none is paused when one is refused (exit 3). An agent
+may pause a timer the operator approved, a module's timer with no switch, and one that is
+off; one that is on and was never approved, or changed since, is refused, and so are the
+approval watch, a daemon, a triggered row and a timer whose runs don't go through Moxi's
+gate. The operator, at their own terminal, may pause any timer with the gate. Each caller
+(its comms name or its harness session id) has its own entries, and the timer is paused
+while anybody's stands: `pause` again moves the caller's own timed end, `resume` ends it,
+`resume --kept` also ends every agent's kept pause, and the operator's `resume` ends them
+all. A `resume` that ends nothing of the caller's while somebody else's pause stands names
+it and exits 3. A pause that ran out, and an agent's kept pause, are told to the operator;
+`start` and `restart` of a paused timer are refused. `pause` writes services' store and the
+approval watch's unit when they aren't there yet. `pause`, `resume` and any changing verb
+that finds a pause that ran out take the core lock, and may wait up to 30 s for it beside
+an install.
+
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
 `--at` and `--days` take comma-separated lists. `--at`'s times of day are in either clock
@@ -87,7 +119,7 @@ from collections.abc import Sequence
 import moxi.exit as codes
 from moxi import times
 
-from . import acts, alerts, approvals, rows, state, store
+from . import acts, alerts, approvals, rows, slotsuse, state, store
 from .errors import Refused, ServicesError, Usage
 from .rows import ModuleRow, UserRow
 from .verdict import View, last_run, views
@@ -100,6 +132,11 @@ WATCH_HEALTH = 30.0
 #: is meant to keep running (a row adopted before Windows tasks could be daemons is one).
 AS_TIMER_SHOW = ("judged as a timer, by its schedule and last run; a task meant to keep "
                  "running is adopted without --timer (remove it and add it again)")
+#: What `stop` and `restart` ask before they end what runs in slots' server's slots, what
+#: they say before asking again when more is in use than was shown, and the act's past.
+ENDS_QUESTION = {"stop": "Stop it? [y/N] ", "restart": "Restart it? [y/N] "}
+ENDS_CHANGED = "What is in use in the slots changed while the question stood:"
+ENDS_PAST = {"stop": "stopped", "restart": "restarted"}
 #: Exit codes from least to most severe, for a verb given several ids.
 _SEVERITY = (codes.OK, codes.TEMPFAIL, codes.REFUSED, codes.USAGE, codes.ERROR)
 
@@ -214,7 +251,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
                                "remove, note, start, stop, restart, enable, disable, "
-                               "approve, decline, revoke and watch, and the alert pass.")
+                               "pause, resume, approve, decline, revoke and watch, and "
+                               "the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -294,12 +332,30 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                        ("disable", "turn rows off")):
         p = verb(name, verb_help)
         p.add_argument("ids", nargs="+", metavar="ID")
+        if name in ("stop", "restart"):
+            p.add_argument("--force", action="store_true",
+                           help="act on slots' server even when something is in its slots, "
+                                "or they can't be read, without asking")
         if name == "enable":
             p.add_argument("--approved", metavar="comms:<id>",
                            help="the comms message that approves it (one ID only)")
             p.add_argument("--request", metavar="RID",
                            help="the launcher's request whose yes approves it (one ID "
                                 "only; asks nothing)")
+
+    p = verb("pause", "hold timers' runs for a while (--for, an hour by default) or until "
+                      "ended (--keep); nothing is turned off")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    held = p.add_mutually_exclusive_group()
+    held.add_argument("--for", dest="for_text", metavar="LENGTH",
+                      help="how long, from 1m to 24h (default 1h)")
+    held.add_argument("--keep", metavar="WHY",
+                      help="pause with no end, for this reason, until resume --kept")
+
+    p = verb("resume", "end your own pause of timers; the operator's ends every pause")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    p.add_argument("--kept", action="store_true",
+                   help="also end every agent's kept pause (--keep)")
 
     p = verb("watch", "print a line whenever a row's verdict changes, until interrupted",
              reads=True)
@@ -330,7 +386,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
     args.prog = prog
     changing = args.verb in CHANGING
     if changing:
-        _around(before=True)
+        _around(before=True, ends_run_out=args.verb != "resume")
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
@@ -343,15 +399,15 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
 
 #: The verbs that change something: each finishes what is left of a changed row, and
 #: delivers what the operator is owed, before its own work and after it.
-CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "remove",
-                      "restart", "revoke", "start", "stop"})
+CHANGING = frozenset({"add", "approve", "decline", "disable", "enable", "note", "pause",
+                      "remove", "restart", "resume", "revoke", "start", "stop"})
 
 
-def _around(*, before: bool) -> None:
+def _around(*, before: bool, ends_run_out: bool = True) -> None:
     """`watch.after_command`, its lines on standard error. Never fails the command."""
     from . import watch
 
-    for line in watch.after_command(before=before):
+    for line in watch.after_command(before=before, ends_run_out=ends_run_out):
         print(line, file=sys.stderr)
 
 
@@ -400,12 +456,62 @@ def _act(args, out) -> int:
         if request is not None and len(args.ids) != 1:
             raise Usage("--request takes exactly one ID", None)
         extra["caller"] = _caller(message, request)
+    if args.verb in ("stop", "restart") and not args.force:
+        declined = _confirm_ends(args, out)
+        if declined is not None:
+            return declined
     found = []
     for ident in args.ids:
         outcome = act(ident, **extra)
         _say(outcome, out)
         found.append(outcome.code)
     return worst(found)
+
+
+def _ends_slots(ids: Sequence[str]) -> bool:
+    """Whether any of `ids` names slots' server. An id that doesn't resolve names none
+    here; its own act says why."""
+    for ident in ids:
+        try:
+            if slotsuse.ends_slots(acts.resolve(ident)):
+                return True
+        except ServicesError:
+            continue
+    return False
+
+
+def _confirm_ends(args, out) -> int | None:
+    """Before a `stop` or `restart` that names slots' server: None to go ahead, or the
+    exit code of a no. It goes ahead when nothing is in use in the slots. Otherwise, and
+    when they can't be read, the operator's own run is told what ends and asked, and
+    after a yes the slots are read again under the page's rule (`slotsuse.refusal`):
+    more in use than was shown, or a count shown that can no longer be read, is said and
+    asked again. Any other run is `Refused` (exit 3), naming `--force`."""
+    if not _ends_slots(args.ids):
+        return None
+    read = slotsuse.read_ends()
+    count = slotsuse.in_use(read)
+    if count == 0:
+        return None
+    verb, past = args.verb, ENDS_PAST[args.verb]
+    if not approvals.is_person():
+        ids = " ".join(args.ids)
+        raise Refused(f"{slotsuse.SLOTS_SERVER}: {slotsuse.what_ends(read)} Nothing was "
+                      f"{past}.",
+                      f"`moxi services {verb} --force {ids}` {verb}s it anyway; the "
+                      "operator's own terminal is asked first")
+    ask = _asking(out)
+    block = [slotsuse.what_ends(read)]
+    while True:
+        if not ask(block, ENDS_QUESTION[verb]):
+            print(f"{slotsuse.SLOTS_SERVER}: nothing {past}", file=sys.stderr)
+            return codes.REFUSED
+        again = slotsuse.read_ends()
+        now = slotsuse.in_use(again)
+        if slotsuse.refusal(now, ends=count, ends_unread=count is None) is None:
+            return None
+        read, count = again, now
+        block = [ENDS_CHANGED, slotsuse.what_ends(read)]
 
 
 def _asking(out):
@@ -431,6 +537,25 @@ def _approve(args, out) -> int:
                                        ask=_asking(out))
     _say(outcome, out)
     return outcome.code
+
+
+def _pause(args, out) -> int:
+    if args.keep is not None and not args.keep.strip():
+        raise Usage("--keep needs the reason the timers stay paused", None)
+    for_s = None if args.for_text is None else acts.pause_seconds(args.for_text)
+    found = []
+    for outcome in acts.pause(args.ids, for_s=for_s, keep=args.keep):
+        _say(outcome, out)
+        found.append(outcome.code)
+    return worst(found)
+
+
+def _resume(args, out) -> int:
+    found = []
+    for outcome in acts.resume(args.ids, kept=args.kept):
+        _say(outcome, out)
+        found.append(outcome.code)
+    return worst(found)
 
 
 def _revoke(args, out) -> int:
@@ -910,6 +1035,7 @@ def _alerts(args, out) -> int:
 _VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "note": _note,
           "start": _act, "stop": _act, "restart": _act, "enable": _act, "disable": _act,
           "approve": _approve, "decline": _approve, "revoke": _revoke,
+          "pause": _pause, "resume": _resume,
           "watch": _watch, "alerts": _alerts}
 
 
