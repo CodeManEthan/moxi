@@ -617,18 +617,19 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     touched = _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
                      rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
-    moves = _placer_moves(plan, forced, seeded, removes, keeper, say)
-    done = {str(p.path): p for p in place.apply(plain + removes, say=moves)}
+    moved = _placer_moves(plan, forced, seeded, removes, keeper)
+    done = {str(p.path): p for p in place.apply(plain + removes, say=say, moved=moved)}
     done.update({str(p.path): p for p in place.apply(forced, replace=True,
                                                      accept_diff=accept_diff, ask=ask,
-                                                     say=moves)})
+                                                     say=say, moved=moved)})
     now = {str(p.path) for p in place.status(planner.OWNER)}
 
     seeded_done: dict[str, object] = {}
     for want in seeded:
         result = adoption.place_seeded(want.module, want.item,
                                        replace=id(want) in replaced,
-                                       accept_diff=accept_diff, ask=ask, say=moves)
+                                       accept_diff=accept_diff, ask=ask, say=say,
+                                       moved=moved)
         if result.placed is not None:
             seeded_done[str(result.placed.path)] = result.placed
             say(f"placed skill {want.name} for {want.harness} ({result.placed.path})")
@@ -883,39 +884,31 @@ def _ident(want) -> str:
     return f"{want.kind}:{want.name}@{want.harness}"
 
 
-def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper, say):
-    """`say` for the core placer's runs, which names in `keeper` each occupant the placer
-    moves aside, by reading the placer's own line for it: `moved <occupant> to <copy>` for
-    a step it places over (`replaced`, also a module skill's), `<target> was modified;
-    moved it to <copy>` for an edited copy it removes (`moved`). Each line names both
-    paths, so two moves of one name for one harness pair with their own targets."""
-    over = {}
-    for want in plan.wants:
-        step = want.step
-        if step is None or step.occupant is None:
-            continue
-        if any(step is s for s in forced) or any(want is w for w in seeded):
-            over[f"moved {step.occupant} to "] = (step.target, want)
+def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
+    """`moved` for the core placer's runs, which names in `keeper` each path the placer
+    moves aside: `moved` for an edited copy a `remove` step takes away, `replaced` for any
+    other, a module skill's included. The row is found by the step's target, since a
+    module skill's step is planned again as its module's, and only among the wants this
+    run places and its removes: another want for the same target, refused as a duplicate,
+    would name the wrong item and way back."""
+    steps = {id(step) for step in forced}
+    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps]
+    over = {str(want.step.target): want for want in wants + seeded}
     gone = {}
     for step in removes:
         record = plan.record(step) or {}
-        ident = None
         if record.get("kind") and record.get("item") and record.get("harness"):
-            ident = f"{record['kind']}:{record['item']}@{record['harness']}"
-        gone[f"{step.target} was modified; moved it to "] = (step.target, ident)
+            gone[str(step.target)] = f"{record['kind']}:{record['item']}@{record['harness']}"
 
-    def told(line: str) -> None:
-        say(line)
-        for lead, (target, want) in over.items():
-            if line.startswith(lead):
-                keeper.moved(target, line[len(lead):], how="replaced", ident=_ident(want),
-                             section=want.scope)
-                return
-        for lead, (target, ident) in gone.items():
-            if line.startswith(lead):
-                keeper.moved(target, line[len(lead):], how="moved", ident=ident)
-                return
-    return told
+    def moved(step, copy: Path) -> None:
+        target = str(step.target)
+        if step.action == "remove":
+            keeper.moved(target, copy, how="moved", ident=gone.get(target))
+        elif target in over:
+            want = over[target]
+            keeper.moved(target, copy, how="replaced", ident=_ident(want),
+                         section=want.scope)
+    return moved
 
 
 def _global_claims_out_of_scope(claims: dict[str, bool], scope: Scope) -> list[str]:

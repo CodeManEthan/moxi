@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A file `moxi loadout install --replace` moved aside and put back, because placing its own
+  failed, is no longer listed as a kept copy with a command to bring it back: nothing is
+  kept there.
+- The copies an install keeps, what it says of a harness file it can't use or that changed
+  while it planned, and uninstall's fix for one come from what the core tells loadout, no
+  longer from the core's sentences. This loadout needs the core that tells it.
 - The push takes its commits from repo's `outgoing`, and says how far it is on a long
   one. It loads repo's interface 4.
 - Helper processes start with `-P`, so they run the same from every folder.
