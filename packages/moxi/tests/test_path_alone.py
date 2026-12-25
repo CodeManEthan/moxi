@@ -178,8 +178,8 @@ def places(tmp_path):
     """The folders of a test: `work`, `tools`, which goes on `PATH`, and `own`, for the
     child's own scripts and modules."""
     work, tools, own = tmp_path / "work", tmp_path / "tools", tmp_path / "scripts"
-    for folder in (work, tools, own):
-        folder.mkdir()
+    for made_dir in (work, tools, own):
+        made_dir.mkdir()
     system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe"
     shutil.copy(system, work / f"{NAME}.exe")
     return SimpleNamespace(work=work, tools=tools, own=own)

@@ -191,7 +191,7 @@ def test_moxi_run_is_the_gate(demo, capsys):
     assert cli.main(["run"]) == 2
 
 
-def test_the_command_starts_with_a_copy_of_the_gate_s_environment(demo, monkeypatch):
+def test_the_command_starts_with_a_copy_of_the_gate_s_env(demo, monkeypatch):
     seen = []
     real = subprocess.Popen
 

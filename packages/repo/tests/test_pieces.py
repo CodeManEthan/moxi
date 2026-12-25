@@ -163,7 +163,7 @@ def test_a_time_limit_ends_a_hanging_call_in_time(tmp_path, monkeypatch):
     assert time.monotonic() - started < 10
 
 
-def test_a_piece_s_git_gets_a_copy_of_this_process_s_environment(monkeypatch):
+def test_a_piece_s_git_gets_a_copy_of_this_process_s_env(monkeypatch):
     import subprocess
 
     seen = []
