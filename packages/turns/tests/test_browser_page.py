@@ -15,6 +15,7 @@ The shells, the stand-in `claude` and the helpers are `panel_kit`'s.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import expect
@@ -589,8 +590,19 @@ _LINES = """(node) => {
 }"""
 
 
+def _zone_at_ten() -> str:
+    """A fixed zone whose clock reads ten o'clock now: `Etc/GMT-N` is N hours east of UTC,
+    and the zones go from 14 hours east to 12 west."""
+    east = (10 - datetime.now(UTC).hour) % 24
+    east = east - 24 if east > 14 else east
+    return f"Etc/GMT{-east:+d}"
+
+
 def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
         full_panel, make_endpoint, ui_contexts, ui_times):
+    # Every start has a two-digit hour, the widest, at any time of day: the shell's clock
+    # reads ten o'clock, and at most eleven when the test ends.
+    ui_times.zone = _zone_at_ten()
     segments = {SID: "parser", SID2: "billing-export", SID3: "kestrel-web", SID4: "quiet"}
     made = {make_endpoint(harness(f"/srv/work/{segment}"), session_id=sid)[0]: segment
             for sid, segment in segments.items()}
@@ -599,6 +611,7 @@ def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
     for ep, segment in made.items():
         name = cell(row(root, key_of(ep)), "session")
         expect(name).to_have_text(started(segment, ui_times))
+        assert re.search(r" 1[0-2]:\d\d", name.inner_text()), name.inner_text()
         assert name.evaluate(_LINES) == 1, segment
     # Where a name has to wrap, its time still stands on one line.
     page.set_viewport_size({"width": 780, "height": 900})
