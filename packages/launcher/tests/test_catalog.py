@@ -650,7 +650,7 @@ def test_each_pass_through_catalog_has_an_evidence_table():
     assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
     for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
         assert list(table) == sorted(table)
-        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+        assert set(table.values()) <= {"none", "one", "optional", "prompt", "several"}
 
 
 @pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [
