@@ -7,6 +7,9 @@
 - The first version of comms on PyPI. The dated versions below were never published there;
   this one holds their changes too. `moxi install comms` by name needs moxi 0.1.17 or
   later; the README has the commands for an older one.
+- Hooks and commands that ask comms something, such as a session's own name, start
+  quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
+  over a third of its load time. Its names and values are unchanged.
 - Inside comms, the retry of a rate limited post is gone, with `record.RateLimited` and the
   `RETRY_ATTEMPTS` and `RETRY_MAX_SLEEP` constants: neither record backend limits a rate.
   A post that fails is said as before.
