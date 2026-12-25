@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Inside services, `acts.adopted_kind`, `store.Ledger.last_asked`, `store.marks_of` and
+  `told.about_json`, which nothing used, are gone, and so are two steps for a core older
+  than the 0.1.14 services needs. What services does is unchanged.
 - Helper processes start with `-P`, so they run the same from every folder.
 - `moxi services stop slots/server` and `restart slots/server` ask first. They read what
   is in use in slots' server's slots as the page does; with nothing in use they go

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A stored copy of a cloud session is placed in the folder its repository is checked out
+  in on this machine: every stored line's `cwd` names it, and no line keeps the pull's
+  `entrypoint`, so the copy lists in the recent group and under its project, and memory
+  labels and exports it as a local session. Only a GitHub `owner/name` that Claude Code
+  asked a checkout of is looked for, through git alone (`rev-parse` and the `origin`
+  remote, an SSH alias's included), in the folder the copy has, then projects' roots, then
+  the local sessions' folders, newest first, within 3 seconds a call and 20 a repository,
+  after the pulls and outside their locks, once a day for each repository and at once for
+  a copy never placed. The entries `cloud_sessions()` gives gain `folder` (`""` when none
+  was found) and `folder_looked_at`. Copies stored before are written again once, at the
+  next run. A copy now reads as a person's session, also one a program started. Needs the
+  core version that has `moxi.github`.
+- Inside sessions, `claude.find_for_session`, `claude.search_roots`' `archives` option,
+  `catalog.GATHERERS` and `SUBAGENT_ENDS`, `antigravity.tracking_files` and
+  `strictread.simple_commands`, which nothing used, are gone. None was in the API's
+  list of names; `claude.probe_root` finds a session's transcript.
 - GitHub Copilot CLI is one of sessions' harnesses (`copilot`, in interface 21): its
   sessions, `<session>/events.jsonl` under `${COPILOT_HOME:-~/.copilot}/session-state`
   or sessions' new `copilot.sessions` setting, are found, listed and read by `find`,

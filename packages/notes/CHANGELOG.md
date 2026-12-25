@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Inside notes, `connector.pathrules.redaction_changes` and
+  `connector.chathandoffs.heading_items`, which nothing used, are gone. What notes does
+  is unchanged; `chathandoffs.heading_lists` still gives a handoff's lists.
 - The push takes its commits from repo's `outgoing`, and says how far it is on a long one.
 - notes' guards file names, in `SETTING_KEYS` beside `GUARDS`, the settings the
   home-paths guard's verdict depends on: `guard.home_paths` and `prefix`.

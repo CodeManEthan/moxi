@@ -14,6 +14,14 @@
   root), fills the name from `/api/folder`'s checked key (and says when that key is taken)
   until someone types in the name field, and folds kind, lead and notes folder under
   `More settings`.
+- A project's GitHub repo, `github`: the `owner/name` that the `origin` remote of the
+  root's own git repository names, asked of git each time and never stored. `moxi
+  projects show` prints it as a `github` row (`none` for none) and `show --json` carries
+  it, a string or `null`; the Projects page's opened project shows it under `Folder` as
+  a link to the repo, read apart from the list (`GET /api/github`) within 7 seconds, so
+  the list never waits on git. A root below the top of another repository's work tree
+  names none. It reads remotes with the core's `moxi.github`, so it needs the core
+  version that has it; with an older core, `github` is always none.
 - `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
   variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
   the root stayed without one. A `git init` that fails is quoted with all its words, up

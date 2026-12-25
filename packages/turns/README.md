@@ -1876,10 +1876,15 @@ tells Home which sessions are working. It draws nothing. It sends what ui's
 `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
 session in the Projects page's `live` (above, so the same sessions, by the same rules),
 keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
-`working` while a turn is open and `idle` otherwise:
+`working` while a turn is open and `idle` otherwise, and `since`, an ISO time, when that
+state began: while working the open turn's start, while idle the end of the session's
+last turn, the `ended_at` its row on the panel carries. A fact turns has no such time for
+(an open turn still waiting for its tie, or no turn end seen at this session id) has no
+`since`; turns names no time it did not see.
 
 ```json
-{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working",
+            "since": "2026-11-18T18:59:00.000Z"}]}
 ```
 
 Home hands these facts to the row components that draw sessions, such as launcher's

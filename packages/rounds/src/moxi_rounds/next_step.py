@@ -17,8 +17,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   step, waits on it), then one for each other
   step of the round's own (under no stage) that is ready. A group holds the step, its
   stage and state, `by`, `tier` and `model`, `reads`, `write`, `then` (each a command
-  that completes the step), `waits` (each with the command that meets it; the lines
-  leave out the one `instead` already says, and say `waits: nothing` only for a built
+  that completes the step; the commission step may add a second line naming the
+  configured kinds, which is not a command), `waits` (each with the command that meets
+  it; the lines leave out the one `instead` already says, and say `waits: nothing` only for a built
   step that is not waiting), and for the
   step that verifies the design the `pass` asked for, `why`, the two frozen `files` a
   re-check compares, and `instead`, what is done in place of a pass.
@@ -298,14 +299,25 @@ def _docket(found: showing.Shown, step: steps.Step) -> dict:
 
 
 def _commission(found: showing.Shown, step: steps.Step) -> dict:
-    if step.stage is not None:
-        return {"then": [f"moxi rounds commission {found.name} {step.stage} "
-                         "--builder NAME"]}
-    if flows.has(found.state.steps, steps.VERIFIES):
+    if step.stage is None and flows.has(found.state.steps, steps.VERIFIES):
         # The design declares the stage; nothing is commissioned until it does.
         return {}
-    return {"then": [f"moxi rounds commission {found.name} --repo KEY --branch NAME "
-                     "--builder NAME [--slice ID=TEXT --minutes N]..."]}
+    from . import commissioning
+
+    settings = found.settings if found.settings is not None else own.load()
+    state = found.state if found.state is not None else states.State()
+    if step.stage is not None:
+        told = commissioning.printed_kind(state, settings=settings, stage=step.stage)
+        command = (f"moxi rounds commission {found.name} {step.stage} "
+                   f"--builder NAME {told.words}")
+    else:
+        told = commissioning.printed_kind(state, settings=settings)
+        command = (f"moxi rounds commission {found.name} --repo KEY --branch NAME "
+                   f"--builder NAME {told.words} [--slice ID=TEXT --minutes N]...")
+    then = [command]
+    if told.kinds:
+        then.append(told.kinds)
+    return {"then": then}
 
 
 def _build(found: showing.Shown, step: steps.Step) -> dict:

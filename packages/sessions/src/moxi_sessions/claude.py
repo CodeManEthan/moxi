@@ -6,10 +6,9 @@ This module owns four facts for every Moxi module, and no other module owns any 
   `MALFORMED`). Every reader walks the same decoder; Codex's rollout reader in `codex`
   decodes through it too. A line that will not decode is yielded as a `MALFORMED` entry
   carrying its raw text, never dropped, so a reader can see that a file is not complete.
-* **Where a session's transcript lives** (`probe_root`, `find_for_session`,
-  `search_roots`). Claude Code keys a transcript's directory on the session's launch
-  directory, which nothing can derive afterwards, so finding one is a search over a root's
-  project directories, never a derivation. Each root is asked once and what asking said is
+* **Where a session's transcript lives** (`probe_root`, `search_roots`). Claude Code keys
+  a transcript's directory on the session's launch directory, which nothing can derive
+  afterwards, so finding one is a search over a root's project directories, never a derivation. Each root is asked once and what asking said is
   recorded: a hit, a miss, a root that could not be read, or an id the search refuses.
 * **The projects root** (`projects_root`): `${CLAUDE_CONFIG_DIR:-~/.claude}/projects` in
   the environment it is handed, which is the session's own when the session reports it.
@@ -176,9 +175,6 @@ class RootProbe:
     def hit(self) -> bool:
         return self.outcome == HIT
 
-    def path_or_none(self) -> Path | None:
-        return Path(self.path) if self.path else None
-
     def as_dict(self) -> dict:
         return {"root": self.root, "outcome": self.outcome, "path": self.path}
 
@@ -241,29 +237,17 @@ def probe_root(root: str | Path, session_id: str) -> RootProbe:
     return RootProbe(label, HIT, str(path))
 
 
-def find_for_session(projects_root: str | Path, session_id: str) -> Path | None:
-    """The session's transcript under one projects root, or None.
-
-    None covers a miss, a root that could not be read and a refused id alike. A caller
-    that decides anything from a transcript's absence asks `probe_root`, whose outcome
-    tells the three apart.
-    """
-    return probe_root(projects_root, session_id).path_or_none()
-
-
-def search_roots(*, live: str | Path, archives: Iterable[str | Path] | None = None,
+def search_roots(*, live: str | Path,
                  extra: Iterable[str | Path] | None = None) -> list[Path]:
-    """The ordered roots to probe: `live` first, then `archives`, then `extra`.
+    """The ordered roots to probe: `live` first, then `extra`.
 
     `live` is required: the caller knows its live root (`projects_root` gives the usual
-    one) and a default here would reach past a caller's redirect. Live comes first because
-    a session in both places is a stale copy in the archive; `extra` (a command's
+    one) and a default here would reach past a caller's redirect. `extra` (a command's
     `--root`) appends, so the default order holds whatever is added. `~` is expanded on
-    `archives` and `extra`; a root named twice is probed once.
+    `extra`; a root named twice is probed once.
     """
     roots: list[Path] = [Path(live)]
-    for group in (archives or (), extra or ()):
-        roots.extend(Path(item).expanduser() for item in group)
+    roots.extend(Path(item).expanduser() for item in extra or ())
     seen: set[str] = set()
     ordered: list[Path] = []
     for root in roots:

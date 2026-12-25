@@ -95,7 +95,9 @@ def fire(monkeypatch, *, notice: float | None = None, stop: float | None = None)
 
 
 def commit_notices(comms: Comms) -> list[str]:
-    return [text for _, _, text in comms.sent if "commits, where one is expected" in text]
+    return [text for _, _, text in comms.sent
+            if "commits, where one is expected" in text
+            or "commits, where none is expected" in text]
 
 
 # -- which runs are marked -----------------------------------------------------------------
@@ -1184,6 +1186,52 @@ def test_a_build_or_fix_job_is_told_its_commit_count_only_when_it_made_none(
     run_tick(usage, comms=comms)
     assert find("j").state == "done"
     assert len(commit_notices(comms)) == told
+
+
+#: rounds' `BRIEF_ROLES`, each a role of the fixed line a brief may carry.
+BRIEF_ROLES = ("build", "fix", "merge", "check")
+
+
+def test_the_roles_are_rounds_brief_roles():
+    rounds_settings = pytest.importorskip("moxi_rounds.settings")
+    assert rounds_settings.BRIEF_ROLES == BRIEF_ROLES
+
+
+@pytest.mark.parametrize("role", [*BRIEF_ROLES, None])
+@pytest.mark.parametrize("made", [0, 1, 2])
+def test_each_role_is_told_the_commits_it_was_not_to_make(usage, tmp_path, role, made):
+    """A check never commits; a build or fix commits once for each slice; a merge and a
+    job with no role commit once."""
+    if role is None:
+        plain = tmp_path / "plain.md"
+        plain.write_text("Do the work.\n", encoding="utf-8")
+    job = started(usage, plain if role is None else fix_brief(tmp_path, role), tmp_path,
+                  git_dir=True)
+    oids = [commit(Path(job.cwd), f"change {n}") for n in range(made)]
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert find("j").state == "done"
+    told = {"check": made > 0, "build": made == 0, "fix": made == 0}.get(role, made != 1)
+    notices = commit_notices(comms)
+    assert len(notices) == int(told)
+    if told:
+        expected = "none" if role == "check" else "one"
+        assert f"ended done with {made} commits, where {expected} is expected" in notices[0]
+        assert all(oid[:12] in notices[0] for oid in oids)
+
+
+@pytest.mark.parametrize(("step_role", "checks"), [
+    ("checker", True), ("check", True), ("builder", False), ("lead", False), (None, False)])
+def test_a_brief_with_no_fixed_line_is_read_by_its_round_steps_role(
+        usage, brief, tmp_path, step_role, checks):
+    job = started(usage, brief, tmp_path, git_dir=True)
+    step = {"round": "proj/r", "stage": "B1", "step": "verify-build", "role": step_role}
+    assert tick._checks(dataclasses.replace(
+        job, settings={**job.settings, round_step.ROUND_STEP: step})) is checks
+    fixed = fix_brief(tmp_path, "build").read_text(encoding="utf-8")
+    assert tick._checks(dataclasses.replace(
+        job, brief=fixed, settings={**job.settings, round_step.ROUND_STEP: step})) is False
 
 
 def test_commits_across_continuations_are_counted_once(usage, brief, tmp_path):

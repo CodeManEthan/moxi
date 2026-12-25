@@ -42,7 +42,22 @@ it takes the lock again and goes on. A `finish` that appends after that read sta
 own lander, which finds the lock free. So while a member waits, a lander
 runs, or the next command that reads the queue starts one.
 
-Each pass of its loop is `step`, run every `POLL_S` while it holds the lock. For its
+Each pass of its loop is `step`, run every `POLL_S` while it holds the lock.
+
+**A pass that fails.** One turn of the loop is the pass (rounds' config, then the pass
+itself, `batching.step`) and the read of the queue file after it that decides whether
+to go on. Any fault in it but the test fence's is a failed pass, kept in the lander's
+record (`pass_record`, the loop `pass_record.lander_loop(repo)`) at the step it failed
+at (`batching.CONFIG_STEP`, `batching.PASS_STEP`, `READ_STEP`, or a step the pass names
+itself); the lander stays, and tries again at the next turn. So a line of the queue file
+that can't be read is counted, not the end of the process; nor is the read of the queue
+file again after the lock's release. The lander never pauses the queue for it. At the
+third failed pass in a row the queue owner and the project's director are told once
+(`batching.pass_telling`), and once when the failed step goes through again. A pass
+that only met a busy round lock or an install update changes nothing, and a pass a
+killed lander never ended counts one, and a later pass that gets through the step
+pass ends that streak. When nothing keeps the lander, its record is
+cleared. For its
 whole run it keeps the queue file's parsed events (`queue_file.kept`), so each pass
 parses only what was appended since the last one.
 The lander reads the install's source record when it starts. Before each pass it writes
@@ -82,6 +97,7 @@ a place in a full line; the successor starts the check anew.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -95,8 +111,9 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import batching, folders, queue_file, quiet, telling
+from . import batching, folders, pass_record, queue_file, quiet, telling
 from . import settings as own
+from .errors import UnfencedTest
 
 #: The lander lock's file and the lander's log, in the repo's queue folder.
 LOCK_FILE = "lander.lock"
@@ -105,6 +122,8 @@ LOG_FILE = "lander.log"
 TAKE_S = 2.0
 #: How long a lander waits between two passes, in seconds.
 POLL_S = 60.0
+#: The step of a pass its record names for the read of the queue file after it.
+READ_STEP = "read"
 #: The variables a lander is started with besides every `MOXI_` one: what finds the
 #: tools, the account's folders, the temporary folder, and git's and gh's credentials.
 ENV_KEPT = ("PATH", "HOME", "USER", "LANG", "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN",
@@ -142,6 +161,19 @@ def held(repo: str, env=None) -> bool:
     when it is free, which a starting lander waits out (`TAKE_S`)."""
     with holding(repo, timeout_s=0, env=env) as taken:
         return not taken
+
+
+def holds(repo: str, env=None) -> bool:
+    """Whether this process holds the repo's lander lock: the lock is held, and the pid
+    its file names is this process's."""
+    path = lock_file(repo, env)
+    if not files.lock_held(path):
+        return False
+    try:
+        first = path.read_text(encoding="utf-8").split()
+    except OSError:
+        return False
+    return bool(first) and first[0] == str(os.getpid())
 
 
 def seen_running(repo: str, env=None) -> bool:
@@ -262,10 +294,19 @@ def settled(repo: str, queue: queue_file.Queue, *, env=None) -> bool:
 
 
 def run(repo: str, *, say: Callable[[str], None] = print,
-        step: Callable[[str], None] | None = None, poll_s: float = POLL_S,
-        sleep: Callable[[float], None] = time.sleep, env=None) -> str:
+        step: Callable[[str], batching.Outcome | None] | None = None,
+        poll_s: float = POLL_S, sleep: Callable[[float], None] = time.sleep,
+        teller: pass_record.Telling | None = None, env=None) -> str:
     """Run the lander for `repo` until nothing keeps it; why it stopped, in words.
-    `step(repo)` is one pass of its work, run every `poll_s` while it holds the lock.
+    `step(repo)` is one pass of its work, run every `poll_s` while it holds the lock;
+    it hands back how the pass went (`batching.Outcome`), None for a pass that went
+    through. `teller` is how its failed passes are told (`batching.pass_telling`),
+    None for told to nobody.
+
+    Each turn of the loop, the pass and the read of the queue file after it, is
+    guarded: any fault but the test fence's is a failed pass in the lander's record
+    (`pass_record`, the loop `pass_record.lander_loop(repo)`), and the lander stays and
+    tries again after `poll_s`. When nothing keeps it, the record is cleared.
 
     Each pass takes a quiet ticket and compares the install's source record with the
     one read when this lander started. On a live update or a changed record, the pass
@@ -278,26 +319,35 @@ def run(repo: str, *, say: Callable[[str], None] = print,
     start_stamp = quiet.record_stamp()
     try:
         return _run(repo, say=say, step=step, poll_s=poll_s, sleep=sleep, env=env,
-                    start_stamp=start_stamp)
+                    start_stamp=start_stamp, teller=teller)
     except _QuietBlocked:
         return _after_update(repo, say=say, env=env)
 
 
-def _run(repo, *, say, step, poll_s, sleep, env, start_stamp) -> str:
+def _run(repo, *, say, step, poll_s, sleep, env, start_stamp, teller) -> str:
     """`run`'s work; raises `_QuietBlocked`, the lock released, when an install update
     stops a pass."""
+    work = dict(step=step, poll_s=poll_s, sleep=sleep, env=env, say=say,
+                start_stamp=start_stamp, teller=teller)
     with queue_file.kept(repo, env):
         with holding(repo, env=env) as taken:
             if not taken:
                 say(f"another lander holds {repo}'s lock: nothing to do")
                 return "held"
             say(f"lander of {repo}: started, pid {os.getpid()}")
-            _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env, say=say,
-                  start_stamp=start_stamp)
+            _work(repo, **work)
         while True:
             # Read again after the release: a member that joined while this lander was
             # on its way out is taken now, or by the lander its finish started.
-            if settled(repo, queue_file.read(repo, env), env=env):
+            try:
+                done = settled(repo, queue_file.read(repo, env), env=env)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- the lander stays; _work counts it
+                done = False
+                say(f"lander of {repo}: the queue file can't be read as it exits "
+                    f"({_words(exc)}); going on")
+            if done:
                 say(f"lander of {repo}: nothing waits, exiting")
                 return "settled"
             with holding(repo, timeout_s=0, env=env) as taken:
@@ -305,8 +355,7 @@ def _run(repo, *, say, step, poll_s, sleep, env, start_stamp) -> str:
                     say(f"lander of {repo}: another lander took the lock, exiting")
                     return "handed"
                 say(f"lander of {repo}: a member joined as it exited; going on")
-                _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env, say=say,
-                      start_stamp=start_stamp)
+                _work(repo, **work)
 
 
 def _after_update(repo: str, *, say: Callable[[str], None], env) -> str:
@@ -324,7 +373,44 @@ class _QuietBlocked(Exception):
     """This lander's install changed before a pass could begin."""
 
 
-def _work(repo, *, step, poll_s, sleep, env, say, start_stamp) -> None:
+def _words(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _turn(repo: str, step, *, say) -> batching.Outcome:
+    """One pass, guarded: a fault of it is a pass failed at `batching.PASS_STEP`."""
+    try:
+        done = step(repo)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a failed pass; the lander stays
+        words = _words(exc)
+        say(f"lander of {repo}: its pass failed: {words}; it tries again")
+        return batching.Outcome(failed=(batching.PASS_STEP, words))
+    if isinstance(done, batching.Outcome):
+        return done
+    return batching.Outcome(through=frozenset({batching.CONFIG_STEP, batching.PASS_STEP}))
+
+
+def _read_after(repo: str, outcome: batching.Outcome, *, say, env
+                ) -> tuple[batching.Outcome, bool]:
+    """The read of the queue file after a pass, guarded: the outcome with it, and
+    whether nothing keeps the lander. A read that fails is a pass failed at
+    `READ_STEP`, unless it failed at a step before."""
+    try:
+        done = settled(repo, queue_file.read(repo, env), env=env)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- a failed pass; the lander stays
+        words = f"the queue file can't be read: {_words(exc)}"
+        say(f"lander of {repo}: {words}; it tries again")
+        return dataclasses.replace(outcome, failed=outcome.failed or (READ_STEP, words),
+                                   counts=True), False
+    return dataclasses.replace(outcome, through=outcome.through | {READ_STEP}), done
+
+
+def _work(repo, *, step, poll_s, sleep, env, say, start_stamp, teller) -> None:
+    loop = pass_record.lander_loop(repo)
     while True:
         dropped = _drop_missing_temp(env)
         if dropped:
@@ -342,15 +428,22 @@ def _work(repo, *, step, poll_s, sleep, env, say, start_stamp) -> None:
             raise _QuietBlocked from None
         try:
             with quiet.passing(ticket):
-                step(repo)
+                pass_record.begin(loop, telling=teller, env=env)
+                outcome = _turn(repo, step, say=say)
         finally:
             if ticket is not None:
                 quiet.remove(ticket.path)
-        if settled(repo, queue_file.read(repo, env), env=env):
+        outcome, done = _read_after(repo, outcome, say=say, env=env)
+        pass_record.end(loop, failed=outcome.failed, through=outcome.through,
+                        counts=outcome.counts, also=outcome.also,
+                        at_once=outcome.at_once, tried=outcome.tried, telling=teller,
+                        env=env)
+        if done:
+            pass_record.clear(loop, telling=teller, env=env)
             return
         sleep(poll_s)
 
 
-__all__ = ["LOCK_FILE", "LOG_FILE", "TAKE_S", "POLL_S", "ENV_KEPT", "KEPT_PREFIX",
-           "lock_file", "log_file", "holding", "held", "seen_running", "lander_env", "argv", "Started",
+__all__ = ["LOCK_FILE", "LOG_FILE", "TAKE_S", "POLL_S", "READ_STEP", "ENV_KEPT", "KEPT_PREFIX",
+           "lock_file", "log_file", "holding", "holds", "held", "seen_running", "lander_env", "argv", "Started",
            "start", "ensure", "queue_repos", "settled", "run"]

@@ -121,9 +121,11 @@ SEGMENT = None
 #: since nothing sweeps them; the stall record, which the notice pass writes and which
 #: nothing rebuilds; `notices.jsonl`, an old store nothing reads or writes, kept so
 #: uninstalling rounds still removes it; the trial merges' kept answers, which a finish
-#: runs again whenever it reads one, kept to a size; and the cloud sessions, one small
+#: runs again whenever it reads one, kept to a size; the cloud sessions, one small
 #: file a project with a row for each check's session this machine has going, which only
-#: bounds how many go at once. The logs themselves are the user's files, in the folders
+#: bounds how many go at once; and the passes, one small file a loop (a repo's lander)
+#: with how many of its passes failed in a row, which starts again at 0 when lost. The
+#: logs themselves are the user's files, in the folders
 #: the user chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
@@ -132,6 +134,8 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
                              "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "passes": {"root": "state", "path": "passes", "kind": "dir", "private": True,
+                     "retention": "keep", "rebuildable": True, "lazy": True},
           "shots": {"root": "data", "path": "shots", "kind": "dir", "private": True,
                     "rebuildable": True, "lazy": True},
           "stalls": {"root": "state", "path": "stalls.jsonl", "kind": "jsonl",

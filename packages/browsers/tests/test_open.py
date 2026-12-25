@@ -22,7 +22,7 @@ from moxi import proc
 
 from moxi_browsers import (audit, caller, cli, display, doctor, engines, holds, launch, lock,
                            machine, network, stores, watch)
-from moxi_browsers.records import OpenRecord, Owner, stamp
+from moxi_browsers.records import Display, OpenRecord, Owner, stamp
 
 FAKE = str(Path(__file__).with_name("fake_browser.py"))
 MACHINE_ID = "0123456789abcdef0123456789abcdef"
@@ -67,7 +67,7 @@ def run(account_places, monkeypatch, capsys):
     for path in sorted(root.glob("*.json")) if root.is_dir() else []:
         record = lock.read_open(account_places, path.stem)
         if record is not None:
-            lock._end_recorded(record)
+            lock.end_recorded(record)
 
 
 @pytest.fixture
@@ -355,6 +355,9 @@ def test_repair_audit_ends_an_agents_open_first(run, account_places, added):
         assert code == 0 and "closed the agent's browser of work" in out
         assert browser.wait(timeout=10) is not None
         assert lock.read_open(account_places, "work") is None
+        [kept] = (account_places.state_dir / audit.KEPT_DIR).iterdir()
+        assert kept.read_text(encoding="utf-8") == "not a line\n"  # it took no close line
+        assert lines(account_places, "close") == []
     finally:
         if browser.poll() is None:
             browser.kill()
@@ -563,6 +566,67 @@ def test_an_account_the_pins_dont_name_holds_the_profile_and_ends_its_open(
     assert pins(account_places) == ["111"]
     code, _, err = run("open", "work", URL, agent=True)
     assert code == 3 and stores.ACCOUNT_REASON in err
+
+
+@pytest.fixture
+def shown_opens(account_places, live_agent):
+    """Gives the live open of `work` a display of its own, and `other`, another profile, a
+    live open with one too: each a sleeping process and a private folder. Returns the two
+    records, `work`'s first."""
+    servers, records = [], []
+    mine = lock.read_open(account_places, "work")
+    for name, generation in (("work", "g1"), ("other", "g2")):
+        server = subprocess.Popen([sys.executable, "-c", SLEEPS])
+        servers.append(server)
+        assert until(lambda server=server: proc.identity(server.pid) is not None)
+        display.generation_dir(account_places, generation).mkdir(parents=True)
+        record = dataclasses.replace(
+            mine, profile=name, generation=generation,
+            browser=mine.browser if name == "work" else None,
+            display=Display("fake", proc=proc.identity(server.pid),
+                            resources={"generation": generation}))
+        with lock.profile_mutex(account_places, name):
+            lock.publish(account_places, record)
+        records.append(record)
+    yield records
+    for server in servers:
+        if server.poll() is None:
+            server.kill()
+        server.wait()
+
+
+def test_an_open_ended_for_its_accounts_cleans_its_own_display_and_logs_its_close(
+        run, account_places, added, agent_may_open, shown_opens, make_store):
+    work, other = shown_opens
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "is held" in err, err
+    [closed] = lines(account_places, "close")
+    assert (closed.result, closed.by, closed.profile) == ("done", "agent-x", "work")
+    assert closed.detail["generation"] == "g1"
+    assert closed.detail["ended"] == (str(work.browser.pid), str(work.display.proc.pid))
+    assert closed.detail["why"].startswith("profile work is held: ")
+    assert lock.read_open(account_places, "work") is None
+    assert not proc.alive(work.browser) and not proc.alive(work.display.proc)
+    assert not display.generation_dir(account_places, "g1").exists()
+    assert proc.alive(other.display.proc)
+    assert display.generation_dir(account_places, "g2").is_dir()
+    assert lock.read_open(account_places, "other") == other
+
+
+def test_an_audit_that_takes_no_line_still_ends_the_open_and_shows_the_hold(
+        run, account_places, added, agent_may_open, live_agent, make_store, monkeypatch):
+    stores.pin(account_places, "work", [stores.Account("111")])
+    make_store(added, {"Default": ["111", "222"]})
+
+    def full(places, *lines):
+        raise OSError("no space left")
+    monkeypatch.setattr(audit, "append", full)
+    code, _, err = run("open", "work", URL, agent=True)
+    assert code == 3 and "is held" in err and "222@example.test" in err
+    assert live_agent.wait(timeout=10) is not None
+    assert lock.read_open(account_places, "work") is None
 
 
 def test_pins_that_cant_be_read_refuse_an_agents_open(run, account_places, added,
