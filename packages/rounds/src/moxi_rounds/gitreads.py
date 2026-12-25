@@ -39,8 +39,10 @@ A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitErro
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -100,13 +102,17 @@ def remote(root: str | os.PathLike, *args: str, timeout_s: float,
 
 def entered(place: str | os.PathLike, answer: core_git.Answer) -> core_git.Answer:
     """`answer`, or a `NOT_RUN` one with the system's error where git exited 128 and the
-    folder `place` it was to run in can't be opened: for a caller that tells a folder that
-    is gone from a git that refused."""
+    folder `place` it was to run in can't be entered: for a caller that tells a folder that
+    is gone from a git that refused. Entering a folder and listing it are two rights, and
+    git needs the first alone."""
     if answer.code != 128:
         return answer
     try:
-        os.scandir(place).close()
+        if not stat.S_ISDIR(os.stat(place).st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+        os.stat(os.path.join(place, os.curdir))
     except OSError as exc:
+        exc.filename = os.fspath(place)
         return replace(answer, state=core_git.NOT_RUN, code=None, error=exc)
     return answer
 

@@ -65,8 +65,10 @@
   reads and fetches of a cloud result, and the listing and removal of CI's refs. The
   merge, a rebuilt merge's commit and a lane's own git go through `moxi.git` too. The time
   limits, the environment and the words stay as they were, but for two on a lane: a git
-  past its time limit gave no answer in so many seconds, where it `could not run`, and a
-  commit git gives no answer about is no longer told as one that was not sent.
+  past its time limit or ended from outside gave no answer, where it `could not run` or
+  `failed`, and a commit git gives no answer about is no longer told as one that was not
+  sent. Output that is not UTF-8 no longer stops a push, a merge, a commit or a listing of
+  CI's refs with a decoding error.
 - A commit message, a lockfile's diff or a finish lock's blob that is not UTF-8 no longer
   stops a command with a decoding error: the commit still gives its date, the diff counts
   as more than version lines, and the blob as one that holds no holder's line.

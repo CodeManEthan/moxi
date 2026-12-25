@@ -4,6 +4,7 @@ every time, because it moves."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -384,6 +385,37 @@ def test_a_root_that_is_gone_is_told_apart_from_an_object_git_lacks(git_repo, tm
     assert said.code == 1 and said.said.startswith("git push origin could not run: ")
     refused = gitreads.remote(git_repo.root, "push", "nowhere", "main", timeout_s=60)
     assert refused.code == 128 and gitreads.entered(git_repo.root, refused) is refused
+
+
+REFUSED = core_git.Answer(argv=("git", "push"), state=core_git.FAILED, code=128, out=b"",
+                          err=b"fatal: no", timeout_s=60)
+
+
+def test_a_place_git_cannot_run_in_is_told_with_its_own_path(tmp_path):
+    a_file = tmp_path / "a file"
+    a_file.write_text("")
+    for place in (tmp_path / "gone", a_file):
+        told = gitreads.entered(place, REFUSED)
+        assert (told.state, told.code) == (core_git.NOT_RUN, None)
+        assert str(told.error).endswith(repr(str(place)))
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid")
+                    or os.geteuid() == 0, reason="a folder's rights are POSIX modes")
+@pytest.mark.parametrize(("mode", "enters"), [(0o400, False), (0o100, True)])
+def test_a_place_counts_as_entered_by_the_right_to_enter_it(tmp_path, mode, enters):
+    """Git needs the right to enter its folder, not the right to list it."""
+    place = tmp_path / "kept"
+    place.mkdir()
+    place.chmod(mode)
+    try:
+        told = gitreads.entered(place, REFUSED)
+    finally:
+        place.chmod(0o700)
+    if enters:
+        assert told is REFUSED
+    else:
+        assert told.state == core_git.NOT_RUN and isinstance(told.error, PermissionError)
 
 
 def test_what_git_printed_is_its_output_then_its_errors_with_plain_line_ends(
