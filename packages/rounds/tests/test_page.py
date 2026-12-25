@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -133,7 +135,7 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     value = board_value(kit)
     lb = loopback()
     assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
-    assert set(value) == {"now", *page.BOARD, *page.MARKED}
+    assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
     assert value["state"] == "up"
     assert {one["name"] for one in value["rounds"]} == {BUSY, FRESH, SMALL}
     assert [one["name"] for one in value["unreadable"]] == [BROKEN]
@@ -189,6 +191,37 @@ def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(k
                                     for key, found in counted.items()}
 
 
+def test_a_first_reading_s_rows_so_far_reach_the_page_in_their_shape(kit, monkeypatch):
+    monkeypatch.setattr(ph, "BOARD", ph.Board())
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.3)
+    go = threading.Event()
+    real = ph._make
+
+    def make(name, *args, **kwargs):
+        if name == SMALL:
+            go.wait(10)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    lb = loopback()
+    shape = lb.Out("table", items={"now": lb.Out("float"), **page.MARKED})
+    try:
+        for _ in range(100):
+            [(status, value)] = run(("/api/rounds", None))
+            assert status == 200, value
+            if len(value.get("so_far", {}).get("rounds", ())) == 2:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"no rows read so far: {value}")
+    finally:
+        go.set()
+    assert conforms(value, shape)
+    assert set(value) == {"now", "mark", "behind", "reading", "so_far"}
+    assert set(value["so_far"]) == set(page.SO_FAR.items)
+    assert {one["name"] for one in value["so_far"]["rounds"]} == {BUSY, FRESH}
+
+
 def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(kit, monkeypatch):
     def failing(**_kwargs):
         raise OSError("the open builds can't be read")
@@ -198,7 +231,7 @@ def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(ki
     lb = loopback()
     assert value["state"] == "error"
     assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
-    assert set(value) == {"now", *page.BOARD, *page.MARKED}
+    assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
     assert (value["counted"], value["work"]) == (
         {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [])
     assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]

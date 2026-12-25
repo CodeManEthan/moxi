@@ -430,6 +430,20 @@ class Made:
         self.claims = tuple(one for one in part.state.history
                             if one.get("type") in workers.READS)
 
+    def draft(self, columns: Any, items: Any, known: Any) -> Mapping:
+        """The row's value as the first rows show it before every row is read: drawn
+        with the columns and workers of the rows read so far and no counts, stalls or
+        holds of the listing, and recorded on no list."""
+        from . import board
+
+        token = _CURRENT.set(None)
+        try:
+            return board.round_value(
+                self.part, columns, items, step=board.step_of(self.part), counts={},
+                stalls=(), on_hold=(), known=known)
+        finally:
+            _CURRENT.reset(token)
+
     def row(self, columns: Any, items: Any, listed: Any, known: Any) -> Row:
         """The row, `board.round_value` made with what the gather hands it, each handed
         answer on its list."""

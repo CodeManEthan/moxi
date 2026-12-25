@@ -365,10 +365,18 @@ def test_a_held_first_gather_answers_how_far_it_is_and_then_the_board_behind(
     started, go = _held(monkeypatch)
     waiting = asyncio.run(board_.answer())
     assert started.is_set()
-    assert waiting == {"mark": f"{board_.start}.0", "behind": False,
-                       "reading": {"done": 0, "of": 3}}
+    so_far, reading = waiting.pop("so_far"), waiting.pop("reading")
+    assert waiting == {"mark": f"{board_.start}.0", "behind": False}
+    # The rounds with no open build are read beside the held read of the open builds.
+    assert reading["of"] == 3 and reading["done"] < 3
+    # What every row shares is read before any row; rows are drawn once a route asked.
+    assert set(so_far) == {"today", "waiting", "counted", "closed", "notices", "columns",
+                           "rounds"}
+    assert so_far["rounds"] == []
     go.set()
     first = board_.current()
+    assert so_far["waiting"] == first["waiting"] and so_far["counted"] == first["counted"]
+    assert so_far["closed"] == first["closed"] and so_far["notices"] == first["notices"]
     # Ten minutes on, a change and a held gather: the board read then, marked behind.
     go.clear()
     started.clear()

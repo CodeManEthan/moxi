@@ -43,6 +43,21 @@
   queue file with a line that is no event, or one that can't be read, no longer takes the
   board down: that repo has no members and no notices on it, the failure is logged once,
   and the other repos' are there.
+- The Rounds page's server keeps each open round's row, not its log (`kept_rows`): a row
+  is made under a recording of every answer its making used, files read or looked for,
+  folders listed, homes, closes asked, open builds, git, modules' settings and timers, and
+  made again only when one differs, so a change shows within seconds and the server no
+  longer holds every log. A record is made when opened, from the log and the row's git
+  reads, and the last 8 rounds opened, closed ones too, are kept 60 seconds after their
+  last use (`pagehandlers.Keep`; the unbounded keep of closed cards is gone).
+  `GET /api/name` reads what each row keeps for it (`by_name.facts`) and reads no open
+  round's log. While the first board is read, `GET /api/rounds` gives `so_far` beside
+  `reading`: what waits on the operator, what of it is counted, the closed rounds and the
+  queue notices, whole, and the rows made so far. The first reading reads the operator's
+  rounds first, most items first, with the open builds read beside them
+  (`at_once.Beside`, `at_once.each`'s `after`). The page draws those rows under the count,
+  and a press there opens once the board is whole; Home's questions row reports from
+  `so_far`'s `counted`.
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),

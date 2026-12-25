@@ -6069,17 +6069,35 @@ seconds, looking at the files included, for a board that holds what they said wh
 request came, with at most 16 requests waiting; past that it gives the last whole board with `behind` true and its own
 `read_at`, and the page's foot says `Read 4:41 PM, reading again` until the next mark, or
 30 seconds while the page is shown. Before the first whole board it gives `reading`,
-`{done, of}`, and no board: the page shows `Reading 120 of 222 rounds` in place of the
-rows, a count that never goes down, then `Read 222 rounds, putting the page together`. It
-follows the topic from the start, beside its first read, and reads again every 2 seconds, an address waits until the board is whole, Home's
-questions row reports unread, and `GET /api/name` answers in `state` `error` with
-"rounds is still reading its rounds". A server started again under an open page keeps
-its board drawn as stale until the new one comes.
+`{done, of}`, and no board: the page shows `Reading 120 of 222 rounds`, a count that never
+goes down, then `Read 222 rounds, putting the page together`. It follows the topic from
+the start, beside its first read, and reads again every 2 seconds, an address waits until
+the board is whole, and `GET /api/name` answers in `state` `error` with "rounds is still
+reading its rounds". A server started again under an open page keeps its board drawn as
+stale until the new one comes.
 
-The server reads again every 5 seconds only what changed since its last read: each
-round's log, its project's log, its `design.md` and the config file. Git can change with
-no file written, so once a minute it also reads git again for every round with an open
-build. A question's text, and every other free text, is cut to a fixed length before it
+The first reading reads first what every row shares: the projects, what waits on the
+operator and the closed rounds. Then it reads the rounds holding the operator's items,
+most first, then the rest, newest log first, with the open builds read beside them; a
+round with an open build is read once they are in. Meanwhile `reading` comes with
+`so_far`: what waits on the operator, what of it is counted, the closed rounds and the
+queue notices, whole, and the rows made so far with their columns, which have no counts,
+stalls or holds yet. The page draws them under the count on the desk (the phone shows
+the count alone), and what is pressed there opens once the board is whole; Home's
+questions row reports from `so_far`'s `counted`, and unread before it comes. The whole
+board has the listing's order, whatever order the rounds were read in.
+
+The server keeps each open round's row, not its log: a row is made under a recording of
+every answer its making used (each file read or looked for, each folder listed, its
+project's home, each other round it asked was closed, its open builds, and git, the
+modules' settings and the timers it asked), and is made again only when one of them
+differs. Every 5 seconds it looks at what changed since its last read: each round's log,
+its project's log, its `design.md` and the config file. Git, the clock and another
+module's settings can change with no file written, so once a minute it asks those again
+too. A record is made when it is opened, from its round's log and what its row read of
+git, and the server keeps the last 8 rounds opened, closed ones too, each for 60 seconds
+after its last use. `GET /api/name` reads what each row keeps of its round, and reads a
+closed round's log only for a round that ended in the span. A question's text, and every other free text, is cut to a fixed length before it
 is sent.
 
 ### One agent's rounds

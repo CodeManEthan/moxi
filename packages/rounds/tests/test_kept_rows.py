@@ -4,11 +4,13 @@ new board makes from nothing."""
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import os
 import sys
 import threading
+import time
 import weakref
 from pathlib import Path
 
@@ -17,8 +19,8 @@ import pytest
 from page_kit import append
 from test_page_gather_work import NEEDING, TALLY, Clock, fresh, rich  # noqa: F401
 
-from moxi_rounds import (board, by_name, checking, folders, kept_rows, leads, log,
-                         opening, step_workers, switches)
+from moxi_rounds import (at_once, board, by_name, checking, folders, kept_rows, leads, log,
+                         open_builds, opening, step_workers, switches)
 from moxi_rounds import state as states
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -410,3 +412,87 @@ def test_the_name_read_makes_no_part_and_reads_no_open_round_s_log(kit, monkeypa
     made.clear()
     assert ph._named({}, LEAD, span, value) == got
     assert made == []
+
+
+# -- the first rows ----------------------------------------------------------------------
+
+def _so_far(board_: ph.Board, size: int) -> dict:
+    """The board route's answer once its first rows hold `size` rows."""
+    for _ in range(400):
+        answer = asyncio.run(board_.answer())
+        so_far = answer.get("so_far")
+        if so_far is not None and len(so_far["rounds"]) == size:
+            return answer
+        time.sleep(0.05)
+    raise AssertionError(f"the first rows never held {size}: {answer}")
+
+
+def test_the_first_gather_gives_rows_while_a_slow_round_is_held_the_operator_s_first(
+        kit, monkeypatch):
+    opening.open_round("kestrel/one-more", description="one more round", by="planner")
+    with_builds = {one.round for one in open_builds.read().builds}
+    before = ph.Board(clock=Clock()).current()
+    names = [one["name"] for one in before["rounds"]]
+    plain = [name for name in names if name not in with_builds]
+    # Three more of the operator's rounds with no open build, one with two questions.
+    free = [name for name in plain if not board.items_of(before["waiting"], name).count]
+    for name, words in ((free[0], "Which?"), (free[0], "And which?"),
+                        (free[1], "Where?"), (free[2], "When?")):
+        page_kit.asking.ask(name, words, by="scout", origin="comms:1")
+    whole = ph.Board(clock=Clock()).current()
+    count = {name: board.items_of(whole["waiting"], name).count for name in names}
+    mine = [name for name in plain if count[name]]
+    assert len(mine) >= 3 and len(plain) > len(mine) and with_builds & set(names)
+    # The operator's round with no open build first in line is held, and so is the read
+    # of the open builds: the other thread makes every other row of a round without one.
+    slow = max(plain, key=lambda name: count[name])
+    monkeypatch.setattr(at_once, "AT_MOST", 2)
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.2)
+    started, go, builds_go = threading.Event(), threading.Event(), threading.Event()
+    lock = threading.Lock()
+    order: list[str] = []
+    real_make, real_read = ph._make, open_builds.read
+
+    def make(name, *args, **kwargs):
+        with lock:
+            order.append(name)
+        if name == slow:
+            started.set()
+            go.wait(10)
+        return real_make(name, *args, **kwargs)
+
+    def read(*args, **kwargs):
+        builds_go.wait(10)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    monkeypatch.setattr(open_builds, "read", read)
+    board_ = ph.Board(clock=Clock())
+    gather = threading.Thread(target=board_.current, daemon=True)
+    gather.start()
+    try:
+        assert started.wait(10)
+        answer = _so_far(board_, len(plain) - 1)
+        so_far = answer["so_far"]
+        # No board yet: the count and the rows read so far, the held one not among them.
+        assert "rounds" not in answer and answer["reading"]["of"] == len(names)
+        assert {one["name"] for one in so_far["rounds"]} == set(plain) - {slow}
+        for key in ("waiting", "counted", "closed", "notices"):
+            assert so_far[key] == whole[key], key
+        # The operator's rounds were taken first, most items first; the two threads
+        # start the first two together.
+        assert set(order[:len(mine)]) == set(mine) and slow in order[:2]
+        taken = [count[name] for name in order[2:len(mine)]]
+        assert taken == sorted(taken, reverse=True)
+        # Once the open builds are read, a round with one gets its row.
+        builds_go.set()
+        answer = _so_far(board_, len(names) - 1)
+        assert {one["name"] for one in answer["so_far"]["rounds"]} == set(names) - {slow}
+    finally:
+        builds_go.set()
+        go.set()
+        gather.join(20)
+    # The finished board is in the listing's order, as a new board's, and has no so_far.
+    final = board_.current()
+    assert "so_far" not in final
+    assert _plain(final) == _plain(whole)

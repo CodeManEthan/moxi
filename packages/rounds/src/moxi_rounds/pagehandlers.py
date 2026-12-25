@@ -61,9 +61,20 @@ seconds. Each finished gather publishes it, so a gather that changed nothing mov
 that holds what its request's token says, with at most `WAITING_MAX` requests waiting at
 once and no worker thread held by one. Not done by then, or with that many waiting, it
 gives the last whole board with `behind` true and its own `read_at`, whatever its age;
-before the first whole board it gives `mark` and `reading` and no board keys. A gather
-that fails gives every waiting request the board in `state` `error`, and the next request
-starts a new one.
+before the first whole board it gives `mark` and `reading` and no board keys, with
+`so_far` once what every row shares is read. A gather that fails gives every waiting
+request the board in `state` `error`, and the next request starts a new one.
+
+**The first rows.** While no board is whole, the gather reads first what every row
+shares: the projects, what waits on the operator, the closed rounds and every queue
+repo's notices (its file kept from then, and let go at the gather's end when the repo
+has no open build). Then it makes the open rounds' parts holding the operator's items
+first, most items first, then the rest, newest log first, with the open builds read
+beside them (`at_once.Beside`); a round whose summary holds a build waits for that
+reading (`at_once.each`'s `after`). Each part made goes to the first rows
+(`_FirstRows`), drawn with the columns and workers of the parts made so far and no
+counts, stalls or holds, when a route has asked; once every part is in they are drawn no
+more, and they go with the gather. The whole board is put in the listing's order.
 
 **The strip** is the `board.STRIP_SIZE` builds last acted on, open rounds and closed. A
 closed round is read only while its log was written at or after the oldest act of the
@@ -402,6 +413,42 @@ def _settle(made: asyncio.Future) -> None:
         made.set_result(None)
 
 
+class _FirstRows:
+    """What the first gather has read so far, for the board route's `so_far` while no
+    board is whole: what every row shares, whole (`shared`: the day, what waits on the
+    operator and what of it is counted, the closed rounds and the queue notices); each
+    open round's part made so far (`made`); and `value`, those drawn
+    (`kept_rows.Made.draft`) under the columns and workers of all of them. A route's
+    ask (`asked`) has them drawn again once a part is made after it, or at once when one
+    was made since the last drawing (`dirty`); once every part is in (`done`) they are
+    drawn no more, so no part is drawn while the gather makes its row."""
+
+    def __init__(self, shared: dict, waiting: Mapping):
+        self.shared = shared
+        self.waiting = waiting
+        self.made: dict[str, kept_rows.Made] = {}
+        self.columns: list[dict] | None = None
+        self.drafts: dict[str, Mapping] = {}
+        self.value = cut({**shared, "columns": [], "rounds": []})
+        self.asked = False
+        self.dirty = False
+        self.done = False
+
+    def draw(self) -> None:
+        """`value` drawn again from every part made so far; a row already drawn under
+        the same columns is not drawn again."""
+        columns = board.columns([one.steps for one in self.made.values()])
+        if columns != self.columns:
+            self.columns, self.drafts = columns, {}
+        known = workers.read({name: one.claims for name, one in self.made.items()})
+        for name, one in self.made.items():
+            if name not in self.drafts:
+                self.drafts[name] = one.draft(columns, board.items_of(self.waiting, name),
+                                              known)
+        self.value = cut({**self.shared, "columns": columns,
+                          "rounds": board.ordered(self.drafts.values())})
+
+
 class Board:
     """The board's one shared place: the lock every gather runs under, the last token,
     value and git pass, the kept rows, what the records answer from, and the queue
@@ -438,6 +485,8 @@ class Board:
         self.reading_at: float | None = None
         #: Held while the count moves and is told, so it is never told going back.
         self.counting = threading.Lock()
+        #: What the first gather has read so far (`_FirstRows`), while it runs.
+        self.first: _FirstRows | None = None
         #: The topic's last value, and where it is published (`_Feed` sets it).
         self.topic: dict | None = None
         self.publish: Callable[[dict], None] | None = None
@@ -471,10 +520,30 @@ class Board:
         (`lander.queue_repos`), each queue read once, in its short form, only for a repo
         with an open build in `held`, through the file this board keeps of it
         (`queue_file.kept` with `short`); the files of the other repos are let go. Each
-        queue read is put in `queues` by repo, for the notices. A queue that can't be
+        queue read is put in `queues` by repo, for the notices; one this gather has
+        read through its kept file already is not read again. A queue that can't be
         read, or holds a line that is no event, gives none and is None there."""
         wanted = {one.build.repo for work in held for one in work.builds}
+        keep = self._kept_queues(settings, wanted, queues)
         found: dict[str, set] = {}
+        for repo in lander.queue_repos(settings):
+            if repo not in wanted or queues.get(repo) is None:
+                continue
+            try:
+                found[repo] = {one.key for one in queues[repo].queued()}
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
+                _log_once(exc, "reading a queue for the session facts failed")
+        self._let_go(keep)
+        return found
+
+    def _kept_queues(self, settings, wanted: set[str],
+                     queues: dict[str, queue_file.Queue | None]) -> set[str]:
+        """Each queue repo's queue (`lander.queue_repos`) of `wanted` read into `queues`
+        in its short form through the file this board keeps of it, kept from now on; a
+        queue `queues` holds already from its kept file is not read again. The paths of
+        those files; a queue that can't be read is None in `queues`."""
         keep: set[str] = set()
         for repo in lander.queue_repos(settings):
             if repo not in wanted:
@@ -482,6 +551,8 @@ class Board:
             try:
                 path = str(queue_file.queue_file(repo))
                 keep.add(path)
+                if path in self.queues and repo in queues:
+                    continue
                 if path not in self.queues:
                     stack = contextlib.ExitStack()
                     stack.enter_context(queue_file.kept(repo, short=True))
@@ -492,15 +563,7 @@ class Board:
             except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
                 _log_once(exc, "reading a queue for the session facts failed")
                 queues[repo] = None
-                continue
-            try:
-                found[repo] = {one.key for one in queues[repo].queued()}
-            except UnfencedTest:
-                raise
-            except Exception as exc:  # noqa: BLE001 - its builds go by their verdicts
-                _log_once(exc, "reading a queue for the session facts failed")
-        self._let_go(keep)
-        return found
+        return keep
 
     def _git_due(self) -> bool:
         return self.git_at is None or self.clock() - self.git_at >= GIT_PASS_S
@@ -569,8 +632,16 @@ class Board:
         value = self.value
         if value is not None:
             return self._given(value, behind=True)
-        return {"mark": self.mark(), "behind": False,
+        made = {"mark": self.mark(), "behind": False,
                 "reading": dict(self.reading or {"done": 0, "of": 0})}
+        first = self.first
+        if first is not None:
+            first.asked = True
+            made["so_far"] = first.value
+            if first.dirty and not first.done:
+                threading.Thread(target=self._draw, daemon=True,
+                                 name="rounds first rows").start()
+        return made
 
     def _wanted(self) -> _Run | None:
         """The gather that holds what the token now says, started when none does; None
@@ -651,6 +722,9 @@ class Board:
                 value = self._made(run)
             except UnfencedTest as exc:  # reaches the gather's askers
                 value, error = None, exc
+            # What the first rows held goes with the gather: no part outlives it.
+            with self.counting:
+                self.first = None
             if self.closing:
                 self.closing = False
                 self._let_go(set())
@@ -703,20 +777,50 @@ class Board:
         value["mark"] = self.mark()
         return value
 
-    def _read_one(self) -> None:
+    def _read_one(self, name: str | None = None,
+                  made: kept_rows.Made | None = None) -> None:
         """One more open round of the first reading handled, asked from any thread that
-        makes a part."""
+        makes a part; `made`, the round `name`'s part, goes to the first rows, which are
+        drawn again when a route has asked since they were last drawn."""
         with self.counting:
             if self.reading is not None:
                 self.reading = {**self.reading, "done": self.reading["done"] + 1}
                 self._told_reading()
+            first = self.first
+            if first is None or made is None:
+                return
+            first.made[name] = made
+            first.dirty = True
+            if first.asked:
+                self._drawn(first)
 
-    def _made_one(self, *args) -> kept_rows.Made:
-        """`_made`, its round counted as read once the part is made or has failed."""
+    def _draw(self) -> None:
+        """The first rows drawn again, when a part was made since they were drawn."""
+        with self.counting:
+            first = self.first
+            if first is not None and first.dirty:
+                self._drawn(first)
+
+    def _drawn(self, first: _FirstRows) -> None:
+        """`first` drawn again, under `counting`, unless every part is in."""
+        if first.done:
+            return
+        first.asked = first.dirty = False
         try:
-            return _made(*args)
+            first.draw()
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the whole board shows it
+            _log_once(exc, "drawing the first rows failed")
+
+    def _made_one(self, name: str, *args) -> kept_rows.Made:
+        """`_made`, its round counted as read once the part is made or has failed."""
+        made = None
+        try:
+            made = _made(name, *args)
+            return made
         finally:
-            self._read_one()
+            self._read_one(name, made)
 
     def _told_reading(self, *, force: bool = False) -> None:
         now = self.clock()
@@ -767,23 +871,79 @@ class Board:
             return self._gather_all(token, git_pass=git_pass)
 
     def _gather_all(self, token: Token, *, git_pass: bool) -> dict:
+        """The gather's body. While no board is whole it reads first what every row
+        shares, then the rounds holding the operator's items, most first, then the
+        rest, newest log first, with the open builds read beside them; each part made
+        goes to the first rows (`_FirstRows`). A later gather reads the open builds
+        first, since its kept rows are compared with them."""
         now = log.stamp()
         settings = token.settings
         value = _empty(now)
         value["notices"] = []
+        first = self.value is None
+        beside: at_once.Beside | None = None
         try:
-            reading = open_builds.read(settings=settings, now=now)
+            if first:
+                beside = at_once.Beside(
+                    functools.partial(open_builds.read, settings=settings, now=now),
+                    name="rounds open builds")
+            try:
+                return self._gather_from(token, git_pass=git_pass, now=now, value=value,
+                                         beside=beside)
+            finally:
+                if beside is not None:
+                    beside.done.wait()
+        except UnfencedTest:
+            raise
+        except _Unread as exc:
+            _log_once(exc.error, "reading the open builds or the projects failed")
+            value = _empty(now)
+            value["notices"] = []
+            value.update(state="error", detail=_detail(exc.error))
+            return value
+
+    def _gather_from(self, token: Token, *, git_pass: bool, now: str, value: dict,
+                     beside: at_once.Beside | None) -> dict:
+        settings = token.settings
+        try:
+            reading = None if beside is not None else open_builds.read(
+                settings=settings, now=now)
             given = listing.projects(settings=settings, now=now, refresh=False)
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001 - the page shows it whole
-            _log_once(exc, "reading the open builds or the projects failed")
-            value.update(state="error", detail=_detail(exc))
-            return value
+            raise _Unread(exc) from exc
         on_closed = token.on_closed()
+        # What every row shares, read before any row: what waits on the operator, the
+        # closed rounds and, while no board is whole, the queues' notices.
+        waited = listing.waiting(given=given, now=now, read_git=False)
+        waiting = _waiting(waited)
+        ended = listing.rounds(given=given, now=now, ended=True, read_step=False)
+        queues: dict[str, queue_file.Queue | None] = {}
+        if beside is not None:
+            # Every queue repo's file is kept from here; the gather's members let go of
+            # those with no open build.
+            self._kept_queues(settings, set(lander.queue_repos(settings)), queues)
+            shared = {"today": value["today"], "waiting": waiting,
+                      "counted": _counted(waited), "closed": _closed(ended),
+                      "notices": _notices(queues)}
+            with self.counting:
+                self.first = _FirstRows(shared, waiting)
         by_round: dict[str, dict[str, open_builds.OpenBuild]] = {}
-        for one in reading.builds:
-            by_round.setdefault(one.round, {})[one.build.stage] = one
+        # The rounds whose open builds a row waits for, while those are read beside.
+        with_builds: set[str] = set()
+
+        def builds_of(name: str) -> Mapping:
+            """The round's open builds: while they are read beside, none for a round
+            whose summary holds no build, and the reading waited for for one that does."""
+            if reading is not None:
+                return by_round.get(name, {})
+            if name not in with_builds:
+                return {}
+            return _by_round(_read(beside)).get(name, {})
+
+        if reading is not None:
+            by_round.update(_by_round(reading))
         asked = kept_rows.Asked(settings=settings, on_closed=on_closed, builds=by_round,
                                 git_pass=git_pass)
         unreadable = [{"name": error.project, "reason": error.reason, "fix": error.fix}
@@ -808,6 +968,8 @@ class Board:
                     closed_summaries.append((project.home, summary))
                     continue
                 order.append(summary.name)
+                if summary.of(index.BUILD):
+                    with_builds.add(summary.name)
                 kept = self.rows.get(summary.name)
                 if kept is None or not asked.holds(kept.answers):
                     making.append((summary.name, len(unreadable)))
@@ -816,8 +978,23 @@ class Board:
                 rows[summary.name] = kept
         # The parts are made at most `at_once.AT_MOST` at a time, so their reads of git
         # wait together; each outcome is taken in the listing's order, as one after
-        # another would give it.
-        made_now = self._each(making, token, on_closed, by_round, counted=True)
+        # another would give it. While no board is whole the operator's rounds come
+        # first, and a round with open builds waits for their reading.
+        after = None
+        if beside is not None:
+            making.sort(key=lambda entry: (
+                -board.items_of(waiting, entry[0]).count,
+                -(token.stat(log.round_log(round_dirs[entry[0]])) or (0, 0))[1]))
+            after = (beside.done, [at for at, (name, _at) in enumerate(making)
+                                   if name in with_builds])
+        made_now = self._each(making, token, on_closed, builds_of, counted=True,
+                              after=after)
+        if beside is not None:
+            with self.counting:
+                if self.first is not None:
+                    self.first.done = True
+            reading = _read(beside)
+            by_round.update(_by_round(reading))
         fresh: dict[str, kept_rows.Made] = {}
         failed: list[tuple[int, dict]] = []
         for (name, at), outcome in made_now:
@@ -836,8 +1013,6 @@ class Board:
 
         closed = self._strip_closed(token, closed_summaries,
                                     [of(name).acts for name in open_names], on_closed)
-        waited = listing.waiting(given=given, now=now, read_git=False)
-        waiting = _waiting(waited)
         listed = listing.rounds(given=given, now=now, read=reading,
                                 seen={name: fresh[name].part.seen if name in fresh
                                       else rows[name].seen for name in open_names},
@@ -863,7 +1038,11 @@ class Board:
         finished: dict[str, kept_rows.Row] = {}
         again: list[tuple[str, int]] = []
         for name in open_names:
-            if name in fresh:
+            if name in fresh and name not in with_builds and by_round.get(name):
+                # Its builds were read after its summary said it had none.
+                fresh.pop(name)
+                again.append((name, len(unreadable)))
+            elif name in fresh:
                 try:
                     finished[name] = fresh.pop(name).row(
                         columns, board.items_of(waiting, name), listed_of(name), known)
@@ -875,7 +1054,7 @@ class Board:
                 finished[name] = rows[name]
             else:
                 again.append((name, len(unreadable)))
-        made_again = self._each(again, token, on_closed, by_round, counted=False)
+        made_again = self._each(again, token, on_closed, builds_of, counted=False)
         for (name, _at), outcome in made_again:
             try:
                 finished[name] = outcome.get().row(
@@ -891,12 +1070,10 @@ class Board:
         outcome = None
         rows = {name: finished[name] for name in open_names if name in finished}
         held_work = [one.work for one in rows.values() if one.work is not None]
-        queues: dict[str, queue_file.Queue | None] = {}
         work = session_work.work(held_work, known,
                                  self._members(settings, held_work, queues),
                                  ci_times.when(now))
         rounds = [one.value for one in rows.values()]
-        ended = listing.rounds(given=given, now=now, ended=True, read_step=False)
         value.update(
             columns=columns, waiting=waiting, counted=_counted(waited), work=work,
             recent=board.strip_of([entry for one in [*rows.values(), *closed.values()]
@@ -917,14 +1094,21 @@ class Board:
         return cut(value)
 
     def _each(self, making: list[tuple[str, int]], token: Token, on_closed,
-              by_round: Mapping, *, counted: bool) -> list:
+              builds_of: Callable[[str], Mapping], *, counted: bool,
+              after: tuple | None = None) -> list:
         """Each round of `making` made (`kept_rows.make`), at most `at_once.AT_MOST` at
-        a time, with its outcome, in the order given; each counted as read with
-        `counted`."""
+        a time, with its outcome, in the order given; its open builds as `builds_of`
+        gives them when its making starts; each counted as read with `counted`;
+        `after` as `at_once.each` takes it."""
         made = self._made_one if counted else _made
-        outcomes = at_once.each([functools.partial(
-            made, name, token.settings, on_closed, by_round.get(name, {}),
-            token.config, token.stat(token.config)) for name, _at in making])
+        config_stat = token.stat(token.config)
+
+        def call(name: str) -> kept_rows.Made:
+            return made(name, token.settings, on_closed, builds_of(name), token.config,
+                        config_stat)
+
+        outcomes = at_once.each([functools.partial(call, name) for name, _at in making],
+                                after=after)
         return list(zip(making, outcomes, strict=True))
 
     def _strip_closed(self, token: Token, summaries, open_acts, on_closed) -> dict:
@@ -1071,6 +1255,32 @@ def _question_of(keep: Keep, held: Held, name: str, item_id: str | None):
     return None if question is None else (question, logged, on_closed)
 
 
+class _Unread(Exception):
+    """The open builds or the projects could not be read: the whole board says so."""
+
+    def __init__(self, error: BaseException):
+        super().__init__(str(error))
+        self.error = error
+
+
+def _read(beside: at_once.Beside) -> open_builds.OpenBuilds:
+    """The open builds read beside the rows; what that raised, as `_Unread`."""
+    try:
+        return beside.get()
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the page shows it whole
+        raise _Unread(exc) from exc
+
+
+def _by_round(reading: open_builds.OpenBuilds) -> dict[str, dict[str, open_builds.OpenBuild]]:
+    """The open builds, by round and then stage."""
+    found: dict[str, dict[str, open_builds.OpenBuild]] = {}
+    for one in reading.builds:
+        found.setdefault(one.round, {})[one.build.stage] = one
+    return found
+
+
 def _register(project: str, settings) -> states.State | None:
     """The project's own log as it reads now, or None when it can't be read."""
     try:
@@ -1100,21 +1310,22 @@ def _made(name: str, settings, on_closed, read: Mapping, config_file: str,
         read=read, config_file=config_file, config_stat=config_stat)
 
 
-def _notices(queues: Mapping[str, queue_file.Queue | None]) -> list[dict]:
+def _notices(queues: dict[str, queue_file.Queue | None]) -> list[dict]:
     """Every repo's unresolved queue notice (`telling.unresolved_rows`), each queue read
-    once: from `queues`, as this gather's members read it, else in its short form now.
+    once: from `queues`, as this gather read it, else in its short form now, and put
+    there.
     A queue that can't be read, or holds a line that is no event, gives none."""
 
     def read(repo: str) -> queue_file.Queue | None:
-        if repo in queues:
-            return queues[repo]
-        try:
-            return queue_file.read(repo, short=True)
-        except UnfencedTest:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the other repos' notices stand
-            _log_once(exc, "reading a queue for its notices failed")
-            return None
+        if repo not in queues:
+            try:
+                queues[repo] = queue_file.read(repo, short=True)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the other repos' notices stand
+                _log_once(exc, "reading a queue for its notices failed")
+                queues[repo] = None
+        return queues[repo]
 
     return telling.unresolved_rows(read=read)
 
