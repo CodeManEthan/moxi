@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: after a change of account, the install removed an MCP server from the account in
+  use instead of the old one. Each server is now removed from the account it was added to.
 - Fixed: with two Claude (or Codex) account folders whose `CLAUDE.md` or settings file is a
   link to one file, an install under the other account took loadout's global text, hooks and
   permission rules out of that file, and removed a `CLAUDE.md` left empty. loadout now

@@ -351,6 +351,25 @@ def servers(account_dir: Path) -> list[str]:
     return sorted(json.loads(path.read_text()).get("mcpServers", {})) if path.exists() else []
 
 
+def test_an_mcp_server_goes_from_the_old_account_and_stays_in_the_new(
+        lo, use, tmp_path, monkeypatch):
+    kit.manifest(lo, '[user]\nmcp = ["docs"]\n' + MCP + 'harnesses = ["claude"]\n')
+    a, b, default_dir = use("a"), use("b"), Path(os.environ["HOME"])
+    use("a")
+    run()
+    use("b")
+    for _ in range(2):
+        run()
+        assert (servers(a), servers(b)) == ([], ["docs"])
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    run()
+    assert (servers(b), servers(default_dir)) == ([], ["docs"])
+    use("a")
+    run()
+    assert (servers(default_dir), servers(a)) == ([], ["docs"])
+    assert records() == {("mcp:docs", str(a / ".claude.json")): [False]}
+
+
 def test_an_mcp_server_in_a_shared_file_stays(lo, use, tmp_path):
     real_dir = share(tmp_path, "folder", "a", "b")
     kit.manifest(lo, '[user]\nmcp = ["docs"]\n' + MCP + 'harnesses = ["claude"]\n')

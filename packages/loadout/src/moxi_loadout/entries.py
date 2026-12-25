@@ -65,8 +65,9 @@ the group found; `--replace` rewrites it only while the group still holds the re
 command, else drops the record and adds loadout's group beside it.
 
 Writes: the CLI-backed MCP servers first (`claude mcp add-json --scope user`, `codex mcp
-add`), each read back from the file the CLI wrote; then each harness file is read once,
-every kind's entries planned together, and written once (`moxi_loadout.harness.write`).
+add`), each run for the account whose file it is and read back from the file the CLI
+wrote; then each harness file is read once, every kind's entries planned together, and
+written once (`moxi_loadout.harness.write`).
 
 Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
 written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
@@ -1459,7 +1460,8 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
         if a.op in ("add", "update"):
             steps.append(_add_argv(exe, harness, name, e.sent))
         for argv in steps:
-            done = proc.run(argv, timeout_s=CLI_SECONDS, stdin_data=None)
+            done = proc.run(argv, timeout_s=CLI_SECONDS, stdin_data=None,
+                            env=_cli_env(harness, file))
             if done.returncode != 0 and argv[2] in ("add", "add-json"):
                 text = (done.stderr or b"").decode("utf-8", "replace").strip()
                 raise RuntimeError(text.splitlines()[-1] if text else
@@ -1484,6 +1486,19 @@ def _cli(a: Action, run: Run, keep: int, say, keeper) -> None:
             return
     a.done = True
     say(_said(a))
+
+
+def _cli_env(harness: str, file: Path) -> dict | None:
+    """The environment in which `harness`'s CLI works on `file`, which may be of an account
+    no longer in use; None, this process's, for the one in use now."""
+    from moxi import harnesses
+
+    if file in hz.entry_files(harness):
+        return None
+    own_dir_env = harnesses.built_in()[harness].own_dir_env
+    bare = {k: v for k, v in os.environ.items() if k != own_dir_env}
+    return bare if file in hz.entry_files(harness, bare) \
+        else {**bare, own_dir_env: str(file.parent)}
 
 
 def mcp_there(record: dict) -> bool | None:
