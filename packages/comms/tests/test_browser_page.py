@@ -341,6 +341,18 @@ def test_expiry_notices_are_framed_by_kind_newest_first(page_shell, rig, ui_cont
     expect(refused.locator("li")).to_be_visible()
 
 
+#: The lines an element's text takes, a mark before it left out.
+LINES = """(at) => {
+  const words = document.createRange();
+  words.selectNodeContents(at);
+  const middles = [...words.getClientRects()].filter((box) => box.width > 0).map((box) => box.top + box.height / 2);
+  return middles.sort((a, b) => a - b).filter((y, i) => i === 0 || y - middles[i - 1] > 10).length;
+}"""
+#: The lines of each of a row's cells that shows words, its acts left out.
+CELL_LINES = """(row) => [...row.querySelectorAll(':scope > [role="cell"]:not(.c-acts)')]
+  .filter((cell) => cell.textContent.trim() !== "").map(%s)""" % LINES
+
+
 # The Comms page's render test: with `--ui-shots` it shoots the page for the render judge.
 @pytest.mark.render
 @pytest.mark.timeout(300, method="thread")
@@ -378,6 +390,15 @@ def test_the_roster_is_one_table_with_marks_and_the_notices_are_framed(page_shel
     critic.get_by_role("button", name="Close critic").click()
     expect(critic.locator('[data-part="opened"]')).to_have_count(0)
     expect(root.locator('[data-group="expiry-notices"] moxi-ui-notice')).to_have_count(2)
+    # On the full page each row is one line; on a phone the foot keeps its time whole.
+    page.set_viewport_size({"width": 1280, "height": 900})
+    rows = table.locator("moxi-ui-row")
+    for name in (P, R):
+        expect(agent(root, name).locator(".c-where")).to_contain_text("started")
+    assert [rows.nth(at).evaluate(CELL_LINES) for at in range(3)] == [[1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]]
+    page.set_viewport_size({"width": 390, "height": 900})
+    assert root.locator('[data-line="answering"]').evaluate(LINES) == 1
+    page.set_viewport_size({"width": 1280, "height": 900})
     # No text or control cut off at 390 to 1920 px, the band hidden and shown; or, with
     # `--ui-shots`, the page shot for the judge.
     ui_render(page, module="comms")

@@ -110,7 +110,7 @@ const STYLES = css`
          color: var(--moxi-text-dim); }
   .one .t { flex: none; }
 
-  .moxi-box > moxi-ui-empty { margin: 12px; }
+  moxi-ui-empty + .moxi-box { margin-top: var(--moxi-space-3); }
 
   .cfoot { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; line-height: 18px;
            color: var(--moxi-text-dim); padding: 12px 2px 0; }
@@ -341,13 +341,13 @@ export class CachePage extends LitElement {
       ${sessionsShown(page) ? html`<section class="moxi-section" data-part="groups" aria-labelledby="sessions-head">
         <div class="moxi-section-head"><h2 id="sessions-head"><moxi-ui-icon name="cache"></moxi-ui-icon>Sessions</h2>${
           count > 0 ? html`<span class="moxi-chip moxi-count">${count}</span>` : nothing}</div>
-        <div class="moxi-box">${this.#sentences(page.sentences)}${table ? html`<div class="moxi-table clocks" role="table"
+        ${this.#sentences(page.sentences)}${table ? html`<div class="moxi-box"><div class="moxi-table clocks" role="table"
           aria-labelledby="sessions-head"><div class="moxi-labels" role="row"><div role="columnheader">Session</div><div
           role="columnheader">State</div><div role="columnheader" class="c-where">Where</div><div role="columnheader">Last
           request</div><div role="columnheader">If cold</div><div role="columnheader"><span
           class="moxi-visually-hidden">Open</span></div></div>
           ${repeat(page.groups, (group) => group.kind, (group) => this.#group(group))}
-          ${page.untimed !== null ? this.#untimed(page.untimed) : nothing}</div>` : nothing}</div>
+          ${page.untimed !== null ? this.#untimed(page.untimed) : nothing}</div></div>` : nothing}
       </section>` : nothing}
       ${page.foot !== null ? html`<div class="cfoot" data-part="foot"><span data-line="reading">${page.foot.reading ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>` : nothing}
@@ -366,7 +366,7 @@ export class CachePage extends LitElement {
     return lines.map((line) => html`<p class=${line.dim ? "last dim" : "last"} data-line="last" role="status">${line.text}</p>`);
   }
 
-  /** The empty state, in the sessions' box: its first sentence the bold line when there are
+  /** The empty state, in the sessions' section, in the kit's own frame: its first sentence the bold line when there are
    * two, the rest the dim one. */
   #sentences(sentences: string[]) {
     if (sentences.length === 0) return nothing;

@@ -155,8 +155,9 @@ def test_a_fresh_reading_and_no_record_is_the_empty_state(shell, ui_contexts, ui
     panel = open_panel(page)
     expect(panel.get_by_text(EMPTY, exact=True)).to_be_visible()
     expect(panel.get_by_text(re.compile(r"^A session shows here"))).to_be_visible()
-    # The empty state is drawn inside the Sessions section's box, not on a blank page.
-    empty = panel.locator('section[data-part="groups"] .moxi-box > moxi-ui-empty')
+    # The empty state is drawn inside the Sessions section, in its own frame and no second one.
+    empty = panel.locator('section[data-part="groups"] > moxi-ui-empty')
+    expect(panel.locator(".moxi-box")).to_have_count(0)
     expect(empty).to_have_attribute("line", EMPTY)
     expect(empty).to_have_attribute("icon", "cache")
     expect(panel.get_by_role("table")).to_have_count(0)

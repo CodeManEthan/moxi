@@ -134,8 +134,8 @@ clock time, and the amber diamond, with heavier words, for a warm session waitin
 nothing to keep it warm. The rows sit in two groups, `warm` and `cold`, each a heading
 row with its count: warm rows say when they go cold, soonest first; cold rows say since
 when, most recent first. The chevron at a row's end opens it in place. With no session
-yet, the table's box holds the empty state. A row turns cold at its time with no new read. Every
-time it shows follows the core's time zone and clock settings, as the CLI's times do.
+yet, the section holds the empty state in a frame of its own. A row turns cold at its
+time with no new read. Every time it shows follows the core's time zone and clock settings, as the CLI's times do.
 Sessions whose record holds no clock time sit behind one line at the foot of the list.
 Opened, a row shows its last request and its cold time to the second, the time left or
 since, the lifetime in words, a line saying when an old record was last rewritten, its

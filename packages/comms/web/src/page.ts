@@ -141,10 +141,11 @@ const STYLES = css`
   .notices ul { margin: 0; padding: 0 0 0 18px; }
   .notices li { overflow-wrap: anywhere; }
   /* The roster's columns: Name, State, Where, Mail and cache, the acts. Where goes first under
-     960 px; at 720 px and under each row is a card. */
-  .agents { --moxi-row-columns: minmax(0, 1.3fr) minmax(0, 2.2fr) minmax(0, 1.5fr) minmax(0, 1.4fr) 168px; }
+     960 px; at 720 px and under each row is a card. The shares are the room each one's words of
+     today take, so on the full page a row is one line; only a day beside a time wraps it. */
+  .agents { --moxi-row-columns: minmax(0, 1.6fr) minmax(0, 3.1fr) minmax(0, 2.3fr) minmax(0, 1.7fr) 160px; }
   @container (max-width: 959px) {
-    .agents { --moxi-row-columns: minmax(0, 1.3fr) minmax(0, 2.2fr) minmax(0, 1.4fr) 168px; }
+    .agents { --moxi-row-columns: minmax(0, 1.3fr) minmax(0, 3fr) minmax(0, 1.7fr) 160px; }
     .agents .c-where { display: none; }
   }
   .agents [slot="cell"] { min-width: 0; overflow-wrap: anywhere; }
@@ -216,9 +217,10 @@ const STYLES = css`
   .first .x { color: var(--moxi-text); border-bottom: 1px solid var(--moxi-border); }
   .first button.x { line-height: inherit; }
 
-  .cfoot { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; line-height: 18px;
+  .others { margin-bottom: var(--moxi-space-6); }
+  .cfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 14px; font-size: 13px; line-height: 18px;
            color: var(--moxi-text-dim); padding: 12px 2px 0; }
-  .cfoot a { flex: none; }
+  .cfoot a, .cfoot span { flex: none; max-width: 100%; }
   .last { font-size: 13px; line-height: 18px; padding: 12px 2px 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); }
 
   @media (max-width: 720px) {

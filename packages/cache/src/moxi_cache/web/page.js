@@ -54,7 +54,7 @@ ${e}`;function us(t){if(!T(t)||typeof t.on!="boolean")return null;let e=Array.is
          color: var(--moxi-text-dim); }
   .one .t { flex: none; }
 
-  .moxi-box > moxi-ui-empty { margin: 12px; }
+  moxi-ui-empty + .moxi-box { margin-top: var(--moxi-space-3); }
 
   .cfoot { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; line-height: 18px;
            color: var(--moxi-text-dim); padding: 12px 2px 0; }
@@ -71,13 +71,13 @@ ${e}`;function us(t){if(!T(t)||typeof t.on!="boolean")return null;let e=Array.is
       ${n.watcher!==null?this.#N(n.watcher):f}
       ${En(n)?m`<section class="moxi-section" data-part="groups" aria-labelledby="sessions-head">
         <div class="moxi-section-head"><h2 id="sessions-head"><moxi-ui-icon name="cache"></moxi-ui-icon>Sessions</h2>${i>0?m`<span class="moxi-chip moxi-count">${i}</span>`:f}</div>
-        <div class="moxi-box">${this.#P(n.sentences)}${o?m`<div class="moxi-table clocks" role="table"
+        ${this.#P(n.sentences)}${o?m`<div class="moxi-box"><div class="moxi-table clocks" role="table"
           aria-labelledby="sessions-head"><div class="moxi-labels" role="row"><div role="columnheader">Session</div><div
           role="columnheader">State</div><div role="columnheader" class="c-where">Where</div><div role="columnheader">Last
           request</div><div role="columnheader">If cold</div><div role="columnheader"><span
           class="moxi-visually-hidden">Open</span></div></div>
           ${xe(n.groups,r=>r.kind,r=>this.#L(r))}
-          ${n.untimed!==null?this.#O(n.untimed):f}</div>`:f}</div>
+          ${n.untimed!==null?this.#O(n.untimed):f}</div></div>`:f}
       </section>`:f}
       ${n.foot!==null?m`<div class="cfoot" data-part="foot"><span data-line="reading">${n.foot.reading??""}</span>${this.#w("ui",vn,_n,{action:"settings"})}</div>`:f}
       ${this.#A(n.last)}</div>`}#T(n){let s=n.state==="up"?Cn(n):[];return s.length===0?f:m`<p class="moxi-summary" data-line="summary">${s.map((i,o)=>m`${o>0?" · ":""}<b>${i.n}</b> ${i.words}`)}</p>`}#A(n){return n.map(s=>m`<p class=${s.dim?"last dim":"last"} data-line="last" role="status">${s.text}</p>`)}#P(n){if(n.length===0)return f;let[s,...i]=n.length>1?n:[null,...n];return m`<moxi-ui-empty data-part="empty" icon="cache" line=${O(s??void 0)}
