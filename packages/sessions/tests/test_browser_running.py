@@ -307,6 +307,16 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     ui_times.check(view)
 
 
+#: Those of a row's cells whose words take more than one line, by their classes.
+WRAPPED_CELLS = """(cells) => cells.filter((cell) => {
+  const words = document.createRange();
+  words.selectNodeContents(cell);
+  const style = getComputedStyle(cell);
+  const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+  return words.getBoundingClientRect().height >= line * 1.5;
+}).map((cell) => cell.className)"""
+
+
 def kept_warm(request_id: str, session_id: str) -> dict:
     """Launcher's state of the live launch `request_id`, as its `/api/state` sends it: kept
     warm, and nothing wrong."""
@@ -319,7 +329,7 @@ def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_s
                                                                            ui_clip_check):
     """The clipped-text check over the Running table: a launch whose Harness cell holds its
     model and launcher's state, opened, and a launch with no session id, which can't open;
-    and from 1280 px up the running launch keeps its facts on one line."""
+    and from 1280 px up both launches keep their facts on one line, the message aside."""
     page, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2, model="claude-opus-5-5"),
         launch("r-9", None, "planner", slot="4", project="kestrel-web",
@@ -339,9 +349,13 @@ def test_the_running_table_and_an_opened_row_cut_off_no_text_at_any_width(full_s
     for width in (1280, 1440, 1920):
         page.set_viewport_size({"width": width, "height": 900})
         expect(first.locator(".c-harness")).to_be_visible()
-        # Each row but the launch with no session id, whose own message follows its words.
+        # Each row but the launch with no session id, whose own message follows its state.
         wrapped = view.locator('moxi-ui-row:not([data-request="r-9"])').evaluate_all(WRAPPED_ROWS)
         assert wrapped == [], f"at {width} px these rows take more than one line: {wrapped}"
+        # That launch's row too, but for the State cell its message stands in.
+        cells = launched_row(view, "r-9").locator('[slot="cell"]:not(.c-state)')
+        expect(cells).to_have_count(5)
+        assert cells.evaluate_all(WRAPPED_CELLS) == [], f"at {width} px"
     ui_clip_check(page)
     expect(first).to_have_attribute("open", "")
     ui_times.check(view)
