@@ -13,6 +13,7 @@ verb's output for the same send.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -25,7 +26,8 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
+from moxi_comms import (adapter, api, chat_address, cli, module, name_holders, public,
+                        sending)
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -43,7 +45,7 @@ def backend():
 
 def test_the_announcement_offers_interfaces_2_through_13():
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
-    assert module.API == "moxi_comms.api"
+    assert module.API == "moxi_comms.public"
     assert api.INTERFACE == 13
 
 
@@ -162,46 +164,86 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     found = modules.load("comms", interface=2)
     assert found.ok, found
-    assert found.api is api
+    assert found.api is public
     modules.reset()
-    assert modules.load("comms", interface=3).api is api
+    assert modules.load("comms", interface=3).api is public
     modules.reset()
-    assert modules.load("comms", interface=4).api is api
+    assert modules.load("comms", interface=4).api is public
     modules.reset()
-    assert modules.load("comms", interface=5).api is api
+    assert modules.load("comms", interface=5).api is public
     modules.reset()
-    assert modules.load("comms", interface=6).api is api
+    assert modules.load("comms", interface=6).api is public
     modules.reset()
     found = modules.load("comms", interface=7)
-    assert found.api is api and callable(found.api.tell_operator)
+    assert found.api is public and callable(found.api.tell_operator)
     modules.reset()
     found = modules.load("comms", interface=8)
-    assert found.api is api and callable(found.api.chat_link)
+    assert found.api is public and callable(found.api.chat_link)
     assert callable(found.api.operator_words)
     modules.reset()
     found = modules.load("comms", interface=9)
-    assert found.api is api and callable(found.api.replies_to)
+    assert found.api is public and callable(found.api.replies_to)
     modules.reset()
     found = modules.load("comms", interface=10)
-    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    assert found.api is public and found.api.TERMINAL_WRAPPER is True
     modules.reset()
     found = modules.load("comms", interface=11)
-    assert found.api is api and callable(found.api.keeps_person_mark)
+    assert found.api is public and callable(found.api.keeps_person_mark)
     modules.reset()
     found = modules.load("comms", interface=12)
-    assert found.api is api and found.api.TERMINAL_WRAPPER is True
+    assert found.api is public and found.api.TERMINAL_WRAPPER is True
     assert callable(found.api.keeps_person_mark)
     assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
     assert "--model" in found.api.ACP_WRAPPER_FLAGS
     modules.reset()
     found = modules.load("comms", interface=13)
-    assert found.api is api and callable(found.api.end_replies)
+    assert found.api is public and callable(found.api.end_replies)
     assert callable(found.api.keeps_marked_replies)
     assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
     modules.reset()
     assert not modules.load("comms", interface=14).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
+
+
+def test_the_loaded_api_gives_every_name_of_the_api_module():
+    modules.reset()
+    found = modules.load("comms").api
+    assert dir(found) == dir(api) and found.__all__ is api.__all__
+    for name in dir(api):
+        if name == "__all__" or not name.startswith("__"):
+            assert getattr(found, name) is getattr(api, name), name
+    assert getattr(found, "no_such_name", None) is None
+    with pytest.raises(AttributeError, match="no_such_name"):
+        found.no_such_name  # noqa: B018 -- the read itself raises
+    assert not hasattr(found, "__path__")
+    scope: dict = {}
+    exec("from moxi_comms.public import *", scope)
+    assert set(api.__all__) <= set(scope)
+
+
+@pytest.mark.parametrize("name", ["caller_identity", "session_of", "roster", "DaemonOffline"])
+def test_a_name_replaced_on_the_api_module_is_seen_through_the_loaded_api(name):
+    found = modules.load("comms").api
+    was = getattr(api, name)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(api, name, "other")
+        assert getattr(found, name) == "other"
+    assert getattr(found, name) is was
+
+
+@pytest.mark.parametrize("name", ["caller_identity", "roster"])
+def test_a_name_replaced_on_the_loaded_api_leaves_no_copy_behind(name):
+    found = modules.load("comms").api
+    was = getattr(api, name)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(found, name, "other")
+        assert getattr(api, name) == "other"
+    assert getattr(api, name) is was and name not in vars(found)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delattr(found, name)
+        assert not hasattr(api, name) and not hasattr(found, name)
+    assert getattr(found, name) is was
 
 
 def test_interface_2_holds_its_names():
@@ -595,6 +637,29 @@ def test_loading_the_api_loads_no_launch_wrapper():
                           env=dict(os.environ), timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_asking_for_the_callers_name_loads_none_of_the_rest_of_the_api():
+    """A hook asks comms for its own session's name at every start, so that, the session
+    behind a name and their errors come without `moxi_comms.api` and what it loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "comms = modules.load('comms').api\n"
+            "assert comms.caller_identity({}) is None\n"
+            "try:\n"
+            "    comms.session_of('nobody')\n"
+            "except comms.DaemonOffline:\n"
+            "    pass\n"
+            "print(sorted(n for n in sys.modules if n.startswith('moxi_comms.')))\n"
+            "assert comms.INTERFACE and 'moxi_comms.api' in sys.modules\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = set(ast.literal_eval(done.stdout))
+    assert "moxi_comms.session_names" in loaded
+    assert not loaded & {f"moxi_comms.{name}" for name in (
+        "adapters", "api", "cache", "checks", "config", "directory", "grants", "mcp",
+        "record", "ring", "sending", "store", "teller")}, loaded
 
 
 def test_api_tokens_holds_the_store_calls():

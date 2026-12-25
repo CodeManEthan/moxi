@@ -1,4 +1,5 @@
-"""comms' interfaces 2 through 13: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 13, `moxi_comms.api`, which other code reaches as
+`moxi.modules.load("comms").api`: that is `moxi_comms.public`, which gives every name here.
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -12,9 +13,11 @@ Interface 13 is interface 12 plus a send-only name's message that takes replies:
 loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
-`moxi_comms` is private. A Moxi module reaches only this module (the contract check
-refuses the rest); `moxi_comms.adapter` is the other public surface, for adapters built
-outside comms.
+`moxi_comms` is private. A Moxi module reaches only `moxi_comms.public` (the contract
+check refuses the rest); `moxi_comms.adapter` is the other public surface, for adapters
+built outside comms. `session`, `session_of` and `caller_identity` are written in
+`moxi_comms.session_names`, so asking for them through `moxi_comms.public` doesn't load
+this module.
 
 **Sending.** There is one send path, and `moxi comms send` renders what it returns.
 
@@ -320,13 +323,14 @@ from .. import wire as _wire
 from .. import words as _words
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
-from ..client import DaemonError, DaemonOffline
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
                          GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from ..session_names import (READ_DEADLINE, DaemonError, DaemonOffline, caller_identity,
+                             session, session_of)
 from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
 from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
@@ -368,9 +372,6 @@ BIND_WAIT = max(
     _constants.CODEX_READY_WAIT_S,
     _constants.OPENCODE_READY_WAIT_S,
 )
-
-#: A read's default wait for the daemon, in seconds.
-READ_DEADLINE = 10.0
 
 #: What `posture` may be: a new send states one; a reply may leave it None.
 POSTURES = (_machine_line.POSTURE_NONE, _machine_line.POSTURE_OPTIONAL,
@@ -1074,58 +1075,6 @@ def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
     if _words.last_line(text).startswith(_words.SIGIL):
         return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
     return f"it doesn't end in a {_words.SIGIL} line."
-
-
-def session(identity: str, *, timeout_s: float = READ_DEADLINE) -> dict:
-    """Which live session sits behind one bound name: the daemon's `session` answer
-    (`bound`, `adapter`, `session_id`, `bound_at`, the cache read, ...). An unbound name
-    answers `bound` False. Raises `DaemonOffline` or `DaemonError`."""
-    client = _daemon(timeout_s)
-    try:
-        answer = client.call("session", {"identity": str(identity)})
-    finally:
-        client.close()
-    return {k: v for k, v in answer.items() if k not in ("id", "ok")}
-
-
-def session_of(identity: str, *, timeout_s: float = READ_DEADLINE) -> str | None:
-    """The live session id behind the bound name `identity`, as its adapter reports it;
-    None when the name isn't bound (a reserved name never is) or its binding has
-    reported no session id yet. Raises what `session` raises."""
-    answer = session(identity, timeout_s=timeout_s)
-    sid = answer.get("session_id")
-    return sid if answer.get("bound") and isinstance(sid, str) and sid else None
-
-
-def caller_identity(env=None) -> str | None:
-    """The qualified identity the calling process's own session holds, or None.
-
-    It is proven by the claim holder, never read from a name variable: the claim socket
-    `env` names (else this process's environment) answers `claim` only to a process
-    inside its session, checked on the connecting process, so an environment copied from
-    another session proves nothing. None for no socket named, a path outside comms'
-    runtime directory, an adapter that doesn't answer, a caller outside the session, and
-    a claim that isn't bound or carries a refusal. It never returns the token, raises
-    nothing for those cases, and asks the daemon nothing."""
-    from ..claimfile import BOUND
-    from ..claimhold import AdapterMismatch, ClaimUnreachable, call, socket_from_env
-    from ..paths import OutsideRuntime
-
-    try:
-        path = socket_from_env(env)
-    except OutsideRuntime:
-        return None
-    if not path:
-        return None
-    try:
-        answer = call(path, "claim", timeout=READ_DEADLINE)
-    except (AdapterMismatch, ClaimUnreachable):
-        return None
-    if (not answer.get("ok") or answer.get("state") != BOUND
-            or answer.get("line") is not None):
-        return None
-    qualified = (answer.get("claim") or {}).get("qualified")
-    return qualified if isinstance(qualified, str) and qualified else None
 
 
 @dataclass(frozen=True)

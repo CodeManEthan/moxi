@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A hook or command that asks comms only for its own session's name, or for the session
+  behind a name, no longer loads the rest of comms' API, so it starts quicker, most of all
+  on Windows. `moxi.modules.load("comms").api` is now `moxi_comms.public`, which gives every
+  name of `moxi_comms.api` and loads that module when one of its other names is first used.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.
