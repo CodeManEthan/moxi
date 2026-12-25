@@ -408,8 +408,8 @@ const STYLES = css`
      the quiet track. */
   svg .hc { fill: var(--moxi-text); }
   svg .hc.h0 { fill: var(--moxi-track); fill-opacity: 1; }
-  svg .hc.h1 { fill-opacity: 0.16; } svg .hc.h2 { fill-opacity: 0.32; } svg .hc.h3 { fill-opacity: 0.5; }
-  svg .hc.h4 { fill-opacity: 0.72; } svg .hc.h5 { fill-opacity: 1; }
+  svg .hc.h1 { fill-opacity: 0.26; } svg .hc.h2 { fill-opacity: 0.42; } svg .hc.h3 { fill-opacity: 0.58; }
+  svg .hc.h4 { fill-opacity: 0.78; } svg .hc.h5 { fill-opacity: 1; }
   svg.ch.hm { margin: 6px 0 2px; }
   svg.ch.hm rect[role=button] { cursor: pointer; }
   .scroll.heat { padding: 0; }
@@ -449,6 +449,8 @@ const STYLES = css`
   .det .foot .act.d { color: var(--moxi-text-dim); }
   .det .under { padding-top: 6px; }
   .scroll { max-width: 100%; overflow-x: auto; padding: 2px 0 6px; }
+  /* Where a table is wider than its box, the box scrolls and no cell breaks its words. */
+  .scroll > .moxi-table :is(th, td) { white-space: nowrap; }
   /* A line under the header row and between body rows, none below the last. Each cell draws
      its own line (separate borders), so a sticky header or column carries its line with it. */
   .tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--moxi-font-size-sm);
@@ -595,6 +597,7 @@ const STYLES = css`
     .one { display: block; }
     .one > span:first-child { display: block; padding-right: 0; white-space: normal; }
     .one .t { display: block; padding-left: 64px; font-size: var(--moxi-font-size-sm); line-height: 18px; }
+    [data-group=kinds] .one .t { padding-left: 0; }
     .one2 { margin-top: 0; white-space: normal; }
     .filt { flex-wrap: wrap; row-gap: 4px; }
     .filt .togs { justify-content: flex-start; }

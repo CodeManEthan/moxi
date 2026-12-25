@@ -278,7 +278,8 @@ export const WINDOWS_STYLES = css`
   .wins.stale { opacity: 0.6; }
   .wins .wh { margin: 0 0 12px; font-size: 15px; font-weight: 600; line-height: 20px; }
   .wgrid { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: flex-start; margin-bottom: 24px; }
-  .wmain { flex: 1 1 520px; min-width: 0; padding: 16px; }
+  /* Side by side the chart takes all the room to spare; alone on its row the inspector does. */
+  .wmain { flex: 999 1 520px; min-width: 0; padding: 16px; }
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
@@ -290,7 +291,7 @@ export const WINDOWS_STYLES = css`
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
   .wcalg { margin-top: 12px; }
-  .winsp { flex: 0 1 300px; min-width: 240px; padding: 16px; border: 1px solid var(--moxi-border-strong);
+  .winsp { flex: 1 1 300px; min-width: 240px; padding: 16px; border: 1px solid var(--moxi-border-strong);
            border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
            font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .winsp h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; line-height: 20px; }

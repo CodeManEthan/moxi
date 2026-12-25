@@ -97,7 +97,7 @@ export const OVERVIEW_STYLES = css`
   /* A fan's end label sits over every line and dot, in a halo of the box's own colour, so
      no line runs through its words. */
   svg.ov-curve text.end { fill: var(--moxi-text-faint); paint-order: stroke; stroke: var(--moxi-bg-raised);
-                          stroke-width: 4px; stroke-linejoin: round; }
+                          stroke-width: 6px; stroke-linejoin: round; }
   svg.ov-curve text.end.chosen { fill: var(--moxi-text); font-weight: 600; }
   svg.ov-curve text.reset { fill: var(--moxi-text-dim); }
   svg.ov-curve .grid { stroke: var(--moxi-track); stroke-width: 1; }

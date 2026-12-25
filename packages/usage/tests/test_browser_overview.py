@@ -381,15 +381,68 @@ def test_the_calendars_month_names_and_the_pace_charts_end_labels_stay_clear(she
         const first = nodes.findIndex((node) => node.matches("text.end"));
         const box = getComputedStyle(svg.closest("[data-part=run]")).backgroundColor;
         return {
+          past: [...svg.querySelectorAll("text.end[text-anchor=middle], text.end[text-anchor=end]")]
+            .filter((node) => node.getBBox().x + node.getBBox().width > svg.querySelector(".resetl").x1.baseVal.value - 2)
+            .map((node) => node.textContent),
           after: nodes.slice(first).filter((node) => node.matches("line, path, circle, polyline, rect")).length,
           halos: [...svg.querySelectorAll("text.end")].map((node) => {
             const style = getComputedStyle(node);
-            return [style.paintOrder.split(" ")[0], style.stroke === box, parseFloat(style.strokeWidth) >= 3];
+            return [style.paintOrder.split(" ")[0], style.stroke === box, parseFloat(style.strokeWidth) >= 6];
           }),
         };
     }""")
     assert drawn["after"] == 0, drawn
+    assert drawn["past"] == [], "a fill time ends left of the reset line"
     assert drawn["halos"] and all(halo == ["stroke", True, True] for halo in drawn["halos"]), drawn
+
+
+@pytest.mark.parametrize("route", ["", "windows"])
+def test_on_a_phone_a_tables_words_stay_whole_and_the_parts_keep_their_edges(shell, ui_contexts, route):
+    """At 390 px each cell of a chart's table keeps its words on one line, in a box that
+    scrolls; Token kinds' count, once under its line, starts where the line does; and the
+    Windows tab's inspector is as wide as the chart over it."""
+    page = ui_contexts(shell, viewport={"width": 390, "height": 844}).pages[0]
+    view = view_of(open_tab(page, route))
+    expect(view).to_have_attribute("data-tab", route or "overview")
+    expect(view.locator("svg.cal").first).to_be_visible()
+    if route:
+        chart, inspector = (view.locator(part).bounding_box() for part in (".wmain", ".winsp"))
+        assert abs(chart["width"] - inspector["width"]) <= 1, (chart, inspector)
+    else:
+        kinds = view.locator("[data-group=kinds]")
+        words, count = (kinds.locator(f"[data-part={part}]").bounding_box() for part in ("closed", "count"))
+        assert abs(words["x"] - count["x"]) <= 1, (words, count)
+    toggles = view.locator("[data-part=table-toggle]", has_text="Table")
+    expect(toggles.first).to_be_visible()
+    while toggles.count() > 0:
+        press(toggles.first)
+    expect(view.locator("table.moxi-table").first).to_be_visible()
+    broken = view.locator("table.moxi-table :is(th, td)").evaluate_all("""cells => cells.filter((cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return range.getBoundingClientRect().height > 1.6 * parseFloat(getComputedStyle(cell).lineHeight);
+    }).map((cell) => cell.textContent.trim())""")
+    assert broken == []
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_a_day_of_little_use_is_told_from_a_day_of_none(shell, ui_contexts, theme):
+    """The heat map's lowest step, over the box's colour, stands clear of an unused day's."""
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    page.emulate_media(color_scheme=theme)
+    view = view_of(open_tab(page, "windows"))
+    expect(view.locator("svg .hc.h1").first).to_be_attached()
+    low, none = view.evaluate("""view => {
+        const grey = (text) => text.match(/[0-9.]+/g).slice(0, 3).map(Number).reduce((a, b) => a + b) / 3;
+        const low = view.querySelector("svg .hc.h1");
+        let box = low.closest("svg");
+        while (/rgba\\(.*, 0\\)|transparent/.test(getComputedStyle(box).backgroundColor)) box = box.parentElement;
+        const style = getComputedStyle(low);
+        const share = parseFloat(style.fillOpacity);
+        return [grey(style.fill) * share + grey(getComputedStyle(box).backgroundColor) * (1 - share),
+                grey(getComputedStyle(view.querySelector("svg .hc.h0")).fill)];
+    }""")
+    assert abs(low - none) >= 16, (low, none)
 
 
 def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):

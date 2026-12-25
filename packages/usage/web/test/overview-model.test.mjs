@@ -124,6 +124,14 @@ test("the curve runs from the window's start to its reset, with a gap named and 
   assert.ok(early.end.y < early.to.y, "the earlier keeps its place over the line");
   assert.ok(late.end.y - 11 > early.to.y, "the later goes under the line");
   assert.ok(late.end.y - 11 >= early.end.y + 3, "and clear of the earlier's words");
+  // One that fills just before the reset ends its words left of the reset line.
+  const last = curveDraw(readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-20T22:30:00Z" })] }),
+                         "recent", 780, TODAY, UTC);
+  assert.equal(last.fan[0].end.anchor, "end");
+  assert.equal(last.fan[0].end.x, last.reset.x - 4);
+  const roomy = curveDraw(readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-19T12:00:00Z" })] }),
+                          "recent", 780, TODAY, UTC).fan[0];
+  assert.deepEqual([roomy.end.anchor, roomy.end.x], ["middle", roomy.to.x], "one with room keeps its words over its end");
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);
