@@ -68,6 +68,13 @@
   A kind whose level differs from the level the round's kind goes in at needs
   `--reason`; the round's own kind needs none.
 
+- Home's Questions row gives one item for every open question and one for every decision
+  put to the operator, each linked to it on the Rounds page, and `also` for the jobs and
+  switches that wait there; on Home's desk layout it reports `unread` while the board
+  can't be read. The new `session-facts` component tells Home which build a session works
+  on and which rounds a lead leads. The board carries what of the operator's is counted
+  (`counted`, by the summary's own rule) and those facts (`work`). The items, `also`,
+  `unread` and `work` need the moxi-ui released with this.
 - What git gives no answer for is no longer told as a no. `moxi rounds brief
   --base-read` says why git couldn't look for the path, where it said the path isn't at
   the base commit; it also takes a submodule's path, and a path in a partial clone that

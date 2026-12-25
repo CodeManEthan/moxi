@@ -873,13 +873,23 @@ nothing reports is pulled only once someone adds it.
 Two ways need no one to type the id, and each records only while `cloud.enabled` is on:
 
 - **A chat's `startup`.** With the `connector` extra, a chat in the Claude apps that passes
-  its session id to the connector's `startup` has it handed to sessions, which starts one
-  detached child, `moxi-sessions-cloud --took SESSION --at TIME`, and waits on nothing.
-  The child records the id (source `startup`) and when `startup` handed it over. When
-  `startup` gave another session's id before, that previous session is pulled at once,
-  as `pull` would, so its last turns are copied when a new chat starts; the same id
-  again pulls nothing, and two children that run out of order leave the list as in
-  order. While copying is stopped the child records the id and pulls nothing. A child
+  its session id to the connector's `startup` has it handed to sessions with the
+  identifier the call gave (the agent's name), whatever the grant, and sessions starts one
+  detached child, `moxi-sessions-cloud --took SESSION --at TIME --identity NAME`
+  (`--identity` left out when there is no name), and waits on nothing. The child records
+  the id (source `startup`), when `startup` handed it over, and the name, which the list
+  keeps as the entry's `identity`. When the same identifier gave another session's id
+  before, that previous session is pulled at once, as `pull` would, so its last turns are
+  copied when that agent's new chat starts; another identifier's sessions are never its
+  previous one. An id given without a name, or added by hand, is nobody's previous session
+  and pulls none. The same id again pulls nothing; the same id under another identifier
+  takes the new name, and the one before it among that identifier's sessions is pulled.
+  Two children that run out of order leave the list as in order. While copying is stopped
+  the child records the id and its name and pulls nothing. When the name changed and a
+  copy is stored, the child tells memory at once, without a pull, so the copy is in that
+  agent's start list. An agent whose name is qualified by its project (`name@project`)
+  isn't told apart from another of the same name: an identifier can't hold the `@`, so its
+  copies carry the bare name. A child
   that can't start leaves a line in sessions' log, `<sessions state dir>/logs/cloud.log`
   (where the children write), and a `warn` row in `moxi connector status` until a later
   hand-off starts one; that id isn't recorded. sessions takes no part in agents' mail,
@@ -1006,7 +1016,8 @@ it indexes each stored copy on its next walk, which a pull that stored lines sta
 
 Each refuses, exit 3, while `cloud.enabled` is off, except `list`, `enable` and `remove`.
 `moxi-sessions-cloud --due` is the `cloud` timer's script, and `moxi-sessions-cloud --took
-SESSION --at TIME` the child a chat's `startup` starts; neither is a command to type.
+SESSION --at TIME [--identity NAME]` the child a chat's `startup` starts; neither is a
+command to type.
 
 **Removing.** `remove`, or a `cloud.keep_days` you set, doesn't take a copy's rows out
 of memory's search: they stay until `moxi memory reindex`, which reads the store without
@@ -2138,7 +2149,8 @@ records a cloud Claude Code session (raising `CloudRefused` for a form Moxi can'
 for the sources `startup` and `cloud-cli` it records nothing and returns None while
 `cloud.enabled` is off),
 `cloud_sessions()` gives every entry of the list (one whose copy was placed also holds
-`folder` and `folder_looked_at`, see [Cloud sessions](#cloud-sessions)), and
+`folder` and `folder_looked_at`, and one a chat's `startup` named also holds `identity`,
+see [Cloud sessions](#cloud-sessions)), and
 `cloud_pull(session=None)` pulls one
 session, or every due one, now, and raises `moxi_sessions.cloudstop.Stopped` while copying
 is stopped; a module that calls them loads sessions with

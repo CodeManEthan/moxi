@@ -160,7 +160,9 @@ BUDGETS = {"idle_cpu": 0.01, "rss": "150M", "fds": 64}
 PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
 #: may place, its row on Home, which says how much mail waits for names no session
-#: holds, and its send box, which any page may place for one address (desk only).
+#: holds and, on the desk, which asks to the operator it counts, its facts for Home, which
+#: say which names wait on the operator's reply, and its send box, which any page may
+#: place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -169,7 +171,7 @@ COMPONENTS = {
                "home": True, "doc": "Names held by live sessions, and standing names"},
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
-             "doc": "Mail waiting for names no session runs, on one line"},
+             "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",
              "attributes": {
@@ -179,6 +181,10 @@ COMPONENTS = {
                              "doc": "the session id that holds the address, so the check "
                                     "can say when that session is working"},
              }},
+    "session-facts": {"script": "session-facts.js", "title": "Comms", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 300,
+                      "doc": "Which names wait on your reply, for the sessions on Home"},
     "project-facts": {"script": "project-facts.js", "title": "Comms",
                       "doc": "Which of the opened project's agents no session holds, for the "
                              "Projects page",

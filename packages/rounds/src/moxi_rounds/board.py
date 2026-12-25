@@ -1057,7 +1057,7 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
                      "stage": build.stage, "build": build.n,
                      "closed": one.state.status != states.OPEN,
                      "act_at": event.get("at"), "act": act_words(event),
-                     "on": _build_on(one, build),
+                     "on": build_on(one, build),
                      "builder": step_workers.build_worker(one.state, build).builder,
                      "branch": build.branch,
                      "workers": known.of(one.name, build_id),
@@ -1066,8 +1066,10 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     return made
 
 
-def _build_on(part_: Part, build: builds.Build) -> dict:
-    """The first unsettled step of `build`, or its terminal step."""
+def build_on(part_: Part, build: builds.Build) -> dict:
+    """The step `build` of the round `part_` is on, `{"step", "state"}`, as the strip has
+    it: the first unsettled step of its stage, or its terminal step (`landed` or
+    `dropped`)."""
     if build.ended == builds.DROPPED:
         return {"step": "dropped", "state": steps.DONE}
     if build.ended == builds.FINISHED:
@@ -1590,7 +1592,7 @@ __all__ = ["ROUND_PART", "STAGE_PART", "END_PART", "CLOSE", "STATES", "YOURS", "
            "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of",
            "fixes_owed", "columns", "cell", "close_cell", "cells", "lead_stage", "lines",
            "group", "phrase", "round_value", "known_workers", "staffed", "ordered", "acts", "ACT_WORDS", "act_words",
-           "strip", "tenth_act", "EVENT_STEPS", "event_step", "events_of", "record",
+           "strip", "build_on", "tenth_act", "EVENT_STEPS", "event_step", "events_of", "record",
            "item_record", "answer_line", "question_entry", "ruling_of", "ruling_data",
            "ruling_record", "card", "passage", "by_of", "design_moved", "design_holds", "last_at", "rev",
            "WHATS"]

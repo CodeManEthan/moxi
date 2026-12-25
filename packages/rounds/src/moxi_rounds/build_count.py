@@ -29,7 +29,8 @@ out or a ruling takes it out before it starts, or its round ends. A planned stag
 build is dropped is not started again, in the same span: nothing left the count. The
 number not completed is the spans with no end, by the order of the logs.
 
-**The steps.** Each started build is in one step, the first that fits:
+**The steps.** Each started build is in one step, the first that fits (`step_of`, which
+`count` files each build by, and which the session facts of rounds' page say too):
 
 1. `waiting to land`: a member of the repo's queue (`Queue.queued`);
 2. `quiet`: nothing was recorded for it in the last `QUIET_HOURS` hours or more;
@@ -501,7 +502,7 @@ def count(logs: Logs, repo: str, *, members: Iterable[tuple[str, str]],
     steps: dict[str, list[Build]] = {step: [] for step in STEPS}
     for one in mine:
         if one.ended is None:
-            steps[_step(one, queued, now, quiet_after)].append(one)
+            steps[step_of(one, queued, now, quiet_after)].append(one)
     spans = sorted((one for one in logs.spans if one.repo == repo),
                    key=lambda one: one.order)
     return Count(
@@ -520,8 +521,12 @@ def count(logs: Logs, repo: str, *, members: Iterable[tuple[str, str]],
         unread=logs.unread)
 
 
-def _step(one: Build, queued: set[tuple[str, str]], now: datetime,
-          quiet_after: timedelta) -> str:
+def step_of(one: Build, queued: set[tuple[str, str]], now: datetime,
+            quiet_after: timedelta) -> str:
+    """The step of `STEPS` the started build `one` is in at `now`, the first that fits:
+    `queued` holds the `(round, stage)` of each member of its repo's queue, and
+    `quiet_after` is how long nothing is recorded for a build before it is quiet
+    (`QUIET_HOURS`, as `count` gives it)."""
     if (one.round_name, one.stage) in queued:
         return WAITING
     if now - one.last_at >= quiet_after:
@@ -588,6 +593,7 @@ __all__ = [
     "count",
     "read",
     "since_of",
+    "step_of",
     "utc_now",
     # keep-sorted end
 ]

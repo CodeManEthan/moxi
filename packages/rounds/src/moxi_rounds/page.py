@@ -1,9 +1,11 @@
 """rounds' page: the routes its page server answers, declared as data.
 
     GET /api/rounds   the board: every open round as lines of its steps and overdue
-                      stalls, what waits on the operator, unresolved queue notices, the
-                      builds last acted on and the closed rounds, how long building
-                      usually takes in each repo (`usual`), with the server's `now`
+                      stalls, what waits on the operator and what of it is counted
+                      (`counted`), unresolved queue notices, the builds last acted on
+                      and the closed rounds, how long building usually takes in each
+                      repo (`usual`), what each session and lead works on (`work`),
+                      with the server's `now`
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -274,14 +276,33 @@ USUAL = lb.Out("table", items={
     "builds": INT, "needed": INT, "guess": BOOL,
 })
 
+#: What the summary of what waits on the operator counts (`listing.counted_rows`): each
+#: question and each decision put to the operator, by its holder and id, in the
+#: listing's order, and how many jobs and switches. Their words are under `waiting`.
+COUNTED = lb.Out("table", items={
+    "questions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
+    "decisions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
+    "jobs": INT, "switches": INT,
+})
+
+#: What a session or a lead works on (`session_work`): its key, a session's claim
+#: `<harness>/<session id>` or a lead's `@<name>`, its line, and the round, the step
+#: (`column`) and the stage it is about, each null where it doesn't apply.
+WORK = lb.Out("table", items={
+    "key": TEXT, "text": TEXT, "round": _s(), "column": _s(), "stage": _s(),
+})
+
 #: The board, as the route and the topic carry it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
-#: repo's usual building time by its key, empty in state `error`.
+#: repo's usual building time by its key, and `counted` and `work` are empty, in state
+#: `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
+    "counted": COUNTED,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
+    "work": _list(WORK),
     "usual": lb.Out("table", items=USUAL),
 }
 
