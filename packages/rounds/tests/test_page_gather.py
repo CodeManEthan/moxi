@@ -19,7 +19,7 @@ from conftest import GitRepo
 
 from moxi_rounds import (asking, board, checking, freezing, gitreads, listing, log, next_step,
                          open_builds, opening, paths, showing, steps, verdicts)
-from moxi_rounds.errors import RoundsError
+from moxi_rounds.errors import RoundsError, UnfencedTest
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
 
@@ -466,6 +466,117 @@ def test_a_gather_that_raises_gives_each_waiting_asker_error_and_the_next_gather
     assert "the gather broke" in got[0]["detail"]
     assert board_.current()["state"] == "up"
     assert len(calls) == 2
+
+
+# -- a test's fence refusal during a gather ----------------------------------------------
+
+def _refusal() -> UnfencedTest:
+    return UnfencedTest("a write past the fence", call="test", path="/nowhere")
+
+
+def _asked(board_) -> tuple[threading.Thread, dict]:
+    """`board_.current()` asked on a thread of its own; what it returned or raised."""
+    got: dict = {}
+
+    def ask_():
+        try:
+            got["value"] = board_.current()
+        except BaseException as exc:  # noqa: BLE001 - the test reads it
+            got["error"] = exc
+
+    asker = threading.Thread(target=ask_, daemon=True)
+    asker.start()
+    return asker, got
+
+
+def _run_ends(board_) -> bool:
+    for _ in range(500):
+        if board_.run is None:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_a_refusal_raised_in_a_failed_gather_s_handling_reaches_its_waiter(
+        kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+
+    def gather(token, *, git_pass):
+        raise RuntimeError("the gather broke")
+
+    def log_once(err, what):
+        raise _refusal()
+
+    monkeypatch.setattr(board_, "_gather", gather)
+    monkeypatch.setattr(ph, "_log_once", log_once)
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_taking_the_next_gather_s_token_reaches_its_waiter(
+        kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 30.0)
+    board_ = ph.Board(clock=Clock())
+    started, go = _held(monkeypatch)
+    first, _first_got = _asked(board_)
+    assert started.wait(10)
+    ask(QUIET, "Which ledger keeps the change made during the gather?")
+    second, got = _asked(board_)
+    for _ in range(500):
+        if board_.next_run is not None:
+            break
+        time.sleep(0.01)
+    assert board_.next_run is not None
+
+    def take_token(memo):
+        raise _refusal()
+
+    monkeypatch.setattr(ph, "take_token", take_token)
+    go.set()
+    second.join(5)
+    first.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_telling_the_first_reading_reaches_the_waiter(kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+
+    def publish(topic):
+        if topic["reading"] is not None:
+            raise _refusal()
+
+    board_.publish = publish
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert isinstance(got.get("error"), UnfencedTest)
+    assert _run_ends(board_)
+
+
+def test_a_refusal_in_telling_the_finished_board_ends_the_gather_and_is_raised(
+        kit, monkeypatch):
+    board_ = ph.Board(clock=Clock())
+    raised: list[BaseException] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args.exc_value))
+
+    def publish(topic):
+        if topic["reading"] is None:
+            raise _refusal()
+
+    board_.publish = publish
+    asker, got = _asked(board_)
+    asker.join(5)
+    assert got["value"]["state"] == "up"
+    assert _run_ends(board_)
+    assert [type(one) for one in raised] == [UnfencedTest]
+    board_.publish = None
+    ask(QUIET, "Which ledger keeps the change made after the refusal?")
+    asker, got = _asked(board_)
+    asker.join(5)
+    texts = [one["text"] for one in got["value"]["waiting"]["questions"]]
+    assert "Which ledger keeps the change made after the refusal?" in texts
 
 
 def test_a_close_during_a_held_gather_does_not_wait_for_it(kit, monkeypatch):

@@ -519,37 +519,52 @@ class Board:
         return run
 
     def _work(self, run: _Run) -> None:
-        """Runs `run` and each gather asked for while one ran, one after another."""
+        """Runs `run` and each gather asked for while one ran, one after another. A
+        test's fence refusal in taking a gather's token finishes that gather with it and
+        ends the thread; one in telling a finished board's topic, which no asker waits
+        for, is raised as the thread ends. Either way `self.run` is None by then."""
+        told: UnfencedTest | None = None
+        refused: tuple[_Run, UnfencedTest] | None = None
         while True:
-            self._one(run)
+            try:
+                self._one(run)
+            except UnfencedTest as exc:  # in telling the topic, after `run.finish`
+                told = exc
             with self.state:
                 run = self.next_run
                 self.next_run = None
+                if run is not None:
+                    try:
+                        run.token = self._token()
+                    except UnfencedTest as exc:
+                        refused, run = (run, exc), None
                 if run is None:
                     self.run = None
-                    return
-                try:
-                    run.token = take_token(self.memo)
-                except Exception as exc:  # noqa: BLE001 - the page shows it whole
-                    _log_once(exc, "finding the rounds folders failed")
+                    break
                 run.git_pass = self._git_due()
                 self.run = run
+        if refused is not None:
+            refused[0].finish(None, refused[1])
+        if told is not None:
+            raise told
+
+    def _token(self) -> Token | None:
+        """The token now; None, logged, when the rounds folders can't be found."""
+        try:
+            return take_token(self.memo)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the page shows it whole
+            _log_once(exc, "finding the rounds folders failed")
+            return None
 
     def _one(self, run: _Run) -> None:
         error: BaseException | None = None
         with self.lock:
             try:
-                if run.token is None:
-                    value = self._failed(RoundsError("the rounds folders can't be found"))
-                elif self.value is not None and run.token == self.token and not run.git_pass:
-                    value = self.value
-                else:
-                    value = self._gathered(run.token, git_pass=run.git_pass)
-            except UnfencedTest as exc:
+                value = self._made(run)
+            except UnfencedTest as exc:  # reaches the gather's askers
                 value, error = None, exc
-            except Exception as exc:  # noqa: BLE001 - the page shows it whole
-                _log_once(exc, "gathering the board failed")
-                value = self._failed(exc)
             if self.closing:
                 self.closing = False
                 self._let_go(set())
@@ -557,6 +572,22 @@ class Board:
         if value is not None:
             self._tell({"mark": value["mark"], "read_at": value.get("read_at"),
                         "reading": None})
+
+    def _made(self, run: _Run) -> dict:
+        """The value `run` holds: the last one when its token is as it was and it is
+        no git pass, else a gather's; a failure but a test's fence refusal is a value in
+        `state` `error`."""
+        try:
+            if run.token is None:
+                return self._failed(RoundsError("the rounds folders can't be found"))
+            if self.value is not None and run.token == self.token and not run.git_pass:
+                return self.value
+            return self._gathered(run.token, git_pass=run.git_pass)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the page shows it whole
+            _log_once(exc, "gathering the board failed")
+            return self._failed(exc)
 
     def _gathered(self, token: Token, *, git_pass: bool) -> dict:
         if self.value is None:
@@ -603,6 +634,8 @@ class Board:
         if self.publish is not None:
             try:
                 self.publish(topic)
+            except UnfencedTest:
+                raise
             except Exception as exc:  # noqa: BLE001 - the next gather tells again
                 _log_once(exc, "publishing the rounds topic failed")
 
