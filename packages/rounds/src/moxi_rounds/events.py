@@ -538,9 +538,10 @@ TYPES = _types(
     EventType("queue.join",
               ("stage", "tip", "main", "urgent", "by", "level", "as_set", "rank"),
               required=("stage", "tip")),
-    # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
-    # of it is urgent from then on, until it lands or is dropped. The mark counts only
-    # while the build has no `build.level` on record.
+    # The build was marked urgent by `by` at `tip`, by a `finish --urgent` from before
+    # levels: such a mark stands only in a log from before levels, since finish refuses
+    # the flag. Every join of it is urgent from then on, until it lands or is dropped.
+    # The mark counts only while the build has no `build.level` on record.
     EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),

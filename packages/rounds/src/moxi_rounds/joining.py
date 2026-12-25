@@ -22,8 +22,10 @@ A build already waiting at `T` joins nothing new: its place is given. One waitin
 older tip (its branch moved) is recorded `left` as moved, then joins at `T`, at the
 back.
 
-`urgent` marks the build urgent, for a fix to a red target: `queue.urgent` in the round's
-log, with who passed it (`by`), once for the build. A build so marked joins as an urgent
+`urgent` marks the build urgent: `queue.urgent` in the round's log, with who passed it
+(`by`), once for the build. No command passes it: `finish` refuses `--urgent`, since a
+build's level says how urgent it is, and a mark stands only in a log from before levels,
+which nothing rewrites. A build so marked joins as an urgent
 member at every join, with `urgent` or without, until it lands or is dropped
 (`queue_log.urgent_by`): through an ejection, a move of its branch, a split, a pause and
 every finish again. An urgent member goes ahead of every member that is not urgent and is
@@ -114,7 +116,8 @@ def queue_repo(name: str, stage: str, *, settings=None, wait_s: float = write.WA
 def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None, env=None) -> Joined:
     """Join the open build of `stage` in the round `name` to its repo's queue at its
-    branch's tip. Raises `Refused` with every gate that does not hold, a repo that does
+    branch's tip; `urgent` marks the build urgent, as a mark from before levels stands,
+    and no command passes it any more. Raises `Refused` with every gate that does not hold, a repo that does
     not land through its queue, or finish actions other than one merge. Once the build is in
     the queue, its lead is told of a check that passed only after a cut run, where nobody was
     yet (`cut_notices`)."""
@@ -325,12 +328,10 @@ def _where(name: str, settings) -> write.Where:
     return write.Where(home.project, home.rounds_dir, slug)
 
 
-def refuse_flags(*, urgent: bool, leave_: bool, repo: str | None, name: str,
-                 stage: str) -> None:
-    """Refuse `--urgent` or `--leave` for a build whose repo has no queue (`repo` None)."""
-    if repo is None and (urgent or leave_):
-        flag = "--urgent" if urgent else "--leave"
-        raise BadArgument(f"{flag} is for a build in a repo that lands through its "
+def refuse_flags(*, leave_: bool, repo: str | None, name: str, stage: str) -> None:
+    """Refuse `--leave` for a build whose repo has no queue (`repo` None)."""
+    if repo is None and leave_:
+        raise BadArgument("--leave is for a build in a repo that lands through its "
                           f"queue, and {stage} of {name} lands by its own finish",
                           f"moxi rounds finish {name} {stage}")
 
