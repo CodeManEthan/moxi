@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A queue run whose progress git gave no answer about counts nothing: it adds nothing to
+  the hand-off loop, which steps over it and names the three hand-offs it counted, and a
+  build or fix job's context end spends nothing of `queue.context_handoffs`. The third
+  such run in a row that would go on by its hand-off or its context stop fails the job
+  `git-unread`, told why git was silent and the row's hand-offs.
 - A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
   paths; one second try, 40 seconds in all). What git gives no answer for is not known:
   the run records it as `git_unread`, a job whose branch git didn't read settles by its

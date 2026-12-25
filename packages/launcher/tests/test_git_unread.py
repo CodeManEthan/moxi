@@ -3,6 +3,7 @@ is recorded on the run (`git_unread`), and nothing is decided from it; what git 
 answer is used."""
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,10 +11,11 @@ import pytest
 from moxi import proc
 
 from moxi_launcher import queue, tick
-from test_queue_marks import commit, commit_notices, git, run_tick, started, write_handoff
-from test_queue_stop_counts import build_job, real, work_dir
+from test_queue_marks import (commit, commit_notices, fire, git, run_tick, started,
+                              write_handoff)
+from test_queue_stop_counts import build_job, real, told, unasked, work_dir
 from test_queue_stop_counts import settle as settle_build
-from test_tick import Comms, Usage, end_row, find
+from test_tick import Comms, Usage, end_row, find, notice_texts
 
 
 @pytest.fixture(autouse=True)
@@ -208,3 +210,128 @@ def test_a_build_job_whose_tree_alone_is_unread_keeps_its_branch_and_commits(
     assert run["progress"] is None
     assert run["git_unread"]["open"] == ["progress"]
     assert run["end"]["outcome"] == "left"
+
+
+# -- the counting ---------------------------------------------------------------------------
+
+
+def silent_settles(monkeypatch, which: set[int], hangs=everything) -> None:
+    """Make git give no answer to the reads `hangs` picks during the settles numbered in
+    `which` (the first is 1), and answer every other read, a start's among them."""
+    real_settle = tick.settle
+    settles = {"n": 0, "on": False}
+
+    def settle(*args, **kwargs):
+        settles["n"] += 1
+        settles["on"] = settles["n"] in which
+        try:
+            return real_settle(*args, **kwargs)
+        finally:
+            settles["on"] = False
+
+    monkeypatch.setattr(tick, "settle", settle)
+    silent(monkeypatch, lambda args: settles["on"] and hangs(args))
+
+
+def test_made_progress_is_not_known_for_what_git_gave_no_answer_for():
+    unread = {"at": "end", "open": ["branch", "commits"], "said": "x"}
+    assert tick._made_progress({"progress": None}) is None
+    assert tick._made_progress({"git_unread": unread}) is None
+    assert tick._made_progress({"git_unread": {**unread, "open": []},
+                                "commits": []}) is False
+
+
+def test_an_unread_run_is_stepped_over_by_the_hand_off_loop():
+    left = {"outcome": "left"}
+    unread = {"git_unread": {"at": "end", "open": ["commits"], "said": "x"}}
+    runs = [{"n": 1, "end": left, "commits": []}, {"n": 2, "end": left, **unread},
+            {"n": 3, "end": left, "commits": []},
+            {"n": 4, "end": {"outcome": "context-stop"}, "wrap_asked": True, **unread}]
+    assert [one["n"] for one in tick._self_handoff_runs(runs)] == [3, 1]
+    assert tick._unread_row(runs) == 1
+    assert tick._unread_row([*runs, {"end": left, **unread}]) == 2
+
+
+def test_hand_offs_with_no_progress_fail_at_the_third_git_answered_and_name_those(
+        tmp_path, monkeypatch):
+    fire(monkeypatch)
+    job = build_job(tmp_path)
+    silent_settles(monkeypatch, {2}, trees)
+    for n in range(3):
+        commit(work_dir(tmp_path), f"empty {n}")
+        job = unasked(find("j"))
+        assert job.state == "running", n
+    assert [one["progress"] for one in job.runs[:3]] == [False, None, False]
+    comms = Comms()
+    job = unasked(find("j"), comms)
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    [text] = [one for one in told(comms) if "hand-off-loop" in one]
+    named = text.split("Read their hand-offs first: ")[1]
+    assert re.findall(r"[\\/](\d+\.md)", named) == ["1.md", "3.md", "4.md"]
+
+
+def test_three_unread_hand_offs_in_a_row_fail_as_git_unread(tmp_path, monkeypatch):
+    fire(monkeypatch)
+    job = build_job(tmp_path)
+    silent_settles(monkeypatch, {1, 2, 3})
+    for n in range(2):
+        job = unasked(find("j"))
+        assert job.state == "running", n
+        assert job.runs[n]["progress"] is None
+        assert job.runs[n]["git_unread"]["open"] == ["branch", "commits", "progress"]
+    comms = Comms()
+    job = unasked(find("j"), comms)
+    assert (job.state, job.reason) == ("failed", "git-unread")
+    assert job.runs[-1]["end"]["outcome"] == "git-unread"
+    [text] = [one for one in told(comms) if "git-unread" in one]
+    assert "git gave no answer about its folder in 3 runs in a row (git gave no answer" \
+        in text
+    assert text.count(".md") == 3
+
+
+def test_an_unread_context_end_of_a_build_job_spends_nothing_and_ends_as_git_unread(
+        tmp_path, monkeypatch):
+    fire(monkeypatch, notice=1.0)
+    job = build_job(tmp_path)
+    silent_settles(monkeypatch, {1, 2, 3})
+    for n in range(2):
+        write_handoff(find("j"), "state: left")
+        end_row(find("j").request_id, 0)
+        settle_build()
+        job = find("j")
+        assert job.state == "running", n
+        assert job.runs[n]["context_handoff"] == {"notice_at": 1.0, "spent": False}
+        assert any("git gave no answer about its progress: context_handoffs not spent, "
+                   "0 used, 3 left." in text for text in notice_texts(job.seq))
+    assert tick._context_handoffs(job.runs) == 0
+    write_handoff(job, "state: left")
+    end_row(job.request_id, 0)
+    settle_build()
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "git-unread")
+
+
+def test_a_context_stop_with_no_hand_off_counts_in_the_unread_row(tmp_path, monkeypatch):
+    fire(monkeypatch, stop=2.0)
+    job = build_job(tmp_path)
+    silent_settles(monkeypatch, {1, 2, 3})
+    for n in range(3):
+        end_row(find("j").request_id, 0)
+        comms = Comms()
+        settle_build(comms)
+    job = find("j")
+    assert [one["end"]["outcome"] for one in job.runs] == ["context-stop"] * 2 + \
+        ["git-unread"]
+    assert (job.state, job.reason) == ("failed", "git-unread")
+
+
+def test_a_run_git_answered_for_breaks_the_unread_row(tmp_path, monkeypatch):
+    fire(monkeypatch)
+    job = build_job(tmp_path)
+    silent_settles(monkeypatch, {1, 2, 4, 5})
+    for n in range(5):
+        if n == 2:
+            real(work_dir(tmp_path), "slice")
+        job = unasked(find("j"))
+        assert job.state == "running", n
+    assert [one["progress"] for one in job.runs[:5]] == [None, None, True, None, None]

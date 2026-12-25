@@ -432,7 +432,7 @@ def test_a_run_with_no_head_spends_and_records_its_end_tree(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("failure", ["fails", "outlasts"])
-def test_a_tree_read_that_fails_or_outlasts_its_bound_spends(
+def test_a_tree_read_that_fails_spends_and_one_that_outlasts_spends_nothing(
         tmp_path, monkeypatch, failure):
     job = build_job(tmp_path)
     work = work_dir(tmp_path)
@@ -458,7 +458,8 @@ def test_a_tree_read_that_fails_or_outlasts_its_bound_spends(
     settled = job.runs[0]
     assert settled["progress"] is (None if failure == "outlasts" else False)
     assert not set(settled) & {"start_tree", "end_tree"}
-    assert tick._context_handoffs(job.runs) == 1
+    # A tree git refused is no progress; one it gave no answer for is not known.
+    assert tick._context_handoffs(job.runs) == (0 if failure == "outlasts" else 1)
     assert waits and set(waits) == {tick.TREE_WAIT_S} and tick.TREE_WAIT_S == 2.0
 
 

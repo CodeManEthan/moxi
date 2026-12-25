@@ -232,8 +232,11 @@ queue stop fired inside the run, spending one of `queue.context_handoffs`, and t
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
 that no wrap-up asked for, each from a run that made no progress, `failed` `hand-off-loop`
 (a run that made progress breaks the row: a build job's run that left a new tree or
-work tree, any other run that committed; a run its run limit stopped counts too; the
-notice names the three hand-off files); a
+work tree, any other run that committed; a run its run limit stopped counts too; a run
+whose progress git gave no answer about is stepped over, neither counting nor breaking
+it; the notice names the three counted hand-off files); the third run in a row whose
+progress git gave no answer about that would go on by its hand-off or its context stop,
+`failed` `git-unread`, told why git was silent and the row's hand-offs; a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
 stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
@@ -269,7 +272,8 @@ folder holds uncommitted included (`run_trees`), is none the job's runs started 
 left; a fix or build job without a `hand_in_root` reads its run's commits instead,
 progress being a known commit list that is not empty. Either
 spends `queue.context_handoffs` only for a context end with no progress, including a
-tree or commit list that can't be read and a run outside git; a build job's run its
+tree or commit list git refused and a run outside git, and nothing for one whose
+progress git gave no answer about (`git_unread`); a build job's run its
 waiter ended past its stop is such a context end, a mark fired or not, and records
 `stop_idle` on `context_handoff`. A run that made progress records `spent` false on
 `context_handoff` and spends nothing. Every other job spends on each such end. A record
@@ -504,6 +508,13 @@ MARKED_RUNS = (0, 100)
 MARKED_RUNS_DEFAULT = 0
 #: The reason of a build job that reached `queue.marked_runs`.
 MARKED_RUN_BOUND = "marked-run-bound"
+#: The reason of a job whose runs git gave no answer about `GIT_UNREAD_RUNS` times in a
+#: row, each going on by its hand-off or its context stop.
+GIT_UNREAD = "git-unread"
+GIT_UNREAD_RUNS = 3
+#: The run outcomes that go on by a hand-off or a context stop, which a row of runs git
+#: gave no answer about is counted over.
+GOES_ON_BY_HANDOFF = ("context-stop", "left")
 #: The bounds and default of `queue.held_screen_end_s` above zero.
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
@@ -4232,15 +4243,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 state, reason, outcome = ("failed", "context-handoff-loop",
                                           "context-handoff-loop")
                 behind = True
-        elif not run.get("wrap_asked") and not _made_progress(commits):
+        elif not run.get("wrap_asked") and _made_progress(commits) is False:
             # A hand-off the queue asked for continues with no count, as does one from a
             # run that made progress (a new tree or work tree for a build job's run, else
-            # a commit); one nobody asked for from a run with none counts toward the
-            # hand-off loop.
-            row_of = 1 + _self_handoffs(runs[:-1])
-            if row_of >= 3:
+            # a commit) or one whose progress git gave no answer about; one nobody asked
+            # for from a run with none counts toward the hand-off loop.
+            counted = [run, *_self_handoff_runs(runs[:-1])]
+            if len(counted) >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
-                paths = ", ".join(str(handoff_path(job, one, env)) for one in runs[-3:])
+                paths = ", ".join(str(handoff_path(job, one, env))
+                                  for one in reversed(counted[:3]))
                 none_made = ("none leaving a new tree" if "progress" in commits
                              else "none with a known commit")
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
@@ -4288,6 +4300,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    if state == "continuing" and outcome in GOES_ON_BY_HANDOFF \
+            and _made_progress(commits) is None \
+            and 1 + _unread_row(runs[:-1]) >= GIT_UNREAD_RUNS:
+        # A job can't go round for ever on a git that gives no answer: this is decided by
+        # what is known, that git was silent, and says only that.
+        state, reason, outcome = "failed", GIT_UNREAD, GIT_UNREAD
+        tell, behind = _git_unread_words(job, runs, commits, env), True
     session_id = ((row.session_id if row is not None else None)
                   or run.get("session_id"))
     synthetic = None
@@ -4849,13 +4868,15 @@ def _checks(job: queue_store.Job) -> bool:
 def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:
     """Whether this context end spends one of `queue.context_handoffs`.
 
-    A fix or build job spends only when its run made no progress (`_made_progress`): for
-    a build job's run, no new tree or work tree; for another's, a commit list known and
-    empty, or unknown. Every other job spends. `commits` is what `run_commits` returned
-    for the run, with what `run_trees` returned for a build job's run."""
+    A fix or build job spends only when its run is known to have made no progress
+    (`_made_progress` false): for a build job's run, no new tree or work tree; for
+    another's, a commit list known and empty, or a run outside git. A run whose progress
+    git gave no answer about spends nothing. Every other job spends. `commits` is what
+    `run_commits` returned for the run, with what `run_trees` returned for a build job's
+    run."""
     if _brief_role(job) not in COMMITTING_ROLES:
         return True
-    return not _made_progress(commits)
+    return _made_progress(commits) is False
 
 
 def _unread(record: Mapping[str, Any], part: str) -> bool:
@@ -4864,12 +4885,16 @@ def _unread(record: Mapping[str, Any], part: str) -> bool:
     return isinstance(unread, Mapping) and part in (unread.get("open") or ())
 
 
-def _made_progress(record: Mapping[str, Any]) -> bool:
+def _made_progress(record: Mapping[str, Any]) -> bool | None:
     """Whether a run made progress, by its record or its settle's reading: its `progress`
     where it has one (a build job's run), else whether its commit list is known and not
-    empty."""
+    empty. None when it is not known: a `progress` of None, or commits git gave no
+    answer for (`git_unread`); nothing is counted from that."""
     if "progress" in record:
-        return record["progress"] is True
+        progress = record["progress"]
+        return None if progress is None else progress is True
+    if _unread(record, "commits"):
+        return None
     known = record.get("commits")
     return isinstance(known, list) and len(known) > 0
 
@@ -4895,7 +4920,9 @@ def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
     run["context_handoff"] = record
     used = _context_handoffs(runs[:-1])
     cap = context_handoffs()
-    if "progress" in commits:
+    if _made_progress(commits) is None:
+        said = words + "; git gave no answer about its progress:"
+    elif "progress" in commits:
         said = words + "; it left a new tree:"
     else:
         known = commits.get("commits")
@@ -5111,13 +5138,52 @@ def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
 
 def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
     """How many runs back ended with an unasked hand-off and no progress
+    (`_self_handoff_runs`)."""
+    return len(_self_handoff_runs(runs))
+
+
+def _self_handoff_runs(runs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The runs back, latest first, that ended with an unasked hand-off and no progress
     (`_made_progress`): a build job's run that left a new tree or work tree, or another
     run whose commits are known and not empty, breaks the row, and one whose tree or
-    commits can't be read counts."""
+    commits can't be read counts. A run whose progress git gave no answer about, gone on
+    by its hand-off or its context stop, is stepped over: it neither counts nor breaks
+    the row."""
+    counted: list[Mapping[str, Any]] = []
+    for one in reversed(runs):
+        end = one.get("end") or {}
+        made = _made_progress(one)
+        if made is None and end.get("outcome") in GOES_ON_BY_HANDOFF:
+            continue
+        if end.get("outcome") != "left" or one.get("wrap_asked") or made:
+            break
+        counted.append(one)
+    return counted
+
+
+def _git_unread_words(job: queue_store.Job, runs: Sequence[Mapping[str, Any]],
+                      commits: Mapping[str, Any],
+                      env: Mapping[str, str] | None) -> str:
+    """What the job is told when it fails `git-unread` at the last of `runs`: the row, why
+    git was silent at this run, and the hand-offs of the row's runs that wrote one."""
+    unread = commits.get("git_unread")
+    said = unread.get("said") if isinstance(unread, Mapping) else None
+    why = f" ({said})" if said else ""
+    paths = [path for one in runs[-GIT_UNREAD_RUNS:]
+             if (path := handoff_path(job, one, env)).is_file()]
+    read = (f" Read their hand-offs first: {', '.join(str(one) for one in paths)}."
+            if paths else " None of them wrote a hand-off.")
+    return (f"failed ({GIT_UNREAD}: git gave no answer about its folder in "
+            f"{GIT_UNREAD_RUNS} runs in a row{why}).{read}")
+
+
+def _unread_row(runs: Sequence[Mapping[str, Any]]) -> int:
+    """How many runs back, in a row, went on by their hand-off or their context stop with
+    a progress git gave no answer about (`_made_progress` None)."""
     count = 0
     for one in reversed(runs):
         end = one.get("end") or {}
-        if end.get("outcome") != "left" or one.get("wrap_asked") or _made_progress(one):
+        if end.get("outcome") not in GOES_ON_BY_HANDOFF or _made_progress(one) is not None:
             break
         count += 1
     return count
