@@ -59,7 +59,8 @@ every setting before it writes anything:
   waiters, and the old one ends `removed` (`not-a-handoff` when those facts do not hold).
   It takes no `--after` the same JOB (`after-its-handoff`);
 - `--pre-merge`: refs that don't start with '-' (`bad-value`), and with `--cwd`, a folder
-  in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
+  in a git repository (`pre-merge-needs-git`; `pre-merge-git-unread` when git gives no
+  answer about the folder, with why); a job with no `--cwd` runs where its preset
   resolves to, known only at the pick, where a folder outside git fails it
   `pre-merge-failed`;
 - `--keep-open`: a slot run is left open after its first turn, where without it its
@@ -144,14 +145,13 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
-from moxi import proc, times
+from moxi import git, proc, times
 
 from . import accounts, catalog, counting, levels_read, queue_store, quota, rotation, round_step, run_limit, share, store
 
@@ -732,11 +732,18 @@ def _lay_settings(settings: dict[str, Any], asked: Asked, *,
         settings["pre_merge"] = [_ref_ok(ref) for ref in asked.pre_merge]
     # A job with no --cwd runs where its preset resolves to, known only at the pick:
     # its pre-merge is checked there, and a folder outside git fails it then.
-    if settings.get("pre_merge") and settings.get("cwd") \
-            and not _in_git(str(settings["cwd"])):
-        raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
-                           "git repository", "give --cwd in a git repository, or "
-                           "leave --pre-merge out", row="pre_merge")
+    if settings.get("pre_merge") and settings.get("cwd"):
+        inside = _in_git(str(settings["cwd"]))
+        if not inside.answered:
+            raise QueueRefused("pre-merge-git-unread", "--pre-merge needs a folder in a "
+                               f"git repository, and git gave no answer about "
+                               f"{settings['cwd']}: {inside.said}",
+                               "try again once git answers there, or leave --pre-merge "
+                               "out", row="pre_merge")
+        if not (inside.ok and inside.line == "true"):
+            raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
+                               "git repository", "give --cwd in a git repository, or "
+                               "leave --pre-merge out", row="pre_merge")
     return _Laid(can_run_on, cannot, preset)
 
 
@@ -1319,16 +1326,10 @@ def _cwd_dir(path: str, here: str) -> str:
     return cwd_dir
 
 
-def _in_git(path: str) -> bool:
-    """Whether `path` is inside a git worktree."""
-    try:
-        found = subprocess.run(
-            ["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
-            capture_output=True, stdin=subprocess.DEVNULL, text=True, timeout=10,
-            check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return found.returncode == 0 and found.stdout.strip() == "true"
+def _in_git(path: str) -> git.Answer:
+    """git's answer to whether `path` is inside a git worktree: `ok` with `line` `true`
+    when it is."""
+    return git.run(path, "rev-parse", "--is-inside-work-tree", timeout_s=10)
 
 
 def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None, *,
@@ -2047,9 +2048,15 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     from . import tick
 
     made = [] if job.is_command else tick.job_commits(job.runs)
-    if not job.is_command and any("commits" in run for run in job.runs):
+    # The runs whose commits git gave no answer for: the count leaves them out.
+    not_known = [] if job.is_command else [
+        run.get("n") or n for n, run in enumerate(job.runs, 1)
+        if tick.left_unread(run, "commits")]
+    if not job.is_command and (not_known or any("commits" in run for run in job.runs)):
         lines.append(f"  commits: {len(made)}"
-                     + (f" ({', '.join(oid[:12] for oid in made)})" if made else ""))
+                     + (f" ({', '.join(oid[:12] for oid in made)})" if made else "")
+                     + (f"; not known for run {', '.join(str(n) for n in not_known)}: "
+                        "git gave no answer" if not_known else ""))
     run_details: list[dict[str, Any]] = []
     for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
@@ -2117,6 +2124,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "marks": marks,
             "marks_missing": run.get("marks_missing"),
             "commits": list(run.get("commits") or []),
+            "git_unread": run.get("git_unread"),
         })
     lines.append("  events:")
     event_lines = [queue_store.event_line(event) for event in events]
@@ -2133,6 +2141,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
             "commits": made,
+            "commits_not_known": not_known,
             "events": [{**event.as_json(), "line": line}
                        for event, line in zip(events, event_lines)],
             "handoffs": [] if job.is_command else handoffs}

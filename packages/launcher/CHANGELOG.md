@@ -26,6 +26,36 @@
   `since` and `failed_passes`, the ticks in a row that failed. **Such a tick now exits 0
   while `watch.queue_stop` is on, since the watch tells it, where it exited non-zero;**
   with it off it exits 1. A tick that can't run its pass at all still ends non-zero.
+- A queue run's start gives its git reads 20 seconds in all, its `--pre-merge` apart, and
+  starts as before when git gives no answer; a slow `git status` can cost it the count of
+  uncommitted paths and a build job's progress, but not its branch and HEAD. A run with no
+  starting HEAD asks git nothing at its settle. A tick in which git ran out of time
+  settles no other ended run and picks no job (after a start, starts no other agent job):
+  the next tick does. A git that can't be started takes no time and holds back nothing,
+  nor does a job whose settle failed in the tick before. The tender is told once when a
+  folder whose branch git didn't read at a run's end is on another branch at the next
+  start. A message about a run whose commits git didn't list says what wasn't checked, and
+  `queue show` names those runs (`commits_not_known` in its data).
+- A queue run whose progress git gave no answer about counts nothing: it adds nothing to
+  the hand-off loop, which steps over it and names the three hand-offs it counted, and a
+  build or fix job's context end spends nothing of `queue.context_handoffs`. The third
+  such run in a row that would go on by its hand-off or its context stop fails the job
+  `git-unread`, told why git was silent and the row's hand-offs.
+- A queue run's settle reads git through one reader (branch, commits, trees, uncommitted
+  paths; one second try, 40 seconds of git's own time in all). What git gives no answer
+  for is not known: the run records it as `git_unread`, a job whose branch git didn't
+  read settles by its hand-off, no commit count is told from commits git didn't list, and
+  a build job's `progress` is null for a tree git didn't give, one it was ended in the
+  middle of included: a second try at a work tree works on a new index, not on the one a
+  killed git left locked. Reading a work tree no longer rewrites its submodules' indexes.
+  A branch git read as another one is still off-branch, and a folder git can't read fails
+  with git's own words.
+- The launcher's git calls (the trust root and the shared git folder, a fork base's
+  folder, a fork base's ref, the preview's tree, `queue add --pre-merge`'s check, the
+  tick's reads and its pre-merge) run git through the core's call: stdin closed, UTF-8,
+  git's own variables from the caller's shell dropped, a time limit on every call.
+  `queue add --pre-merge` in a folder git gives no answer about is refused
+  `pre-merge-git-unread`, with why, and a stub hand-off says why it has no HEAD line.
 - A continued queue run whose launch is past a size limit (the launch log's cap or the
   system's command line) no longer fails its job. It is launched once more with the
   last run's hand-off given by its path, one line that says to read the file first
